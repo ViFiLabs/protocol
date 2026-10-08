@@ -1,6 +1,7 @@
-# ARS - one Virtual Fiat Environment (VFE). Read by `script/03_PrepareCurrency.s.sol`,
-# `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=ars`,
-# `make approve-issuer CURRENCY=ars`, `make deploy-currency-mocks CURRENCY=ars`.
+# ARS - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
+# `ApproveIssuer` and the mock deploy: `make deploy-currency-hooks CURRENCY=ars` then
+# `make propose-currency-admission CURRENCY=ars`, `make approve-issuer CURRENCY=ars`,
+# `make prepare-sepolia-fiat CURRENCY=ars`.
 #
 # Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
 # cover only what differs. A `[currency.<chainId>]` table is required for every chain the

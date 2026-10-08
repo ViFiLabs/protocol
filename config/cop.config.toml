@@ -1,6 +1,7 @@
-# COP - one Virtual Fiat Environment (VFE). Read by `script/03_PrepareCurrency.s.sol`,
-# `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=cop`,
-# `make approve-issuer CURRENCY=cop`, `make deploy-currency-mocks CURRENCY=cop`.
+# COP - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
+# `ApproveIssuer` and the mock deploy: `make deploy-currency-hooks CURRENCY=cop` then
+# `make propose-currency-admission CURRENCY=cop`, `make approve-issuer CURRENCY=cop`,
+# `make prepare-sepolia-fiat CURRENCY=cop`.
 #
 # Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
 # cover only what differs. A `[currency.<chainId>]` table is required for every chain the
@@ -54,7 +55,7 @@ fee = 0
 fee = 0
 tick_spacing = 60
 
-# Base Sepolia: the existing 6-dp open-mint cCOP `MockFiat` (`00_SepoliaFiat`). The premium is 5% of
+# Base Sepolia: the existing 6-dp open-mint cCOP `MockFiat` (`PrepareSepoliaFiat`). The premium is 5% of
 # the planned gate genesis rate. `GenesisMath.Infeasible`
 # bounds `I_R <= (2/3) * O_R` at zeta = 0.5.
 [currency.84532]
@@ -92,6 +93,6 @@ tau_m = 86400
 tau_stale = 259200
 
 # Base mainnet: add a table once the cCOP token is verified against its
-# explorers and recorded in `src/utils/Addresses.sol`. `03_PrepareCurrency` refuses this chain until then.
+# explorers and recorded in `src/utils/Addresses.sol`. `ProposeCurrencyAdmission` refuses this chain until then.
 # [currency.8453]
 # rwa = "..."

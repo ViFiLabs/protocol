@@ -2,7 +2,9 @@
 pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 
 /// @notice The file paths and pre-broadcast checks that every deploy script repeats.
 /// @dev Scripts inherit this instead of `Script`. What a deploy builds stays in `Deploy.sol`;
@@ -32,6 +34,46 @@ abstract contract ScriptUtils is Script {
     /// can succeed and do nothing.
     function _requireCode(address target, string memory name) internal view {
         require(target.code.length != 0, name);
+    }
+
+    /// @dev Run a direct or scheduled batch as its Curator before a script writes Safe JSON.
+    /// Restore the script timestamp after a successful delayed simulation.
+    function _simulateCuratorBatch(
+        VifiGovernance governance,
+        address curator,
+        SafeBatch.Call[] memory calls,
+        uint32 delay
+    ) internal {
+        uint256 nowTimestamp = block.timestamp;
+        if (delay == 0) {
+            _runAsCurator(curator, calls);
+        } else {
+            SafeBatch.Call[] memory scheduled = Deploy.scheduleCalls(governance, calls);
+            for (uint256 i = 0; i < calls.length; i++) {
+                // The Safe may already have run the schedule batch; skip what is pending so a rerun
+                // can still write the execute batch.
+                bytes32 operationId = governance.hashOperation(curator, calls[i].to, calls[i].data);
+                if (governance.getSchedule(operationId) != 0) continue;
+                SafeBatch.Call[] memory one = new SafeBatch.Call[](1);
+                one[0] = scheduled[i];
+                _runAsCurator(curator, one);
+            }
+            vm.warp(nowTimestamp + delay);
+            _runAsCurator(curator, Deploy.executeCalls(governance, calls));
+            vm.warp(nowTimestamp);
+        }
+    }
+
+    function _runAsCurator(address curator, SafeBatch.Call[] memory calls) private {
+        for (uint256 i = 0; i < calls.length; i++) {
+            vm.prank(curator);
+            (bool ok, bytes memory ret) = calls[i].to.call{value: calls[i].value}(calls[i].data);
+            if (!ok) {
+                assembly ("memory-safe") {
+                    revert(add(ret, 0x20), mload(ret))
+                }
+            }
+        }
     }
 
     /// @dev The path of this chain's run report for `name`, with its directory created.

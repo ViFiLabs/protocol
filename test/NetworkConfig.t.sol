@@ -42,6 +42,10 @@ contract NetworkConfigWrapper {
         Deploy.checkGovernanceCode(a);
     }
 
+    function resolveDelays(string memory toml, uint256 chainId) external view returns (VifiGovernance.Delays memory) {
+        return Deploy.resolveDelays(toml, chainId);
+    }
+
     function seedAmountAtGenesis(string memory toml, uint256 chainId) external view returns (uint256) {
         return Deploy.seedAmountAtGenesis(toml, chainId);
     }
@@ -258,6 +262,23 @@ contract NetworkConfigTest is Test {
     function test_resolveGovernance_refusesAChainWithNoTable() public {
         vm.expectRevert(bytes("governance: no table for this chain"));
         wrapper.resolveGovernance(config, Addresses.BASE);
+    }
+
+    function test_resolveDelays_readsOnlyTheSelectedChain() public view {
+        string memory toml = string.concat(
+            "[governance.84532.delays]\ncurator = 0\ngrant = 0\n",
+            "[governance.8453.delays]\ncurator = 86400\ngrant = 172800\n"
+        );
+        VifiGovernance.Delays memory sepolia = wrapper.resolveDelays(toml, Addresses.BASE_SEPOLIA);
+        VifiGovernance.Delays memory base = wrapper.resolveDelays(toml, Addresses.BASE);
+        assertEq(sepolia.curator, 0, "Sepolia is immediate");
+        assertEq(base.curator, 1 days, "Base has a delay");
+        assertEq(base.grant, 2 days, "Base grant delay");
+    }
+
+    function test_resolveDelays_refusesAnUnlistedChain() public {
+        vm.expectRevert(bytes("governance: no delays for this chain"));
+        wrapper.resolveDelays(config, Addresses.BASE);
     }
 
     /// @dev The deploy key, not the appointment, is what `VifiGovernance` is constructed with, so

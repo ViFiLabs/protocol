@@ -111,7 +111,7 @@ guardian  = "0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa"
 #   Time.withUpdate, which applies AccessManager's 5-day minSetback even to the
 #   first change off zero, so every grant delay reads zero for the first five
 #   days whatever this says.
-[governance.delays]
+[governance.84532.delays]
 curator = 0
 grant   = 0
 
@@ -192,7 +192,7 @@ defend_cap_bps = 2_500
 [core]
 rr_max = "1500000000000000000"
 
-# The AYC venue's admission parameters, read by script/DeployVifi.s.sol, which
+# The AYC venue's admission parameters, read by script/deploy/DeployVifi.s.sol, which
 # deploys the adapter and binds it in genesis.
 #
 # max_gain_bps is BaseAYCAdapter's plausibility ceiling on a venue's reported

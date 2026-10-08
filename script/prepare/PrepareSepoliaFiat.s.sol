@@ -7,17 +7,17 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
 /// @notice Step 0b on Base Sepolia: the fiat leg for a second currency.
-/// `00_SepoliaMocks` deploys the NGN fiat leg once; each further currency needs its own.
-/// @dev TESTNET-ONLY BY CONSTRUCTION, for `00_SepoliaMocks`' reason: the mint is open and the
+/// `PrepareSepoliaMocks` deploys the NGN fiat leg once; each further currency needs its own.
+/// @dev TESTNET-ONLY BY CONSTRUCTION, for `PrepareSepoliaMocks`' reason: the mint is open and the
 /// mint is open. It refuses any chain whose `Deploy.networkConfig` rents a real USDC
 /// or AYC vault, so Base mainnet cannot run it.
 /// @dev What it prints goes straight into the currency's `[currency.<chainId>]` table, which is
-/// what `approve-issuer` and `prepare-currency` read. Nothing here writes that
+/// what `approve-issuer` and `propose-currency-admission` read. Nothing here writes that
 /// file: it is hand-edited and read-only to scripts.
 ///
-///   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
-///   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
-contract DeploySepoliaFiat is ScriptUtils {
+///   make prepare-sepolia-fiat-simulate CHAIN_ID=84532 CURRENCY=cop
+///   make prepare-sepolia-fiat          CHAIN_ID=84532 CURRENCY=cop
+contract PrepareSepoliaFiat is ScriptUtils {
     /// @dev One million whole fiat units to the deployer, at the token's own decimals. The mint is
     /// open, so this is a convenience, not a cap; `approve-issuer` mints the exact genesis seed.
     uint256 internal constant FIAT_STARTER_UNITS = 1_000_000;

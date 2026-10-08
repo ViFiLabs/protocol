@@ -52,4 +52,19 @@ contract SafeBatchTest is Test {
         vm.expectRevert(bytes("empty batch"));
         wrapper.toJson(84_532, SAFE, 0, "x", "y", new SafeBatch.Call[](0));
     }
+
+    function test_toJson_refusesQuoteInName() public {
+        vm.expectRevert(bytes("unsafe batch text"));
+        wrapper.toJson(84_532, SAFE, 0, "NGN\"injected", "description", _calls());
+    }
+
+    function test_toJson_refusesBackslashInDescription() public {
+        vm.expectRevert(bytes("unsafe batch text"));
+        wrapper.toJson(84_532, SAFE, 0, "NGN", "bad\\description", _calls());
+    }
+
+    function test_toJson_refusesControlByteInName() public {
+        vm.expectRevert(bytes("unsafe batch text"));
+        wrapper.toJson(84_532, SAFE, 0, "NGN\n", "description", _calls());
+    }
 }

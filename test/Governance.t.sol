@@ -46,7 +46,7 @@ contract VifiGovernanceTest is Test {
         a.guardian = guardian;
     }
 
-    /// @dev Both delays zero, which is what a testnet `[governance.delays]` says. The Curator's
+    /// @dev Both delays zero, which is what a testnet `[governance.<chainId>.delays]` says. The Curator's
     /// delay lifecycle is driven in `test/GovernanceDelay.t.sol`.
     function _delays() internal pure returns (VifiGovernance.Delays memory) {
         return VifiGovernance.Delays({curator: 0, grant: 0});
@@ -542,7 +542,7 @@ contract VifiGovernanceTest is Test {
 
         VifiGovernance g = new VifiGovernance(
             Deploy.resolveGovernance(config, Addresses.BASE_SEPOLIA),
-            Deploy.resolveDelays(config),
+            Deploy.resolveDelays(config, Addresses.BASE_SEPOLIA),
             Deploy.resolveExecutionWindow(config)
         );
 
@@ -554,7 +554,7 @@ contract VifiGovernanceTest is Test {
     /// the grant delay. Not enforced on-chain; checked against the committed file here so a
     /// config edit that inverts them fails in CI rather than going unnoticed.
     function test_config_theGrantDelayCoversTheCuratorDelay() public view {
-        VifiGovernance.Delays memory d = Deploy.resolveDelays(vm.readFile("config.toml"));
+        VifiGovernance.Delays memory d = Deploy.resolveDelays(vm.readFile("config.toml"), Addresses.BASE_SEPOLIA);
         assertGe(d.grant, d.curator, "grant >= curator, or the Curator timelock is only a starting value");
     }
 
