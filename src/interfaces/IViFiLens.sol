@@ -119,6 +119,10 @@ interface IViFiLens {
      * issuance spends it at `lambda > 1` and fills it at `lambda < 1`. It reverts
      * `MetaVifi.HeadroomNegative` when `S_U < S_R`, which canon reads as insolvency rather than
      * dust, so zero is a valid answer and a revert is a real one.
+     * @dev ZERO FOR A TERMINATED CURRENCY, NOT `S_U - S_R`. The touch collapsed the purse to the
+     * float with the rest of the Vault's share and cancelled the parked R, so what the closed
+     * escrow holds is the user claim over a dust `S_R`: the identity would report the senior
+     * claim as a purse no door can spend. Read the escrow off `books(id)` instead.
      * @param id The versioned currency id.
      * @return cU The purse. // USDC 6 dp
      */
@@ -137,6 +141,9 @@ interface IViFiLens {
      * @notice P_R for one currency, WAD: the supply ratio S_F/S_R.
      * @dev Moved off the core with `rho`, `dMark` and `rr`: a derived ratio a reader can compute
      * from the entry, so it cost the core a dispatch and a decoder and bought nothing.
+     * @dev REVERTS `MetaVifi.CurrencyTerminated` FOR A CLOSED CURRENCY. The touch cancels every
+     * parked R, so `S_R` is zero or the wei the pool's rounding stranded: the ratio would be a
+     * division by zero or a number about dust. A closed currency settles at `dMark(id)`, the lock.
      * @param id The versioned currency id.
      * @return rate S_F/S_R, WAD.
      */
@@ -152,6 +159,8 @@ interface IViFiLens {
 
     /**
      * @notice D for one currency, WAD: `pR(id) + rho(id)`, the marks' valuation denominator.
+     * @dev FOR A CLOSED CURRENCY IT IS `lockedD`, the `D` the touch froze and every `claimFiat`
+     * divides by -- the live sum no longer exists once the parked R is cancelled (`pR(id)`).
      * @param id The versioned currency id.
      * @return d The denominator, WAD.
      */
@@ -160,7 +169,8 @@ interface IViFiLens {
     /**
      * @notice The reserve ratio RR = S_U/S_R for one currency, WAD.
      * @dev `type(uint256).max` when nothing is circulating: escrow over no claims is unbounded, and
-     * the one caller compares rather than divides.
+     * the one caller compares rather than divides. A closed currency reads it too, because the
+     * touch cancels its redemption supply to under one raw unit.
      * @param id The versioned currency id.
      * @return ratio S_U/S_R, WAD.
      */
@@ -191,6 +201,8 @@ interface IViFiLens {
      * internally as `MetaVifi._lambda`, which is what issuance actually mints at; this quote reads
      * the same inputs and the same file-level `EPSILON`, and `test/Lambda.t.sol` holds the two
      * together by checking every quote against the R a mint really issues.
+     * @dev REVERTS `MetaVifi.CurrencyTerminated` FOR A CLOSED CURRENCY: no issuance can reach it,
+     * and the `P_R` this divides is gone with the parked R (`pR(id)`).
      * @param id The versioned currency id.
      * @return rate `lambda`, WAD.
      */
