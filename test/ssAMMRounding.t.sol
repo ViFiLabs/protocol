@@ -252,10 +252,10 @@ contract ssAMMRoundingTest is ForkFixture {
     /// crossing: a scaling factor fused with a rate, floored, at low liquidity, so the
     /// exact-out path undercharged. Here the crossing is one choke point
     /// (`_toWad`/`_fromWad`), the output the pool pays floors, the input it charges
-    /// ceils, and both zero cliffs are REFUSED BY NAME rather than settled as zero: an
-    /// exact-input trade whose WAD output floors below one native unit reverts
-    /// `SwapAmountTooSmall`, and an exact-output trade the leg cannot charge for
-    /// reverts the same way.
+    /// ceils, and the two zero cliffs never pay out for free: an exact-input trade whose
+    /// WAD output floors below one native unit settles at zero output and the pool keeps
+    /// the input (#101), and an exact-output trade the leg cannot charge for reverts
+    /// `SwapAmountTooSmall`.
     /// @dev THE ZERO-DECIMAL LEG IS THE SHARPEST CASE AND IS IN DOMAIN: at 0 decimals
     /// the scale is 1e18, one native unit is a whole WAD, and any output below 1e18 WAD
     /// is a zero cliff. Every run below drives it.
@@ -280,13 +280,8 @@ contract ssAMMRoundingTest is ForkFixture {
         ft.mint(address(r), FT_LEG);
 
         // THE ZERO CLIFF: one wei of FT in, an output that floors below one native
-        // unit of the hostile leg out. Refused by name inside v4's wrapper, never
-        // settled as a free trade.
-        vm.expectRevert(
-            _wrapped(
-                address(h), IHooks.beforeSwap.selector, abi.encodeWithSelector(ssAMMHook.SwapAmountTooSmall.selector)
-            )
-        );
+        // unit of the hostile leg out. It settles at zero: the pool keeps the wei and
+        // pays nothing, so the pool never pays out for nothing. The router holds no fiat yet.
         r.swap(
             k,
             SwapParams({
@@ -295,6 +290,8 @@ contract ssAMMRoundingTest is ForkFixture {
                 sqrtPriceLimitX96: ftFirst ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             })
         );
+        assertEq(fiat.balanceOf(address(r)), 0, "the zero cliff pays nothing");
+        _assertLedgerTracksCustody(h);
 
         _crossHostileLegAndExit(h, k, ftFirst, r, fiat);
     }

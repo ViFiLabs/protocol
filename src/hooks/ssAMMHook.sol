@@ -715,7 +715,12 @@ contract ssAMMHook is BaseCustomCurve {
     /// hide a real bug behind the same selector as a legitimate no-route. What the hook refuses
     /// itself is only what would otherwise reach `ssAMMMath` as arithmetic rather than as a
     /// curve: an empty pool, a trade that would empty a leg, an amount larger than v4's own
-    /// `int128` settlement, and one too small to price at all.
+    /// `int128` settlement, and an exact output too small to charge for.
+    /// @dev AN EXACT INPUT THAT PRICES TO NOTHING SETTLES AT ZERO, it is not refused. The pool
+    /// keeps the input and pays no output, which costs the pool nothing; whether a trade that
+    /// returns nothing is worth sending is the swapper's question, answered by its router's
+    /// `amountOutMinimum` (#101). Only the exact-output cliff below stays refused, because there
+    /// the pool would hand over output for no input.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
@@ -776,7 +781,6 @@ contract ssAMMHook is BaseCustomCurve {
             // reserve above the old one. Written as a comparison rather than as a bare
             // subtraction so a solver that did would revert by name instead of underflowing.
             amountOut = _fromWad(!zeroForOne, newOutWad < rOutWad ? rOutWad - newOutWad : 0, false);
-            if (amountOut == 0) revert SwapAmountTooSmall();
             // Only reachable by draining the output leg to under one of its own token units;
             // refused because a leg at zero leaves a pool `d` can no longer be solved for.
             if (amountOut >= rOut) revert InsufficientReserves();
