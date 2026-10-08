@@ -776,7 +776,7 @@ contract VARQFloatReentryTest is ForkFixture {
         super.setUp();
         address rs = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
-        strategy = IERC4626(address(new VifiUSDC(address(core), Addresses.USDC, 7 days, 14 days)));
+        strategy = IERC4626(address(new VifiUSDC(address(core), Addresses.USDC, core.governance(), 7 days, 14 days)));
         core.setVault(address(strategy));
         factory = _deployFactory(core);
         core.setFactory(address(factory));

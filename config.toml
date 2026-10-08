@@ -364,13 +364,27 @@ grace_window_ceiling = 2592000
 # They live here rather than as Solidity constants because they are ours to retune per
 # deployment - the placement rule at the top of this file - while the ceilings that bound
 # them are not, and stay compiled.
+#
+# LAUNCH VALUES: 25 bps entry and 25 bps exit, management and performance at zero.
+# Canon's own MVP setting is zero across the board (vifiusdc-tech-spec 8, OPEN-6), and
+# that was set before the 2026-09-27 ruling (docs#156) made the entry and exit fees what
+# price a NAV bracket: every share operation reads live N, so a deposit bracketed by a
+# user-routed expansion and contraction costs the attacker gamma on both legs plus the
+# round-trip fee. 50 bps round trip is half the G-48 caps and puts a floor under a bracket
+# even on a gamma = 0 currency.
+# Management and performance stay at zero: they are revenue, not protection, and nothing
+# downstream distributes the purse yet.
+#
+# After deploy the fees are the OWNER's to change (canon G-50, D-I; #230); the deploy applies
+# this row as the Owner, before the role sweep.
 [vault_fees]
-entry_bps = 0
-exit_bps = 0
+entry_bps = 25
+exit_bps = 25
 management_bps = 0
 performance_bps = 0
 
-# The epoch machine's two Curator timings, in seconds. Both are bounded in
+# The epoch machine's two Curator timings, in seconds. After deploy they are the CURATOR's
+# to change (canon D-I; #230), under the Curator's execution delay. Both are bounded in
 # VifiUSDCStorage to [1 day, 30 days] and ordered cooldown <= epoch_length, so one
 # epoch's cooldown cannot spill past the next cutoff and leave two batches contending
 # for one assembly.

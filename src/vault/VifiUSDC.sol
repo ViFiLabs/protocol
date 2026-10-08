@@ -11,6 +11,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
 import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
@@ -52,9 +53,9 @@ interface IMetaVifiFloat {
     /// boundary, and the reason the boundary is auditable at all.
     function drawFloat(uint256 amount) external;
 
-    /// @dev Books a fee as an `A_U -> psi_U` reclassification. Never called while every fee is
-    /// zero, which is how this contract ships.
-    function accrueManagerFee(uint256 amount) external;
+    /// @dev Books up to `amount` of fees as an `A_U -> psi_U` reclassification, as much as the
+    /// unreserved float covers, and returns what it booked. Never called while every fee is zero.
+    function accrueManagerFee(uint256 amount) external returns (uint256 booked);
 
     /**
      * @notice Release unused claim reserves when an epoch closes.
@@ -132,7 +133,7 @@ contract VifiUSDC is
     /*                   Errors (existing ABI)                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    error NotDeployer();
+    error NotGovernance(address caller, bytes4 selector);
 
     error ProtocolPaused();
 
@@ -167,8 +168,8 @@ contract VifiUSDC is
     /// @dev Delegates to an internal check rather than inlining the comparison, which is the
     /// house pattern for a modifier used more than once: the body is emitted once instead of at
     /// every site, and against a 24 KB wall that is not a micro-optimization.
-    modifier onlyDeployer() {
-        _onlyDeployer();
+    modifier onlyGovernance() {
+        _onlyGovernance();
         _;
     }
 
@@ -176,11 +177,11 @@ contract VifiUSDC is
     /*                        Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
+    constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength)
         ERC20("ViFi USDC", "vifiUSDC")
         ERC20Permit("ViFi USDC")
         ERC4626(IERC20(_usdc))
-        VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
+        VifiUSDCStorage(_metaVifi, _usdc, _governance, _cooldown, _epochLength)
     {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -188,7 +189,7 @@ contract VifiUSDC is
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IVifiUSDC
-    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyDeployer nonReentrant {
+    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyGovernance nonReentrant {
         _checkEpochTiming(_cooldown, _epochLength);
         // Roll first, so the change takes effect from the NEXT epoch to open rather than
         // retroactively. An epoch already open keeps the deadlines it was opened with, which is
@@ -202,7 +203,7 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function setFees(uint16 _entryFeeBps, uint16 _exitFeeBps, uint16 _mgmtFeeBps, uint16 _perfFeeBps)
         external
-        onlyDeployer
+        onlyGovernance
         nonReentrant
     {
         if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
@@ -222,6 +223,7 @@ contract VifiUSDC is
         exitFeeBps = _exitFeeBps;
         mgmtFeeBps = _mgmtFeeBps;
         perfFeeBps = _perfFeeBps;
+        _settleFees();
         emit FeesSet(_entryFeeBps, _exitFeeBps, _mgmtFeeBps, _perfFeeBps);
     }
 
@@ -360,15 +362,20 @@ contract VifiUSDC is
 
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
-        if (fee != 0) IMetaVifiFloat(i_metaVifi).accrueManagerFee(fee);
+        // QUEUED, NOT BOOKED. The fee ranks behind the redeemers it was charged on (#231 review):
+        // booking it here, before `_fund`, let it take free float an epoch needed, and reverted
+        // the strike outright when an earlier reservation held every free dollar.
+        pendingFees += fee;
 
         _fund(epoch);
+        _settleFees();
     }
 
     /// @inheritdoc IVifiUSDC
-    function fund() external nonReentrant returns (uint256) {
+    function fund() external nonReentrant returns (uint256 assets) {
         _requireNotPaused();
-        return _fund(settlementEpoch);
+        assets = _fund(settlementEpoch);
+        _settleFees();
     }
 
     /// @inheritdoc IVifiUSDC
@@ -432,8 +439,13 @@ contract VifiUSDC is
     /*                      Internal helpers                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function _onlyDeployer() internal view {
-        if (msg.sender != i_deployer) revert NotDeployer();
+    /// @dev `MetaVifi`'s gate, verbatim: `VifiGovernance` maps each selector to a role, and only
+    /// an immediate answer passes. A delayed role (the Curator, when its delay is nonzero) reaches
+    /// this through `AccessManager.schedule` then `execute`, where `canCall` answers true for the
+    /// manager itself while it runs the scheduled operation.
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
+        if (!immediate) revert NotGovernance(msg.sender, msg.sig);
     }
 
     /// @dev Deposit, request, fulfilment, funding, and collection read the current deadline.
@@ -489,8 +501,19 @@ contract VifiUSDC is
         // FLOORED, so the residue stays with the holders rather than the purse. The fee debits
         // `A_U`, the same float redemptions draw from, so this also rounds in the direction that
         // keeps the backing behind the senior claims intact.
-        uint256 owedAssets = owed / USDC_TO_WAD;
-        if (owedAssets != 0) IMetaVifiFloat(i_metaVifi).accrueManagerFee(owedAssets);
+        // QUEUED, NOT BOOKED: the caller settles once it has funded the redeemers (`_settleFees`).
+        pendingFees += owed / USDC_TO_WAD;
+    }
+
+    /// @dev Books the queued fees, as much as the unreserved float covers, AFTER the settlement
+    /// epoch has taken what it can. That ordering is the whole point (#231 review): a fee is the
+    /// manager's claim and ranks behind redeemers whose shares have burned, so it may never take
+    /// float an epoch is waiting on, and a fee the float cannot cover waits instead of reverting.
+    function _settleFees() internal {
+        uint256 pending = pendingFees;
+        if (pending == 0) return;
+        _fund(settlementEpoch);
+        pendingFees = pending - IMetaVifiFloat(i_metaVifi).accrueManagerFee(pending);
     }
 
     /// @dev Twelve, so `decimals()` answers 18 over a 6-dp asset and the virtual share side is
@@ -668,7 +691,8 @@ contract VifiUSDC is
         IERC20(i_usdc).safeTransferFrom(msg.sender, address(this), assets);
         IERC20(i_usdc).forceApprove(i_metaVifi, assets);
         IMetaVifiFloat(i_metaVifi).putFloat(assets);
-        if (fee != 0) IMetaVifiFloat(i_metaVifi).accrueManagerFee(fee);
+        pendingFees += fee;
+        _settleFees();
         emit Deposit(msg.sender, receiver, assets, shares);
     }
 
@@ -730,9 +754,16 @@ contract VifiUSDC is
     }
 
     /// @inheritdoc IVifiUSDC
+    function pendingManagerFees() external view returns (uint256) {
+        return pendingFees;
+    }
+
+    /// @inheritdoc IVifiUSDC
     function liveNav() public view returns (uint256) {
         uint256 booked = IMetaVifiFloat(i_metaVifi).nav();
-        uint256 senior = outstandingObligation * USDC_TO_WAD; // widening is exact
+        // Fees charged but not yet booked are owed to the manager just as the obligation is owed
+        // to the queue, so both come off before the holders' price.
+        uint256 senior = (outstandingObligation + pendingFees) * USDC_TO_WAD; // widening is exact
         // SATURATES RATHER THAN REVERTING, and the distinction matters more than it looks. An
         // obligation is struck once, at one moment's price, while `nav()` keeps moving
         // underneath it -- so `nav()` can fall below it with no write-down anywhere. An

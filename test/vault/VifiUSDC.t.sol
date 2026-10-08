@@ -375,4 +375,54 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         vault.rollOpenEpoch();
         vm.snapshotGasLastCall("VifiUSDC.rollOpenEpoch");
     }
+
+    /// @dev #231 review, point 1. With the float pushed to a hub, epoch 1's reservation holds
+    /// every free dollar, and a fee booked AT the strike reverted epoch 2's fulfilment. Fees now
+    /// queue behind the redeemers: the strike always prices, the fee waits as pending, and it
+    /// books once new cash has funded the epoch it was charged on.
+    function test_exitFee_neverBlocksALaterStrike() public {
+        vault.setFees(25, 25, 0, 0);
+        _deposit(alice, 1_000e6);
+        metaVifi.pushToBook(897_500_000); // the float left after the push is 100 USDC
+        _request(alice, 100e18);
+        _fulfilNext();
+        (,,,, uint256 firstObligation, uint256 firstPaid) = vault.epochAt(1);
+        assertEq(firstPaid, firstObligation, "fixture: epoch 1 holds the float");
+
+        uint256 second = _request(alice, 100e18);
+        while (vault.settlementEpochIndex() < second) _fulfilNext();
+        _fulfilNext(); // reverted FeeExceedsFloat before the fix
+
+        (,,, uint256 pE, uint256 obligation, uint256 paid) = vault.epochAt(uint64(second));
+        assertGt(pE, 0, "epoch 2 struck");
+        assertLt(paid, obligation, "and waits for cash under the delay rule");
+        assertGt(vault.pendingManagerFees(), 0, "its exit fee waits behind it");
+
+        uint256 purseBefore = metaVifi.purse();
+        _deposit(bob, 500e6);
+        (,,,, uint256 obligationAfter, uint256 paidAfter) = vault.epochAt(uint64(second));
+        assertEq(paidAfter, obligationAfter, "new cash funded the redeemers first");
+        assertEq(vault.pendingManagerFees(), 0, "and then booked the fees");
+        assertGt(metaVifi.purse(), purseBefore, "the purse received them");
+    }
+
+    /// @dev A time fee that the free float cannot cover carries forward instead of reverting the
+    /// touch that accrued it, and the share price nets it while it waits.
+    function test_timeFee_carriesForwardWhenTheFloatIsSpokenFor() public {
+        vault.setFees(0, 0, 200, 0);
+        _deposit(alice, 1_000e6);
+        metaVifi.pushToBook(900e6);
+        _request(alice, 100e18);
+        _fulfilNext(); // epoch 1 reserves the remaining float
+        vm.warp(block.timestamp + 30 days);
+        uint256 priceBefore = vault.sharePrice();
+
+        vault.setFees(0, 0, 200, 0); // a touch that accrues the elapsed management fee
+
+        uint256 pending = vault.pendingManagerFees();
+        assertGt(pending, 0, "the fee is owed and waiting");
+        assertLt(vault.sharePrice(), priceBefore, "the price nets the fee while it waits");
+        _deposit(bob, 100e6);
+        assertEq(vault.pendingManagerFees(), 0, "booked once the float can cover it");
+    }
 }

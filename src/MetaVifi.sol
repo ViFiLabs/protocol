@@ -322,7 +322,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// is deliberately absent (D70). A zero-address check alone would not catch it; the failure
     /// mode that matters is an address that looks plausible and holds no `canCall`.
     error GovernanceHasNoCode(address governance);
-    error FeeExceedsFloat(uint256 requested, uint256 float);
     error VaultAlreadySet();
     error ZeroVault();
     error NotVault();
@@ -1484,19 +1483,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev IT IS GATED LIKE THE FLOAT PAIR because it is one: a vault-to-core crossing that
     /// moves a singleton bucket. And while every fee is zero `vifiUSDC` never calls it, which is
     /// what makes the dormant configuration provably inert rather than merely unused.
-    /// @dev IT REFUSES RATHER THAN CLAMPING WHEN THE FLOAT IS THIN. A fee is a claim on dollars
-    /// that are supposed to be there; silently booking less would make `T_U` disagree with what
-    /// was actually charged and leave the difference in no bucket at all. The caller is the one
-    /// holding the arithmetic that produced the figure, so the refusal belongs to it.
-    function accrueManagerFee(uint256 amount) external onlyVault {
+    /// @dev CEILING-SHAPED, LIKE `reserveFloat`: it books what the unreserved float can cover and
+    /// returns it, and never reverts (#231 review). Refusing made a fee charged at a strike revert
+    /// the strike itself whenever an earlier epoch's reservation held every free dollar. The
+    /// remainder is not lost: `vifiUSDC` keeps it as `pendingManagerFees()`, nets it out of its
+    /// share price, and offers it again once the float is free, so it lands in a bucket exactly
+    /// when the dollars behind it do.
+    function accrueManagerFee(uint256 amount) external onlyVault returns (uint256 booked) {
         // BOUNDED ON THE UNRESERVED FLOAT EVEN THOUGH THIS IS `onlyVault`. The gate says who may
         // call; it does not say the call is the collection. A fee accrual is the manager's claim
         // and must not be paid out of dollars already committed to a redeemer whose shares have
         // burned, so it queues behind them like every other non-collection consumer.
         uint256 free = unreservedFloat();
-        if (amount > free) revert FeeExceedsFloat(amount, free);
-        aU -= amount;
-        tU += amount;
+        booked = amount < free ? amount : free;
+        aU -= booked;
+        tU += booked;
     }
 
     /// @notice Reserve up to `ceiling` of the unreserved float against `vifiUSDC`'s fulfilled

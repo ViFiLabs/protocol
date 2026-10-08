@@ -11,6 +11,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 
 contract VifiUSDCIntegrationTest is ForkFixture {
     MetaVifi internal core;
@@ -132,7 +134,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     function test_fulfillEpoch_realCoreRequiresLossMark() public {
-        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, 1 days, 2 days);
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
@@ -154,7 +156,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     function test_claim_realCoreSuspendsImpairedReservations() public {
-        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, 1 days, 2 days);
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
@@ -174,5 +176,57 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(vault.fund(), 0, "no subtraction panic after a loss");
         assertEq(lens.unreservedFloat(), 0);
         assertEq(core.deployableFloat(), 0);
+    }
+
+    /// @dev #231 review, point 4: a whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
+    /// core. Both fees land in the purse at exactly their rate of what they were charged on, the
+    /// claimant receives the net, and the singleton backing bound holds at every step.
+    function test_committedFeeRow_lifecycleBooksBothFeesAndPaysTheNet() public {
+        (uint16 entry, uint16 exit_, uint16 mgmt, uint16 perf) = Deploy.vaultFees(vm.readFile("config.toml"));
+        assertEq(entry, 25, "fixture: the committed entry fee");
+        assertEq(exit_, 25, "fixture: the committed exit fee");
+
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
+        core.setVault(address(vault));
+        VifiGovernance(core.governance()).bindVault(address(vault));
+        vault.setFees(entry, exit_, mgmt, perf);
+
+        uint256 deposit = 10_000e6;
+        fundUSDC(lp, deposit);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
+        uint256 shares = vault.deposit(deposit, lp);
+        vm.stopPrank();
+        uint256 entryFee = (deposit * entry) / 10_000;
+        assertEq(core.tU(), entryFee, "the entry fee is 25 bps of the gross deposit");
+        _assertBacked("after the deposit");
+
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        uint256 exitFee = core.tU() - entryFee;
+        assertEq(paid, obligation, "the epoch is funded");
+        assertEq(vault.pendingManagerFees(), 0, "and every fee is booked");
+        assertApproxEqAbs(exitFee, ((obligation + exitFee) * exit_) / 10_000, 1, "the exit fee is 25 bps of the gross");
+        _assertBacked("after the strike");
+
+        uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
+        uint256 claim = vault.maxRedeem(lp);
+        vm.prank(lp);
+        vault.redeem(claim, lp, lp);
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp) - before, obligation, "the claimant receives the net");
+        _assertBacked("after the claim");
+    }
+
+    /// @dev Canon's singleton bound with the purse live, `A_U + T_U <= value(USDC) + value(AYC)`;
+    /// no currency is registered here, so there is no escrow term.
+    function _assertBacked(string memory when) internal view {
+        uint256 booked = core.aU() + core.tU();
+        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(core)) + core.aycValue();
+        assertLe(booked, backing, string.concat("M_U <= value(AUM) ", when));
     }
 }

@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
@@ -625,6 +626,59 @@ contract VifiGovernanceTest is Test {
     /// @dev The Curator's execution delay is a property of the member, not of the role, so a
     /// re-grant that dropped it would hand the configured Curator an instant door and no test
     /// keyed on membership alone would notice.
+    /// @dev #230 through the deploy path: the deploy key binds the vault and applies the configured
+    /// fees as the Owner it still is, and after the sweep only the configured Owner reaches the fee
+    /// door. The vault's core is never called by `setFees` on an empty ledger, so any address does.
+    function test_sweepRoles_leavesTheVaultFeeDoorWithTheConfiguredOwner() public {
+        address deployer = makeAddr("deployer");
+        VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
+        VifiUSDC vault = new VifiUSDC(makeAddr("core"), makeAddr("usdc"), address(gov), 7 days, 14 days);
+
+        vm.startPrank(deployer);
+        Deploy.bindVaultGovernance(gov, vault);
+        Deploy.applyVaultFees(vault, 10, 10, 0, 0);
+        Deploy.sweepRoles(gov, _appointment(), _delays(), deployer);
+        vm.stopPrank();
+
+        vm.prank(deployer);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, deployer, VifiUSDC.setFees.selector));
+        vault.setFees(0, 0, 0, 0);
+
+        vm.prank(owner);
+        vault.setFees(0, 0, 0, 0);
+        (uint16 entry,,,) = vault.fees();
+        assertEq(entry, 0, "the configured Owner reset the fee");
+    }
+
+    /// @dev The deployability gate for governance (AGENTS section 11), which #231 changes by
+    /// adding `bindVault` (#231 review).
+    function test_bytecodeSize_belowEip170() public {
+        VifiGovernance gov = _deploy(_appointment(), _delays(), EXPIRATION);
+        uint256 size = address(gov).code.length;
+        assertLt(size, 24_576, "VifiGovernance runtime exceeds the size budget");
+        vm.snapshotValue("VifiGovernance bytecode size", size);
+    }
+
+    /// @dev The committed `[vault_fees]` row parses and clears the compiled caps, so the deploy's
+    /// `applyVaultFees` cannot revert on it mid-broadcast.
+    function test_configuredVaultFees_applyWithinTheCaps() public {
+        (uint16 entry, uint16 exit_, uint16 mgmt, uint16 perf) = Deploy.vaultFees(vm.readFile("config.toml"));
+        address deployer = makeAddr("deployer");
+        VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
+        VifiUSDC vault = new VifiUSDC(makeAddr("core"), makeAddr("usdc"), address(gov), 7 days, 14 days);
+
+        vm.startPrank(deployer);
+        Deploy.bindVaultGovernance(gov, vault);
+        Deploy.applyVaultFees(vault, entry, exit_, mgmt, perf);
+        vm.stopPrank();
+
+        (uint16 e, uint16 x, uint16 m, uint16 p) = vault.fees();
+        assertEq(e, entry, "entry fee");
+        assertEq(x, exit_, "exit fee");
+        assertEq(m, mgmt, "management fee");
+        assertEq(p, perf, "performance fee");
+    }
+
     function test_sweepRoles_carriesTheCuratorExecutionDelay() public {
         address deployer = makeAddr("deployer");
         VifiGovernance.Delays memory d = VifiGovernance.Delays({curator: 2 days, grant: 0});

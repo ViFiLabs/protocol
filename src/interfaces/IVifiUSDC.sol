@@ -153,6 +153,7 @@ interface IVifiUSDC {
      * @dev    Takes effect on epochs opened from here on. An epoch already open keeps the
      *         `cutoffTime` and `eligibleTime` it was opened with, so retiming can never move a
      *         deadline a requester has already committed against.
+     * @dev    Gated by `VifiGovernance` to `CURATOR_ROLE`, under the Curator's execution delay.
      * @param  cooldown    New `tau_cd` in seconds, within [1 day, 30 days].
      * @param  epochLength New cadence in seconds, within [1 day, 30 days] and at least `cooldown`.
      */
@@ -165,6 +166,9 @@ interface IVifiUSDC {
      *         Performance fees start at the greater of the previous high-water mark and
      *         the current price. The mark never falls. A higher entry price after zero
      *         supply raises it, so new principal is not a performance gain.
+     * @dev    Gated by `VifiGovernance` to `OWNER_ROLE`. Canon's Owner is a DAO timelock, so the
+     *         delay is that contract's own. The entry and exit fees are what price a NAV bracket
+     *         around a deposit or a fulfilment (docs#156).
      * @param  entryFeeBps New entry fee, at most 100 (1%).
      * @param  exitFeeBps  New exit fee, at most 100 (1%).
      * @param  mgmtFeeBps  New management fee per year, at most 200 (2%).
@@ -191,6 +195,15 @@ interface IVifiUSDC {
      *         both conversions, the deposit gate -- instead of reporting the state.
      */
     function liveNav() external view returns (uint256);
+
+    /**
+     * @notice Fees charged but not yet booked into `MetaVifi`'s manager purse.
+     * @dev    Every fee (entry, exit, management, performance) queues here and books once the
+     *         settlement epoch is funded, as much as the unreserved float covers. A fee therefore
+     *         ranks behind the redeemers and never reverts a strike. `liveNav()` nets it.
+     * @return assets USDC-6 owed to the manager and waiting for free float.
+     */
+    function pendingManagerFees() external view returns (uint256 assets);
 
     /**
      * @notice Deposit gross USDC and mint shares at live NAV, after the entry fee.
