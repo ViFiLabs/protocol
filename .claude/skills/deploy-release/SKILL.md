@@ -25,8 +25,8 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 
 1. **Float.** `make fund-float STRATEGY=<vifiUSDC> FLOAT_AMOUNT=<sum of provisions, 6 dp> LP_ACCOUNT=<lp>`.
 2. **Per currency, the Issuer's approval.** `make approve-issuer KEEPER=<..> CURRENCY=<c> ISSUER_ACCOUNT=<issuer>`, signed by the file's `issuer`.
-3. **Per currency, deploy hooks.** `make deploy-currency-hooks-simulate KEEPER=<..> CURRENCY=<c>`, then `make deploy-currency-hooks …`. Record both hook addresses from the broadcast.
-4. **Propose admission.** `make propose-currency-admission KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c> SSAMM_HOOK=<..> VARQ_HOOK=<..>`. It sends nothing and checks the hooks, float, Issuer allowance, and Curator calls. Read the source commit and config hash in its output.
+3. **Per currency, deploy hooks.** `make deploy-currency-hooks-simulate KEEPER=<..> CURRENCY=<c>`, then `make deploy-currency-hooks …`. Record both hook addresses *and* both salts from the broadcast - the proposal recomputes each address from its salt and refuses a mismatch. The recipe also archives `run-latest.json` to `<c>.json` in the same directory, since every currency reuses this script; commit that archive, not only the last currency's `run-latest.json`. If it reverts with `"create2 proxy"` (a front-runner copied the calldata), rerun with `SSAMM_SALT=<..> VARQ_SALT=<..>` set to the salts it printed, to reuse that deploy instead of mining past it.
+4. **Propose admission.** `make propose-currency-admission KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c> SSAMM_HOOK=<..> VARQ_HOOK=<..> SSAMM_SALT=<..> VARQ_SALT=<..>`. It sends nothing and checks the hooks, float, Issuer allowance, and Curator calls. Read the source commit and config hash in its output.
 5. **Hand off.** Give the Curator Safe signers the Safe address, the three calls in order (`registerCurrency`, `bindProofRequest`, `createCurrency`), the currency id `keccak256("<CODE>")`, and the Issuer seed amount. An immediate Curator imports `<c>-admission.curator.json`. A delayed Curator imports `<c>-admission.schedule.curator.json`, waits the configured delay, then imports `<c>-admission.execute.curator.json` from the same Safe.
 6. **Confirm and record.** `cast call <MetaVifi> "navLP(bytes32)(uint256)" <id>` is non-zero once executed. Record the Safe and on-chain transaction hashes for each step, chain ID, targets, created addresses, and observed result.
 
@@ -35,5 +35,5 @@ A batch that sits unexecuted can be regenerated with the same hooks. The proposa
 ## 4. Record
 
 - Update `deployments/<id>.md`: addresses, currency ids, Safe transaction hashes.
-- Commit only `broadcast/**/<id>/run-latest.json` and `deployments/<id>.md`: `chore: record vX.Y.Z deployment on <id>`.
+- Commit `broadcast/**/<id>/run-latest.json`, every `broadcast/DeployCurrencyHooks.s.sol/<id>/<currency>.json` archive, and `deployments/<id>.md`: `chore: record vX.Y.Z deployment on <id>`.
 - Open the PR with the `create-pr` skill, base `main`. It is merged, not squashed, so the record's parent is the tag.

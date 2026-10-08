@@ -165,6 +165,62 @@ contract NetworkConfigTest is Test {
         wrapper.resolveCurrency(currencyToml, 31_337);
     }
 
+    /// @dev vifi#250: a plain `uint24(...)` cast wraps instead of reverting, so a fee of
+    /// `2**24` silently became `0` (an accepted configuration) rather than a refusal.
+    function test_resolveCurrency_refusesAnOversizedVpammFee() public {
+        vm.expectRevert();
+        wrapper.resolveCurrency(_minimalCurrencyToml("16777216", "60"), Addresses.BASE_SEPOLIA);
+    }
+
+    /// @dev Same gap, the `int24` tick spacing side: `2**23` wraps instead of refusing.
+    function test_resolveCurrency_refusesAnOversizedTickSpacing() public {
+        vm.expectRevert();
+        wrapper.resolveCurrency(_minimalCurrencyToml("0", "8388608"), Addresses.BASE_SEPOLIA);
+    }
+
+    /// @dev The in-range values still resolve, proving the two tests above fail on the cast
+    /// and not on some other part of this minimal file.
+    function test_resolveCurrency_minimalTomlResolvesInRange() public view {
+        ViFiFactory.CurrencyParams memory p =
+            wrapper.resolveCurrency(_minimalCurrencyToml("0", "60"), Addresses.BASE_SEPOLIA);
+        assertEq(p.vpammFee, 0, "fee");
+        assertEq(p.vpammTickSpacing, 60, "tick spacing");
+    }
+
+    /// @dev Every key `Deploy.resolveCurrency` reads, at the minimum shape it accepts, so the
+    /// vpAMM cast tests above fail for the cast and nothing else.
+    function _minimalCurrencyToml(string memory vpammFee, string memory tickSpacing)
+        internal
+        pure
+        returns (string memory)
+    {
+        return string.concat(
+            "[currency]\n",
+            "currency_name = \"TST\"\n",
+            "issuer = \"0x0000000000000000000000000000000000000001\"\n",
+            "theta_min = \"50000000000000000\"\n",
+            "[currency.genesis]\n",
+            "provision = \"100000000000\"\n",
+            "buffer = \"0\"\n",
+            "[currency.fee]\n",
+            "gamma = \"1000000000000000\"\n",
+            "alpha_bps = 0\n",
+            "[currency.ssamm]\n",
+            "amplification = 1000\n",
+            "fee = 0\n",
+            "[currency.vpamm]\n",
+            "fee = ",
+            vpammFee,
+            "\n",
+            "tick_spacing = ",
+            tickSpacing,
+            "\n",
+            "[currency.84532]\n",
+            "rwa = \"0x0000000000000000000000000000000000000002\"\n",
+            "premium = \"0\"\n"
+        );
+    }
+
     /// @dev `tau`, an `ssAMMHook` constructor argument the mine needs before the hook exists
     /// (D117), separate from `resolveCurrency` for that reason.
     function test_resolveCommitmentLock_readsTheConfiguredTau() public view {

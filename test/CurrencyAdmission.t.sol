@@ -183,13 +183,40 @@ contract CurrencyAdmissionTest is Test {
         );
         uint256 ssammSize = p.ssammHook.code.length;
         uint256 varqSize = p.varqHook.code.length;
-        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, g.metaVifi);
+        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt, g.metaVifi);
         SafeBatch.Call[] memory first = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
-        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, g.metaVifi);
+        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt, g.metaVifi);
         SafeBatch.Call[] memory second = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
         assertEq(keccak256(abi.encode(first)), keccak256(abi.encode(second)), "same batch calls");
         assertEq(p.ssammHook.code.length, ssammSize, "ssamm code unchanged");
         assertEq(p.varqHook.code.length, varqSize, "varq code unchanged");
+    }
+
+    /// @dev vifi#245: a hook contract reports its own settings through plain view calls -
+    /// amplification, commitment lock, pool manager - so a counterfeit contract could return
+    /// whatever a proposal expects. The address a real hook can only reach by CREATE2 is a
+    /// function of its exact creation code and constructor arguments, so a mismatched salt (the
+    /// same salt a counterfeit's deployer would need to guess) must refuse, not merely mismatch
+    /// a getter.
+    function test_checkAdmissionHooks_refusesAnAddressTheSaltDidNotProduce() public {
+        string memory toml = vm.readFile("config/ngn.config.toml");
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+        uint256 tau = Deploy.resolveCommitmentLock(toml);
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
+        p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(
+            Addresses.CREATE2_PROXY, address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), 0
+        );
+        p.varqHook = address(
+            Deploy.varqHookViaProxy(
+                address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), bytes32(varqSalt)
+            )
+        );
+        vm.expectRevert(bytes("ssamm hook address"));
+        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt + 1, varqSalt, g.metaVifi);
+        vm.expectRevert(bytes("varq hook address"));
+        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt + 1, g.metaVifi);
     }
 
     function test_admission_delayedCuratorSchedulesThenCreatesAtomically() public {

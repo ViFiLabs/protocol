@@ -77,6 +77,13 @@ CURRENCY ?= ngn
 CURRENCY_CONFIG = config/$(CURRENCY).config.toml
 SSAMM_HOOK ?= 0x0000000000000000000000000000000000000000
 VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
+# The CREATE2 salts deploy-currency-hooks printed alongside SSAMM_HOOK / VARQ_HOOK.
+# propose-currency-admission recomputes each address from its salt and refuses a mismatch.
+# deploy-currency-hooks itself takes these as a retry: 0 mines a fresh salt (first attempt);
+# the exact salt a front-run attempt printed reuses that address instead of mining past it
+# (vifi#249 review).
+SSAMM_SALT ?= 0
+VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
@@ -424,21 +431,34 @@ approve-issuer: check-issuer-password check-issuer-sender check-rpc check-keeper
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
+# SSAMM_SALT / VARQ_SALT default to 0 (mine fresh). If a front-run reverted an earlier attempt,
+# rerun with the salts that attempt printed to reuse its deploy instead of mining past it.
 deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(SSAMM_SALT) $(VARQ_SALT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-currency-hooks: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(SSAMM_SALT) $(VARQ_SALT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+	@mkdir -p broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)
+	@cp broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/run-latest.json \
+		broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/$(CURRENCY).json
+	@echo "archived: broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/$(CURRENCY).json"
+	@echo "every currency reuses this script, so run-latest.json is overwritten by the next"
+	@echo "one - commit the per-currency archive above, not only run-latest.json (vifi#247)."
 
 # A proposal sends no transaction. It checks the two deployed hooks and simulates the Safe calls.
+# SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the proposal recomputes
+# each hook's CREATE2 address from its salt and refuses a mismatch, so a hook address alone
+# (without the salt that produced it) is not enough to pass the check (vifi#245).
 propose-currency-admission: check-rpc check-keeper check-oracle-gate
 	@$(FORGE) script script/propose/ProposeCurrencyAdmission.s.sol:ProposeCurrencyAdmission \
-		--sig "run(address,string,address,address,address,string)" \
-		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(SOURCE_COMMIT) \
+		--sig "run(address,string,address,address,address,uint256,uint256,string)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(SSAMM_SALT) $(VARQ_SALT) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 propose-rebind-proof-request: check-rpc check-oracle-gate

@@ -175,6 +175,7 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 
 **Deployment audit trail (`broadcast/`)**:
 - **Commit `run-latest.json` under `broadcast/`, and only it.** Foundry writes `broadcast/<Script>.s.sol/<chainId>/run-latest.json` on every broadcast; keep it in git as the per-chain record of exactly what was deployed, with what calldata, in what tx order - it is THE record: deployed addresses are read from here (or from the chain), never from the disposable `output/` run reports. The file is overwritten per deploy, so git history holds the full deployment sequence; the timestamped `run-<ms>.json` duplicates are gitignored (uniswap/v4-periphery pattern).
+  - **Exception: a script more than one currency reuses.** `DeployCurrencyHooks.s.sol` runs once per currency, so `run-latest.json` alone only ever holds the last currency's hooks. Its Makefile recipe also archives each run to `broadcast/DeployCurrencyHooks.s.sol/<chainId>/<currency>.json`; commit that archive for every currency, not only `run-latest.json`.
 
 ---
 

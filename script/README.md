@@ -101,6 +101,20 @@ The mock USDC has an open mint. Give the LP account enough mock USDC before `fun
 the old rehearsal minted its balance to the deploy key. Set each currency file's `issuer`
 to the Issuer account address before the release tag.
 
+**A genuinely new testnet, or a mock currency's first address, needs a bootstrap release**
+(vifi#248): "Deploy only from a release tag" (**Deployments**, AGENTS.md) has no exception for
+step 0, so step 0 never runs from untagged `main` either. Existing Base Sepolia currencies
+dodge this only because their mock addresses are already committed from an earlier bootstrap.
+For a chain or currency with none yet:
+
+1. Cut a release whose currency file has no `rwa`/`oracle` for the new chain yet - step 0 does
+   not read them, so their absence does not block tagging. Deploy step 0 from that tag.
+2. Commit the printed addresses in a PR into `main`, the same way `deployments/<chainId>.md` is
+   committed after a real deploy (**Deployments**, AGENTS.md): on a branch cut from the tag, not
+   on the tag itself.
+3. Cut the next release. Its currency file now carries the addresses step 0 produced, so the
+   real deployment (step 1 onward) runs from a tag like every other step.
+
 ## Step 1, genesis
 
 ```
@@ -180,15 +194,31 @@ the allowance with the Issuer's direct consent).
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address>
+make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
-Record the two hook addresses from the broadcast. The proposal checks their code, permission
-bits and unused pool binding. It also checks the float, Issuer allowance, fiat code, gate and
-Curator permission. It simulates every Safe call and writes the batch in `output/safe/<chainId>/`.
-The proposal sends no transaction. Run it again with the same hook addresses when state changes.
+Record both hook addresses and both salts from the broadcast; the proposal recomputes each
+hook's CREATE2 address from its salt and refuses a mismatch (vifi#245), so the salt is as
+required as the address. The proposal also checks the hooks' code, permission bits and unused
+pool binding, the float, the Issuer allowance, fiat code, the gate, and Curator permission. It
+simulates every Safe call and writes the batch in `output/safe/<chainId>/`. The proposal sends
+no transaction. Run it again with the same hook addresses and salts when state changes.
 The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
 of the protocol and currency config text.
+
+**If `deploy-currency-hooks` reverts with `"create2 proxy"`, someone copied its calldata from the
+mempool and deployed first** (vifi#249): rerun with `SSAMM_SALT`/`VARQ_SALT` set to the salts the
+failed attempt printed. `DeployCurrencyHooks` skips mining and reuses that exact address, since
+CREATE2 ties it to the same salt and initcode, so whatever is already there is byte-identical to
+what this call would have deployed. If the rerun instead refuses with `"hook already bound"`, the
+front-runner also bound the ssAMM hook to a key of their own choosing in the same transaction
+(possible only for ssAMMHook, never VARQHook); that salt is a dead end, so rerun with `SSAMM_SALT=0`
+to mine a fresh one instead.
+
+**Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/
+run-latest.json` is overwritten by the next currency's run** (vifi#247). `deploy-currency-hooks`
+also archives it to `broadcast/DeployCurrencyHooks.s.sol/<chainId>/<currency>.json` in the same
+recipe; commit that archive for every currency, not only the last one's `run-latest.json`.
 
 An immediate Curator gets `<currency>-admission.curator.json`. A delayed Curator gets
 `<currency>-admission.schedule.curator.json` and

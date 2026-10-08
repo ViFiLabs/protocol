@@ -364,8 +364,11 @@ library Deploy {
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
         p.ssammHook = ssammHook_;
         p.varqHook = varqHook_;
-        p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
-        p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
+        // vifi#250: a plain narrowing cast does not revert on overflow, so a fee or spacing
+        // past the uint24/int24 range silently became a different, smaller value instead of a
+        // refusal. SafeCast reverts on the overflow instead.
+        p.vpammFee = SafeCast.toUint24(_tolerantUint(toml, ".currency.vpamm.fee"));
+        p.vpammTickSpacing = SafeCast.toInt24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream checks by name: it
         // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
@@ -996,11 +999,16 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    function ssammHookViaProxy(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+    /// @dev vifi#249 review: refuses a REUSED address that is already bound. `PoolManager.initialize`
+    /// is permissionless and `ssAMMHook._beforeInitialize` binds one-shot (`ssAMMHook.sol:87-90`), so
+    /// a front-runner who deploys this exact salt can also bind it to a key of their own choosing in
+    /// the same transaction. That griefs one salt, never a compromise (the hook's own docs already
+    /// accept this), but reusing a stranded address silently would hand the real caller a hook they
+    /// can never bind. A freshly-deployed hook is always unbound, so this only ever fires on reuse.
+    function ssammHookViaProxy(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook hook) {
         bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
-        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
-        require(ok && ret.length == 20, "create2 proxy");
-        return ssAMMHook(address(bytes20(ret)));
+        hook = ssAMMHook(_deployOrReuse(initcode, salt));
+        require(hook.currencyId() == bytes32(0) && address(hook.poolKey().hooks) == address(0), "hook already bound");
     }
 
     /// @notice Searches for a CREATE2 salt at which `VARQHook(poolManager, core, usdc)` lands on
@@ -1036,14 +1044,16 @@ library Deploy {
     /// `mineVARQHook` found against the proxy.
     /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
     /// in a broadcast as a plain CREATE from the signer, so the hook would land off its mined address.
+    /// @dev NO UNBOUND CHECK ON REUSE, UNLIKE `ssammHookViaProxy`: `VARQHook._beforeInitialize`
+    /// refuses any sender but `i_metaVifi.factory()` (`VARQHook.sol:118-119`), so nobody who is not
+    /// the core's own factory can bind it. A front-runner can copy this call's salt and initcode to
+    /// deploy the same hook first, but cannot also bind it, so a reused address is always unbound.
     function varqHookViaProxy(address poolManager, address core, address usdc, bytes32 salt)
         internal
         returns (VARQHook)
     {
         bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
-        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
-        require(ok && ret.length == 20, "create2 proxy");
-        return VARQHook(address(bytes20(ret)));
+        return VARQHook(_deployOrReuse(initcode, salt));
     }
 
     /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
@@ -1080,11 +1090,32 @@ library Deploy {
     /// found against the proxy.
     /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
     /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
+    /// @dev NO UNBOUND CHECK ON REUSE, UNLIKE `ssammHookViaProxy`: this door's `_beforeInitialize`
+    /// refuses any sender but the core's own `factory()` (`vpAMMHook.sol:73`), which is unset until
+    /// genesis calls `setFactory` well after this deploy. Nobody can bind it before then, so a
+    /// reused address is always unbound.
     function getvpAMMHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
         bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        return vpAMMHook(_deployOrReuse(initcode, salt));
+    }
+
+    /// @notice Deploy through the canonical CREATE2 proxy, or reuse what is already there.
+    /// @dev vifi#249: anyone who sees this call's calldata in the mempool can copy it and land
+    /// at the mined address first. CREATE2 ties an address to `(deployer, salt, initcode)`, so
+    /// code already sitting at the exact address this salt and initcode produce can only have
+    /// gotten there by that same salt and initcode: it is byte-identical to what this call would
+    /// have deployed, not merely a claim to be. A front-run therefore griefs nothing, PROVIDED
+    /// the caller passes back the SAME salt a front-run attempt failed with, rather than mining
+    /// a fresh one: the mine functions skip any salt whose address already has code, which is
+    /// correct when searching for a NEW, never-used address but wrong for a retry, since it
+    /// walks straight past the front-runner's address instead of reusing it. The deploy scripts'
+    /// own retry inputs (vifi#253 review) are what makes that choice, not this function.
+    function _deployOrReuse(bytes memory initcode, bytes32 salt) private returns (address deployed) {
+        address expected = _create2Address(Addresses.CREATE2_PROXY, uint256(salt), keccak256(initcode));
+        if (expected.code.length != 0) return expected;
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
-        return vpAMMHook(address(bytes20(ret)));
+        deployed = address(bytes20(ret));
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against
@@ -1284,17 +1315,43 @@ library Deploy {
     }
 
     /// @notice Check two existing hooks before a proposal uses their addresses.
-    function checkAdmissionHooks(address ssamm, address varq, uint256 a, uint256 tau, MetaVifi core) internal view {
+    /// @dev THE ADDRESS IS RECOMPUTED, NOT ASKED. A contract can report any amplification,
+    /// commitment lock or pool manager it likes through its own getters - those are plain view
+    /// calls to code the proposal does not control. CREATE2 does not have that problem: the
+    /// address is `keccak256(0xff, deployer, salt, keccak256(initcode))`, and `initcode` is
+    /// `type(ssAMMHook).creationCode` (a compile-time constant) plus the exact constructor
+    /// arguments. Only the real `ssAMMHook`/`VARQHook`, built with these exact arguments, can
+    /// land at `ssamm`/`varq` - a hook that only mimics the getters cannot, because it would
+    /// need different creation code to do anything else, which changes the address. This
+    /// supersedes the getter checks this function used to run (amplification, commitment lock,
+    /// pool manager, core, usdc): once the address matches, those are constructor-set
+    /// immutables and cannot disagree, the same reasoning `metaVifi`'s header gives for not
+    /// reading back what `new` already guaranteed. (vifi#245)
+    /// @dev THE UNBOUND CHECKS STAY, because they read MUTABLE state no address proof can touch:
+    /// a genuine, correctly-built hook can still already be bound to a pool.
+    function checkAdmissionHooks(
+        address ssamm,
+        address varq,
+        uint256 a,
+        uint256 tau,
+        uint256 ssammSalt,
+        uint256 varqSalt,
+        MetaVifi core
+    ) internal view {
         require(ssamm.code.length != 0, "ssamm hook has no code");
         require(varq.code.length != 0, "varq hook has no code");
         require(uint160(ssamm) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS, "ssamm hook bits");
         require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
-        require(ssAMMHook(ssamm).amplification() == a, "ssamm amplification");
-        require(ssAMMHook(ssamm).commitmentLock() == tau, "ssamm commitment lock");
-        require(address(ssAMMHook(ssamm).poolManager()) == address(core.poolManager()), "ssamm pool manager");
-        require(address(VARQHook(varq).poolManager()) == address(core.poolManager()), "varq pool manager");
-        require(address(VARQHook(varq).metaVifi()) == address(core), "varq core");
-        require(address(VARQHook(varq).usdc()) == address(core.usdc()), "varq usdc");
+        bytes32 ssammInitcodeHash =
+            keccak256(abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(address(core.poolManager()), a, tau)));
+        require(ssamm == _create2Address(Addresses.CREATE2_PROXY, ssammSalt, ssammInitcodeHash), "ssamm hook address");
+        bytes32 varqInitcodeHash = keccak256(
+            abi.encodePacked(
+                type(VARQHook).creationCode,
+                abi.encode(address(core.poolManager()), address(core), address(core.usdc()))
+            )
+        );
+        require(varq == _create2Address(Addresses.CREATE2_PROXY, varqSalt, varqInitcodeHash), "varq hook address");
         require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
         require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
         PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();
