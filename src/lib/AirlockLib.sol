@@ -192,7 +192,9 @@ library AirlockLib {
         if (liq == 0) return (0, 0);
 
         BalanceDelta delta = _modify(poolManager, key, -int256(uint256(liq)));
+        // forge-lint: disable-next-line(unsafe-typecast) , a negative liquidityDelta is a removal, so PoolManager returns both legs owed TO the caller (positive), by its own documented BalanceDelta convention
         uint256 got0 = uint256(uint128(delta.amount0()));
+        // forge-lint: disable-next-line(unsafe-typecast) , a negative liquidityDelta is a removal, so PoolManager returns both legs owed TO the caller (positive), by its own documented BalanceDelta convention
         uint256 got1 = uint256(uint128(delta.amount1()));
         _take(poolManager, key.currency0, got0);
         _take(poolManager, key.currency1, got1);
@@ -206,7 +208,9 @@ library AirlockLib {
         returns (uint256 paid0, uint256 paid1)
     {
         BalanceDelta delta = _modify(poolManager, key, int256(uint256(liq)));
+        // forge-lint: disable-next-line(unsafe-typecast) , a positive liquidityDelta is an add, so PoolManager returns both legs owed BY the caller (negative); negating makes them positive, by its own documented BalanceDelta convention
         paid0 = uint256(uint128(-delta.amount0()));
+        // forge-lint: disable-next-line(unsafe-typecast) , a positive liquidityDelta is an add, so PoolManager returns both legs owed BY the caller (negative); negating makes them positive, by its own documented BalanceDelta convention
         paid1 = uint256(uint128(-delta.amount1()));
         _pay(poolManager, key.currency0, paid0);
         _pay(poolManager, key.currency1, paid1);
@@ -246,11 +250,22 @@ library AirlockLib {
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three
     /// boundaries. The row, the `M_U`-neutrality, and why the gate is the Allocator's rather than
     /// the float strategy's are on `MetaVifi.pushToHub`, which is the door a caller meets; this is
-    /// the effect alone. `maxDraw()` is not called -- it returns `aU`, which is the argument.
+    /// the effect alone. The ceiling arrives ALREADY COMPUTED as `deployable`, which is
+    /// `MetaVifi.deployableFloat()`: the float less the reservation less the buffer floor. It is
+    /// passed rather than derived because `aU` cannot be a storage pointer and because the
+    /// policy belongs to the contract, not to a library that only applies it.
     /// @dev THE FLOAT IS RETURNED, NOT WRITTEN. See the file header: `aU` cannot be a storage
     /// pointer, so the caller writes back what this hands it.
-    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 amount) external returns (uint256 newAU) {
-        uint256 max = aU;
+    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 deployable, uint256 amount)
+        external
+        returns (uint256 newAU)
+    {
+        // THE DEPLOYABLE FLOAT, NOT THE FLOAT. This passage is the one both guards exist to stop:
+        // its own precondition is a net-inflow DIRECTION condition that knows nothing about the
+        // redemption queue or the redemption promise, so without this bound it would happily move
+        // dollars `vifiUSDC` has already published as claimable, or walk the float under the
+        // buffer floor that keeps the next epoch deliverable.
+        uint256 max = deployable;
         if (amount > max) revert MetaVifi.DrawExceedsMax(amount, max);
 
         newAU = aU - amount;

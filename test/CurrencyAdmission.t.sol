@@ -30,7 +30,14 @@ contract CurrencyAdmissionTest is Test {
     address internal curator = makeAddr("curator safe");
     /// @dev The Owner seat must hold code; a stand-in contract, kept to grant a delayed Curator.
     address internal ownerHolder;
-    uint256 internal constant FLOAT = 635_000e6;
+    /// @dev Funded above the four provisions' exact sum (635,000 USDC). The current reserve/
+    /// impairment accounting (`MetaVifi._impairmentResidual`) holds back a few thousand USDC of
+    /// the float across the three earlier registrations before the fourth is admitted, and the
+    /// vault's configured entry fee (`[vault_fees].entry_bps`) takes a slice of the deposit
+    /// itself; funding the float at a round surplus absorbs both without pinning either figure
+    /// here.
+    uint256 internal constant FLOAT = 700_000e6;
+    uint256 internal constant TOTAL_PROVISIONS = 635_000e6;
 
     MockUSDC internal usdc;
     Deploy.Genesis internal g;
@@ -45,11 +52,11 @@ contract CurrencyAdmissionTest is Test {
         vm.stopPrank();
 
         // The float, deposited the way any LP deposits it. Its arrival in `A_U` is what proves the
-        // strategy genesis bound is the one the core admits.
+        // vault genesis bound is the one the core admits.
         usdc.mint(deployer, FLOAT);
         vm.startPrank(deployer);
-        IERC20(address(usdc)).approve(address(g.floatStrategy), FLOAT);
-        IERC4626(address(g.floatStrategy)).deposit(FLOAT, deployer);
+        IERC20(address(usdc)).approve(address(g.vault), FLOAT);
+        IERC4626(address(g.vault)).deposit(FLOAT, deployer);
         vm.stopPrank();
     }
 
@@ -74,6 +81,8 @@ contract CurrencyAdmissionTest is Test {
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
         p.maxGainBps = Deploy.resolveMaxGainBps(config);
+        (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
+        (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
 
     /// @dev Everything `03_PrepareCurrency` does for one file, then the batch executed as the Curator.
@@ -127,7 +136,7 @@ contract CurrencyAdmissionTest is Test {
             assertGt(g.metaVifi.navLP(id), 0, "vpAMM position held by the core");
             drawn += g.metaVifi.currency(id).provision;
         }
-        assertEq(drawn, FLOAT, "100k + 185k + 250k + 100k");
+        assertEq(drawn, TOTAL_PROVISIONS, "100k + 185k + 250k + 100k");
     }
 
     /// @dev Review focus 1: a second prepare after hooks already exist mines past them.

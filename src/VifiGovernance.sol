@@ -5,6 +5,7 @@ import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManage
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 
 /// @notice The protocol's access model, rented. This contract IS OpenZeppelin's `AccessManager`
 /// (D69) plus the smallest veneer that lets the protocol read its roles by name: five `uint64`
@@ -161,6 +162,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice Whether `bindKeeper` has run.
     bool public keeperBound;
 
+    /// @notice Whether `bindVault` has run.
+    bool public vaultBound;
+
     /// @dev The appointment, the role tree, the veto wiring and the grant delays, all at
     /// construction. `AccessManager` grants `ADMIN_ROLE` to `a.admin` itself.
     /// @dev NO GRANT IS FORCED. Each appointed address receives exactly the one role it is appointed
@@ -242,14 +246,15 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         metaVifiBound = true;
 
         // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
-        // Owner's -- which leaves the Owner no door on the core at all. They stay once-only in the
+        // Owner's -- which leaves the Owner no door on the core at all (its one door is vifiUSDC's
+        // fees, in `bindVault`). They stay once-only in the
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
         // `expansion` and `contraction` are deliberately absent: they are permissionless (D105),
         // and a selector left unmapped here would fall to `ADMIN_ROLE`, but the core never asks
         // governance about them.
         bytes4[] memory adminSelectors = new bytes4[](3);
-        adminSelectors[0] = MetaVifi.setFloatStrategy.selector;
+        adminSelectors[0] = MetaVifi.setVault.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
@@ -304,6 +309,27 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         allocatorSelectors[0] = VifiKeeper.addDepth.selector;
         allocatorSelectors[1] = VifiKeeper.removeDepth.selector;
         _bind(keeper, allocatorSelectors, ALLOCATOR_ROLE);
+    }
+
+    /// @notice Writes canon's two vifiUSDC parameter rows. Runs once; see `bindMetaVifi` for why
+    /// that does not freeze the mapping.
+    /// @dev The fees are the Owner's and the epoch timing the Curator's (architecture-map G-50 and
+    /// D-I; #230). This is the Owner's only door in the protocol: canon expects the Owner to be a
+    /// timelock contract, so it carries no execution delay here. The Curator's delay applies to
+    /// `setEpochTiming` as it does to every other Curator row.
+    /// @param vault `vifiUSDC`, constructed against this contract.
+    function bindVault(address vault) external onlyAuthorized {
+        if (vaultBound) revert AlreadyBound();
+        if (vault.code.length == 0) revert TargetHasNoCode(vault);
+        vaultBound = true;
+
+        bytes4[] memory ownerSelectors = new bytes4[](1);
+        ownerSelectors[0] = VifiUSDC.setFees.selector;
+        _bind(vault, ownerSelectors, OWNER_ROLE);
+
+        bytes4[] memory curatorSelectors = new bytes4[](1);
+        curatorSelectors[0] = VifiUSDC.setEpochTiming.selector;
+        _bind(vault, curatorSelectors, CURATOR_ROLE);
     }
 
     /// @inheritdoc IVifiGovernance

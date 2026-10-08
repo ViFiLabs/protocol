@@ -71,7 +71,7 @@ contract DepthTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

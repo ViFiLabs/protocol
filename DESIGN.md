@@ -1159,7 +1159,6 @@ address can set custodies nothing.
 src/            Addresses, ChainlinkRateSource, FT, RT, Core, CoreFloatStrategy, interfaces/
 test/           ForkFixture, the probes, the genesis suite
 DESIGN.md       this file
-PLAN-M1-genesis.md
 ```
 
 A `TokenizedStrategyBootstrap` used to sit beside `ForkFixture`, and **it is gone.** It

@@ -43,6 +43,7 @@ library WaterfallLib {
         uint256 marked;
         uint256 live;
         uint256 aU;
+        uint256 tU;
     }
 
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
@@ -189,6 +190,7 @@ library WaterfallLib {
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         uint256 aU,
+        uint256 tU,
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
@@ -197,6 +199,7 @@ library WaterfallLib {
         ctx.marked = aycMarked[ctx.venue];
         ctx.live = CoreLib.aycValue(adapter);
         ctx.aU = aU;
+        ctx.tU = tU;
 
         if (ctx.live < ctx.marked) {
             (newAU, shortfall) = _markLoss(currencies, currencyIds, aycMarked, usdc, ctx);
@@ -219,7 +222,12 @@ library WaterfallLib {
         MarkContext memory ctx
     ) private returns (uint256 newAU, uint256 shortfall) {
         uint256 backing = usdc.balanceOf(address(this)) + ctx.live;
-        uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // `tU` IS IN THE AGGREGATE BECAUSE CANON'S IS. With the purse live the bound is
+        // `M_U = A_U + T_U + Sum_i E_U(i)` (Definition 14), collapsing to Proposition 9's
+        // three-term form only while `T_U` is zero. Omit it and an accrued fee is a booked dollar
+        // nothing counts, so the mark would call a real impairment slack by the purse's balance.
+        uint256 booked =
+            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still covers
         // every booked dollar the loss sat entirely in the slack, so nothing books and the
         // watermark stays where it is.
@@ -413,11 +421,16 @@ library WaterfallLib {
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
+        uint256 tU,
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external view returns (uint256 residual, uint256 vaultClaim) {
         uint256 backing = usdc.balanceOf(address(this)) + CoreLib.aycValue(adapter);
-        uint256 booked = aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // Same aggregate as `markYield`'s, and it has to be the same or the two would disagree
+        // about whether a residual exists at all. `tU` is senior: canon's impairment order is
+        // Vault -> Beta -> Fiat and names no purse stage, so the purse raises what the Vault
+        // claim must absorb and is never itself absorbed.
+        uint256 booked = aU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal(currencies, currencyIds);
     }
@@ -517,16 +530,17 @@ library WaterfallLib {
     /*                    The L-book's mark                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `MetaVifi.navL()`'s body, moved here with `_marks` so the core fits
-    /// under EIP-170 once the Guarantor doors landed. The reasoning for every term is on
-    /// `MetaVifi.navL`, where a reader meets it. `aU` arrives by value, as in `markYield`.
-    function navL(
+    /// @dev The body of `MetaVifi`'s NAV sum, moved here with `_marks` so the core fits under
+    /// EIP-170 once the Guarantor doors landed. WAD, unfloored: `MetaVifi.nav()` returns it and
+    /// `MetaVifi.navL()` floors it once. The reasoning for every term is on `MetaVifi.navL`,
+    /// where a reader meets it. `aU` arrives by value, as in `markYield`.
+    function navWad(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
         IPoolManager poolManager
     ) external view returns (uint256 total) {
-        total = aU;
+        total = aU * USDC_TO_WAD;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
@@ -534,7 +548,7 @@ library WaterfallLib {
             MetaVifi.Currency storage c = currencies[id];
             // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
             // Guarantor's rent and belongs to Proposition 9's separate claimant.
-            total += c.qU + c.hU + CoreLib.headroom(c) + (position + parked) / USDC_TO_WAD;
+            total += (c.qU + c.hU + CoreLib.headroom(c)) * USDC_TO_WAD + position + parked;
         }
     }
 
@@ -561,7 +575,7 @@ library WaterfallLib {
     /// second `D`.
     /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
     /// off `ft.balanceOf(address(this))`. A balance-fed mark is one donation away from
-    /// inflating what the Yearn vault reports as its assets, which is the whole reason the
+    /// inflating what `vifiUSDC` reports as its assets, which is the whole reason the
     /// position above is priced out of the PoolManager's accounting too. The cost is that
     /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
     /// -- `registerCurrency`, `expansion`, the two depth passages `addDepth`/`removeDepth` and
@@ -605,8 +619,8 @@ library WaterfallLib {
         //
         // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
         // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
-        // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
-        // strategy's reported share price, for every currency at once, permanently. Nor is the
+        // `navL()` is the sum `nav()` projects and vifiUSDC prices every share against -- for every
+        // currency at once, permanently. Nor is the
         // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
         // at +125 B under viaIR while this lived on `MetaVifi`, because the optimizer shares the
         // getter better than a copy.

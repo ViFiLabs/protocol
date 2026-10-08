@@ -32,7 +32,9 @@ contract ViFiLensTest is ForkFixture {
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
 
-    uint256 internal constant FLOAT_SIZE = 101_000e6;
+    /// @dev 2,000 over the provision, clearing the buffer floor (`navL() / 100`, 1,020 here) that
+    /// `deployableFloat()` holds back at genesis. 1,000 over did not.
+    uint256 internal constant FLOAT_SIZE = 102_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 
@@ -47,7 +49,7 @@ contract ViFiLensTest is ForkFixture {
         super.setUp();
         address rateSource = _gateFor("NGN");
         metaVifi = _deployGovernedCore(RR_MAX);
-        metaVifi.setFloatStrategy(lp);
+        metaVifi.setVault(lp);
         factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
@@ -96,7 +98,7 @@ contract ViFiLensTest is ForkFixture {
         IViFiLens freshLens = new ViFiLens(fresh);
         assertEq(freshLens.float(), 0, "fresh core reads zero");
 
-        fresh.setFloatStrategy(lp);
+        fresh.setVault(lp);
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(fresh), 1_000e6);

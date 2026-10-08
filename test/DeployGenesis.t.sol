@@ -53,6 +53,8 @@ contract DeployGenesisTest is Test {
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
         p.maxGainBps = Deploy.resolveMaxGainBps(config);
+        (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
+        (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
 
     /// @dev The assertion that matters: a deploy that granted every Safe its role but forgot to
@@ -79,8 +81,8 @@ contract DeployGenesisTest is Test {
     function test_genesis_bindsEveryPointerOnce() public view {
         assertEq(g.metaVifi.factory(), address(g.factory), "factory");
         assertEq(g.metaVifi.keeper(), address(g.keeper), "keeper");
-        // `floatStrategy` is internal on the core; its binding is proven by the deposit in
-        // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound strategy.
+        // `vault` is internal on the core; its binding is proven by the deposit in
+        // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound vault.
         assertEq(address(g.metaVifi.adapter()), address(g.adapter), "ayc venue bound in genesis");
         assertEq(address(g.adapter.vault()), address(vault), "venue over the configured vault");
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");

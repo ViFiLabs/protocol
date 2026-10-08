@@ -94,6 +94,8 @@ file); it must match what the zk feeder prints before ARS is admitted.
 5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
+7. On mainnet, USDC for the float, at least the sum of the provisions you are about to admit. On
+   testnet no USDC is needed: step 0 mints a million to the signing account.
 
 ## Step 0, mocks (Base Sepolia only)
 
@@ -127,7 +129,7 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
 6. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
 7. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
-8. `MetaVifiFloatStrategy` (vifiUSDC) and the one-shot `setFloatStrategy`;
+8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault) and the one-shot `setVault`;
 9. `ERC4626Adapter` over the vault and the one-shot `setAdapter`: one venue, forever;
 10. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
     registration, proof-request and guard doors to the Curator;
@@ -136,9 +138,9 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 
 Every pointer bound here is bound once, by the deployer, because it is part of the protocol existing
 at all; every later governed call is a Safe's. Guards before the first transaction: the governance
-table (above), the escrow asset and vault resolve and hold code, the PoolManager and Yearn's
-TokenizedStrategy singleton hold code, and the libraries are linked. The Yearn roles on vifiUSDC stay
-on the deploy key: the Yearn cut is being replaced, so the sweep does not touch them.
+table (above), the escrow asset and AYC vault resolve and hold code, the PoolManager holds code, and
+the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
+parameter rows, which `bindVaultGovernance` writes before the sweep.
 
 Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`.
 
@@ -281,7 +283,7 @@ is exact and the input is rounded up, at most a few raw units over the least (D1
 |---|---|---|
 | USDC | Circle USDC | `MockUSDC` from step 0, open mint, so the float can hold every provision |
 | Uniswap v4 PoolManager | rented | rented |
-| Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
+| (none) | — | vifiUSDC is first-party; the LP vault is no longer rented |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
 | rwaFiat legs | cNGN, the real token (6 dp); others not yet | `MockFiat` per currency: cNGN and cCOP 6 dp, cTTD and cARS 18 dp |
 | AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |

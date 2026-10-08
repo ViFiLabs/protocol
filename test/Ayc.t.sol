@@ -78,7 +78,7 @@ contract AycTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployCore();
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
         factory = _deployFactory(meta);
@@ -341,6 +341,52 @@ contract AycTest is ForkFixture {
         _assertBackingCoversBuckets(_ids(id), "after deployIdle");
     }
 
+    function test_deployIdle_frictionCanUseTheLastUnreservedUnit() public {
+        bytes32 id = _createNgn();
+        uint256 reserved = meta.aU() - 1;
+        vm.prank(lp);
+        assertEq(meta.reserveFloat(reserved), reserved);
+        uint256 backingBefore = _idle() + meta.aycValue();
+
+        meta.deployIdle(25_000e6);
+
+        assertEq(backingBefore - (_idle() + meta.aycValue()), 1, "the venue cost one raw USDC unit");
+        assertEq(meta.aU(), reserved, "the last free unit paid the cost");
+        assertEq(meta.aResU(), reserved, "the nominal reserve did not change");
+        assertEq(meta.maxDraw(), reserved, "every reservation is still backed");
+        _assertBackingCoversBuckets(_ids(id), "after friction uses the last free unit");
+    }
+
+    function test_deployIdle_frictionCannotUseReservedFloat() public {
+        _createNgn();
+        uint256 reserved = meta.aU();
+        vm.prank(lp);
+        assertEq(meta.reserveFloat(reserved), reserved);
+        uint256 idleBefore = _idle();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        meta.deployIdle(25_000e6);
+
+        assertEq(meta.aU(), reserved);
+        assertEq(meta.aResU(), reserved);
+        assertEq(_idle(), idleBefore, "the refused deployment moved no USDC");
+        assertEq(meta.aycValue(), 0);
+    }
+
+    function test_deployIdle_frictionDoesNotReadCurrencyTokens() public {
+        bytes32 id = _createNgn();
+        address rt = address(meta.currency(id).rt);
+        uint256 floatBefore = meta.aU();
+
+        vm.record();
+        meta.deployIdle(25_000e6);
+        (bytes32[] memory reads, bytes32[] memory writes) = vm.accesses(rt);
+
+        assertEq(floatBefore - meta.aU(), 1, "exercise nonzero venue friction");
+        assertEq(reads.length, 0, "friction must not scan currency token storage");
+        assertEq(writes.length, 0);
+    }
+
     /// @dev Once `A_U` is exhausted the only bucket left to absorb a shortfall is a
     /// currency's escrow, and moving a loss onto `S_U` is canon's five-stage seniority
     /// waterfall (§5.5) -- deliberately unbuilt here, the same posture the yield mark takes
@@ -583,6 +629,47 @@ contract AycTest is ForkFixture {
 
         uint256 y = keeper.markYield();
         assertEq(y, 0, "principal leaving is not a loss, and nothing is recognized");
+    }
+
+    /// @notice THE DONATION ITS TWO SIBLINGS ABOVE DO NOT COVER. Both check that principal
+    /// moved through the protocol's OWN tracked door (`deployIdle`/`drawFloat`) is correctly
+    /// excluded from yield. Neither sends a token directly to the adapter, bypassing that
+    /// door entirely -- which is exactly what `SusdsAdapter._grossValueUSD`'s raw
+    /// `SUSDS.balanceOf(address(this))` cannot tell apart from organic appreciation.
+    /// `aycMarked[venue]` only ever advances through `deployIdle`/`markYield`/`_fund`, so a
+    /// transfer that skips all three raises `live` with no matching rise in `marked`, and
+    /// `markYield`'s `y = live - marked` reads the whole thing as a gain.
+    /// @dev THE SHARE RETURNED IS NOT THE DONOR'S. `_markGain` spreads `y` across every LIVE
+    /// currency's `sU`, proportional to that currency's whole `_escrowTotal`, not to any
+    /// single holder's claim on it -- see `WaterfallLib.markYield`'s own docblock, "THE
+    /// CROSS-VFE SPLIT IS CANON'S `PROPTO E_U`". A donor with no claim on a currency's escrow
+    /// recovers none of what they sent through that currency; this test measures the
+    /// mechanism, not a profitable extraction, which would need the donor to already hold
+    /// the registry's claims in a specific, concentrated shape this fixture does not set up.
+    /// @dev CONFIRMED BY THE OWNER AS CORRECT, NOT A BUG. The donation is real value the
+    /// protocol can actually redeem, and recognizing it as yield causes no loss anywhere in
+    /// the system -- the same conclusion already reached for the analogous USDC-donation case
+    /// `WaterfallLib.markYield`'s own docblock reasons through. This test stays as a record of
+    /// the mechanism, not as a regression this pass expects fixed.
+    function test_markYield_recognizesARawDonationToTheAdapterAsYield() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(25_000e6);
+        keeper.markYield(); // settles the fixture to a clean baseline before the donation
+
+        uint256 markedBefore = meta.aycMarked(address(adapter));
+        uint256 sUBefore = meta.currency(id).sU;
+
+        address donor = makeAddr("donor");
+        uint256 donation = 10_000e18; // sUSDS, WAD
+        deal(Addresses.SUSDS, donor, donation, true);
+        vm.prank(donor);
+        IERC20(Addresses.SUSDS).transfer(address(adapter), donation);
+
+        uint256 y = keeper.markYield();
+
+        assertGt(y, 0, "a raw transfer to the adapter is recognized as yield, same as real appreciation");
+        assertGt(meta.aycMarked(address(adapter)), markedBefore, "the watermark advanced over the donation");
+        assertGt(meta.currency(id).sU, sUBefore, "and the gain landed in the currency's escrow as headroom");
     }
 
     /// @dev Idempotent: the second mark in the same block recognizes nothing, because the

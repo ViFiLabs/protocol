@@ -96,8 +96,10 @@ library VARQLib {
             ""
         );
         (int128 rLeg, int128 fLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
+        // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (input) leg on an exact-in swap, which PoolManager returns negative (owed by the caller); negating makes it positive
         uint256 paid = uint256(uint128(-rLeg));
         if (paid != rIn) revert IncompleteFill(paid, rIn);
+        // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (output) leg on an exact-in swap, which PoolManager returns positive (owed to the caller)
         fOut = uint256(uint128(fLeg));
         _pay(poolManager, address(c.rt), rIn);
         poolManager.take(V4Currency.wrap(address(c.ft)), address(this), fOut);
@@ -145,8 +147,10 @@ library VARQLib {
             ""
         );
         (int128 fLeg, int128 rLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
+        // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (output) leg on an exact-out swap, which PoolManager returns positive (owed to the caller)
         uint256 received = uint256(uint128(rLeg));
         if (received != rOut) revert IncompleteFill(received, rOut);
+        // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (input) leg on an exact-out swap, which PoolManager returns negative (owed by the caller); negating makes it positive
         fIn = uint256(uint128(-fLeg));
     }
 

@@ -23,6 +23,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -84,6 +85,11 @@ uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 // FILE-LEVEL, LIKE `USDC_TO_WAD`, because `ViFiLens.lambda` quotes the same pause and must read
 // the same number (solc 6546 is why this block is `//`).
 uint256 constant EPSILON = 1e9; // 1e-9, WAD
+
+// `navL() / 100`: canon's hardcoded buffer-floor minimum of 1% of vault NAV (OQ-4). A divisor
+// rather than basis points because it is a compiled constant, not a parameter; the Curator's
+// settable floor sits above it. File-level so `ViFiLens` reports the floor from the same constant.
+uint256 constant BUFFER_FLOOR_DIVISOR = 100;
 
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
@@ -316,9 +322,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// is deliberately absent (D70). A zero-address check alone would not catch it; the failure
     /// mode that matters is an address that looks plausible and holds no `canCall`.
     error GovernanceHasNoCode(address governance);
-    error FloatStrategyAlreadySet();
-    error ZeroFloatStrategy();
-    error NotFloatStrategy();
+    error VaultAlreadySet();
+    error ZeroVault();
+    error NotVault();
     error NotFactory();
     error FactoryAlreadySet();
     error ZeroFactory();
@@ -326,7 +332,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error UnderPaid(address token, uint256 received, uint256 owed);
     /// @notice A USDC payout needed the AYC venue to cover what idle could not, and the venue did
     /// not pay. `idle` is what the core held, `owed` the payout, `reason` the venue's own revert.
-    /// @dev Raised by `_fund`, so every payer that tops up from the venue shares it: a swap exit
+    /// @dev Raised by `_makeDeliverable`, so every payer that tops up from the venue shares it: a swap exit
     /// (D110, amended 2026-09-27), `drawFloat`, `claimFiat` and `claimRent`.
     error VenueCannotPay(uint256 idle, uint256 owed, bytes reason);
     /// @notice A swap was asked for a zero `amountSpecified`.
@@ -602,9 +608,57 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// move `sU` against `hU` and leave this sum alone.
     uint256 public aU; // the float, USDC 6 dp
 
-    /// @notice The Yearn float strategy, the only address allowed to call
-    /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
-    address internal floatStrategy;
+    /// @notice Canon's manager purse `T_U` (Definition 14, `core-maths.md:729`), USDC 6 dp: what
+    /// the four vifiUSDC fee rows have accrued and governance has not yet spent.
+    /// @dev IT IS THE ROMAN BUCKET, NOT THE GREEK CLAIMANT. Canon's layer discipline is "greek
+    /// names claimants, roman names buckets", with `psi_U = T_U` the way `pi_U = Sum B_U`. `psi_U`
+    /// is the name of the CLAIM over this bucket and appears in the partition
+    /// `nu_U + pi_U + phi_U + psi_U = M_U`; it is never a slot, which is why this is `tU`.
+    /// @dev IT IS SINGLETON-LEVEL AND NOT PER-VFE. The fees are charged on the vault's whole NAV
+    /// and its whole flow, not on any one currency's book, so there is no VFE to key it by. It
+    /// also lives on THIS contract rather than on `vifiUSDC`: the share ledger custodies nothing,
+    /// and its only contact with the purse is the `accrueManagerFee` crossing.
+    /// @dev IT ENTERS THE SOLVENCY AGGREGATE AND THAT IS THE PART THAT REACHES OTHER CODE. With
+    /// the purse live canon's bound is `M_U = A_U + T_U + Sum_i E_U(i)`, which collapses to
+    /// Proposition 9's three-term form only while this is zero. `WaterfallLib` therefore adds it
+    /// to `booked` at both sites: leaving it out would under-count what the protocol owes the
+    /// moment a fee is switched on, and the signed mark would call an impairment slack that is
+    /// not.
+    /// @dev NOTHING ABSORBS AGAINST IT. Canon's impairment order is Vault -> Beta -> Fiat
+    /// (`:429`) and names no purse stage, so an accrued fee is senior to the Vault claim it was
+    /// charged to. The consequence is real and worth stating: while the purse holds a balance,
+    /// a loss falls on the remaining holders rather than being shared with it.
+    uint256 public tU;
+
+    /// @notice Canon's `A^res_U`, USDC 6 dp: the slice of the float already committed to
+    /// fulfilled-but-uncollected redemptions, and therefore spoken for.
+    /// @dev IT RESERVES WITHOUT RELOCATING, which is the whole reason it is a scalar here rather
+    /// than an escrow somewhere. Canon's Definition 14 partition is closed and a core-side escrow
+    /// of funded-but-unclaimed cash would be a new asset location with no claimant -- the shares
+    /// owed it burned at fulfilment. So the dollars stay fungible in `A_U`, where later deposits
+    /// keep replenishing them, and this number is a CONSTRAINT ON WHO MAY MOVE THEM rather than a
+    /// bucket they were moved into.
+    /// @dev THE BOUND IS ASYMMETRIC AND THAT ASYMMETRY IS THE MECHANISM. Every NON-VAULT consumer
+    /// bounds on `A_U - A^res_U`: the airlock's float leg, a genesis provision, booked friction.
+    /// `drawFloat` alone bounds on the whole of `A_U` and decrements both, because it is the
+    /// collection this reservation exists to guarantee. Implementing one uniform bound would
+    /// compile, pass most tests, and silently defeat the reservation -- the airlock is where that
+    /// would hide, since it is the passage whose own gate is a net-inflow DIRECTION condition
+    /// that knows nothing about the queue.
+    /// @dev IT IS WHAT MAKES `claimableRedeemRequest` EXECUTABLE. Without it, a redeemer whose
+    /// claim `vifiUSDC` has already published can find `drawFloat` reverting because an allocator
+    /// moved the float first. Canon's delay rule licenses paying late; it does not license
+    /// publishing a claim the protocol cannot honour.
+    uint256 public aResU;
+
+    /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
+    /// accrueManagerFee. Zero until setVault binds it.
+    /// @dev IT IS THE ACCESS INVARIANT AS A SINGLE SLOT. Canon requires that the share ledger
+    /// reach `A_U` and nothing else (`core-maths.md` section 5.4); one write-once address on the
+    /// three value-moving crossings is what makes that enforceable rather than a convention. The
+    /// slot is deliberately NOT rotatable: the float custodies real USDC, so nothing may
+    /// re-point it once bound.
+    address internal vault;
 
     /// @notice The registry: one MetaVifi custodies many
     /// currencies. Empty until ViFiFactory.registerCurrency writes one.
@@ -770,13 +824,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev Appended last, per AGENTS.md section 2.
     address public keeper;
 
-    modifier onlyFloatStrategy() {
-        if (msg.sender != floatStrategy) revert NotFloatStrategy();
+    modifier onlyVault() {
+        _onlyVault();
         _;
     }
 
+    /// @dev Out of line so the check is emitted once rather than at each of the four float doors
+    /// (AGENTS section 6).
+    function _onlyVault() internal view {
+        if (msg.sender != vault) revert NotVault();
+    }
+
     /// @notice Gates registerCurrency to the bound ViFiFactory, the same way
-    /// onlyFloatStrategy gates the float pair to the bound strategy.
+    /// onlyVault gates the float pair to the bound vault.
     modifier onlyFactory() {
         if (msg.sender != factory) revert NotFactory();
         _;
@@ -1186,17 +1246,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return i_governance;
     }
 
-    /// @notice One-time binding of the float strategy. The core is constructed before
-    /// the strategy exists (the strategy's constructor takes the core), so this can't be
-    /// a constructor argument. Admin-gated, and callable only once — the float custodies
-    /// real USDC, so nothing may re-point it afterward, the Admin included.
-    function setFloatStrategy(address strategy) external onlyGovernance {
-        if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
-        if (strategy == address(0)) revert ZeroFloatStrategy();
-        floatStrategy = strategy;
+    /// @notice One-time binding of vifiUSDC, the only address that may move float in or out.
+    /// MetaVifi is constructed before vifiUSDC exists (vifiUSDC's constructor takes MetaVifi), so
+    /// this cannot be a constructor argument. Admin-gated, and callable only once: the float
+    /// custodies real USDC, so nothing may re-point it afterward, the Admin included.
+    function setVault(address vault_) external onlyGovernance {
+        if (vault != address(0)) revert VaultAlreadySet();
+        if (vault_ == address(0)) revert ZeroVault();
+        vault = vault_;
     }
 
-    /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
+    /// @notice One-time binding of the currency factory. Mirrors setVault exactly:
     /// Admin-gated, and callable only once — registerCurrency
     /// moves real USDC out of the float, so nothing may re-point it afterward.
     function setFactory(address factory_) external onlyGovernance {
@@ -1312,7 +1372,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// including an OTC-only fill and a dust exit that touch no pool.
     /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for both modes here.
     /// The exact-in exit moved there unchanged; the notes below describe it where it runs. The
-    /// payout and the P step stay here, because the payout may need `_fund` and `aU`.
+    /// payout and the P step stay here, because the payout may need `_makeDeliverable` and `aU`.
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment. No floor blocks
@@ -1320,7 +1380,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`, direct or
     /// through the hook; the OTC leg emits `OtcFilled`, so the two events sum to the swap.
     /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
-    /// the way `drawFloat` and the claims pay: `_fund` withdraws only the shortfall, `_bookFriction`
+    /// the way `drawFloat` and the claims pay: `_makeDeliverable` withdraws only the shortfall, `_bookFriction`
     /// books what the venue kept against `A_U`, then the transfer. Canon routes it so:
     /// mechanism-mechanics/vault.md `:87`, "a contraction swap short of custody USDC settles via the
     /// PSM". The OTC leg's USD and a dust exit's zero ride the same payment.
@@ -1358,36 +1418,36 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
 
-        _bookFriction(_fund(usdcOut)); // idle first, the venue for the shortfall (D110)
+        _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall (D110)
         usdc.safeTransfer(recipient, usdcOut);
 
         // FRE-PI's P step: the buy-back and the exercise moved R between its two locations.
         _assertRLocation(currencies[id]);
     }
 
-    /// @notice Pulls USDC from the float strategy into the float.
+    /// @notice Pulls USDC from the vifiUSDC vault into the float.
     /// @dev `nonReentrant`, WITH THE OTHER BALANCE-MOVING DOORS A CALLER CAN REACH OUTSIDE VifiKeeper
     /// (D105). A swap's payment check reads the core's own balance around `varqCallback`, so a
-    /// callback that deposited into the float strategy would raise that balance through here and
+    /// callback that deposited into the vifiUSDC vault would raise that balance through here and
     /// pay for the swap with dollars booked to `aU`. The shared transient guard refuses it.
-    function putFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
+    function putFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
-    /// @notice Returns USDC from the float to the float strategy, bounded by maxDraw().
+    /// @notice Returns USDC from the float to the vifiUSDC vault, bounded by maxDraw().
     /// @dev No separate "committed" counter: when the core later deploys float into a
     /// position, registerCurrency decrements aU and the value reappears in that currency's
     /// marks -- the position and the `Z_F` it parks -- which is what keeps navL()
     /// conserved across a deployment, net of the `W_F` the Issuer really takes away.
     /// @dev THE BOUND IS `aU`, THE LEDGER, AND DELIBERATELY NOT THE IDLE USDC BALANCE. The
     /// bucket is what says how much is allocatable; where the assets backing it happen to
-    /// sit is the venue's problem, and `_fund` below is what makes that true. A `maxDraw`
+    /// sit is the venue's problem, and `_makeDeliverable` below is what makes that true. A `maxDraw`
     /// that read the balance would refuse a perfectly legitimate draw for no reason except
     /// that the dollars were busy earning.
     /// @dev STRICT FRE-PI, AND THE `_bookFriction` LINE IS THE P STEP RATHER THAN AN EFFECT.
     /// `aU` falls by the draw BEFORE the venue is touched, so a reentrant path -- which would
-    /// have to be the bound strategy itself, since the gate is on -- cannot see a float that
+    /// have to be the bound vault itself, since the gate is on -- cannot see a float that
     /// still counts the dollars it is being paid. What follows the pull is an invariant
     /// restoration: the venue kept a raw unit or so of the position beyond what it paid out,
     /// and that shortfall is booked against the float or the whole draw is refused.
@@ -1397,14 +1457,75 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// to go but a currency's escrow -- canon's impairment waterfall, which this path
     /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
     /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
+    function drawFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
         aU -= amount;
-        _bookFriction(_fund(amount));
+        // THE ONE CONSUMER THAT MAY REACH INTO THE RESERVE, because the reserve is for it. The
+        // release is `min` rather than a bare subtraction: a draw is bounded by `maxDraw()` and
+        // not by `A^res_U`, so the vault may legitimately collect more than it reserved when the
+        // float is long, and an unguarded `-=` would underflow on exactly that ordinary case.
+        uint256 release = amount < aResU ? amount : aResU;
+        if (release != 0) aResU -= release;
+        _bookFriction(_makeDeliverable(amount));
 
         usdc.safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice Books a vifiUSDC fee accrual as canon's `A_U -> T_U` reclassification
+    /// (Definition 14 / Proposition 12, `core-maths.md:729`).
+    /// @dev IT IS A MOVE AND NOT A MINT, which is the whole shape of the fee design. No share is
+    /// issued to anyone: `M_U` is unchanged across this call, the float falls by exactly what the
+    /// purse gains, and the holders pay through the price rather than through dilution. The
+    /// entry-fee row reaches the same end state in two steps -- `putFloat` takes the gross into
+    /// `A_U`, then this reclassifies the fee out of it -- because `putFloat` is the only way in.
+    /// @dev IT IS GATED LIKE THE FLOAT PAIR because it is one: a vault-to-core crossing that
+    /// moves a singleton bucket. And while every fee is zero `vifiUSDC` never calls it, which is
+    /// what makes the dormant configuration provably inert rather than merely unused.
+    /// @dev CEILING-SHAPED, LIKE `reserveFloat`: it books what the unreserved float can cover and
+    /// returns it, and never reverts (#231 review). Refusing made a fee charged at a strike revert
+    /// the strike itself whenever an earlier epoch's reservation held every free dollar. The
+    /// remainder is not lost: `vifiUSDC` keeps it as `pendingManagerFees()`, nets it out of its
+    /// share price, and offers it again once the float is free, so it lands in a bucket exactly
+    /// when the dollars behind it do.
+    function accrueManagerFee(uint256 amount) external onlyVault returns (uint256 booked) {
+        // BOUNDED ON THE UNRESERVED FLOAT EVEN THOUGH THIS IS `onlyVault`. The gate says who may
+        // call; it does not say the call is the collection. A fee accrual is the manager's claim
+        // and must not be paid out of dollars already committed to a redeemer whose shares have
+        // burned, so it queues behind them like every other non-collection consumer.
+        uint256 free = unreservedFloat();
+        booked = amount < free ? amount : free;
+        aU -= booked;
+        tU += booked;
+    }
+
+    /// @notice Reserve up to `ceiling` of the unreserved float against `vifiUSDC`'s fulfilled
+    /// obligations, and report what was actually held back.
+    /// @dev CEILING-SHAPED, NOT AN AMOUNT, and the shape is the in-house P8 ruling rather than a
+    /// local choice: "the request is a ceiling: execution partial-fills ... returns and emits the
+    /// executed amount, and reverts only when nothing is removable; insufficiency is the recall
+    /// planner's event, never this passage's". A short float is the ordinary case here -- it is
+    /// what the delay rule exists for -- so answering with less is the correct behaviour and not
+    /// a failure.
+    /// @dev IT IS WHY `vifiUSDC` NEVER READS `A_U`. The vault passes what it still owes and takes
+    /// back what it got; the float never crosses the boundary as a number. That keeps the
+    /// crossing table limited to the float interface and leaves the core the only thing that
+    /// knows how much float there is.
+    function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved) {
+        uint256 free = unreservedFloat();
+        reserved = ceiling < free ? ceiling : free;
+        if (reserved != 0) aResU += reserved;
+    }
+
+    /// @notice Release unused USDC reserved for vault claims.
+    /// @dev Releases rounding residue after an epoch closes, so cash no claim can collect stays usable.
+    /// Only the bound vault may call. Reduces `aResU` without changing `aU` or moving USDC.
+    /// Reverts if `amount` exceeds the remaining reserve.
+    /// @param amount Reserved USDC to release (6 decimals).
+    function releaseFloat(uint256 amount) external onlyVault {
+        if (amount > aResU) revert Errors.Vault__ReleaseExceedsReserve(amount, aResU);
+        aResU -= amount;
     }
 
     /// @notice Canon's float leg `A_U -> H_U` (`core-maths.md:417`): commits float to one
@@ -1422,23 +1543,23 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// between them. A hub in WAD, or a hub `navL()` did not read, would make committing
     /// float either destroy or invent vault equity — which is precisely the defect the
     /// buffer's old home in `aU` did not have and any careless split would introduce.
-    /// @dev BOUNDED BY `maxDraw()`, THE SAME CEILING `drawFloat` CARRIES, and reverting with
+    /// @dev BOUNDED BY `deployableFloat()`, after reservations and the float buffer, and reverting with
     /// the same `DrawExceedsMax` rather than a near-duplicate error: the float is a single
     /// ledger and this is a third claim on it, alongside `drawFloat` and
-    /// `registerCurrency`. No `_fund` call and no friction line, because no dollars leave —
-    /// `_fund` exists to make the ASSETS follow a bucket out of the contract, and nothing
+    /// `registerCurrency`. No `_makeDeliverable` call and no friction line, because no dollars leave —
+    /// `_makeDeliverable` exists to make the ASSETS follow a bucket out of the contract, and nothing
     /// here goes out.
-    /// @dev ALLOCATOR-GATED, NOT `onlyFloatStrategy`. Canon's actor for this row is the
+    /// @dev ALLOCATOR-GATED, NOT `onlyVault`. Canon's actor for this row is the
     /// Allocator (`core-maths.md:605`), and `VifiGovernance.bindMetaVifi` maps this door to that
     /// role. It is an OPERATION rather than a pointer, as `deployIdle` is, so it is not once-only.
-    /// `onlyFloatStrategy` would be the wrong reading — that gate
-    /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
+    /// `onlyVault` would be the wrong reading — that gate
+    /// exists to make `vifiUSDC` the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
     /// @dev THE BODY IS `AirlockLib.pushToHub`, DELEGATECALLED, and the float comes back as a
     /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
     /// a bare `uint256`, so this line is what writes it. Dropping the assignment compiles.
     function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
-        aU = AirlockLib.pushToHub(_currency(id), aU, amount);
+        aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
     }
 
     /// @notice Canon's float leg in the other direction, `H_U -> A_U` (`core-maths.md:417`):
@@ -1794,7 +1915,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
     /// @dev IT DOES NOT STOP SWAP EXITS. `contraction` and the OTC reverse leg withdraw what idle
-    /// cannot cover from this venue through `_fund` (D110, amended 2026-09-27), so deploying idle
+    /// cannot cover from this venue through `_makeDeliverable` (D110, amended 2026-09-27), so deploying idle
     /// moves an exit's cost onto the venue's gas and rounding, not its availability.
     function deployIdle(uint256 amount) external whenNotPausedGlobally onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
@@ -1831,7 +1952,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// does not move for either leg.
     /// @dev THE BUFFER USED TO STAY IN `aU` AND THAT WAS THE DEFECT THIS CLOSES. `maxDraw()`
     /// returns `aU`, so a buffer left in the float was indistinguishable from free float
-    /// inside it and the float strategy could withdraw it — measured on the pinned fork at
+    /// inside it and the vifiUSDC vault could withdraw it — measured on the pinned fork at
     /// `zeta = 0.5`, provision 100,000, float 200,000 (`test/Airlock.t.sol`'s fixture, which
     /// carries the whole measurement): `maxDraw()` answered 150,000 when
     /// only 100,000 was ever free, and drawing it left a live currency with zero repricing
@@ -1944,7 +2065,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
             // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
             // itself the moment `markYield` or a raise books the loss.
-            uint256 max = maxDraw();
+            //
+            // AND IT ALSO QUEUES BEHIND CASH ALREADY COMMITTED TO FULFILLED REDEMPTIONS, which is
+            // `deployableFloat()`'s bound. The two are independent upper bounds -- custody on one side,
+            // the reservation on the other -- so a genesis takes the lower of them and honours both.
+            // Composed on rebase onto main; see the vault stack's cross-stack assessment for the
+            // question of deriving one ceiling from the other instead.
+            uint256 custody = maxDraw();
+            uint256 queued = deployableFloat();
+            uint256 max = custody < queued ? custody : queued;
             if (committed > max) revert DrawExceedsMax(committed, max);
 
             aU -= committed;
@@ -2303,7 +2432,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // The dollars may be at the venue rather than idle, so the payout is funded the way
         // `drawFloat` funds its own: top up out of the AYC position and book the round-trip friction
         // against the float, which is canon's first stage and the only bucket outside `E_U`.
-        _bookFriction(_fund(usdcOut));
+        _bookFriction(_makeDeliverable(usdcOut));
         usdc.safeTransfer(msg.sender, usdcOut);
     }
 
@@ -2324,7 +2453,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @return usdcOut The dollars paid, USDC 6 dp.
     function claimRent(bytes32 id, address holder) external nonReentrant whenNotPaused(id) returns (uint256 usdcOut) {
         usdcOut = TerminationLib.claimRent(currencies, id, holder);
-        _bookFriction(_fund(usdcOut));
+        _bookFriction(_makeDeliverable(usdcOut));
         usdc.safeTransfer(holder, usdcOut);
     }
 
@@ -2746,7 +2875,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // currencies runs `n` marks, each enumerating every VFE through a Newton solve and a pool
         // read. Not reachable at this registry's size, and hoisting it changes what this function
         // guarantees on its own, so it is scoped there rather than folded in here.
-        (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        _markLedger();
         Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
     }
@@ -2767,7 +2896,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// being one.
     /// @dev The dollars are booked to this currency's `sU` and emphatically NOT to `aU`.
     /// Three reasons, and the first two are correctness rather than taste. `aU` is what
-    /// `maxDraw()` returns, so crediting the escrow there would let the float strategy
+    /// `maxDraw()` returns, so crediting the escrow there would let the vifiUSDC vault
     /// withdraw the dollars standing behind R that had just been minted against them. And
     /// the parked books are about to be marked into nav: at equilibrium the pair this call
     /// creates marks at exactly par, `V_R(Delta) + V_F(Delta*O_R) = Delta*(rho + P_R)/D =
@@ -2973,9 +3102,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `S_U` is the seniority waterfall this POC does not build -- the same posture the
     /// yield mark takes on an impairment. A revert here is a refusal to mis-book, not a
     /// missing feature.
+    /// @dev CHARGED TO THE UNRESERVED FLOAT. Friction is a cost of moving dollars, not a claim
+    /// anyone holds, so it cannot come out of a slice already committed to a redeemer. Note the
+    /// ordering this creates inside `drawFloat`: the reservation is released FIRST, so a draw
+    /// that empties its own reservation leaves the friction to fall on free float -- and a draw
+    /// with no free float behind it is refused by name rather than quietly eating the queue's.
+    /// @dev The venue cost has already reduced backing. A custody check would count it twice.
+    /// Read only the float and reserve balances here; do not scan the currency registry.
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
-        if (friction > aU) revert FrictionExceedsFloat(friction, aU);
+        uint256 free = aU > aResU ? aU - aResU : 0;
+        if (friction > free) revert FrictionExceedsFloat(friction, free);
         aU -= friction;
     }
 
@@ -3007,7 +3144,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev A VENUE THAT CANNOT PAY IS NAMED, NOT BUBBLED. A lending vault can be lent out and a PSM
     /// drained, and the raw revert would reach a swapper wrapped in v4's hook error with nothing
     /// saying the core ran out of dollars. `VenueCannotPay` says so and carries the venue's reason.
-    function _fund(uint256 amount) internal returns (uint256 friction) {
+    /// @dev RENAMED FROM `_fund`, because `vifiUSDC` has an unrelated `_fund` of its own -- the
+    /// delay rule's top-up, which commits float to a short epoch. This one is the venue unwind:
+    /// it makes `A_U` DELIVERABLE by pulling dollars back out of the AYC adapter, which is
+    /// canon's own framing ("AYC liquidation's role at assembly is making `A_U` deliverable").
+    /// Two functions with one name across the boundary is a footgun for whoever edits next.
+    function _makeDeliverable(uint256 amount) internal returns (uint256 friction) {
         uint256 idle = usdc.balanceOf(address(this));
         if (idle >= amount || address(adapter) == address(0)) return 0;
 
@@ -3024,7 +3166,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @notice How much of the float may leave right now.
     /// @dev `aU` ALONE, never the idle USDC balance — see `drawFloat`. The float is a
-    /// ledger of what is allocatable, and `_fund` is what makes the assets follow it.
+    /// ledger of what is allocatable, and `_makeDeliverable` is what makes the assets follow it.
     /// @dev THIS FUNCTION DID NOT CHANGE WHEN THE AIRLOCK LANDED AND DID NOT NEED TO. It
     /// over-reported by exactly the genesis buffer before that, not because `aU`
     /// was the wrong thing to return, but because committed capital was sitting in `aU`.
@@ -3062,6 +3204,82 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return residual >= float ? 0 : float - residual;
     }
 
+    /// @notice Nominal reservations, live payable backing (USDC-6), and loss-mark status.
+    /// @dev A reservation is the Vault's last stage (ruled 2026-10-06): a booked loss never writes it
+    /// down, so `backing` falls short of `reserved` only while a shortfall past the whole Vault claim
+    /// stays unbooked (#184), and returns as custody does.
+    function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked) {
+        reserved = aResU;
+        (uint256 residual,) = _impairmentResidual();
+        uint256 payableFloat = residual >= aU ? 0 : aU - residual;
+        backing = payableFloat < reserved ? payableFloat : reserved;
+        lossMarked = residual == 0;
+    }
+
+    /// @notice What a NON-VAULT consumer may take: `max(0, maxDraw() - A^res_U)`, USDC 6 dp.
+    /// @dev THIS IS THE ONE `maxDraw()` IS NOT. `maxDraw()` is `vifiUSDC`'s ceiling and is the
+    /// whole float on purpose, because the reserved slice is reserved FOR it. Everything else --
+    /// a manager fee accrual, a fresh reservation, or a deployment -- bounds here instead.
+    /// `_bookFriction` charges venue costs against the recorded balance after the venue call.
+    /// @dev IT IS ALSO DEFINITION 16's FLOAT TERM. Canon measures the recall need as
+    /// `D_E = max(0, Ohat_E - A_U)`; with a reservation live that `A_U` is this number, or the
+    /// planner counts dollars that are already owed to a burned share as available to source
+    /// against.
+    /// @dev Internal for bytecode; `ViFiLens.unreservedFloat()` is the public read.
+    function unreservedFloat() internal view returns (uint256) {
+        uint256 payableFloat = maxDraw();
+        return payableFloat > aResU ? payableFloat - aResU : 0;
+    }
+
+    /// @notice The buffer floor, USDC 6 dp: the slice of the float no DEPLOYMENT may take.
+    /// @dev CANON MAKES THE FLOOR A FUNCTION AND THIS IS ONLY ITS HARDCODED MINIMUM.
+    /// `mechanism-mechanics/vault.md` sizes the real floor as `z_q * (net-outflow distribution
+    /// over tau_ayc)`, a demand-side quantile the Curator computes OFF-CHAIN, and is explicit
+    /// about the split: "the sizing math is a Curator-side (off-chain) computation; the chain
+    /// enforces only the hardcoded minimum and the decrease limit". The minimum is 1% of vault
+    /// NAV (`vault.md:109`, `governance.md:142`, OQ-4).
+    /// @dev THE SETTABLE CURATOR FLOOR AND ITS 25%-PER-EPOCH DECREASE LIMIT ARE NOT HERE. Both
+    /// are Curator-gated and this POC has no RBAC, so a setter would be an unowned lever rather
+    /// than a control. What ships is the half that needs no role: the guarantee that no
+    /// deployment can take the float below the hardcoded minimum whatever the Curator later
+    /// sets. When the role arrives the shape is `max(curatorFloor, navL() / 100)`, which keeps
+    /// this guarantee underneath it rather than replacing it.
+    /// @dev IT READS `navL()`, SO IT CARRIES THE #178 SPOT-PRICE SURFACE, stated rather than
+    /// hidden. `navL()` reaches every registered currency's vpAMM mark, so whoever moves a pool
+    /// moves this floor, in the direction that lets slightly more deploy or blocks a deploy
+    /// outright. The vpAMM door (`vpAMMHook`, #224) refuses a raw outsider swap; a user-routed
+    /// expansion or contraction still moves the mark, and pays `gamma` to. A fully-claimed
+    /// currency does not take it down: `_marks` gives such an entry zero (#187). The floor is a
+    /// backstop and not a solvency check, which is why it reads `navL()` rather than a cached
+    /// figure.
+    /// @dev Internal for bytecode; `ViFiLens.floatBufferFloor()` is the public read.
+    function floatBufferFloor() internal view returns (uint256) {
+        return navL() / BUFFER_FLOOR_DIVISOR;
+    }
+
+    /// @notice What a DEPLOYMENT may take out of the float: `A_U - A^res_U - floor`, USDC 6 dp.
+    /// @dev CANON'S OWN SENTENCE, IMPLEMENTED LITERALLY: "The floor is one comparison at deploy
+    /// time (`A_U - floor` is the deployable float)" (`vault.md`, Layer 2). The reservation is
+    /// subtracted as well because the two guard different things and both bind: `A^res_U` is
+    /// cash already owed to a burned share, the floor is cash not yet owed to anyone and
+    /// deliberately kept that way.
+    /// @dev IT SATURATES RATHER THAN REVERTING. A float already under its floor is the ordinary
+    /// consequence of redemptions being paid -- `drawFloat` bounds on `maxDraw()` and is
+    /// SUPPOSED to be able to empty the float -- so "nothing may deploy right now" is the
+    /// correct answer and not an error. Reverting here would turn a routine drawdown into a
+    /// bricked genesis path.
+    /// @dev THE FLOOR IS NOT ON `maxDraw()` AND THAT DIRECTION IS THE WHOLE POINT. The floor
+    /// exists to keep the redemption promise deliverable; applying it to the redemption path
+    /// itself would use the guarantee to block what it guarantees. Fees, friction and
+    /// reservations bound on `unreservedFloat()` for the same reason -- none of them is a
+    /// deployment, and bricking a swap's friction booking on a low float would be a liveness
+    /// bug bought for nothing.
+    function deployableFloat() public view returns (uint256) {
+        uint256 free = unreservedFloat();
+        uint256 floor_ = floatBufferFloor();
+        return free > floor_ ? free - floor_ : 0;
+    }
+
     /// @dev The two sides of canon's stage-3 door (`core-maths.md:429`), read together because
     /// they are only meaningful against each other -- `WaterfallLib.impairmentResidual` holds the
     /// body and the derivation of both.
@@ -3089,7 +3307,29 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT -- the reason is recorded with
     /// the body, in the library.
     function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
-        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU, usdc, adapter);
+        uint256 reserved = aResU;
+        uint256 lossAbsorbingFloat = aU - reserved;
+        uint256 protectedClaims = tU + reserved;
+        return
+            WaterfallLib.impairmentResidual(currencies, currencyIds, lossAbsorbingFloat, protectedClaims, usdc, adapter);
+    }
+
+    /// @dev The ledger half of the mark, shared by `markYield` and termination's own mark.
+    /// @dev THE LADDER SEES ONLY THE UNRESERVED FLOAT, and the reservation rides with the purse on
+    /// the senior side of the aggregate: in `M_U` in full, absorbable by no stage. A reservation is
+    /// owed to `vifiUSDC` shares that have already burned, at a price already struck. Ruled
+    /// 2026-10-06: the reserved slice is the Vault's LAST stage, past the forced realization and
+    /// ahead of Beta. This build has no stage past 3 (#184), so a shortfall that reaches it stays
+    /// unbooked, and `maxDraw`'s custody clamp is what holds the reservation's draw back by it.
+    function _markLedger() internal returns (uint256 y, uint256 shortfall) {
+        uint256 reserved = aResU;
+        uint256 lossAbsorbingFloat = aU - reserved;
+        uint256 protectedClaims = tU + reserved;
+        uint256 free;
+        (y, free, shortfall) = WaterfallLib.markYield(
+            currencies, currencyIds, aycMarked, lossAbsorbingFloat, protectedClaims, usdc, adapter
+        );
+        aU = free + reserved;
     }
 
     /// @dev THE APPORTIONMENT ITSELF, WRITTEN ONCE, so that `realizationShare(id)` and
@@ -3216,7 +3456,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
     function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
-        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        (y, shortfall) = _markLedger();
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
         // ledger could take and told us what it could not; the raise is the handler, and it is one
         // internal call away. What used to happen instead was a revert, which threw the absorption
@@ -3387,7 +3627,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// beside `NAV_LP` rather than inside it, and Proposition 9 (`:671`) makes it a separate
     /// claimant `pi_U` — "fixed USD rent, paid in USDC" — with `:686` blunt that "`B_U`
     /// accrues only to `S_G`". A `navL()` that summed both would report the vault's share
-    /// price as including money owed to somebody else, and `MetaVifiFloatStrategy` would mint
+    /// price as including money owed to somebody else, and `vifiUSDC` would mint
     /// and burn L against it.
     /// @dev IT IS EXCLUDED THE SAME WAY `V_F(W_F)` AND THE G-BOOK ARE, not on a different
     /// principle: this function is the L-book alone, and every claim that is not the vault's
@@ -3434,20 +3674,58 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// (21,854 at the fixture's construction) and floors away; after a bare mint it is the
     /// whole R leg of the mint, and a bare mint raising navL by exactly the dollars it took
     /// in is the property that pins it.
-    /// @dev ONE FLOOR PER CURRENCY, over that currency's whole contribution rather than one
-    /// floor per mark. The marks are summed in WAD and truncated once, so this is NOT
-    /// bit-identical to `A_U + Sum navLP(id) + Sum floor(parked)` -- it is up to one 6-dp
-    /// unit per currency larger, because that decomposition discards each term's remainder
-    /// separately. Fewer floors is the more faithful number and the direction is still down.
+    /// @dev THE SUM IS TAKEN IN WAD AND FLOORED ONCE, BY `navL()`, where this used to floor each
+    /// currency's contribution as it went. The old note here argued for exactly that -- "fewer
+    /// floors is the more faithful number and the direction is still down" -- and it is now true
+    /// rather than aspirational, because the WAD sum is the thing that exists and both public
+    /// views are projections of it. The four USD buckets are 6 dp and widen by `USDC_TO_WAD`
+    /// EXACTLY, so nothing is given up by summing here instead of in the narrow domain, while
+    /// `_marks` already returns WAD and is added untouched.
     /// @dev UNBOUNDED ENUMERATION. The registry has no cap, so this loop's cost grows with
-    /// every currency registered and there is a count past which `navL()` cannot be called at
-    /// all. That is `Valuations.nav`'s own growth problem, and out
-    /// of scope for the POC -- recorded here because the float strategy calls this on every
-    /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
-    /// @dev THE BODY IS `WaterfallLib.navL`, DELEGATECALLED, with `_marks` beside it (for
+    /// every currency registered and there is a count past which the NAV views cannot be called
+    /// at all. That is `Valuations.nav`'s own growth problem, and out
+    /// of scope for the POC -- recorded here because the vifiUSDC vault calls this on every
+    /// share-price read, which makes the ceiling a liveness bound and not merely a view's.
+    /// @dev THE BODY IS `WaterfallLib.navWad`, DELEGATECALLED, with `_marks` beside it (for
     /// EIP-170). Its reasoning moved with it.
-    function navL() external view returns (uint256) {
-        return WaterfallLib.navL(currencies, currencyIds, aU, poolManager);
+    function _navWad() internal view returns (uint256) {
+        return WaterfallLib.navWad(currencies, currencyIds, aU, poolManager);
+    }
+
+    /// @dev ONE FLOOR OVER THE WHOLE SUM, where this used to floor each currency's marks
+    /// separately. The old docblock argued for exactly this -- "Fewer floors is the more faithful
+    /// number and the direction is still down" -- and deriving from `_navWad()` is what finally
+    /// makes it true, because the WAD sum is now the thing that exists and this is its
+    /// projection. The two differ by at most one 6-dp unit per registered currency, always in
+    /// this direction, and `vifiUSDC` prices against the WAD form, so the
+    /// published share price moves by that much once at the cutover and never again.
+    function navL() public view returns (uint256) {
+        return _navWad() / USDC_TO_WAD;
+    }
+
+    /// @notice Canon's vault NAV `N = A_U + Sum_i NAV_LP(i)` (Definition 11, `core-maths.md:700`),
+    /// 18 dp WAD. The quantity `vifiUSDC` prices every deposit and strikes every epoch settlement
+    /// against.
+    /// @dev IT IS `navL()`'s SUM, NOT A SECOND ONE. Definition 11's `N` and the L-book this
+    /// contract has always summed are the same quantity, term for term:
+    /// `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)` (`:661`) against
+    /// `c.qU`, `_headroom(c)`, `c.hU`, and the two halves `_marks` returns. `B_U` is outside it by
+    /// Proposition 9, which is the `c.qU`-not-`c.bU` line in `_navWad`. So this view adds a
+    /// DOMAIN, not an enumeration, and the two answers can never disagree about composition.
+    /// @dev WAD IS THE PRIMARY FORM AND THE 6-dp ONE IS DERIVED, which is fixed upstream rather
+    /// than chosen here: "Named views do not scale ... `nav()` returns 18d WAD. There is no
+    /// outgoing delta and therefore no sub-scale residue to keep protocol-side, and the residue's
+    /// direction would not be well-defined in any case: flooring `N` understates it, which on the
+    /// deposit path mints more shares and so rounds toward the depositor, against the policy"
+    /// (vificore section 6.6). `vifiUSDC` prices `shares = d * s / N`, so a pre-floored `N` mints
+    /// MORE shares for the same dollars: the floor would round against the holders it exists to
+    /// protect. Returning exact WAD transports no rounding at all and lets each use site round in
+    /// its own direction.
+    /// @dev NO ADAPTER CALL, AND NO AYC SUMMAND. Adapter value is already booked into these
+    /// buckets at haircut by the signed mark (`:429`), so a heavy or reverting adapter cannot
+    /// stall this read; the unrecognized slack `value(AUM) - M_U` stays outside `N` by design.
+    function nav() external view returns (uint256) {
+        return _navWad();
     }
 
     /// @notice Canon's removal bound `S^res_R` for one registered currency, WAD: what a P8 may take
@@ -3616,20 +3894,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function currency(bytes32 id) external view returns (Currency memory) {
         return _currency(id);
     }
-
-    /// @notice Whether the Guardian has stopped the whole singleton right now.
-    /// @dev COMPUTED, NOT STORED. There is no boolean anywhere -- the answer is the deadline
-    /// against the clock, which is what lets a pause lift itself.
-
-    /// @notice Whether `id` is stopped right now, at EITHER scope.
-    /// @dev IT ORs THE TWO DEADLINES, so a global pause reads through every VFE and a caller
-    /// never has to check both. The reverse is not true: `isPaused()` reports only the
-    /// singleton, because a single stopped venue is not a stopped protocol.
-    /// @dev IT DOES NOT REVERT FOR AN UNKNOWN ID, deliberately, and reads `false`. This is a
-    /// view a front end calls before deciding whether to offer a button; making it throw where
-    /// `currency(id)` already throws would give the caller a second way to ask the same
-    /// question and one more failure to handle. `pause` itself DOES refuse an unknown id,
-    /// which is where that guard belongs -- at the write.
 
     /// @notice The configured ceiling on one `pause` call's duration, seconds.
     function pauseMax() external view returns (uint256) {

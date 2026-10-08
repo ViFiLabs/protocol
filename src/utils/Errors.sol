@@ -2,6 +2,9 @@
 pragma solidity 0.8.30;
 
 library Errors {
+    error Vault__LossNotMarked();
+    error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
+
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();
 

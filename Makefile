@@ -70,16 +70,18 @@ CURRENCY_CONFIG = config/$(CURRENCY).config.toml
 # OracleGate (it deploys the chain's OracleZk) and is required for every currency.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 
-# Step 3's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
+# Step 3's inputs: the LP share vault (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
 # whole provision.
+# DEPRECATED: STRATEGY remains an input alias. Use LP_VAULT for the share vault.
 STRATEGY ?= 0x0000000000000000000000000000000000000000
+LP_VAULT ?= $(STRATEGY)
 FLOAT_AMOUNT ?= 100000000000
 
-# The vault's own asset, read off the strategy itself instead of a chain map: the approve in
+# The vault's own asset, read off the LP vault itself instead of a chain map: the approve in
 # `fund-float` cannot name another token, and the recipe stays chain-agnostic. Empty when the
-# strategy holds no code or answers nothing, which is what `check-strategy` refuses.
-FLOAT_ASSET = $(shell $(CAST) call $(STRATEGY) "asset()(address)" --rpc-url $(RPC_URL) 2>/dev/null)
+# LP vault holds no code or answers nothing, which is what `check-lp-vault` refuses.
+FLOAT_ASSET = $(shell $(CAST) call $(LP_VAULT) "asset()(address)" --rpc-url $(RPC_URL) 2>/dev/null)
 
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
@@ -94,7 +96,7 @@ COVERAGE_MIN ?= 95
 .PHONY: fund-float fund-float-simulate
 .PHONY: prepare-currency prepare-currency-simulate
 .PHONY: approve-issuer approve-issuer-simulate
-.PHONY: check-password check-sender check-rpc check-core check-keeper check-strategy
+.PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
@@ -254,7 +256,7 @@ deploy-mocks: check-password check-sender check-rpc
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the six
 # delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
-# (setKeeper), the MetaVifiFloatStrategy (vifiUSDC), the AYC adapter (setAdapter) and the chain's
+# (setKeeper), the VifiUSDC share vault (setVault), the AYC adapter (setAdapter) and the chain's
 # OracleGate (Curator doors mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)].
 # The -simulate twin differs only by omitting --broadcast; run it first. USDC and VAULT are
 # required where the network maps none (Base Sepolia), refused where it does.
@@ -272,8 +274,7 @@ deploy-mocks: check-password check-sender check-rpc
 #
 # ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
 # so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
-# holds no code. The same key becomes the float strategy's Yearn management / keeper / fee recipient,
-# which the sweep does not move (the Yearn cut is being replaced).
+# holds no code.
 #   make deploy-vifi USDC=0x... VAULT=0x...   # Base Sepolia, over the deploy-mocks MockUSDC and MockERC4626
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
@@ -293,20 +294,20 @@ deploy-vifi: check-password check-sender check-rpc
 		--broadcast
 
 # Step 3: fund the float, the whole door into A_U. Two `cast send`s, because the ERC-4626 deposit
-# moves the asset with `transferFrom`: an approve for the strategy, then `deposit(assets, receiver)`.
-# The asset is read off the strategy (`asset()`), so the approve cannot target another token, and
+# moves the asset with `transferFrom`: an approve for the LP vault, then `deposit(assets, receiver)`.
+# The asset is read off the LP vault (`asset()`), so the approve cannot target another token, and
 # the shares go to the signing account, which must hold the USDC. `FLOAT_AMOUNT` is raw 6 dp.
-# STRATEGY is the `vifiUSDC` `deploy-vifi` printed, from this chain's committed broadcast record.
-#   make fund-float CHAIN_ID=84532 STRATEGY=0x...
-#   make fund-float CHAIN_ID=8453  STRATEGY=0x...
-fund-float: check-password check-sender check-rpc check-strategy
+# LP_VAULT is the `vifiUSDC` `deploy-vifi` printed, from this chain's committed broadcast record.
+#   make fund-float CHAIN_ID=84532 LP_VAULT=0x...
+#   make fund-float CHAIN_ID=8453  LP_VAULT=0x...
+fund-float: check-password check-sender check-rpc check-lp-vault
 	@set -euo pipefail; \
 	echo "asset:    $(FLOAT_ASSET)"; \
-	echo "strategy: $(STRATEGY)"; \
+	echo "LP vault: $(LP_VAULT)"; \
 	echo "amount:   $(FLOAT_AMOUNT) [6 dp]"; \
-	$(CAST) send $(FLOAT_ASSET) "approve(address,uint256)" $(STRATEGY) $(FLOAT_AMOUNT) \
+	$(CAST) send $(FLOAT_ASSET) "approve(address,uint256)" $(LP_VAULT) $(FLOAT_AMOUNT) \
 		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL); \
-	$(CAST) send $(STRATEGY) "deposit(uint256,address)" $(FLOAT_AMOUNT) $(VIFI_SENDER) \
+	$(CAST) send $(LP_VAULT) "deposit(uint256,address)" $(FLOAT_AMOUNT) $(VIFI_SENDER) \
 		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
 
 # The -simulate twin sends nothing: it reads the asset, the sender's balance, the current allowance
@@ -314,15 +315,15 @@ fund-float: check-password check-sender check-rpc check-strategy
 # the vault cannot take. `cast` decorates a uint with a human-readable tail (`100000000000 [1e11]`),
 # so every read takes its first field, and the comparisons run in awk, where a `maxDeposit` of
 # 2**256-1 stays a double instead of overflowing a bash integer.
-fund-float-simulate: check-password check-sender check-rpc check-strategy
+fund-float-simulate: check-password check-sender check-rpc check-lp-vault
 	@set -euo pipefail; \
 	balance=$$($(CAST) call $(FLOAT_ASSET) "balanceOf(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	allowance=$$($(CAST) call $(FLOAT_ASSET) "allowance(address,address)(uint256)" $(VIFI_SENDER) $(STRATEGY) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	limit=$$($(CAST) call $(STRATEGY) "maxDeposit(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	shares=$$($(CAST) call $(STRATEGY) "previewDeposit(uint256)(uint256)" $(FLOAT_AMOUNT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	allowance=$$($(CAST) call $(FLOAT_ASSET) "allowance(address,address)(uint256)" $(VIFI_SENDER) $(LP_VAULT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	limit=$$($(CAST) call $(LP_VAULT) "maxDeposit(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	shares=$$($(CAST) call $(LP_VAULT) "previewDeposit(uint256)(uint256)" $(FLOAT_AMOUNT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
 	echo "chain:     $(CHAIN_ID)"; \
 	echo "asset:     $(FLOAT_ASSET)"; \
-	echo "strategy:  $(STRATEGY)"; \
+	echo "LP vault:  $(LP_VAULT)"; \
 	echo "sender:    $(VIFI_SENDER)"; \
 	echo "amount:    $(FLOAT_AMOUNT) [6 dp], mints $$shares shares"; \
 	echo "balance:   $$balance, allowance: $$allowance, maxDeposit: $$limit"; \
@@ -339,7 +340,7 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 #
 # ADMISSION NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the
 # whole provision out of A_U, and the only way in is putFloat, which is
-# onlyFloatStrategy -- i.e. an LP depositing USDC into the MetaVifiFloatStrategy
+# onlyVault -- i.e. an LP depositing USDC into the VifiUSDC
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # prepare-currency refuses an unfunded float by name, before anything is sent.
 check-core:
@@ -356,9 +357,11 @@ check-keeper:
 	@test -n "$(KEEPER)" || { echo "error: KEEPER unset - pass KEEPER=<VifiKeeper address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$$($(CAST) code $(KEEPER) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at KEEPER=$(KEEPER) on chain $(CHAIN_ID) - an EOA would answer every registration call as a no-op"; exit 1; }
 
-check-strategy:
-	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
-	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
+check-lp-vault:
+	@python3 tooling/verify_lp_vault.py --vault "$(LP_VAULT)" --chain "$(CHAIN_ID)" --cast "$(CAST)" --rpc "$(RPC_URL)"
+
+# DEPRECATED: use check-lp-vault.
+check-strategy: check-lp-vault
 
 # Step 2, straight after genesis: the read lens, bound to the live core. It needs no currency to
 # exist, since every getter reads the core live. No core-side binding and no

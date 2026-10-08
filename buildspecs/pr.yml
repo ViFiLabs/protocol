@@ -52,6 +52,15 @@ phases:
       - forge fmt --check
       # Keeps first-party event declarations in the admitted contract interfaces.
       - python3 tooling/check_event_surface.py
+      - python3 tooling/check_contract_layout.py
+      - python3 -m unittest discover -s test/tooling -p 'test_*.py'
+      # Regression tripwire for the Denaria class (unchecked signed-to-unsigned
+      # casts): forge's own lint rule, scoped to this one rule so it does not
+      # also gate on unrelated style lints the team has not signed off on.
+      # A new unguarded `uint256(int256(...))` fails here; an intentionally
+      # safe one carries a `forge-lint: disable-next-line(unsafe-typecast)`
+      # comment with a reason, same convention as the existing disables.
+      - forge lint --only-lint=unsafe-typecast src
       # --isolate runs each top-level call as its own transaction: required
       # for the gas accounting behind the snapshots to be accurate.
       - forge test --isolate -vvv

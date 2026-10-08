@@ -78,7 +78,7 @@ contract MintTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -341,7 +341,7 @@ contract MintTest is ForkFixture {
 
     /// @dev The dollars in are booked as this currency's escrow (`S_U`), NOT as float.
     /// `A_U` is the undeployed pot `drawFloat` is bounded by, so crediting the mint's escrow
-    /// there would let the Yearn strategy withdraw the dollars standing behind newly minted
+    /// there would let `vifiUSDC` withdraw the dollars standing behind newly minted
     /// R -- and `navL()` would count them twice, once raw and once through the marks
     /// on the R and F they back. Canon keeps them apart for the same reason:
     /// `M_U = A_U + Sum E_U(i)` (`core-maths.md:153`).

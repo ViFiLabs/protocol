@@ -78,6 +78,100 @@ contract GenesisMathTest is Test {
         this.constructExternal(D, OR, 20e18, 0);
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Differential oracle                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Differential oracle for `construct` (test/differential/genesis_math.py).
+    /// Every field is a rational floor, so the reference is EXACT integer arithmetic on
+    /// fractions rather than a 50-digit approximation, and it re-derives each field from
+    /// the canon definitions and floors once per canon step rather than replaying the
+    /// Solidity op order: a swapped operand, the historical seeding at O_R instead of
+    /// I_R, or a floor moved between steps disagrees on some input below. The grid holds
+    /// both sides of the feasibility cliff, the sharpest rounding surface the
+    /// construction has — see the cliff test under it.
+    function test_differential_construct_matchesTheReference() public {
+        uint256[10] memory provisions =
+            [uint256(100e18), 100e18, 100e18, 100e18, 1e12, 1e12, 1e24, 1e18, 100e18, 100e18];
+        uint256[10] memory oRs = [uint256(18e18), 18e18, 18e18, 18e18, 18e18, 18e18, 1e21, 5e17, 18e18, 18e18];
+        uint256[10] memory iRs = [uint256(10e18), 10e18, 15e18, 16e18, 1, 1, 1e20, 2e17, 1, 20e18];
+        uint256[10] memory zetas = [uint256(0), 0.05e18, 0, 0, 0, 0.5e18, 0.5e18, 0, 0, 0];
+
+        for (uint256 i = 0; i < provisions.length; i++) {
+            _assertMatchesReference(provisions[i], oRs[i], iRs[i], zetas[i]);
+        }
+    }
+
+    /// @notice The feasibility cliff sits where the FLOORS put it, one WEI above the rational
+    /// boundary, not a whole WAD above it. At Example 5's numbers (zeta = 0) Proposition
+    /// 7(iii)'s boundary restates as 110*I_R + 180e18 <= 1800e18, so the exact rational root
+    /// is I_R = 1620e18/110 = 14.727272...e18. Its integer floor is the last I_R admitted,
+    /// parking Z_F at 80 WEI, and one wei more is refused.
+    /// @dev CORRECTED FROM THE FIRST DRAFT, which pinned I_R = 15e18 as admitted with
+    /// Z_F = 20e18. Run against the real contract, I_R = 15e18 REVERTS: claims = 1830e18
+    /// against F_0 = 1800e18. The draft reused W_F = 280e18 from the I_R = 10e18 example
+    /// (`test_example5_s0`) without re-deriving it for I_R = 15e18, missing that
+    /// `W_F = iota*provision*(O_R+I_R)` depends on I_R through the FMR term, even though it
+    /// is genuinely invariant in zeta (the claim `test_example5_s2...` makes correctly,
+    /// above). Caught by running `forge test`, not by re-reading the arithmetic.
+    function test_differential_theFeasibilityCliffSitsWhereTheFloorsPutIt() public {
+        uint256 ceilingNumerator = 1620e18;
+        uint256 lastFeasibleIR = ceilingNumerator / 110; // the rational root's integer floor
+        uint256 firstInfeasibleIR = lastFeasibleIR + 1;
+
+        // Admitted, one wei under the rational boundary's floor.
+        GenesisMath.Genesis memory g = GenesisMath.construct(100e18, OR, lastFeasibleIR, 0);
+        assertEq(g.yF, lastFeasibleIR * 100, "Y_F = I_R * X_R, exact: X_R/1e18 = 100 divides evenly");
+        assertEq(g.zF, 80, "and the floors leave 80 WEI of F_0 parked, nowhere near a whole unit");
+        _assertMatchesReference(100e18, OR, lastFeasibleIR, 0);
+
+        // The first wei the floors refuse.
+        vm.expectPartialRevert(GenesisMath.Infeasible.selector);
+        this.constructExternal(100e18, OR, firstInfeasibleIR, 0);
+        _assertMatchesReference(100e18, OR, firstInfeasibleIR, 0);
+    }
+
+    /// @dev One grid cell: the reference decides, the construction is checked against
+    /// its decision, field by field when it builds and by selector when it refuses.
+    function _assertMatchesReference(uint256 p, uint256 o, uint256 i, uint256 z) internal {
+        uint256[7] memory want = _reference(p, o, i, z);
+
+        try this.constructExternal(p, o, i, z) returns (GenesisMath.Genesis memory g) {
+            assertEq(want[6], 0, "the reference admits what the construction built");
+            assertEq(g.xR, want[0], "X_R");
+            assertEq(g.f0, want[1], "F_0");
+            assertEq(g.yF, want[2], "Y_F");
+            assertEq(g.wF, want[3], "W_F");
+            assertEq(g.zF, want[4], "Z_F");
+            assertEq(g.cU, want[5], "C_U");
+        } catch (bytes memory reason) {
+            assertFalse(want[6] == 0, "the construction refused an input the reference admits");
+            if (want[6] == 1) {
+                assertTrue(
+                    bytes4(reason) == GenesisMath.ZeroPoolLeg.selector,
+                    "the reference's dust door is the contract's ZeroPoolLeg"
+                );
+            } else {
+                assertTrue(
+                    bytes4(reason) == GenesisMath.Infeasible.selector,
+                    "the reference's infeasibility door is the contract's Infeasible"
+                );
+            }
+        }
+    }
+
+    /// @dev The reference model over FFI, ABI-decoded as the seven words it prints.
+    function _reference(uint256 p, uint256 o, uint256 i, uint256 z) internal returns (uint256[7] memory out) {
+        string[] memory inputs = new string[](6);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/genesis_math.py";
+        inputs[2] = vm.toString(p);
+        inputs[3] = vm.toString(o);
+        inputs[4] = vm.toString(i);
+        inputs[5] = vm.toString(z);
+        return abi.decode(vm.ffi(inputs), (uint256[7]));
+    }
+
     function constructExternal(uint256 p, uint256 o, uint256 i, uint256 z)
         external
         pure

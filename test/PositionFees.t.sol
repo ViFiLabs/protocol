@@ -77,7 +77,13 @@ contract PositionFeesTest is ForkFixture {
 
     // `Expansion.t.sol`'s genesis sizing, reused rather than re-derived: the same currency
     // whose registration, mint and swap paths that suite already proves.
-    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    /// @dev ABOVE `PROVISION` BY THE BUFFER FLOOR, which is what makes this genesis fundable at
+    /// all. `MetaVifi.deployableFloat()` holds back `navL() / 100` (canon's OQ-4 hardcoded
+    /// minimum, `mechanism-mechanics/vault.md` Layer 2), and before any currency exists `navL()`
+    /// IS this float -- so a float seeded at exactly the provision refuses its own genesis.
+    /// `p + p / 99` is the smallest seed whose deployable slice is exactly `p`, which keeps
+    /// `PROVISION` below meaning what it meant before the floor landed.
+    uint256 internal constant GENESIS_FLOAT = PROVISION + PROVISION / 99;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant EXPAND_IN = 10_000e6;
@@ -93,7 +99,7 @@ contract PositionFeesTest is ForkFixture {
         meta = _deployGovernedCore(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         donor = new Donor(IPoolManager(Addresses.POOL_MANAGER));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

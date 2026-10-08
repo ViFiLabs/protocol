@@ -4,18 +4,17 @@ pragma solidity 0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment, in one broadcast: the six delegatecalled libraries,
 /// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
-/// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, the
-/// `MetaVifiFloatStrategy` that is the vifiUSDC vault, the AYC venue bound by `setAdapter`, and the
-/// chain's `OracleGate` with its Curator doors mapped. Its last calls sweep every role to
-/// `[governance.<chainId>]`. After it, admitting a currency is the Curator Safe's
-/// (`03_PrepareCurrency` writes the batch). There is no router step: swaps go through each
-/// currency's VARQ pool (D107).
+/// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, the `VifiUSDC` share
+/// vault bound by `setVault`, the AYC venue bound by `setAdapter`, and the chain's `OracleGate`
+/// with its Curator doors mapped. Its last calls sweep every role to `[governance.<chainId>]`.
+/// After it, admitting a currency is the Curator Safe's (`03_PrepareCurrency` writes the batch).
+/// There is no router step: swaps go through each currency's VARQ pool (D107).
 /// @dev Thin, untested shell: configuration resolution and the whole wiring live in
 /// `Deploy.genesis`, which `test/DeployGenesis.t.sol` drives on a fork. This contract adds only
 /// what cannot run under test: broadcast, logging, and the disposable run report.
@@ -72,7 +71,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// MEASURED, forge 1.5.1, against anvil forked from Base mainnet, `--broadcast`. First run:
 /// EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2` `WaterfallLib`, `CREATE2`
 /// `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`, `CALL setFactory`,
-/// `CREATE` `MetaVifiFloatStrategy`, `CALL setFloatStrategy`. All eleven placeholders in
+/// `CREATE` `VifiUSDC`, `CALL setVault`. All eleven placeholders in
 /// `MetaVifi`'s deployed runtime hold the three real addresses at exactly the offsets its
 /// artifact's `linkReferences` name, `TerminationLib`'s own runtime holds `AirlockLib`'s
 /// address at its one offset, and no `__$` placeholder survives anywhere in either.
@@ -148,7 +147,6 @@ contract DeployVifi is Script {
         // invocation layer rather than one a constructor rejects.
         Deploy.checkGovernanceCode(p.appointment);
         Deploy.checkRentedInfra();
-        Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
 
         console.log("chain:            %s", block.chainid);
@@ -156,7 +154,6 @@ contract DeployVifi is Script {
         console.log("RR^max (WAD):     %s", p.rrMax);
         console.log("USDC:             %s", p.usdc);
         console.log("AYC vault:        %s", p.aycVault);
-        console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
@@ -183,6 +180,8 @@ contract DeployVifi is Script {
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
         p.maxGainBps = Deploy.resolveMaxGainBps(config);
+        (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
+        (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
 
     function _logGenesis(Deploy.Genesis memory g, VifiGovernance.Appointment memory a) internal view {
@@ -193,7 +192,7 @@ contract DeployVifi is Script {
         console.log("vpAMM door:       %s", g.door);
         console.log("ViFiFactory:      %s", address(g.factory));
         console.log("VifiKeeper:       %s", address(g.keeper));
-        _logFloatStrategy(g.floatStrategy);
+        _logVault(g.vault);
         console.log("ERC4626Adapter:   %s", address(g.adapter));
         console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
         console.log("OracleGate:       %s", address(g.oracleGate));
@@ -225,50 +224,34 @@ contract DeployVifi is Script {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                vifiUSDC - the float vault                  */
+    /*                vifiUSDC - the share vault                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The LP-facing vault, deployed and bound above. **This function used to report
-    /// its absence; the layer is no longer absent.**
-    /// @dev `MetaVifiFloatStrategy` IS `vifiUSDC`. There is no separate vault contract still
-    /// to come and none is missing: the LP-facing vault is deliberately
-    /// **rented from Yearn** rather than built as a first-party ERC-7540 — an async vault is
-    /// the one component nobody deploys for us — so the whole first-party half is this strategy, a
-    /// Yearn `BaseStrategy` whose deposit is `MetaVifi.putFloat`, whose withdrawal is
-    /// `drawFloat` and whose report is `navL()`. Every vault-facing entry point an LP
-    /// or an allocator touches — `deposit`, `withdraw`, `maxWithdraw`, `report`, the ERC-20
-    /// share surface — reaches it through its fallback, `DELEGATECALL`ed to Yearn's
-    /// `TokenizedStrategy` singleton, so it is not on this contract's own ABI. The address
-    /// printed here is the one an LP deposits into.
-    /// @dev WHAT UNBLOCKED IT WAS A PIN, NOT A PATCH. `BaseStrategy` carries no logic
-    /// of its own and delegatecalls a HARDCODED `tokenizedStrategyAddress`, so that address
-    /// IS the strategy's implementation — a `constant` compiled into the bytecode, settable
-    /// by no constructor, setter or override. This repo pinned `lib/tokenized-strategy` to a
-    /// commit on Yearn's MASTER branch, where the constant is a Foundry test placeholder
-    /// (`0x2e234DAe75C793f67A35089C9d99245E1C58470b`, which holds no code on Base), and a
-    /// delegatecall to a codeless address SUCCEEDS with empty returndata — so a strategy
-    /// built from that pin would have deployed, bound, passed `setFloatStrategy` and then
-    /// answered nothing forever with no revert to say so. Yearn's RELEASE TAGS bake in the
-    /// singleton deployed for that release; the submodule is pinned to `v3.0.4`, whose
-    /// `BaseStrategy.sol:100` hardcodes `Addresses.YEARN_TOKENIZED_STRATEGY` —
-    /// `apiVersion()` "3.0.4", `FACTORY()` == `Addresses.YEARN_FACTORY`, the same Yearn
-    /// deployment on Base. Nothing is etched and nothing of Yearn's is ours to maintain.
-    /// @dev THE THREE GUARDS THAT PIN IT, and which failure each one owns.
-    /// `Deploy.checkYearnSingleton` refuses a CHAIN where that singleton holds no code, one
-    /// frame before the broadcast. `test/FloatStrategy.t.sol` reads
-    /// `tokenizedStrategyAddress()` off the DEPLOYED strategy and compares it to the same
-    /// constant, which is what fires on a careless re-pin regardless of chain state. And the
-    /// tag itself is what makes the pin durable: `v3.0.4` is correct upstream, so there is
-    /// no local edit for `git submodule update` to revert.
-    /// @dev THE YEARN ROLES LAND ON THE DEPLOY KEY. `BaseStrategy`'s constructor initializes
-    /// management, keeper and the performance-fee recipient to `msg.sender`, and `sweepRoles` does
-    /// not move them: the Yearn cut is being replaced wholesale, and this vault with it.
-    function _logFloatStrategy(MetaVifiFloatStrategy strategy) internal view {
-        console.log("vifiUSDC:         %s", address(strategy));
-        console.log("  (MetaVifiFloatStrategy - the 4626 an LP deposits into)");
-        console.log("  code size:      %s bytes", address(strategy).code.length);
-        console.log("  singleton:      %s", Addresses.YEARN_TOKENIZED_STRATEGY);
-        console.log("  bound to core:  setFloatStrategy called in this broadcast");
+    /// @notice The LP-facing vault, deployed and bound above.
+    /// @dev `vifiUSDC` IS A FIRST-PARTY CONTRACT. The LP vault was once rented from Yearn -- a
+    /// `BaseStrategy` whose deposit was `MetaVifi.putFloat`, whose withdrawal was `drawFloat`
+    /// and whose report was `navL()`, with the whole ERC-4626 share surface reached by
+    /// `DELEGATECALL` to Yearn's `TokenizedStrategy` singleton and therefore absent from its own
+    /// ABI. An asynchronous vault was the one component nobody deploys for us, so the rented one
+    /// stood in until it was built.
+    /// @dev WHAT CHANGED IS THE REDEMPTION LEG, and it is why the rental could not simply
+    /// continue. Yearn's vault withdraws SYNCHRONOUSLY, bounded by whatever float happens to be
+    /// deliverable; canon's Definition 12 batches redemptions into epochs, fixes the quantity at
+    /// a cutoff, and discovers the price at fulfilment. That is not a configuration of the
+    /// rented shape, it is a different machine -- and a request-time price is precisely the
+    /// bank-run subsidy the epoch machine exists to prevent.
+    /// @dev WHAT THE MIGRATION GAVE UP, recorded because it is easy to lose: Yearn's stored
+    /// `totalAssets` made deposit-time mark manipulation impossible rather than merely guarded,
+    /// and its keeper-gated report with a ten-day profit unlock meant no single observation
+    /// could step the share price. `vifiUSDC` reads NAV live with no gate (ruled 2026-09-27):
+    /// a bracket is priced by `gamma` on both VARQ legs and the entry and exit fees instead. The
+    /// address printed here is the one an LP deposits into.
+    function _logVault(VifiUSDC vifiUsdc) internal view {
+        console.log("vifiUSDC:         %s", address(vifiUsdc));
+        console.log("  (the ERC-7540 share vault an LP deposits into)");
+        console.log("  code size:      %s bytes", address(vifiUsdc).code.length);
+        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(vifiUsdc).code.length);
+        console.log("  bound to core:  setVault called in this broadcast");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -295,7 +278,7 @@ contract DeployVifi is Script {
         vm.serializeAddress("report", "otc_lib", Deploy.otcLib());
         vm.serializeAddress("report", "guarantor_lib", Deploy.guarantorLib());
         vm.serializeAddress("report", "varq_lib", Deploy.varqLib());
-        vm.writeJson(vm.serializeAddress("report", "vifi_usdc", address(g.floatStrategy)), path);
+        vm.writeJson(vm.serializeAddress("report", "vifi_usdc", address(g.vault)), path);
         console.log("report:           %s", path);
     }
 }
