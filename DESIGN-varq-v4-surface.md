@@ -253,3 +253,16 @@ deposit takes the genesis branch: emptying the reserves under a standing row wou
 on `dBefore = 0`. The FT leg books into `Z_F` and the rwaFiat leg goes to the currency's Issuer;
 the core keeps no rwaFiat book, and the Issuer seeded the G-book. The sweep is not pause-gated,
 since the FT leg is an inflow to custody and the rwaFiat leg was never the protocol's.
+**D130 — The protocol's vpAMM legs keep the extreme price limit (#178).** `VARQLib._limit` passes
+`MIN_SQRT_PRICE + 1` or `MAX_SQRT_PRICE - 1`, and that stays. #178 asked for a bound because, with
+no hook on the vpAMM, an outsider could move `slot0` (including by a swap taken as ERC-6909
+claims) before a protocol leg ran, and the leg would execute at that price. D108 removed the
+premise: `vpAMMHook` admits swaps and liquidity adds from the core alone and refuses every
+donation, so the only price movement a protocol leg can meet is another protocol leg, priced and
+paid for. A reference-price bound (`P_R`, `O_R` or a TWAP) would add a revert surface on large
+legitimate trades and, against the oracle, tie swap liveness to oracle freshness, to defend
+against a move that cannot happen. What does bound each leg: `IncompleteFill` refuses a fill the
+pool cuts short, the contraction's `maxFIn` bounds its exact-out leg, and a composed route's own
+minimum on its final output is the caller's slippage control. The `navL()`-level proof that no
+outsider operation moves the mark is in `vpAMMHook.t.sol` and `vpAMMHookInvariant.t.sol`. The
+paid live-mark brackets stay accepted under the 2026-09-27 no-gate ruling (#270).
