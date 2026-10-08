@@ -218,7 +218,7 @@ interface IMetaVifi {
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
      * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
      *         the float `A_U` rather than the purse; 0 when idle USDC covered the payment.
-     * @param  to       The collector, which is the Owner that called.
+     * @param  to       The recipient the Owner named, which need not be the caller (#239).
      * @param  amount   The dollars paid out of `T_U`, USDC 6 dp.
      * @param  friction The venue friction the float bore, USDC 6 dp.
      */

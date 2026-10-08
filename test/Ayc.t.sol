@@ -451,7 +451,7 @@ contract AycTest is ForkFixture {
         uint256 aycBefore = meta.aycValue();
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
-        meta.collectManagerFee(1_000e6);
+        meta.collectManagerFee(address(this), 1_000e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1_000e6, "the Owner was paid in full");
         assertEq(meta.tU(), 0, "the purse is empty");
@@ -474,7 +474,7 @@ contract AycTest is ForkFixture {
 
         vm.expectEmit(address(meta));
         emit IMetaVifi.ManagerFeeCollected(address(this), 2_500e6, 1);
-        meta.collectManagerFee(2_500e6);
+        meta.collectManagerFee(address(this), 2_500e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
         assertEq(meta.tU(), 0, "the whole purse was collected in one call");
@@ -496,7 +496,7 @@ contract AycTest is ForkFixture {
         meta.reserveFloat(type(uint256).max);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
-        meta.collectManagerFee(2_500e6);
+        meta.collectManagerFee(address(this), 2_500e6);
     }
 
     /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --

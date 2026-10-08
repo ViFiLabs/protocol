@@ -323,6 +323,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// mode that matters is an address that looks plausible and holds no `canCall`.
     error GovernanceHasNoCode(address governance);
     error FeeExceedsPurse(uint256 requested, uint256 purse);
+    error ZeroRecipient();
     error VaultAlreadySet();
     error ZeroVault();
     error NotVault();
@@ -1501,7 +1502,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         tU += booked;
     }
 
-    /// @notice Pays `amount` of the manager purse `T_U` to the caller, who is the Owner (#239).
+    /// @notice Pays `amount` of the manager purse `T_U` to `to`, named by the Owner (#239).
     /// @dev Canon's G-50 withdrawal, in the `B_U`-rent `collect()` pattern: `T_U` falls by exactly
     /// what leaves, so `M_U = A_U + T_U + Sum E_U` falls by the same and no other bucket moves.
     /// The dollars may be at the venue, so the payout is funded the way `claimRent` funds its own,
@@ -1510,19 +1511,25 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// return, so it bears its costs ahead of every other claimant (core-maths E-9, "junior by
     /// control and by reward"). `T_U` is a fixed USD claim that earns none of the venue's yield, so
     /// charging it the venue's rounding would charge a cost without the return that pays for it.
-    /// @dev IT PAYS THE CALLER. Ruled 2026-09-29: the Owner collects to itself, because canon's
-    /// Owner is the DAO timelock and the fees are already its door (#230). What it does with the
-    /// dollars is recipient-side, outside the core.
+    /// @dev IT PAYS `to`, NOT THE CALLER. Ruled 2026-10-08, amending 2026-09-29's "the Owner collects
+    /// to itself": the caller is not always the Owner. A call relayed through
+    /// `VifiGovernance.execute` -- the only path once `OWNER_ROLE` carries an execution delay --
+    /// arrives with `msg.sender` the manager itself, which `canCall` admits mid-`execute`, and
+    /// paying the caller would strand the purse there. `AccessManager` does not expose who called
+    /// `execute`, so the Owner names the recipient. The gate still says who may collect; `to` only
+    /// says where the dollars land.
     /// @dev Pause-gated for `claimRent`'s reason: it is a USDC outflow, and the Guardian's stop is a
     /// stop on custodied dollars leaving.
+    /// @param to The recipient, normally the Owner itself. Never zero.
     /// @param amount The dollars to collect, USDC 6 dp, at most `tU`.
-    function collectManagerFee(uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
+    function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
+        if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
         tU -= amount;
         uint256 friction = _makeDeliverable(amount);
         _bookFriction(friction);
-        usdc.safeTransfer(msg.sender, amount);
-        emit ManagerFeeCollected(msg.sender, amount, friction);
+        usdc.safeTransfer(to, amount);
+        emit ManagerFeeCollected(to, amount, friction);
     }
 
     /// @notice Reserve up to `ceiling` of the unreserved float against `vifiUSDC`'s fulfilled

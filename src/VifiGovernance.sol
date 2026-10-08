@@ -260,7 +260,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
         // The Owner's one door on the core: collecting the manager purse its fees fill (#239,
-        // ruled 2026-09-29). Its other door is vifiUSDC's fees, in `bindVault`.
+        // ruled 2026-09-29; the Owner names the recipient, 2026-10-08, so a collection relayed
+        // through `execute` does not pay this contract). Its other door is vifiUSDC's fees, in
+        // `bindVault`.
         bytes4[] memory ownerSelectors = new bytes4[](1);
         ownerSelectors[0] = MetaVifi.collectManagerFee.selector;
         _bind(metaVifi, ownerSelectors, OWNER_ROLE);
