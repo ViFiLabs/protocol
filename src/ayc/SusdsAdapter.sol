@@ -70,9 +70,18 @@ contract SusdsAdapter is BaseAYCAdapter {
     IERC20 internal constant SUSDS = IERC20(Addresses.SUSDS);
     IPSM3 internal constant PSM = IPSM3(Addresses.PSM3);
 
-    /// @dev Constructor-fixed conversion premium limit [bps], bounded by SUSDS_MAX_PREMIUM_BPS.
-    /// The operator selects it before Curator admission. The core registry separately fixes
-    /// the gain ceiling; this limit controls the conversion price paid on deposit.
+    /// @notice How far above par sUSDS may be priced before `_deploy` refuses, in basis
+    /// points. Read from `config.toml`'s `[ayc].susds_max_premium_bps` by
+    /// `Deploy.resolveSusdsMaxPremiumBps` and passed in:
+    /// section 8's second bucket, a ViFi decision an operator retunes per deployment and per
+    /// venue. The operator sets it before Curator admission, and the constructor freezes it.
+    /// The core registry separately fixes the gain ceiling at admission.
+    /// @dev IT MUST BE REVISITED OVER THE VENUE'S LIFE, because the savings rate compounds
+    /// into it. Measured at `Addresses.FORK_BLOCK` the live rate is
+    /// `1.108156666934249563e27`, i.e. 1,082 bps of premium, so a bound under 1,082 refuses
+    /// every deploy today and the headroom above it is finite. Refusing is the right failure:
+    /// a rate nobody has looked at since deployment is exactly what this bound exists to stop
+    /// the adapter paying.
     uint256 internal immutable maxPremiumBps;
 
     constructor(address _metaVifi, uint256 _maxPremiumBps) BaseAYCAdapter(_metaVifi, Addresses.USDC) {

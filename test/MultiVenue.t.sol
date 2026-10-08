@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AycFixture} from "test/utils/AycFixture.sol";
+import {AycFixture} from "test/Ayc.t.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";

@@ -681,9 +681,19 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @notice DEPRECATED: singleton storage is reserved - use adapters and admissionParams instead.
     BaseAYCAdapter public adapter;
 
-    /// @notice Per-venue recognized value, USDC6. Deposits and withdrawals reconcile this
-    /// watermark with actual admitted value. A failed preview holds the watermark until a
-    /// later successful read. Losses in global slack leave it unchanged.
+    /// @notice What each AYC position was worth at the last recognition, USDC 6 dp. The
+    /// difference between its watermark and its live valuation is the unrecognized gain.
+    /// @dev MOVED BY EVERY DEPOSIT AND WITHDRAWAL, not only by `markYield`. A deposit raises
+    /// `aycValue()` by roughly what it sent, and if this did not follow it the next mark
+    /// would recognize the principal as income and credit the purses with money that was
+    /// already booked. The two writers below adjust it by what the venue ACTUALLY
+    /// realized and consumed, which are the same numbers they book friction from.
+    /// @dev KEYED BY VENUE, not a single number. With one aggregate watermark a gain in one
+    /// venue would net against an impairment in another, `markYield` would never enter its `y < 0` branch, and the
+    /// seniority waterfall would be bypassed by arithmetic. `univifi`'s `AycLib` keeps
+    /// `booked[adapter]` for the same reason. Global slack may absorb a loss, but the offset
+    /// gain cannot then be booked again. A failed preview holds this venue's watermark until
+    /// a later successful read.
     mapping(address => uint256) public aycMarked;
 
     /// @notice The Guardian's singleton stop: the protocol is live again at this timestamp.
@@ -814,6 +824,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev Appended last, per AGENTS.md section 2.
     address public keeper;
 
+    /// @dev THE BUCKETS DO NOT MOVE WHEN DOLLARS ARE DEPLOYED. `aU` stays the allocatable
+    /// float ledger and each entry's `sU` stays its escrow; what changes is only WHERE the
+    /// assets backing them sit. Canon `core-maths.md:89`: "buckets are accounting, not
+    /// earmarked assets: the asset side is a pooled mix of USDC and approved yielding
+    /// collateral (AYC), and each bucket's backing is a pro-rata claim on that pool."
     /// @dev Append-only AYC registry. The old singleton and watermark slots stay in place.
     DataTypes.AycRegistry internal ayc;
 
@@ -1273,6 +1288,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    /// @dev Canon lists an adapter as a Curator admission (`listAdapter`, `vificore:1595`).
+    /// Each admission is permanent: the venue custodies real dollars the core must be able
+    /// to pay back out, so nothing may remove it and strand them there.
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
         AycLib.listAdapter(ayc, usdc, venue, params);
     }
@@ -1918,6 +1936,33 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    /// @dev Allocator-gated and repeatable — an OPERATION, not a pointer, so it carries no
+    /// once-only clause, the same shape as `pushToHub` and `addDepth`.
+    /// @dev NOT bounded by `aU`. Canon `core-maths.md:89` makes the asset side a POOLED mix
+    /// every bucket holds a pro-rata claim on, so the dollars standing behind `sU` are as
+    /// deployable as the float's — bounding this at the float would leave every currency's
+    /// escrow permanently idle for no accounting reason. The real bound is the idle balance,
+    /// and USDC's own `transferFrom` enforces it. The admission row also bounds remaining
+    /// principal by the venue's exposure cap; a zero cap disables deposits.
+    /// @dev NO BUCKET IS RECLASSIFIED. `aU` is not credited, no `sU` is debited, and nothing
+    /// is earmarked to the venue. The only ledger this touches is the friction below.
+    /// @dev THE VENUE'S ROUNDING IS A REAL COST AND THE FLOAT PAYS IT. PSM3 floors twice on
+    /// the way in — once converting USDC to sUSDS, once again when `valuationInUSDC` prices
+    /// the position back — so the realizable value that lands is a raw USDC unit or two under
+    /// what left. Measured on the pinned fork: exactly 1 unit on a 25,000e6 deposit into a
+    /// fresh venue, and 0 on a later deposit whose two floors happened to cancel. Left
+    /// unbooked those units are a genuine shortfall of backing against the buckets, and
+    /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly
+    /// them the instant anything deploys. `A_U` absorbs it because `A_U` is the first stage
+    /// of canon's own impairment waterfall (section 5.5) and because putting the float to work is
+    /// the float's decision; the alternative, splitting a one-unit residue pro-rata across
+    /// every `sU`, costs a loop to book dust nobody can withdraw.
+    /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
+    /// ledger is corrected to whatever the venue actually realized. It cannot be computed
+    /// first — `realized` is what PSM3 did, not what it was asked to do.
+    /// @dev IT DOES NOT STOP SWAP EXITS. `contraction` and the OTC reverse leg withdraw what idle
+    /// cannot cover from listed venues through `_fund` (D110, amended 2026-09-27), so deploying idle
+    /// moves an exit's cost onto the venue's gas and rounding, not its availability.
     function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
         _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount));
     }
@@ -3129,23 +3174,43 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         aU -= friction;
     }
 
-    /// @dev Tops the idle USDC balance up to `amount` out of the AYC venues, so a path that
+    /// @dev Tops the idle USDC balance up to `amount` out of listed AYC venues, so a path that
     /// must pay exact dollars can pay them wherever the assets happen to be sitting. No-ops
-    /// when the balance already covers the payment, which is what leaves every pre-AYC path
-    /// behaving exactly as it did.
+    /// when no venue is listed and when the balance already covers the payment, which is what
+    /// leaves every pre-AYC path behaving exactly as it did.
     /// @dev RENAMED FROM `_fund`, because `vifiUSDC` has an unrelated `_fund` of its own -- the
     /// delay rule's top-up, which commits float to a short epoch. This one is the venue unwind:
     /// it makes `A_U` DELIVERABLE by pulling dollars back out of the AYC venues, which is
     /// canon's own framing ("AYC liquidation's role at assembly is making `A_U` deliverable").
     /// Two functions with one name across the boundary is a footgun for whoever edits next.
-    /// @dev Idle USDC first, then listed venues in listing order (D110's original caller list:
-    /// `drawFloat`, `claimFiat`, `claimRent` and every swap exit). Each failed pull rolls back
-    /// before the next, named with `VenueCannotPay` rather than bubbled, so a swapper never
-    /// reaches a bare revert with no reason. The watermark falls by consumed value and floors
-    /// at zero per venue (#219). This does not recognize unmarked gains: the remaining
-    /// difference between a venue's value and its booked claim stays as slack until
-    /// `markYield` splits it; each adapter must preserve that remaining value across its own
-    /// withdrawal (#257).
+    /// @dev THIS IS THE ONE BALANCE READ, AND IT MARKS NOTHING. Every ledger in this
+    /// contract — `aU`, `sU`, `zF`, `zR` — is a written number precisely so that a donation
+    /// cannot inflate what the vault reports it holds. Reading the core's own USDC balance
+    /// to answer "is there enough here to pay this, or must I withdraw" is the opposite
+    /// question: a donation makes it pull LESS from the venue and changes no book, and a
+    /// balance that lied downward would only cost an unnecessary round trip. The line is
+    /// marking versus routing, and this is routing.
+    /// @dev Pulls only the SHORTFALL, not the whole payment. Withdrawing `amount` when the
+    /// core already holds most of it would burn AYC the protocol did not have to touch and
+    /// pay the venue's rounding on all of it rather than on the part that had to move.
+    /// @dev Returns the total friction from the venues: PSM3 floors on the way out too, so
+    /// the position gives up marginally more than the core receives, and the caller books
+    /// that against the float. Measured on the pinned fork: 1 raw USDC unit on a 4,000e6
+    /// pull. Left unbooked it is a real shortfall of backing against the buckets, and
+    /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly it.
+    /// @dev THE ONE VENUE-PULL BODY. `drawFloat`, `claimFiat`, `claimRent` and `contraction` (every
+    /// swap exit, D110 amended 2026-09-27) all pay through it, so the venue is drawn and its rounding
+    /// booked one way. The balance is read before the registry because the swap path almost
+    /// always finds idle enough and returns on that one read.
+    /// @dev A lending vault can be lent out and a PSM drained. A failed read or withdrawal
+    /// skips that venue and tries the next in listing order. Each failed pull rolls back in
+    /// full. If all venues cannot cover the payment, `VenueCannotPay` carries the last pull
+    /// failure and the whole transaction reverts, including earlier successful pulls.
+    /// @dev The watermark falls by consumed value and floors at zero (#219). This does not
+    /// recognize unmarked gains: the remaining difference between AUM and the booked claims
+    /// stays as slack until `markYield` splits it. The adapter must preserve that remaining
+    /// value across the withdrawal (#257); a collapsed gain ceiling would instead report the
+    /// hidden yield as consumption and charge it as friction here.
     function _makeDeliverable(uint256 amount) internal returns (uint256 friction) {
         if (usdc.balanceOf(address(this)) >= amount) return 0;
         return AycLib.fund(ayc, aycMarked, usdc, amount);
@@ -3480,6 +3545,10 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    /// @dev Body in `AycLib.value`, shared with `WaterfallLib`. This is the second term of
+    /// canon's backing bound (`core-maths.md:154`): realizable previews rounded DOWN, not
+    /// cost basis. With no listed venue it is zero. A failed preview contributes that
+    /// venue's watermark; `aycStatus` exposes which reads failed.
     function aycValue() public view returns (uint256) {
         return AycLib.value(ayc, aycMarked);
     }

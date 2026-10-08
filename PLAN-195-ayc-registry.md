@@ -115,3 +115,15 @@ The default admission cap is zero. Operators must set a venue's cap before enrol
 can permit deposits. A failed-read watermark can be stale; lasting staleness policy is
 still #115. Venues cannot be removed, and admission rows cannot be changed in this issue.
 The work is based on open PR #256 and must retain that dependency.
+
+## Minimal diff revision
+
+Keep the valid accounting, adapter, config, and deployment comments. Update the old
+single-venue descriptions. Keep the shared AYC setup in `test/Ayc.t.sol` and restore
+`CoreLib` exactly to the PR base. This reduces deletions from 1,093 to 579 lines.
+
+The full-suite and coverage figures above precede this revision. All 72 AYC tests passed
+in the broader repeat. That repeat was stopped after 834 passes and no failures once
+unchanged runtime instructions were confirmed for eight contracts and libraries.
+All 23 gas and size snapshot checks then passed with snapshot checking enabled. No
+snapshots changed. Build, format, event-surface, and diff checks passed.

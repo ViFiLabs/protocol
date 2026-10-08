@@ -160,7 +160,14 @@ library Deploy {
         return _tolerantUint(toml, ".core.rr_max");
     }
 
-    /// @dev Registry gain ceiling in bps. Zero disables gain recognition.
+    /// @dev The admission row's `maxGainBps`, the plausibility ceiling on a venue's reported
+    /// gain over its cost basis, bps. A ViFi decision an operator retunes per deployment and per
+    /// venue without a code change — section 8's second bucket — and the suite's figure is
+    /// 2_000 (20%). Zero disables gain recognition. Above 10_000 the ceiling would admit a
+    /// position worth more than twice its basis. Since `_grossValueUSD` is balance-fed
+    /// (anyone may send the adapter vault shares), this ceiling bounds a donation inflating
+    /// the mark. The parser refuses that upper range before the first transaction; the
+    /// core checks it again at admission.
     function resolveMaxGainBps(string memory toml) internal pure returns (uint256 maxGainBps) {
         maxGainBps = _tolerantUint(toml, ".ayc.max_gain_bps");
         require(maxGainBps <= 10_000, "max_gain_bps");
