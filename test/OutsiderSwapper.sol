@@ -21,7 +21,8 @@ contract OutsiderSwapper is IUnlockCallback {
     enum Op {
         Swap,
         AddLiquidity,
-        Donate
+        Donate,
+        SwapToClaims
     }
 
     IPoolManager internal immutable poolManager;
@@ -33,6 +34,12 @@ contract OutsiderSwapper is IUnlockCallback {
     /// @notice Swaps `key` with v4's signed `amountSpecified`, with no price limit to speak of.
     function swap(PoolKey memory key, bool zeroForOne, int256 amountSpecified) external {
         poolManager.unlock(abi.encode(Op.Swap, key, abi.encode(zeroForOne, amountSpecified)));
+    }
+
+    /// @notice Swaps like `swap`, but takes what it is owed as ERC-6909 claims rather than tokens,
+    /// so the swap moves the pool price without moving any ERC-20 balance (#178).
+    function swapToClaims(PoolKey memory key, bool zeroForOne, int256 amountSpecified) external {
+        poolManager.unlock(abi.encode(Op.SwapToClaims, key, abi.encode(zeroForOne, amountSpecified)));
     }
 
     /// @notice Adds `liquidity` to a full-range position at salt 0.
@@ -48,7 +55,7 @@ contract OutsiderSwapper is IUnlockCallback {
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         require(msg.sender == address(poolManager), "OutsiderSwapper: not the PoolManager");
         (Op op, PoolKey memory key, bytes memory args) = abi.decode(data, (Op, PoolKey, bytes));
-        if (op == Op.Swap) {
+        if (op == Op.Swap || op == Op.SwapToClaims) {
             (bool zeroForOne, int256 amountSpecified) = abi.decode(args, (bool, int256));
             poolManager.swap(
                 key,
@@ -75,18 +82,22 @@ contract OutsiderSwapper is IUnlockCallback {
             (uint256 amount0, uint256 amount1) = abi.decode(args, (uint256, uint256));
             poolManager.donate(key, amount0, amount1, "");
         }
-        _close(key.currency0);
-        _close(key.currency1);
+        bool claims = op == Op.SwapToClaims;
+        _close(key.currency0, claims);
+        _close(key.currency1, claims);
         return "";
     }
 
-    /// @dev Pays a debit from this contract's balance, or takes a credit back to it.
-    function _close(V4Currency leg) internal {
+    /// @dev Pays a debit from this contract's balance, or takes a credit back to it, as tokens or,
+    /// when `claims` is set, as ERC-6909 claims.
+    function _close(V4Currency leg, bool claims) internal {
         int256 delta = poolManager.currencyDelta(address(this), leg);
         if (delta < 0) {
             poolManager.sync(leg);
             IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), uint256(-delta));
             poolManager.settle();
+        } else if (delta > 0 && claims) {
+            poolManager.mint(address(this), leg.toId(), uint256(delta));
         } else if (delta > 0) {
             poolManager.take(leg, address(this), uint256(delta));
         }
