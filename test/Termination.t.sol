@@ -3138,4 +3138,88 @@ contract TerminationTest is ForkFixture {
         vm.prank(_appointCurator());
         take = keeper.declareTermination(id);
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Unmarked Yield Withdrawals               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Real vault shares enter through a donor deposit. No protocol storage is changed.
+    function _donateUnmarkedYield(uint256 yieldBps) internal returns (uint256 before) {
+        if (_idle() != 0) meta.deployIdle(_idle());
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 donation = adapter.principal() * yieldBps / 10_000;
+        fundUSDC(address(this), donation);
+        IERC20(Addresses.USDC).approve(Addresses.MORPHO_PRIME_USDC, donation);
+        IERC4626(Addresses.MORPHO_PRIME_USDC).deposit(donation, address(adapter));
+        assertEq(meta.aycMarked(address(adapter)), marked, "the donation leaves the watermark unchanged");
+        before = meta.aycValue();
+        assertGt(before, marked, "the venue has real unmarked yield");
+        assertEq(_idle(), 0, "the payout must reach the adapter");
+    }
+
+    function _assertYieldAfterPayout(bytes32 id, uint256 before, uint256 payout) internal view {
+        uint256 gross = adapter.vault().previewRedeem(adapter.vault().balanceOf(address(adapter)));
+        assertGt(payout, 0, "the caller received a real payout");
+        assertApproxEqAbs(meta.aycValue(), gross, 5, "remaining yield is not hidden by the ceiling");
+        assertApproxEqAbs(before - meta.aycValue(), payout, 5, "only venue and basis rounding is friction");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue());
+        assertLe(_mU(id), _valueAum(), "the backing covers every bucket after the payout");
+    }
+
+    function test_claimFiat_preservesUnmarkedYield() public {
+        _claimFiatWithUnmarkedYield(10_000, MAX_GAIN_BPS);
+    }
+
+    function test_fuzz_claimFiat_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _claimFiatWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _claimFiatWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 before = _donateUnmarkedYield(yieldBps);
+        uint256 balanceBefore = IERC20(Addresses.USDC).balanceOf(holder);
+        vm.prank(holder);
+        uint256 payout = meta.claimFiat(id, fiat * fractionBps / 10_000);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder) - balanceBefore, payout);
+        _assertYieldAfterPayout(id, before, payout);
+    }
+
+    function test_claimRent_preservesUnmarkedYield() public {
+        _claimRentWithUnmarkedYield(10_000, MAX_GAIN_BPS);
+    }
+
+    function test_fuzz_claimRent_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _claimRentWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _claimRentWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN * fractionBps / 10_000);
+        uint256 owed = ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer);
+        uint256 before = _donateUnmarkedYield(yieldBps);
+        uint256 balanceBefore = IERC20(Addresses.USDC).balanceOf(issuer);
+        uint256 payout = meta.claimRent(id, issuer);
+        assertEq(payout, owed);
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer) - balanceBefore, payout);
+        _assertYieldAfterPayout(id, before, payout);
+    }
+
+    function test_contraction_preservesUnmarkedYield() public {
+        _contractionWithUnmarkedYield(10_000, MAX_GAIN_BPS);
+    }
+
+    function test_fuzz_contraction_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _contractionWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _contractionWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
+        bytes32 id = _terminable();
+        address holder = makeAddr("contractionHolder257");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        uint256 before = _donateUnmarkedYield(yieldBps);
+        uint256 balanceBefore = IERC20(Addresses.USDC).balanceOf(holder);
+        uint256 payout = _contraction(id, holder, fiat * fractionBps / 10_000, holder);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder) - balanceBefore, payout);
+        _assertYieldAfterPayout(id, before, payout);
+    }
 }

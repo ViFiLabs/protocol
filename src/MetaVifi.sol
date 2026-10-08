@@ -3149,6 +3149,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// it makes `A_U` DELIVERABLE by pulling dollars back out of the AYC adapter, which is
     /// canon's own framing ("AYC liquidation's role at assembly is making `A_U` deliverable").
     /// Two functions with one name across the boundary is a footgun for whoever edits next.
+    /// @dev The watermark falls by consumed value and floors at zero (#219). This does not
+    /// recognize unmarked gains: the remaining difference between AUM and the booked claims
+    /// stays as slack until `markYield` splits it. The adapter must preserve that remaining
+    /// value across the withdrawal (#257); a collapsed gain ceiling would instead report the
+    /// hidden yield as consumption and charge it as friction here.
     function _makeDeliverable(uint256 amount) internal returns (uint256 friction) {
         uint256 idle = usdc.balanceOf(address(this));
         if (idle >= amount || address(adapter) == address(0)) return 0;
@@ -3160,7 +3165,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             revert VenueCannotPay(idle, amount, reason);
         }
         uint256 consumed = before - aycValue();
-        aycMarked[address(adapter)] -= consumed;
+        uint256 marked = aycMarked[address(adapter)];
+        aycMarked[address(adapter)] = consumed >= marked ? 0 : marked - consumed;
         friction = consumed > need ? consumed - need : 0;
     }
 

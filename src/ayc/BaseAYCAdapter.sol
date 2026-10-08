@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice What every AYC venue shares: the core gate, the cost basis, the plausibility
 /// ceiling, and the USDC-denominated surface the core actually calls. A venue supplies
@@ -32,11 +33,10 @@ abstract contract BaseAYCAdapter {
     /// admission, alongside the haircut, the staleness bound and the exposure cap.
     uint256 internal immutable maxGainBps;
 
-    /// @notice Cost basis: every dollar the core deposited, less every dollar it took back,
-    /// USDC 6 dp.
-    /// @dev Not a valuation, and deliberately not derived from one. It exists so the ceiling
-    /// has something to be a ceiling OVER — a plausibility bound needs a reference that does
-    /// not come from the venue being bounded.
+    /// @notice Remaining cost basis, USDC 6 dp. Deposits add their nominal amount.
+    /// @dev A withdrawal removes the same fraction of basis as of the admitted value.
+    /// The admitted value is capped BEFORE this calculation. An uncapped venue value must
+    /// never determine the basis: a donation could then preserve an unlimited gain allowance.
     uint256 public principal;
 
     IERC20 public immutable usdc;
@@ -58,9 +58,9 @@ abstract contract BaseAYCAdapter {
 
     /// @notice Takes `usdcIn` from the core and puts it to work in the venue.
     function deposit(uint256 usdcIn) external onlyMetaVifi {
+        principal += usdcIn;
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         _deploy(usdcIn);
-        principal += usdcIn;
     }
 
     /// @notice Delivers exactly `usdcOut` to `to`, out of the venue.
@@ -69,13 +69,20 @@ abstract contract BaseAYCAdapter {
     /// has to land on the venue rather than leave the core a unit short of paying someone.
     /// It is also why ERC-5115 was declined as this surface: its `redeem` is
     /// exact-shares-in, with no exact-token-out form.
-    /// @dev The basis floors at zero rather than underflowing. Withdrawals consume marginally
-    /// more of the position than they deliver, so over many round trips the basis drifts
-    /// above the true figure — which loosens the ceiling rather than tightening it, and a
-    /// loose ceiling refuses nothing honest.
+    /// @dev Reduce basis in proportion to the admitted value withdrawn (#257). Subtracting
+    /// the nominal payout from basis would also remove the gain allowance on that payout,
+    /// and hide real remaining yield. With V <= P * (1 + g), this uses
+    /// P' = floor(P * (V - payout) / V). For a payout below V, the ceiling falls by at least
+    /// the payout; a donation cannot renew its allowance through repeated withdrawals. Rounding down
+    /// can hide less than one basis unit and its gain allowance. A payout at or above V
+    /// consumes the whole basis, including when donated assets can pay more than the cap.
+    /// A zero payout leaves basis unchanged.
     function withdrawExact(uint256 usdcOut, address to) external onlyMetaVifi {
+        if (usdcOut != 0) {
+            uint256 value = valuationInUSDC();
+            principal = usdcOut >= value ? 0 : Math.mulDiv(principal, value - usdcOut, value);
+        }
         _withdraw(usdcOut, to);
-        principal = usdcOut > principal ? 0 : principal - usdcOut;
     }
 
     /// @notice What the position is realizably worth in USDC, 6 dp.
@@ -90,7 +97,7 @@ abstract contract BaseAYCAdapter {
     /// clamps rather than reverts: an honest venue that genuinely earned past the bound
     /// should keep paying out, and under-reporting is conservative in the same direction as
     /// a haircut, while a revert would strand the position.
-    function valuationInUSDC() external view returns (uint256) {
+    function valuationInUSDC() public view returns (uint256) {
         uint256 gross = _grossValueUSD();
         if (gross == 0) return 0;
         uint256 ceiling = principal + (principal * maxGainBps) / 10_000;

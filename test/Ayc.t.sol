@@ -15,6 +15,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 
 /// @notice The core's AYC seam: binding the venue, deploying idle dollars into it, paying
 /// exact dollars back out of it, and canon's singleton backing bound over every path that
@@ -473,6 +474,42 @@ contract AycTest is ForkFixture {
         vm.prank(lp);
         meta.drawFloat(max - 1);
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
+    }
+
+    /// @dev #257: use real donated sUSDS and leave the watermark unchanged.
+    function test_drawFloat_preservesUnmarkedYieldAfterALargeWithdrawal() public {
+        _drawWithUnmarkedYield(9_900, 1_800);
+    }
+
+    function test_fuzz_drawFloat_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _drawWithUnmarkedYield(bound(fractionSeed, 0, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _drawWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
+        // No currency claims: almost 100% of principal can leave through the float door.
+        _fillFloat(GENESIS_FLOAT);
+        meta.deployIdle(_idle());
+        uint256 basis = adapter.principal();
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 donation = basis * yieldBps / 10_000;
+        fundUSDC(address(this), donation);
+        IERC20(Addresses.USDC).approve(Addresses.PSM3, donation);
+        IPSM3(Addresses.PSM3).swapExactIn(Addresses.USDC, Addresses.SUSDS, donation, 0, address(adapter), 0);
+        assertEq(meta.aycMarked(address(adapter)), marked, "a donation does not write the watermark");
+        assertGt(meta.aycValue(), marked, "the position has real unmarked yield");
+        uint256 before = meta.aycValue();
+        uint256 draw = Math.min(basis * fractionBps / 10_000, meta.maxDraw() - 10);
+
+        vm.prank(lp);
+        meta.drawFloat(draw);
+
+        uint256 gross = IPSM3(Addresses.PSM3)
+            .previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, IERC20(Addresses.SUSDS).balanceOf(address(adapter)));
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received the exact payout");
+        assertApproxEqAbs(meta.aycValue(), gross, 4, "the remaining yield is visible after the withdrawal");
+        assertApproxEqAbs(before - meta.aycValue(), draw, 4, "only rounding is charged as friction");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue());
+        _assertBackingCoversBuckets(new bytes32[](0), "after a draw against unmarked yield");
     }
 
     /// @dev Genesis draws against `A_U`, not against the idle balance, so a currency can be
