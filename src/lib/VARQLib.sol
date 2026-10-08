@@ -87,6 +87,9 @@ library VARQLib {
         external
         returns (uint256 fOut)
     {
+        // A one-raw-unit entry at `gamma > 0` is all fee and mints no R; `PoolManager.swap` would
+        // revert `SwapAmountCannotBeZero` on it, so it swaps nothing instead (#101).
+        if (rIn == 0) return 0;
         // Giving R, taking F: zeroForOne names R's side, true exactly when FT is not currency0.
         bool zeroForOne = !c.ftIsCurrency0;
         BalanceDelta d = poolManager.swap(
@@ -301,7 +304,7 @@ library VARQLib {
             optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
         }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
-        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
+        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // Delta_U * gamma, the terminal skim, rounded up
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
         _book(rentPerShare, c, id, redeemed, fee);
         emit IMetaVifi.Contraction(id, msg.sender, exitF, usdcOut);
@@ -328,8 +331,10 @@ library VARQLib {
     /// what falls out of the swap. The swap leaves the core owing F inside the lock; the callback
     /// then collects exactly what is owed and the core settles. The ledger effects still land
     /// before either interaction.
-    /// @dev The fee is `redeemed - usdcOut`, at least `floor(redeemed*gamma)`: the gross-up's
-    /// rounding is fee, so every raw unit of `Delta_U` is booked (D120).
+    /// @dev The fee is `redeemed - usdcOut`, which is exactly `ceil(redeemed*gamma)`, the fee an
+    /// exact-in exit of the same `Delta_U` books: the gross-up is the least gross whose net covers
+    /// `usdcOut` (D121), so its net is `usdcOut` to the unit and every raw unit of `Delta_U` is
+    /// booked (D120).
     function _exitExactOut(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,

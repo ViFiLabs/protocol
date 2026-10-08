@@ -11,13 +11,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// `fundedR`, which is `_fundedR`'s old body moved here unaltered, and `netForFtOut` picks its
 /// branch with the same test, so the exact-out sizing and the mint cannot apply different rules.
 library VARQMath {
-    /// @notice A gross `g` whose net `g - floor(g*gamma)` is at least `net`: canon Remark 4's
+    /// @notice The least gross `g` whose net `g - ceil(g*gamma)` is at least `net`: canon Remark 4's
     /// `Delta_U/(1 - gamma)` in integers, rounded up (D121).
-    /// @dev One ceiling and no search, v4's exact-out convention. It always suffices, because the
-    /// fee floors: `g - floor(g*gamma) >= g*(1 - gamma) >= net`. It is not always the least such
-    /// gross, since where `floor(g*gamma)` steps the net stays flat for one gross; at
-    /// `gamma <= 5%` the least sits at most two below it, and the fee `g - net` is at most
-    /// `floor(g*gamma) + 1`. At `gamma = 0` it is `net` itself.
+    /// @dev One ceiling and no search, v4's exact-out convention. The fee rounds up, so for an
+    /// integer `g` the net is `g - ceil(g*gamma) = floor(g*(1 - gamma))`, and the least `g` with
+    /// `floor(g*(1 - gamma)) >= net` is the least with `g*(1 - gamma) >= net`, which is this
+    /// ceiling. Its net is `net` to the unit and its fee is exactly `ceil(g*gamma)`, the fee an
+    /// exact-in trade of the same gross pays. At `gamma = 0` it is `net` itself.
     /// @param net the amount the fee must leave, any fixed-point unit. @param gamma the fee, WAD.
     function grossUp(uint256 net, uint256 gamma) internal pure returns (uint256) {
         return Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil);
