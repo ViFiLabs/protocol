@@ -491,4 +491,81 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         vm.prank(bob);
         assertGe(previewAssets, vault.mint(shares, bob), "previewMint >= mint");
     }
+
+    /*······························ deficit, funding and fee fixes ····························*/
+
+    /// @dev Audit findings 10/11 (fizz SP-03): with every share redeemed and the struck obligation
+    /// above the NAV, a new deposit would pay the old redeemers. It refuses, and the max views say so.
+    function test_deposit_refusesWhileObligationsExceedNavAtZeroSupply() public {
+        _deposit(alice, 100e6);
+        _request(alice, vault.balanceOf(alice));
+        metaVifi.setDeliverableCap(0, true); // struck, not yet funded
+        _fulfilNext();
+        assertEq(vault.totalSupply(), 0);
+        metaVifi.pushToBook(50e6);
+        metaVifi.markNav(-int256(10e6)); // NAV 90 against an obligation of 100
+        assertEq(vault.maxDeposit(bob), 0, "maxDeposit is zero in a deficit");
+        assertEq(vault.maxMint(bob), 0, "maxMint is zero in a deficit");
+        vm.prank(bob);
+        vm.expectRevert(VifiUSDC.PriceUndefined.selector);
+        vault.deposit(10e6, bob);
+        metaVifi.markNav(int256(10e6)); // NAV back to the obligation: no deficit, zero equity
+        assertEq(vault.maxDeposit(bob), type(uint256).max);
+        _deposit(bob, 10e6);
+    }
+
+    /// @dev Lead "a deposit funds a waiting epoch only when a fee is pending": with every fee zero, a
+    /// deposit still funds the struck epoch it brings float for.
+    function test_deposit_fundsAWaitingEpochWithFeesOff() public {
+        _deposit(alice, 100e6);
+        _request(alice, 40e18);
+        metaVifi.setDeliverableCap(0, true);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(paid, 0, "struck unfunded");
+        metaVifi.setDeliverableCap(0, false);
+        _deposit(bob, 10e6);
+        (,,,,, paid) = vault.epochAt(1);
+        assertEq(paid, obligation, "the deposit funded the waiting epoch");
+    }
+
+    /// @dev Audit finding 18: a strike in the block of an earlier touch still charges the
+    /// performance fee on the gain its own mark books.
+    function test_performanceFee_chargedOnASameBlockStrike() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 0, 2_000);
+        _request(alice, 500e18);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        _deposit(bob, 1e6); // the touch: lastFeeAccrual is now this block
+        metaVifi.setUnmarkedGain(100e6);
+        vault.fulfillEpoch();
+        assertApproxEqRel(metaVifi.purse() + vault.pendingManagerFees(), 20e6, 0.01e18, "20% of the gain");
+    }
+
+    /// @dev Lead "frequent deposits floor the management fee to zero": the sub-unit residue carries
+    /// forward instead of being dropped on every touch.
+    function test_managementFee_survivesTouchesEverySecond() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 200, 0);
+        uint256 start = block.timestamp; // via_ir caches `block.timestamp`, so step from a local
+        for (uint256 i = 0; i < 600; i++) {
+            vm.warp(start + i + 1);
+            _deposit(bob, 1e6);
+        }
+        // 2% a year on at least $1,000 for 600 s is at least 380 raw units.
+        assertGe(metaVifi.purse() + vault.pendingManagerFees(), 380);
+    }
+
+    /// @dev Lead "the performance fee is charged on the management fee": the gain base is the share
+    /// price after the management fee comes off, so no dollar is taxed twice (core-maths Remark 9).
+    function test_performanceFee_netsTheManagementFee() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 200, 2_000);
+        vm.warp(block.timestamp + 365 days);
+        metaVifi.setUnmarkedGain(100e6);
+        _deposit(bob, 1e6);
+        // mgmt 2% of 1,100 = 22; perf 20% of (1,100 - 22 - 1,000) = 15.6; together 37.6.
+        assertApproxEqAbs(metaVifi.purse() + vault.pendingManagerFees(), 37.6e6, 0.01e6);
+    }
 }

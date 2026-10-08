@@ -490,8 +490,6 @@ contract VifiUSDC is
     function _accrueTimeFees() internal {
         uint64 last = lastFeeAccrual;
         uint64 present = uint64(block.timestamp);
-        if (present == last) return;
-
         uint16 mgmt = mgmtFeeBps;
         uint16 perf = perfFeeBps;
         uint256 supply = totalSupply();
@@ -499,13 +497,21 @@ contract VifiUSDC is
         if ((mgmt == 0 && perf == 0) || supply == 0) return;
 
         uint256 booked = liveNav();
-        uint256 owed; // WAD
+        uint256 mgmtOwed; // WAD
 
-        if (mgmt != 0) {
-            owed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
+        if (mgmt != 0 && present != last) {
+            mgmtOwed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
         }
+        uint256 owed = mgmtOwed;
+        // THE PERFORMANCE CHECK RUNS EVERY CALL, NOT ONCE PER BLOCK: a strike in the block of an
+        // earlier touch must still charge the gain its own mark just booked (2026-10-08 audit
+        // finding 18). The management fee is time-based, so it alone waits for the clock.
         if (perf != 0) {
-            uint256 price = Math.mulDiv(booked + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
+            // THE GAIN BASE IS THE PRICE AFTER THE MANAGEMENT FEE COMES OFF. Canon's base is the
+            // share-price gain and "no dollar is taxed twice" (core-maths Remark 9); the price
+            // before it would bill the management fee itself as performance.
+            uint256 net = booked > mgmtOwed ? booked - mgmtOwed : 0;
+            uint256 price = Math.mulDiv(net + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
             if (price > highWaterMark) {
                 owed += Math.mulDiv(Math.mulDiv(price - highWaterMark, supply, 1e18), perf, BPS);
                 highWaterMark = price;
@@ -514,9 +520,13 @@ contract VifiUSDC is
 
         // FLOORED, so the residue stays with the holders rather than the purse. The fee debits
         // `A_U`, the same float redemptions draw from, so this also rounds in the direction that
-        // keeps the backing behind the senior claims intact.
+        // keeps the backing behind the senior claims intact. The sub-unit remainder carries to
+        // the next accrual instead of being dropped, or frequent touches would floor the
+        // management fee away entirely.
         // QUEUED, NOT BOOKED: the caller settles once it has funded the redeemers (`_settleFees`).
+        owed += feeDustWad;
         pendingFees += owed / USDC_TO_WAD;
+        feeDustWad = owed % USDC_TO_WAD;
     }
 
     /// @dev Books the queued fees, as much as the unreserved float covers, AFTER the settlement
@@ -524,9 +534,11 @@ contract VifiUSDC is
     /// manager's claim and ranks behind redeemers whose shares have burned, so it may never take
     /// float an epoch is waiting on, and a fee the float cannot cover waits instead of reverting.
     function _settleFees() internal {
+        // FUNDS FIRST, FEE OR NO FEE. Fresh float goes to a struck epoch before anything else
+        // can take it, whether or not a fee is waiting behind it (2026-10-08 audit lead).
+        _fund(settlementEpoch);
         uint256 pending = pendingFees;
         if (pending == 0) return;
-        _fund(settlementEpoch);
         pendingFees = pending - IMetaVifiFloat(i_metaVifi).accrueManagerFee(pending);
     }
 
@@ -600,11 +612,11 @@ contract VifiUSDC is
     }
 
     /// @dev Whether a deposit or mint can go through: not paused, no unbooked loss (the mark would
-    /// refuse), and a defined price.
+    /// refuse), and a defined price (`_priceDefined`).
     function _depositOpen() internal view returns (bool) {
         if (_isPaused()) return false;
         (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
-        return lossMarked && (totalSupply() == 0 || liveNav() != 0);
+        return lossMarked && _priceDefined();
     }
 
     /// @dev The delay rule in one function. What it deliberately does NOT do is decide or trigger
@@ -735,11 +747,20 @@ contract VifiUSDC is
 
     function _checkDeposit(uint256 assets) internal view {
         if (assets == 0) revert ZeroAssets();
-        if (totalSupply() == 0) {
-            if (assets < MIN_FIRST_DEPOSIT) revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
-        } else if (liveNav() == 0) {
-            revert PriceUndefined();
+        if (totalSupply() == 0 && assets < MIN_FIRST_DEPOSIT) {
+            revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
         }
+        if (!_priceDefined()) revert PriceUndefined();
+    }
+
+    /// @dev Whether a deposit has a price that does not pay someone else's claim. With shares
+    /// live, the holders' equity must be positive. With none, the NAV must still cover what the
+    /// queue and the purse are owed, or the new dollars would make up the old redeemers' shortfall
+    /// (2026-10-08 audit findings 10 and 11): `liveNav()` saturates at zero and cannot tell an empty
+    /// vault from one in deficit.
+    function _priceDefined() internal view returns (bool) {
+        if (totalSupply() != 0) return liveNav() != 0;
+        return IMetaVifiFloat(i_metaVifi).nav() >= (outstandingObligation + pendingFees) * USDC_TO_WAD;
     }
 
     function _settleDeposit(uint256 assets, uint256 fee, uint256 shares, address receiver) internal {

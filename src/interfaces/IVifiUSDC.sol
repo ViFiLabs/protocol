@@ -215,6 +215,8 @@ interface IVifiUSDC {
      *         Reverts while the core reports an unbooked custody loss; otherwise any unbooked
      *         venue gain is booked through `VifiKeeper.markYield` first, so the existing holders
      *         keep it. Opens a v4 lock for that mark, so it cannot run inside another lock.
+     *         Reverts `PriceUndefined` at zero equity with live shares, and with no shares while
+     *         the NAV is below the struck obligations and pending fees.
      * @param  assets Gross payment, in raw USDC units.
      * @param  receiver Account that receives 18-decimal shares.
      * @return shares Shares minted, with 18 decimals.
@@ -275,7 +277,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the deposit limit.
-     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, or at zero equity with live shares.
+     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return assets Raw USDC limit.
      */
@@ -283,7 +285,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the mint limit.
-     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, or at zero equity with live shares.
+     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return shares 18-decimal share limit.
      */
