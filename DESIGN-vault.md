@@ -656,6 +656,21 @@ not price. Both are ruled and built here.
   own mark books, so `previewDeposit` stays at most and `previewMint` at least what the call does.
   Because the mark opens a v4 lock, neither call can run inside another lock.
 
+- **A deposit never pays someone else's claim.** With no shares outstanding, `liveNav()` saturates
+  at zero and cannot tell an empty vault from one whose struck obligations and pending fees exceed
+  `nav()`. A deposit into the second would make up the old redeemers' shortfall (fizz reproduced
+  284.59 USDC paid for 2.85 USDC of value), so it refuses with `PriceUndefined`, and the max views
+  are zero.
+- **Fresh float funds a struck epoch first, fee or no fee.** `_settleFees` used to return before
+  funding when no fee was pending, so with fees off a deposit left a waiting epoch unfunded until
+  someone called `fund()`, and the float stayed open to deployment meanwhile.
+- **The time fees.** The performance check runs on every accrual, not once per block, so a strike
+  in the block of an earlier touch still charges the gain its own mark booked. Its base is the
+  share price after the management fee comes off: canon charges the share-price gain and taxes no
+  dollar twice (core-maths Remark 9). The sub-unit residue of the time fees carries to the next
+  accrual in an appended `feeDustWad` slot, so a vault touched every few seconds still pays its
+  management fee.
+
 The bracket arithmetic behind keeping the no-gate ruling for completed trades, at canon's `gamma`
 range: the parked fiat `Z_F` moves against the position mark, which caps the NAV drop from any
 single expansion at about $3k per launch-sized currency, so a deposit bracket is unprofitable from
