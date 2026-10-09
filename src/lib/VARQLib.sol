@@ -424,6 +424,10 @@ library VARQLib {
     /// control. `Pool.swap`'s `amountSpecified == 0` early return sits before either price-limit
     /// check, so a route that leaned on it would have no bound at all. The contraction's real bound
     /// on this leg is `maxFIn`; a composed route's is its own minimum on the final output.
+    /// @dev THE EXTREME LIMIT IS DELIBERATE, NOT AN UNSET DEFAULT (D130, #178). A tighter bound would
+    /// guard against a price someone else moved before this leg runs, and since D108 only the core
+    /// can move this pool: `vpAMMHook` refuses every other swapper, liquidity add and donation.
+    /// `IncompleteFill` already refuses a fill the pool cuts short.
     function _limit(bool zeroForOne) private pure returns (uint160) {
         return zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
     }
