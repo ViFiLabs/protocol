@@ -722,6 +722,7 @@ contract RealizationTest is ForkFixture {
             c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR,
             string.concat(at, ": S_R = X_R + Z_R after the driver")
         );
+        assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), string.concat(at, ": '+L+'"));
     }
 
     /// @dev OVER-REALIZING IS THE FAILURE MODE THIS STAGE EXISTS TO AVOID, so the test measures
