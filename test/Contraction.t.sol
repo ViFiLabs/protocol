@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -66,8 +70,8 @@ abstract contract ContractionFixture is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -331,7 +335,7 @@ contract ContractionTest is ContractionFixture {
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
         uint256 expected = _optR(id, exitF) / 1e12;
         expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18, Math.Rounding.Ceil);
@@ -487,6 +491,52 @@ contract ContractionTest is ContractionFixture {
             assertLt(filled, requested, "and the pool delivered less");
         }
     }
+
+    function test_contraction_oneVenue_gas() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        meta.deployIdle(address(adapter), _idle());
+        uint256 paid = _contraction(id, holder, ftOut / 2, holder);
+        vm.snapshotGasLastCall("contraction one venue");
+        assertGt(paid, 0);
+    }
+
+    function test_contraction_twoVenues_gas() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
+        meta.listAdapter(address(sky), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.deployIdle(address(adapter), 1e6);
+        meta.deployIdle(address(sky), _idle());
+        uint256 paid = _contraction(id, holder, ftOut / 2, holder);
+        vm.snapshotGasLastCall("contraction two venues");
+        assertGt(paid, 1e6);
+        assertEq(adapter.principal(), 0);
+        assertGt(sky.principal(), 0);
+    }
+
+    function test_contraction_unreadableVenueDoesNotBlockPaymentFromAnother() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.deployIdle(address(adapter), 1_000e6);
+        meta.deployIdle(address(sibling), _idle());
+        uint256 held = meta.aycMarked(address(adapter));
+        vm.mockCallRevert(
+            address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), "unreadable vault"
+        );
+        uint256 paid = _contraction(id, holder, ftOut / 2, holder);
+        assertGt(paid, 0);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
+        assertEq(meta.aycMarked(address(adapter)), held);
+        (, address[] memory failed) = meta.aycStatus();
+        assertEq(failed.length, 1);
+        assertEq(failed[0], address(adapter));
+    }
 }
 
 /// @notice The vault seams refuse to answer from inside a swap callback (2026-10-08 audit
@@ -506,8 +556,8 @@ contract ContractionReentryTest is ContractionFixture {
         probe = new ReentrantCoreCaller(Addresses.POOL_MANAGER, address(meta));
         vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         meta.setVault(address(vault));
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

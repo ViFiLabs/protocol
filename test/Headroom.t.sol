@@ -700,7 +700,7 @@ contract HeadroomTest is ForkFixture {
         governance.grantRole(governance.CURATOR_ROLE(), curator, curatorDelay);
         uint256 cap = _defendCap(id);
 
-        (bool immediate, uint32 delay) = governance.canCall(curator, address(meta), MetaVifi.setAdapter.selector);
+        (bool immediate, uint32 delay) = governance.canCall(curator, address(meta), MetaVifi.listAdapter.selector);
         assertFalse(immediate, "the Curator's admissions are timelocked");
         assertEq(delay, curatorDelay, "by its own delay");
 

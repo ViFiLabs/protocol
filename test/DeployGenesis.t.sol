@@ -2,9 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
-import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -21,7 +19,6 @@ contract DeployGenesisTest is Test {
     address internal owner;
 
     MockUSDC internal usdc;
-    MockERC4626 internal vault;
     Deploy.Genesis internal g;
 
     function setUp() public {
@@ -29,7 +26,6 @@ contract DeployGenesisTest is Test {
         admin = address(new MockUSDC());
         owner = address(new MockUSDC());
         usdc = new MockUSDC();
-        vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
 
         Deploy.GenesisParams memory p = _params();
         vm.startPrank(deployer);
@@ -40,7 +36,6 @@ contract DeployGenesisTest is Test {
     function _params() internal view returns (Deploy.GenesisParams memory p) {
         string memory config = vm.readFile("config.toml");
         p.usdc = address(usdc);
-        p.aycVault = address(vault);
         p.rrMax = Deploy.resolveRrMax(config);
         p.appointment = VifiGovernance.Appointment({
             admin: admin, owner: owner, curator: curator, allocator: allocator, guardian: guardian
@@ -52,7 +47,6 @@ contract DeployGenesisTest is Test {
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
-        p.maxGainBps = Deploy.resolveMaxGainBps(config);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
@@ -83,8 +77,7 @@ contract DeployGenesisTest is Test {
         assertEq(g.metaVifi.keeper(), address(g.keeper), "keeper");
         // `vault` is internal on the core; its binding is proven by the deposit in
         // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound vault.
-        assertEq(address(g.metaVifi.adapter()), address(g.adapter), "ayc venue bound in genesis");
-        assertEq(address(g.adapter.vault()), address(vault), "venue over the configured vault");
+        // No AYC venue is listed here: listing moved out of genesis (issue #195).
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");
     }
 
@@ -101,9 +94,9 @@ contract DeployGenesisTest is Test {
         }
     }
 
-    /// @dev A Curator delay is canon's production posture (D72), and the deploy key is seated as
-    /// Curator to call `setAdapter`. Seated WITH that delay it could not call it immediately, and
-    /// genesis would revert; the configured Curator must still end up holding the delay.
+    /// @dev A Curator delay is canon's production posture (D72). Genesis calls no Curator door
+    /// itself (AYC listing moved out, issue #195), so a configured delay no longer has to pass
+    /// a same-broadcast call; the configured Curator must still end up holding it.
     function test_genesis_carriesAConfiguredCuratorDelay() public {
         Deploy.GenesisParams memory p = _params();
         p.delays = VifiGovernance.Delays({curator: 2 days, grant: 2 days});
@@ -115,7 +108,6 @@ contract DeployGenesisTest is Test {
         (bool isCurator, uint32 executionDelay) = delayed.governance.hasRole(delayed.governance.CURATOR_ROLE(), curator);
         assertTrue(isCurator, "configured curator seated");
         assertEq(executionDelay, 2 days, "and carries the configured delay");
-        assertEq(address(delayed.metaVifi.adapter()), address(delayed.adapter), "the venue still bound in genesis");
     }
 
     function test_genesis_refusesDeployKeyAsCurator() public {

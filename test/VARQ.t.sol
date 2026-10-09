@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
@@ -159,8 +160,8 @@ contract VARQTest is ForkFixture {
         rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
-        adapter = new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        core.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -350,7 +351,7 @@ contract VARQTest is ForkFixture {
     /// @dev Deploys all idle USDC but `keep`, so an exit paying more than `keep` must draw the rest
     /// from the venue.
     function _deployAllBut(uint256 keep) internal {
-        core.deployIdle(_usdc(address(core)) - keep);
+        core.deployIdle(core.adapters(0), _usdc(address(core)) - keep);
         assertEq(_usdc(address(core)), keep, "idle is exactly what was kept");
     }
 

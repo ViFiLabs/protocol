@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Test} from "@forge-std/Test.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -166,8 +167,9 @@ contract RLocationInvariantTest is ForkFixture {
         address rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        meta.setAdapter(
-            address(new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
+        meta.listAdapter(
+            address(new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
         );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));

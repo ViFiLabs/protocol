@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -71,14 +76,14 @@ contract GovernanceDelayTest is ForkFixture {
     /// the core holds no queue of its own, so the instruction in either case is the same.
     function test_delayedCurator_cannotCallDirectly() public {
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setAdapter.selector));
-        meta.setAdapter(makeAddr("adapter"));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
+        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
     }
 
     /// @dev Executing before the delay has elapsed is refused by the QUEUE, not by the core --
     /// the call never reaches `MetaVifi` at all.
     function test_schedule_executeIsRefusedBeforeTheDelayElapses() public {
-        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+        bytes memory data = _setAdapterCall(_testAdapter());
 
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
@@ -93,7 +98,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// the manager is mid-`execute` and the execution identifier matches. No handshake, no
     /// `AccessManaged`, no `setAuthority`. The adapter really is bound at the end.
     function test_schedule_executesAfterTheDelayAndReachesTheCore() public {
-        address adapter = makeAddr("adapter");
+        address adapter = _testAdapter();
         bytes memory data = _setAdapterCall(adapter);
 
         vm.prank(curator);
@@ -104,13 +109,13 @@ contract GovernanceDelayTest is ForkFixture {
         vm.prank(curator);
         governance.execute(address(meta), data);
 
-        assertEq(address(meta.adapter()), adapter, "the scheduled call landed on the core");
+        assertEq(meta.adapters(0), adapter, "the scheduled call landed on the core");
     }
 
     /// @dev The boundary: one second early still fails, which is what proves the test above
     /// measured the delay rather than the warp.
     function test_schedule_isRefusedOneSecondEarly() public {
-        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+        bytes memory data = _setAdapterCall(_testAdapter());
 
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
@@ -131,7 +136,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// executed -- which is the whole `submitAction`/pending-row/staleness design canon printed,
     /// obtained by returning a constructor immutable from one `view`.
     function test_schedule_expiresPastTheExecutionWindow() public {
-        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+        bytes memory data = _setAdapterCall(_testAdapter());
 
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
@@ -144,13 +149,13 @@ contract GovernanceDelayTest is ForkFixture {
         vm.expectRevert();
         governance.execute(address(meta), data);
 
-        assertEq(address(meta.adapter()), address(0), "nothing reached the core");
+        assertEq(meta.adapterCount(), 0, "nothing reached the core");
     }
 
     /// @dev And it IS executable inside the window rather than only at its first instant, which
     /// is what makes the expiry above a window and not an appointment.
     function test_schedule_executesAnywhereInsideTheWindow() public {
-        address adapter = makeAddr("adapter");
+        address adapter = _testAdapter();
         bytes memory data = _setAdapterCall(adapter);
 
         vm.prank(curator);
@@ -160,7 +165,7 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.prank(curator);
         governance.execute(address(meta), data);
-        assertEq(address(meta.adapter()), adapter, "still executable one second before expiry");
+        assertEq(meta.adapters(0), adapter, "still executable one second before expiry");
     }
 
     /// @dev CANON'S VETO, AND IT IS LITERALLY `cancel()`. The Guardian is wired as
@@ -169,7 +174,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// timelock and its veto window into one number: with the queue rented, the delay IS the
     /// window in which the veto is available.
     function test_cancel_theGuardianVetoesAScheduledCall() public {
-        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+        bytes memory data = _setAdapterCall(_testAdapter());
 
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
@@ -183,13 +188,13 @@ contract GovernanceDelayTest is ForkFixture {
         vm.expectRevert();
         governance.execute(address(meta), data);
 
-        assertEq(address(meta.adapter()), address(0), "the veto held");
+        assertEq(meta.adapterCount(), 0, "the veto held");
     }
 
     /// @dev The veto is available MID-WINDOW and not only at the moment of scheduling, which is
     /// the property that makes the delay a review period rather than a formality.
     function test_cancel_worksPartWayThroughTheDelay() public {
-        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+        bytes memory data = _setAdapterCall(_testAdapter());
 
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
@@ -210,7 +215,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// Curator's queue -- a cancellable-by-anybody queue would be a denial of service on every
     /// governance action the protocol has.
     function test_cancel_refusesAnUnappointedCaller() public {
-        address adapter = makeAddr("adapter");
+        address adapter = _testAdapter();
         bytes memory data = _setAdapterCall(adapter);
 
         vm.prank(curator);
@@ -225,7 +230,7 @@ contract GovernanceDelayTest is ForkFixture {
         vm.warp(block.timestamp + CURATOR_DELAY);
         vm.prank(curator);
         governance.execute(address(meta), data);
-        assertEq(address(meta.adapter()), adapter, "the queue survived");
+        assertEq(meta.adapters(0), adapter, "the queue survived");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -247,7 +252,7 @@ contract GovernanceDelayTest is ForkFixture {
         (bool immediate,) = governance.canCall(allocator, address(meta), MetaVifi.pushToHub.selector);
         assertTrue(immediate, "the Allocator acts instantly");
 
-        (bool curatorImmediate,) = governance.canCall(curator, address(meta), MetaVifi.setAdapter.selector);
+        (bool curatorImmediate,) = governance.canCall(curator, address(meta), MetaVifi.listAdapter.selector);
         assertFalse(curatorImmediate, "while the Curator is queued");
     }
 
@@ -265,6 +270,52 @@ contract GovernanceDelayTest is ForkFixture {
     /// effect is one readable pointer -- `meta.adapter()` -- so every test above can assert
     /// whether the scheduled call actually landed rather than only whether it reverted.
     function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
-        return abi.encodeCall(MetaVifi.setAdapter, (adapter));
+        return abi.encodeCall(MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000)));
+    }
+
+    function _testAdapter() internal returns (address) {
+        return address(new BaseAYCAdapterHarness(address(meta), Addresses.USDC));
+    }
+
+    function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
+        ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500);
+        SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
+
+        vm.startPrank(curator);
+        (bytes32 operationId,) = governance.schedule(calls[0].to, calls[0].data, 0);
+        vm.stopPrank();
+        assertTrue(operationId != bytes32(0));
+        assertEq(meta.adapterCount(), 0);
+        vm.startPrank(curator);
+        vm.expectRevert();
+        governance.execute(calls[0].to, calls[0].data);
+        vm.stopPrank();
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.startPrank(curator);
+        governance.execute(calls[0].to, calls[0].data);
+        vm.stopPrank();
+        assertEq(meta.adapters(0), address(venue));
+        assertEq(meta.admissionParams(address(venue)).exposureCap, 25_000e6);
+        assertEq(meta.admissionParams(address(venue)).maxGainBps, 500);
+    }
+
+    function test_delistAdapter_queuesCuratorRemovalAndExecutesAfterDelay() public {
+        address venue = _testAdapter();
+        bytes memory listing = _setAdapterCall(venue);
+        vm.prank(curator);
+        governance.schedule(address(meta), listing, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), listing);
+        SafeBatch.Call[] memory calls = Deploy.delistAdapterCall(meta, venue);
+
+        vm.prank(curator);
+        governance.schedule(calls[0].to, calls[0].data, 0);
+        assertEq(meta.adapterCount(), 1, "still listed while queued");
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(calls[0].to, calls[0].data);
+        assertEq(meta.adapterCount(), 0);
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -157,8 +158,8 @@ contract RealizationTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -216,7 +217,7 @@ contract RealizationTest is ForkFixture {
     /// derivation in the file header is taken at.
     function _funded() internal returns (bytes32 id) {
         id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
     }
 
     function _idle() internal view returns (uint256) {
@@ -285,7 +286,7 @@ contract RealizationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
         // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
         // large enough to open it for `dead` closes its siblings in the same call -- and this
@@ -641,7 +642,7 @@ contract RealizationTest is ForkFixture {
     function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         ids = new bytes32[](2);
         ids[0] = a;
         ids[1] = b;
@@ -654,7 +655,7 @@ contract RealizationTest is ForkFixture {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         c = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         ids = _ids(a, b, c);
     }
 
@@ -1096,7 +1097,7 @@ contract RealizationTest is ForkFixture {
     function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = b;
         ids[1] = a;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -80,8 +83,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[13] memory selectors = _gatedSelectors();
-        uint64[13] memory expected = _expectedRoles();
+        bytes4[14] memory selectors = _gatedSelectors();
+        uint64[14] memory expected = _expectedRoles();
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -314,16 +317,16 @@ contract GovernanceGatesTest is ForkFixture {
     /// Under a live grant delay that self-appointment also waits the delay.
     function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
         vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.setAdapter.selector));
-        metaVifi.setAdapter(makeAddr("adapter"));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.listAdapter.selector));
+        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
 
-        address listed = makeAddr("adapterAfterSelfAppointment");
+        address listed = _testAdapter();
         vm.startPrank(owner);
         governance.grantRole(governance.CURATOR_ROLE(), owner, 0);
-        metaVifi.setAdapter(listed);
+        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000));
         vm.stopPrank();
 
-        assertEq(address(metaVifi.adapter()), listed, "the Owner appointed itself, then acted");
+        assertEq(metaVifi.adapters(0), listed, "the Owner appointed itself, then acted");
     }
 
     /// @dev The happy path each refusal above protects, plus the clause that survived the move
@@ -365,8 +368,10 @@ contract GovernanceGatesTest is ForkFixture {
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.removeDepth.selector)
         );
         keeper.removeDepth(id, 1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.deployIdle.selector));
-        metaVifi.deployIdle(1);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, IAYCRegistry.deployIdle.selector)
+        );
+        metaVifi.deployIdle(address(0), 1);
 
         vm.stopPrank();
     }
@@ -412,7 +417,7 @@ contract GovernanceGatesTest is ForkFixture {
         bytes4[4] memory doors = [
             MetaVifi.pushToHub.selector,
             MetaVifi.pullFromHub.selector,
-            MetaVifi.deployIdle.selector,
+            IAYCRegistry.deployIdle.selector,
             MetaVifi.deployHubToHeadroom.selector
         ];
         for (uint256 i = 0; i < doors.length; i++) {
@@ -431,10 +436,10 @@ contract GovernanceGatesTest is ForkFixture {
     /// @dev Canon puts the adapter admission with the Curator (`vificore:1595`, `listAdapter`):
     /// it is a listing decision, not a custody pointer.
     function test_gate_admitsTheCuratorAtTheAdapterDoor() public {
-        address adapter = makeAddr("adapter");
+        address adapter = _testAdapter();
         vm.prank(curator);
-        metaVifi.setAdapter(adapter);
-        assertEq(address(metaVifi.adapter()), adapter, "the Curator listed the adapter");
+        metaVifi.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        assertEq(metaVifi.adapters(0), adapter, "the Curator listed the adapter");
     }
 
     /// @dev Canon's admission, refused by the factory's own keeper check. The Curator and the
@@ -626,13 +631,13 @@ contract GovernanceGatesTest is ForkFixture {
         vm.stopPrank();
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setAdapter.selector));
-        metaVifi.setAdapter(makeAddr("adapter"));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
+        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
 
-        address listed = makeAddr("adapter2");
+        address listed = _testAdapter();
         vm.prank(newCurator);
-        metaVifi.setAdapter(listed);
-        assertEq(address(metaVifi.adapter()), listed, "the new Curator holds the door");
+        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        assertEq(metaVifi.adapters(0), listed, "the new Curator holds the door");
     }
 
     /// @dev Fuzzed over the rotation target, because the property is about the STORE and not
@@ -651,7 +656,7 @@ contract GovernanceGatesTest is ForkFixture {
         assertTrue(governance.isCurator(newCurator), "authority moved");
         assertFalse(governance.isCurator(curator), "and did not stay");
 
-        (bool oldStillPasses,) = governance.canCall(curator, address(metaVifi), MetaVifi.setAdapter.selector);
+        (bool oldStillPasses,) = governance.canCall(curator, address(metaVifi), MetaVifi.listAdapter.selector);
         assertFalse(oldStillPasses, "the old Curator reaches nothing");
     }
 
@@ -777,15 +782,16 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[13] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[14] memory) {
         return [
             MetaVifi.setVault.selector,
             MetaVifi.setFactory.selector,
             MetaVifi.setKeeper.selector,
-            MetaVifi.setAdapter.selector,
+            MetaVifi.listAdapter.selector,
+            MetaVifi.delistAdapter.selector,
             MetaVifi.pushToHub.selector,
             MetaVifi.pullFromHub.selector,
-            MetaVifi.deployIdle.selector,
+            IAYCRegistry.deployIdle.selector,
             MetaVifi.deployHubToHeadroom.selector,
             MetaVifi.pause.selector,
             MetaVifi.cosignTermination.selector,
@@ -837,7 +843,7 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[13] memory gated = _gatedSelectors();
+        bytes4[14] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
@@ -845,12 +851,16 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
-    function _expectedRoles() internal view returns (uint64[13] memory) {
+    function _expectedRoles() internal view returns (uint64[14] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
         uint64 o = governance.OWNER_ROLE();
-        return [ad, ad, ad, c, a, a, a, a, g, g, a, c, o];
+        return [ad, ad, ad, c, c, a, a, a, a, g, g, a, c, o];
+    }
+
+    function _testAdapter() internal returns (address) {
+        return address(new BaseAYCAdapterHarness(address(metaVifi), Addresses.USDC));
     }
 }

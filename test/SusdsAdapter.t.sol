@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Errors} from "src/utils/Errors.sol";
+import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -39,7 +41,8 @@ contract SusdsAdapterTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        adapter = new SusdsAdapter(metaVifi, MAX_GAIN_BPS, MAX_PREMIUM_BPS);
+        metaVifi = address(new AdapterRegistryMock(MAX_GAIN_BPS));
+        adapter = new SusdsAdapter(metaVifi, MAX_PREMIUM_BPS);
     }
 
     function _deposit(uint256 usdcIn) internal {
@@ -107,14 +110,14 @@ contract SusdsAdapterTest is ForkFixture {
         fundUSDC(address(this), 1_000e6);
         USDC.approve(address(adapter), 1_000e6);
 
-        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
         adapter.deposit(1_000e6);
     }
 
     function test_withdrawExact_revertsForAnyoneButTheCore() public {
         _deposit(1_000e6);
 
-        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
         adapter.withdrawExact(1, address(this));
     }
 
@@ -123,8 +126,8 @@ contract SusdsAdapterTest is ForkFixture {
     /// (`onlyMetaVifi` would then admit only address(0), which is unreachable as a `msg.sender`
     /// but also unfixable -- there is no setter).
     function test_constructor_revertsForZeroMetaVifi() public {
-        vm.expectRevert(BaseAYCAdapter.ZeroMetaVifi.selector);
-        new SusdsAdapter(address(0), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
+        vm.expectRevert(Errors.AYCAdapter__ZeroMetaVifi.selector);
+        new SusdsAdapter(address(0), MAX_PREMIUM_BPS);
     }
 
     /// @dev THE VALUATION IS BALANCE-FED, AND THIS IS WHAT BOUNDS IT. Every ledger in
@@ -221,7 +224,7 @@ contract SusdsAdapterTest is ForkFixture {
         assertGt(livePremiumBps, 1_000, "not vacuous: the live premium really is past the tight bound");
         assertLt(livePremiumBps, MAX_PREMIUM_BPS, "and inside the one the fixture ships");
 
-        SusdsAdapter tight = new SusdsAdapter(metaVifi, MAX_GAIN_BPS, 1_000);
+        SusdsAdapter tight = new SusdsAdapter(metaVifi, 1_000);
         fundUSDC(metaVifi, 1_000e6);
         vm.startPrank(metaVifi);
         USDC.approve(address(tight), 1_000e6);
@@ -281,7 +284,7 @@ contract SusdsAdapterTest is ForkFixture {
     /// policy and the deploy is refused with the figure in the payload.
     function test_constructor_refusesAPremiumBoundThatIsNotABound() public {
         vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, 5_001));
-        new SusdsAdapter(metaVifi, MAX_GAIN_BPS, 5_001);
+        new SusdsAdapter(metaVifi, 5_001);
     }
 
     /// @notice THE DEPLOYED POLICY IS THE CONFIG VALUE, NOT THIS FILE'S LITERAL, so the two
