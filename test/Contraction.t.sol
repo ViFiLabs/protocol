@@ -256,6 +256,7 @@ contract ContractionTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R over real balances");
+        assertEq(c.xR, pooled, "_settleR: the X_R ledger is the pool's real holding");
         assertEq(c.rt.balanceOf(address(meta)), c.zR, "the core holds exactly Z_R");
         assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }

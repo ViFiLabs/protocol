@@ -186,6 +186,7 @@ contract DepthTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar left the contract");
 
         assertEq(_pooledR(id), pooledBefore + rPooled, "the pool took exactly the slice reported");
+        assertEq(c.xR, _pooledR(id), "pushvpAMM: the X_R ledger is the pool's real holding");
         assertEq(c.zR, before.zR + ADD * 1e12 - rPooled, "Z_R carries the mint's R less the slice");
         assertEq(c.zF, before.zF + mintedF - fPooled, "and Z_F the mint's fiat less the slice");
     }
@@ -342,6 +343,7 @@ contract DepthTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar left the contract");
         assertEq(pooledBefore - _pooledR(id), rExercised - before.zR, "the pool covered only what Z_R could not");
         assertEq(c.zR, 0, "and the parked book was drained first, to the wei");
+        assertEq(c.xR, _pooledR(id), "_pullvpAMM: the X_R ledger is the pool's real holding");
     }
 
     /// @dev THE SAME CONSERVATION PROPERTY, and here it needs no rate condition at all. Canon's E-8 guard

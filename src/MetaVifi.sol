@@ -236,6 +236,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
         PoolKey varqKey; // the VARQ pool, USDC against this FT, priced by its `VARQHook` (D107)
+        uint256 xR; // X_R, the RT the core has settled into the vpAMM net of what it took back, WAD
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -1323,10 +1324,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `mintedR`, which `VARQLib.swapRForF`'s `IncompleteFill` guard proves was consumed whole; `zF`
     /// is credited by the swap's actual return.
     /// @dev NO SLIPPAGE BOUND HERE. The route's minimum belongs to whoever composes this call.
-    /// @dev THE P STEP is the location pair over real balances: `S_R = X_R + Z_R`, and the core
-    /// holding at least `Z_F` (#81). The OTC fill's own fiat check (supply unchanged) runs inside
-    /// `OtcLib`. The fiat clause is a floor on the parked book, not the whole-swap balance delta
-    /// that measured at about 800 B: it needs no before-image.
+    /// @dev THE P STEP is the location pair over the core's own ledgers: `S_R = X_R + Z_R`, and
+    /// the core holding at least `Z_F` (#81). The OTC fill's own fiat check (supply unchanged) runs
+    /// inside `OtcLib`. The fiat clause is a floor on the parked book, not the whole-swap balance
+    /// delta that measured at about 800 B: it needs no before-image.
     function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
         inLock
@@ -2143,10 +2144,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // control to a caller that could reach `expansion`/`contraction`), and the entry is
         // published after it rather than before all the same.
         //
-        // And the four ledger fields are written onto the memory struct, so ONE store
-        // publishes the whole entry. The factory names `sU`/`zF`/`zR`/`hU` in its literal
-        // because Solidity requires every field; these four lines overwrite all of them
-        // unconditionally, which is what keeps them the core's to write.
+        // And the five ledger fields are written onto the memory struct, so ONE store
+        // publishes the whole entry. The factory hands over `sU`/`zF`/`zR`/`hU`/`xR` in the
+        // struct it built; these five lines overwrite all of them unconditionally, which is
+        // what keeps them the core's to write.
         //
         // What this does NOT change is the `CurrencyExists` window: the check is at the top
         // and the publish is now after the unlock, so a re-entrant `registerCurrency` at the
@@ -2178,6 +2179,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // would underflow here rather than book a wrong number.
         (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
         c.sU = draw;
+        c.xR = rtPooled; // the R the pool's own delta charged, the first write of the X_R ledger
         c.zR = g.xR - rtPooled;
         c.zF = g.f0 - ftPooled - g.wF;
         c.hU = hub;
@@ -3140,7 +3142,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `ft.balanceOf(core) >= Z_F` (#81). Body in `CoreLib.assertLocations`, shared with
     /// `AirlockLib` and `TerminationLib` -- six mutating bodies across three files, one predicate.
     function _assertLocations(Currency storage c) internal view {
-        CoreLib.assertLocations(poolManager, c);
+        CoreLib.assertLocations(c);
     }
 
     /// @dev Canon's P6 effect. Body in `CoreLib.deployToHeadroom`, shared with

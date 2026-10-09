@@ -2092,6 +2092,7 @@ contract TerminationTest is ForkFixture {
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(meta.navLP(id), 0, "the position mark is gone");
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R still, which the P step also asserts");
+        assertEq(c.xR, pooled, "the pull: the X_R ledger is the pool's real holding, dust included");
         assertLt(pooled, 1e12, "and what the pool kept is below one raw USDC unit of R");
         assertEq(meta.residualDepth(id), 0, "there is no removable depth left to take");
     }
@@ -2869,6 +2870,66 @@ contract TerminationTest is ForkFixture {
         assertLe(share, _capacity(liveA), "the share the helper's total produces is one liveA covers");
         keeper.realizeForLoss();
         assertFalse(meta.currency(liveA).terminated, "so the raise left it open");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          The X_R ledger: RT the core did not move          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev v4's ceiling on a protocol fee, 1000 pips (0.1%), in both directions: the low 12 bits
+    /// price zeroForOne and the high 12 bits oneForZero.
+    uint24 internal constant MAX_PROTOCOL_FEE = 1000 | (1000 << 12);
+
+    /// @dev #179's brick, through the one door the vpAMM door cannot shut (#285). The PoolManager's
+    /// fee controller turns a protocol fee on for the vpAMM key, an expansion's R->F leg pays it in
+    /// RT, and `collectProtocolFees` moves that RT out of the PoolManager with no hook in the path.
+    /// Against `rt.balanceOf(poolManager)` every R-moving body reverted
+    /// `RLocationInvariantViolated` from then on, `terminate` included; against the ledger all five
+    /// still run. The fee is switched off again before the five, so this measures the R check and
+    /// not the exit maths' fee-0 assumption, which is #285's.
+    function test_rLocation_survivesAProtocolFeeCollectedOutOfThePoolManager() public {
+        bytes32 id = _terminable();
+        MetaVifi.Currency memory c = meta.currency(id);
+        V4Currency rt = V4Currency.wrap(address(c.rt));
+
+        _setvpAMMProtocolFee(c.vpammKey, MAX_PROTOCOL_FEE);
+        _expansion(id, MINT_IN, makeAddr("feePayer"));
+        _setvpAMMProtocolFee(c.vpammKey, 0);
+
+        uint256 accrued = IPoolManager(Addresses.POOL_MANAGER).protocolFeesAccrued(rt);
+        assertGt(accrued, 0, "not vacuous: the R->F leg paid its protocol fee in RT");
+        uint256 pooledBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
+        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
+        IPoolManager(Addresses.POOL_MANAGER).collectProtocolFees(makeAddr("feeRecipient"), rt, 0);
+        assertEq(
+            c.rt.balanceOf(Addresses.POOL_MANAGER),
+            pooledBefore - accrued,
+            "the collection moved RT out of the PoolManager past the core"
+        );
+
+        _allFiveRMovingBodiesRun(id);
+    }
+
+    /// @dev Drives every body that ends on the R-location P step -- `expansion`, `contraction`,
+    /// `addDepth`, `removeDepth`, `terminate` -- and asserts the equality from outside after them.
+    function _allFiveRMovingBodiesRun(bytes32 id) internal {
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _contraction(id, holder, fiat / 2, holder);
+        keeper.addDepth(id, HUB_PUSH / 2);
+        keeper.removeDepth(id, (HUB_PUSH / 4) * 1e12);
+        _declare(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertTrue(c.terminated, "terminate completed");
+        assertEq(c.rt.totalSupply(), c.xR + c.zR, "S_R = X_R + Z_R over the core's own ledgers");
+    }
+
+    /// @dev Sets a protocol fee on the vpAMM key as the PoolManager's own fee controller, the only
+    /// address v4 lets do it, at the pinned block.
+    function _setvpAMMProtocolFee(PoolKey memory key, uint24 fee) internal {
+        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
+        IPoolManager(Addresses.POOL_MANAGER).setProtocolFee(key, fee);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

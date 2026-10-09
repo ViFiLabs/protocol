@@ -103,6 +103,7 @@ library VARQLib {
         fOut = uint256(uint128(fLeg));
         _pay(poolManager, address(c.rt), rIn);
         poolManager.take(V4Currency.wrap(address(c.ft)), address(this), fOut);
+        c.xR += rIn; // the X_R ledger moves by the R the core settled into the pool
     }
 
     /// @notice Exact-out: buys exactly `rOut` of the currency's RT from the vpAMM, spending at most
@@ -158,6 +159,7 @@ library VARQLib {
     function _settleR(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 fIn, uint256 rOut) private {
         _pay(poolManager, address(c.ft), fIn);
         poolManager.take(V4Currency.wrap(address(c.rt)), address(this), rOut);
+        c.xR -= rOut; // the X_R ledger moves by the R the core took out of the pool
     }
 
     /// @notice Asks the swap's caller for `owed` of `token` through `IVARQCallback`, and checks the
