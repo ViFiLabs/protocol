@@ -171,6 +171,11 @@ abstract contract VifiUSDCStorage {
     /// `liveNav()` nets it, so the share price never counts a fee owed but not yet booked.
     uint256 internal pendingFees;
 
+    /// @notice The sub-unit residue of the time fees, WAD, below one raw USDC unit.
+    /// @dev Carried into the next accrual rather than floored away, so a vault touched every few
+    /// seconds still pays its management fee (2026-10-08 audit lead).
+    uint256 internal feeDustWad;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

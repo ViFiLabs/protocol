@@ -6,7 +6,9 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {TestSwapper} from "./TestSwapper.sol";
+import {TestSwapper, ReentrantCoreCaller} from "./TestSwapper.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -28,7 +30,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// the redeemed dollars.
 /// @dev The fixture is `Expansion.t.sol`'s, extended: a contraction needs a holder with fiat,
 /// so every test runs an `expansion` first and exits part of what it produced.
-contract ContractionTest is ForkFixture {
+abstract contract ContractionFixture is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
@@ -58,7 +60,7 @@ contract ContractionTest is ForkFixture {
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
@@ -164,7 +166,9 @@ contract ContractionTest is ForkFixture {
         (uint256 xR, uint256 yF) = _reserves(id);
         return ExitMath.optimalR(exitF, xR, yF, _pR(meta, id));
     }
+}
 
+contract ContractionTest is ContractionFixture {
     /// @notice `usdcOut` equals `Delta^opt_R` converted to 6dp with no fee, and the
     /// recipient's USDC balance rose by exactly it.
     /// @dev Production change this catches: paying `optR / 1e12` off a stale/recomputed
@@ -482,5 +486,100 @@ contract ContractionTest is ForkFixture {
             assertEq(requested, optR, "for exactly the R the exit asked for");
             assertLt(filled, requested, "and the pool delivered less");
         }
+    }
+}
+
+/// @notice The vault seams refuse to answer from inside a swap callback (2026-10-08 audit
+/// finding 1). A contraction books `S_U` down before its `varqCallback` and burns the R behind it
+/// after, so `C_U`, and with it `nav()`, reads short by the whole exit there. `gamma` does not
+/// price that state, because it never survives the transaction.
+/// @dev The fixture binds a real `vifiUSDC` instead of `lp`, and fills the float through it.
+contract ContractionReentryTest is ContractionFixture {
+    VifiUSDC internal vault;
+    ReentrantCoreCaller internal probe;
+
+    function setUp() public override {
+        ForkFixture.setUp();
+        rateSource = _gateFor("NGN");
+        meta = _deployGovernedHarness(RR_MAX);
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        probe = new ReentrantCoreCaller(Addresses.POOL_MANAGER, address(meta));
+        vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
+        meta.setVault(address(vault));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
+        meta.setAdapter(address(adapter));
+        factory = _deployFactory(meta);
+        meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
+    }
+
+    /// @dev The float comes in through the vault, so `lp` holds every share.
+    function _createThroughVault() internal returns (bytes32) {
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), GENESIS_FLOAT);
+        vault.deposit(GENESIS_FLOAT, lp);
+        vm.stopPrank();
+        return _createCurrency("NGN", PROVISION);
+    }
+
+    /// @dev Contracts `exitF` of `holder`'s fiat through the probe, armed with `call` on `target`.
+    function _probedContraction(bytes32 id, address holder, uint256 exitF, address target, bytes memory call) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        vm.prank(holder);
+        c.ft.transfer(address(probe), exitF);
+        probe.arm(target, call);
+        probe.contract_(id, -int256(exitF), holder);
+        assertTrue(probe.reentered(), "the probe ran inside the callback");
+    }
+
+    function _assertRefused(string memory what) internal view {
+        assertFalse(probe.succeeded(), what);
+        assertEq(
+            probe.returned(),
+            abi.encodeWithSelector(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector),
+            what
+        );
+    }
+
+    /// @notice Each seam `vifiUSDC` crosses refuses from inside the contraction callback: the two
+    /// reads it prices on, and the three float doors it moves the reservation and the purse with.
+    function test_contraction_vaultSeamsRefuseInsideTheCallback() public {
+        bytes32 id = _createThroughVault();
+        address holder = makeAddr("holder");
+        uint256 slice = _expansion(id, EXPAND_IN, holder) / 10;
+        bytes[5] memory calls = [
+            abi.encodeCall(MetaVifi.nav, ()),
+            abi.encodeCall(MetaVifi.vaultLiquidity, ()),
+            abi.encodeCall(MetaVifi.reserveFloat, (1)),
+            abi.encodeCall(MetaVifi.releaseFloat, (0)),
+            abi.encodeCall(MetaVifi.accrueManagerFee, (0))
+        ];
+        for (uint256 i = 0; i < calls.length; i++) {
+            _probedContraction(id, holder, slice, address(meta), calls[i]);
+            _assertRefused("the core refuses the seam mid-swap");
+        }
+    }
+
+    /// @notice The attack itself: a redeemer strikes the epoch from inside the callback, where
+    /// `nav()` reads short by the exit. It reverts, and the same strike after the swap prices at
+    /// rest.
+    function test_contraction_aStrikeInsideTheCallbackReverts() public {
+        bytes32 id = _createThroughVault();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        uint256 batch = vault.balanceOf(lp) / 10;
+        vm.prank(lp);
+        vault.requestRedeem(batch, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+
+        _probedContraction(id, holder, ftOut / 2, address(vault), abi.encodeCall(VifiUSDC.fulfillEpoch, ()));
+        _assertRefused("the strike cannot read the mid-swap NAV");
+
+        uint256 atRest = vault.sharePrice();
+        vault.fulfillEpoch();
+        (,,, uint256 price,,) = vault.epochAt(1);
+        assertApproxEqRel(price, atRest, 1e12, "struck at the resting price");
     }
 }

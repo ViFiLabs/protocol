@@ -1497,7 +1497,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// remainder is not lost: `vifiUSDC` keeps it as `pendingManagerFees()`, nets it out of its
     /// share price, and offers it again once the float is free, so it lands in a bucket exactly
     /// when the dollars behind it do.
-    function accrueManagerFee(uint256 amount) external onlyVault returns (uint256 booked) {
+    function accrueManagerFee(uint256 amount) external nonReentrant onlyVault returns (uint256 booked) {
         // BOUNDED ON THE UNRESERVED FLOAT EVEN THOUGH THIS IS `onlyVault`. The gate says who may
         // call; it does not say the call is the collection. A fee accrual is the manager's claim
         // and must not be paid out of dollars already committed to a redeemer whose shares have
@@ -1550,7 +1550,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// back what it got; the float never crosses the boundary as a number. That keeps the
     /// crossing table limited to the float interface and leaves the core the only thing that
     /// knows how much float there is.
-    function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved) {
+    function reserveFloat(uint256 ceiling) external nonReentrant onlyVault returns (uint256 reserved) {
         uint256 free = unreservedFloat();
         reserved = ceiling < free ? ceiling : free;
         if (reserved != 0) aResU += reserved;
@@ -1561,7 +1561,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// Only the bound vault may call. Reduces `aResU` without changing `aU` or moving USDC.
     /// Reverts if `amount` exceeds the remaining reserve.
     /// @param amount Reserved USDC to release (6 decimals).
-    function releaseFloat(uint256 amount) external onlyVault {
+    function releaseFloat(uint256 amount) external nonReentrant onlyVault {
         if (amount > aResU) revert Errors.Vault__ReleaseExceedsReserve(amount, aResU);
         aResU -= amount;
     }
@@ -3272,7 +3272,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev A reservation is the Vault's last stage (ruled 2026-10-06): a booked loss never writes it
     /// down, so `backing` falls short of `reserved` only while a shortfall past the whole Vault claim
     /// stays unbooked (#184), and returns as custody does.
-    function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked) {
+    /// @dev `nonReentrantView` for `nav()`'s reason: `vifiUSDC` gates its strike on `lossMarked`.
+    function vaultLiquidity()
+        external
+        view
+        nonReentrantView
+        returns (uint256 reserved, uint256 backing, bool lossMarked)
+    {
         reserved = aResU;
         (uint256 residual,) = _impairmentResidual();
         uint256 payableFloat = residual >= aU ? 0 : aU - residual;
@@ -3788,7 +3794,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev NO ADAPTER CALL, AND NO AYC SUMMAND. Adapter value is already booked into these
     /// buckets at haircut by the signed mark (`:429`), so a heavy or reverting adapter cannot
     /// stall this read; the unrecognized slack `value(AUM) - M_U` stays outside `N` by design.
-    function nav() external view returns (uint256) {
+    /// @dev `nonReentrantView`: IT REFUSES TO ANSWER FROM INSIDE ANOTHER DOOR. A contraction books
+    /// `S_U` down before its callback and burns the R behind it after, so a read from that callback
+    /// sees `C_U` short by the whole exit. That state never survives a transaction and the swap's
+    /// `gamma` does not price it, so a `vifiUSDC` strike or deposit taken there would move value
+    /// between holders for free (2026-10-08 audit finding 1).
+    function nav() external view nonReentrantView returns (uint256) {
         return _navWad();
     }
 

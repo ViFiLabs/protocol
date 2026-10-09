@@ -218,3 +218,36 @@ contract CoreCaller is IUnlockCallback, IVARQCallback {
         IERC20(token).safeTransfer(address(core), amountOwed);
     }
 }
+
+/// @notice `CoreCaller` with a reentry probe: when armed, its `varqCallback` calls `target` with
+/// `data` before it pays, and records what came back. The adversarial mock for the swap callback
+/// boundary (2026-10-08 audit finding 1): the callback runs after a contraction has booked `S_U`
+/// down and before it burns the R behind it.
+contract ReentrantCoreCaller is CoreCaller {
+    using SafeERC20 for IERC20;
+
+    address public target;
+    bytes public data;
+    bool public reentered;
+    bool public succeeded;
+    bytes public returned;
+
+    constructor(address poolManager_, address core_) CoreCaller(poolManager_, core_) {}
+
+    function arm(address target_, bytes calldata data_) external {
+        target = target_;
+        data = data_;
+        reentered = false;
+    }
+
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
+        require(msg.sender == address(core), "ReentrantCoreCaller: not the core");
+        if (target != address(0)) {
+            address t = target;
+            target = address(0);
+            reentered = true;
+            (succeeded, returned) = t.call(data);
+        }
+        IERC20(token).safeTransfer(address(core), amountOwed);
+    }
+}
