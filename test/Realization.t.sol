@@ -8,6 +8,7 @@ import {ControlledRateSource} from "./Factory.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -856,7 +857,7 @@ contract RealizationTest is ForkFixture {
         // the same scale `markYield` and `terminate` report on, and strictly larger than
         // `realized + unrealized`.
         vm.expectEmit(address(meta));
-        emit IMetaVifi.Realized(claim + UNMET, UNMET, 0);
+        emit IRealizer.Realized(claim + UNMET, UNMET, 0);
         (uint256 realized,) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET, "it raised the residual");
