@@ -263,10 +263,17 @@ library CoreLib {
     /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
     /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
     /// reports a different number than the one the comparison actually failed on.
-    /// @dev THE TWO PLACES ARE NOT GUARANTEED BY THE vpAMM DOOR ALONE. Uniswap's protocol-fee
-    /// controller can set a protocol fee on the vpAMM key and collect RT out of the PoolManager,
-    /// which would leave RT in a third place and fail this check from then on. #179's `X_R`
-    /// ledger is the fix.
+    /// @dev BOTH SIDES ARE THE CORE'S OWN WRITES, NEVER A BALANCE (#179). `S_R` is
+    /// `rt.totalSupply()`, which only the core moves (RT mints and burns are core-only), and `X_R`
+    /// is `c.xR`, which the core writes from the PoolManager's own delta at each of the four
+    /// primitives that move R across the pool boundary: `AirlockLib.pushvpAMM` and `_pullvpAMM`,
+    /// `VARQLib.swapRForF` and `_settleR`, plus the genesis mint in `registerCurrency`. An
+    /// equality against `rt.balanceOf(poolManager)` breaks the moment RT enters or leaves the
+    /// PoolManager without the core, and then all six bodies revert for good. The vpAMM door
+    /// closed every outsider pool operation (D108), but not a v4 protocol fee on the vpAMM key,
+    /// which `collectProtocolFees` moves out of the PoolManager past any hook (#285). Against
+    /// the ledger that RT stays booked in `X_R` instead of bricking the entry, and what it should
+    /// become is #285's ruling. Only a missed write in the core can fail this check.
     /// @dev THE FIAT CLAUSE IS AN INEQUALITY, NOT THE R CLAUSE'S EQUALITY (#81). Canon's fiat
     /// partition `S_F = W_F + Y_F + Z_F` has a holder-owned leaf, so fiat has no closed set of
     /// places to sum, and anyone may send FT to the core: a donation lifts the balance past `zF`
@@ -274,10 +281,9 @@ library CoreLib {
     /// `ft.balanceOf(core) >= zF`; a door that books `zF` without the fiat arriving, or pays fiat
     /// out without debiting it, fails here. `W_F` is derived as the remainder, so this is the
     /// only clause of the partition a ledger write can break.
-    function assertLocations(IPoolManager poolManager, MetaVifi.Currency storage c) internal view {
-        uint256 pooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != pooled + c.zR) {
-            revert MetaVifi.RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+    function assertLocations(MetaVifi.Currency storage c) internal view {
+        if (c.rt.totalSupply() != c.xR + c.zR) {
+            revert MetaVifi.RLocationInvariantViolated(c.rt.totalSupply(), c.xR + c.zR);
         }
         uint256 held = c.ft.balanceOf(address(this));
         if (held < c.zF) revert MetaVifi.FLocationInvariantViolated(held, c.zF);
