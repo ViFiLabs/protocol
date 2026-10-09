@@ -348,24 +348,7 @@ library WaterfallLib {
         IERC20 usdc,
         DataTypes.AycRegistry storage registry
     ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
-        MarkSnapshot memory snapshot;
-        uint256 total;
-        (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
-        uint256 idle = usdc.balanceOf(address(this));
-        snapshot.backing = idle + total;
-        MarkContext memory ctx;
-        ctx.aU = aU;
-        ctx.tU = tU;
-        ctx.backing = snapshot.backing;
-        // A loss keeps an unreadable venue at its held mark (`AycLib.read`'s own fallback):
-        // a failed read is not evidence of a loss, so stage 1 and the Vault claim must not
-        // charge one. A gain is the opposite question -- it pays out of `sU`, where claimants
-        // can take it -- so it may only draw on backing this pass actually confirmed, never
-        // on an unreadable venue's held mark, which could be stale in either direction.
-        ctx.gainBacking = idle;
-        for (uint256 i = 0; i < snapshot.readable.length; i++) {
-            if (snapshot.readable[i]) ctx.gainBacking += snapshot.values[i];
-        }
+        (MarkContext memory ctx, MarkSnapshot memory snapshot) = _markContext(aycMarked, aU, tU, usdc, registry);
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
             if (!snapshot.readable[i]) {
@@ -385,6 +368,45 @@ library WaterfallLib {
             }
         }
         newAU = ctx.aU;
+    }
+
+    /// @dev The one-shot read and the two derived backing figures, split out of `markYield`
+    /// for the same stack-depth reason `_markLoss`/`_markGain` are: the optimizer-off,
+    /// `viaIR`-off coverage build has 16 reachable slots, and `idle`/`total` alongside
+    /// everything the main loop already needs was one local too many in that frame. Popping
+    /// this call's own frame before the loop runs is what buys the slots back.
+    function _markContext(
+        mapping(address => uint256) storage aycMarked,
+        uint256 aU,
+        uint256 tU,
+        IERC20 usdc,
+        DataTypes.AycRegistry storage registry
+    ) private returns (MarkContext memory ctx, MarkSnapshot memory snapshot) {
+        uint256 total;
+        (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
+        uint256 idle = usdc.balanceOf(address(this));
+        snapshot.backing = idle + total;
+        ctx.aU = aU;
+        ctx.tU = tU;
+        ctx.backing = snapshot.backing;
+        // A loss keeps an unreadable venue at its held mark (`AycLib.read`'s own fallback):
+        // a failed read is not evidence of a loss, so stage 1 and the Vault claim must not
+        // charge one. A gain is the opposite question -- it pays out of `sU`, where claimants
+        // can take it -- so it may only draw on backing this pass actually confirmed, never
+        // on an unreadable venue's held mark, which could be stale in either direction.
+        ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
+    }
+
+    /// @dev Split out of `_markContext` for the same reason that is split out of `markYield`.
+    function _gainBacking(uint256 idle, uint256[] memory values, bool[] memory readable)
+        private
+        pure
+        returns (uint256 total)
+    {
+        total = idle;
+        for (uint256 i = 0; i < readable.length; i++) {
+            if (readable[i]) total += values[i];
+        }
     }
 
     /// @dev The fallen-valuation branch of `markYield`, whole: STAGE 1's slack bound, STAGE 2's
