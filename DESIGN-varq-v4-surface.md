@@ -231,3 +231,14 @@ contraction's payout and P step (the payout needs `_fund` and `aU`). The vpAMM l
 check, the OTC branch of `expansion` and the whole exit body are external functions on `VARQLib`,
 delegatecalled so they do not count against EIP-170; `VARQLib` links `OtcLib`. Exact-out lives
 there too; the full D126 is in [`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md).
+
+**D128 — The parked fiat book is backed (#81).** The shared P step `CoreLib.assertLocations`
+(renamed from `assertRLocation`) now also requires `ft.balanceOf(core) >= zF`, and it runs at the
+end of every call that writes `zF`: `expansion`, `contraction`, `addDepth`, `removeDepth`,
+`terminate` and, newly, `registerCurrency`. The R clause stays an equality; the
+fiat clause is a floor, because canon's fiat partition `S_F = W_F + Y_F + Z_F` has a holder-owned
+leaf, so fiat has no closed set of places to sum, and a donation to the core is unowned surplus,
+not a fault. `W_F` is derived as the remainder, so the floor is the only clause of the partition a
+ledger write can break. It replaces the whole-swap balance-delta check dropped for EIP-170 (about
+800 B): it needs no before-image, and it measured 165 B.
+

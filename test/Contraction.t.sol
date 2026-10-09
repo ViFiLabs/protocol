@@ -260,6 +260,60 @@ contract ContractionTest is ForkFixture {
         assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }
 
+    /// @notice The fiat-location P step (#81): `contraction` writes `zF`, so it refuses to
+    /// finish while the core holds less fiat than `Z_F` books.
+    /// @dev Production change this catches: deleting the fiat clause from the shared P step, or
+    /// a door that writes `zF` without running it.
+    function test_contraction_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        _leakOneUnitPastZF(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        _fundRouterWithFt(c, holder, ftOut / 2);
+        try router.contraction(id, ftOut / 2, holder) {
+            fail("contraction finished over a short parked fiat book");
+        } catch (bytes memory reason) {
+            _assertOneUnitShort(reason);
+        }
+    }
+
+    /// @notice `expansion`'s half of the same P step: its swap leg credits `zF` and its payout
+    /// debits it, so a missing unit of parked fiat refuses the entry too.
+    function test_expansion_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _createNgn();
+        _leakOneUnitPastZF(id);
+
+        fundUSDC(address(router), EXPAND_IN);
+        try router.expansion(id, EXPAND_IN, makeAddr("user")) {
+            fail("expansion finished over a short parked fiat book");
+        } catch (bytes memory reason) {
+            _assertOneUnitShort(reason);
+        }
+    }
+
+    /// @dev Seeds the booking bug: moves out every unit of fiat the core holds above `zF`, plus
+    /// one, so the book claims exactly one unit more than custody holds.
+    function _leakOneUnitPastZF(bytes32 id) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
+        meta.exposed_leakFiat(id, makeAddr("sink"), surplus + 1);
+    }
+
+    /// @dev Both doors run inside the VARQ hook, so v4 wraps the refusal. Unwrapped, it must be
+    /// the fiat clause, reporting custody exactly the seeded unit below the book.
+    function _assertOneUnitShort(bytes memory reason) internal pure {
+        bytes memory inner = _unwrapHookRevert(reason);
+        assertEq(bytes4(inner), MetaVifi.FLocationInvariantViolated.selector, "the fiat clause fired");
+        bytes memory args = new bytes(inner.length - 4);
+        for (uint256 i = 0; i < args.length; i++) {
+            args[i] = inner[i + 4];
+        }
+        (uint256 held, uint256 parked) = abi.decode(args, (uint256, uint256));
+        assertEq(held + 1, parked, "custody is exactly the seeded unit short of Z_F");
+    }
+
     /// @notice A contraction with every idle dollar in the venue pays in full (D110, amended
     /// 2026-09-27): the core withdraws exactly the shortfall, the venue position falls by it plus the
     /// round trip's friction, and that friction lands on `aU`, as `drawFloat` books it.

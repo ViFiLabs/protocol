@@ -459,6 +459,34 @@ contract DepthTest is ForkFixture {
         keeper.removeDepth(id, zR + residual);
     }
 
+    /// @notice The fiat-location P step (#81): both depth passages write `zF`, so each refuses
+    /// to finish while the core holds less fiat than `Z_F` books.
+    /// @dev Production change this catches: either passage writing `zF` without running the
+    /// shared P step, or the fiat clause leaving it.
+    function test_addDepth_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _genesis();
+        _leakOneUnitPastZF(id);
+
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.addDepth(id, ADD);
+    }
+
+    function test_removeDepth_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _genesis();
+        _leakOneUnitPastZF(id);
+
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.removeDepth(id, ADD * 1e12);
+    }
+
+    /// @dev Seeds the booking bug: moves out every unit of fiat the core holds above `zF`, plus
+    /// one, so the book claims exactly one unit more than custody holds.
+    function _leakOneUnitPastZF(bytes32 id) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
+        meta.exposed_leakFiat(id, makeAddr("sink"), surplus + 1);
+    }
+
     function test_removeDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.removeDepth.selector));
