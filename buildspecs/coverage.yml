@@ -18,10 +18,13 @@ env:
     # Pinned in lockstep with pr.yml/merge.yml.
     FOUNDRY_VERSION: v1.8.1
     COVERAGE_FLOOR: "90"
-    # Public endpoints (protocol#5 decision): read by the script layer via
-    # vm.envString; nothing forks in tests today.
-    RPC_BASE: https://mainnet.base.org
+    # Sepolia stays on the public endpoint: only the script layer reads it.
     RPC_BASE_SEPOLIA: https://sepolia.base.org
+  secrets-manager:
+    # The fork suites pin a historical Base block, so they need an archive
+    # node. The public endpoint answers 429 at 25 requests a second, which
+    # failed parallel invariant setups. The role reads `protocol/ci/*`.
+    RPC_BASE: protocol/ci/rpc-base
 
 phases:
   install:
