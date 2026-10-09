@@ -2990,8 +2990,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `Delta_U + (alpha+beta)Delta^in_U*gamma = Delta^in_U` (`:311`); here `net` is
     /// `usdcIn - fee` exactly and `_splitFee` returns two numbers that sum to `fee` exactly, so
     /// the three credits below sum to `usdcIn` for every `gamma` and every `alphaBps` with no
-    /// residue to sweep. The floor in `fee` therefore moves a sub-unit between `Q_U`/`B_U` and
-    /// `S_U`, never out of the escrow.
+    /// residue to sweep. The ceiling in `fee` therefore moves a sub-unit from `S_U` to `Q_U`/`B_U`,
+    /// never out of the escrow, and it rounds favour-the-protocol: any nonzero entry at `gamma > 0`
+    /// pays at least one raw unit, so splitting an entry cannot dodge the fee (#101).
     /// @dev THE SPLIT IS READ AND THE BUCKETS ARE CREDITED BEFORE `_mintLegs`, WHICH IS SAFE
     /// AND DELIBERATE: neither `qU` nor `bU` is an input to I2's budget, which `_fundedR` sizes
     /// off `CoreLib.headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
@@ -2999,7 +3000,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// and that is why `net` is computed first.
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
-        uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18); // Delta^in_U * gamma
+        uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18, Math.Rounding.Ceil); // Delta^in_U * gamma, rounded up
         (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
 
         c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta^in_U*gamma

@@ -256,41 +256,28 @@ contract OtcTest is ForkFixture {
         assertGe(meta.currency(id).zF, floorLevel, "the floor held");
     }
 
-    /// @notice The forward fill's fee floors to ZERO below the same truncation cliff the P1 entry
-    /// path has:
-    /// `fee = mulDiv(f.filled, c.gamma, 1e18)` (`OtcLib.sol:204`) is the identical shape to the
-    /// mint-path fee, so it floors to zero for every `f.filled` under `ceilDiv(1e18, gamma)`. At
-    /// 30 bps the cliff is 334 micro-units of USDC. Below it, a fill still sells `Z_F` down and
-    /// books the whole gross into `H_U` with neither fee bucket touched: the SPL-Swap
-    /// fee-to-zero class, on the parked-book path this time.
-    /// @dev THE ECONOMICS ARE THE SAME DECISION AS THE ENTRY CLIFF, NOT A NEW ONE: the fee dodged
-    /// per split fill is under $0.000001 at this rate, and splitting costs a transaction per
-    /// fill, so it does not pay on Base at 30 bps. Pinned as a decision, not fixed here.
-    function test_forward_feeFloorsToZeroBelowTheTruncationCliff() public {
+    /// @notice The forward fill's fee rounds UP, as the P1 entry path's does:
+    /// `fee = ceil(f.filled*gamma)` (`OtcLib.sol:204`), so a fill one unit under the old
+    /// floor's cliff (`ceilDiv(1e18, gamma)`, 334 micro-units at 30 bps) still pays one unit.
+    /// The SPL-Swap fee-to-zero class is closed on the parked-book path too (#101).
+    function test_forward_everyNonzeroFillPaysAtLeastOneUnit() public {
         rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT);
         bytes32 feeId = _createCurrency("NGNF", PROVISION, GAMMA_30BPS, ALPHA_BPS);
         meta.setOtcPremiumLimit(feeId, 1e21); // far above P_R at genesis, so the trigger always fires
 
         uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
-        assertEq(Math.mulDiv(cliff, GAMMA_30BPS, 1e18), 1, "the first filled size that pays any fee at all");
-        assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "and one unit under it collects nothing");
+        assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "the floor would have charged nothing here");
 
-        // Below the cliff: the fill still sells Z_F down and the whole gross lands in H_U, fee-free.
+        // Under the old cliff: the fill sells Z_F down and the one-unit fee lands (alpha = 1 here).
         uint256 zFBefore = meta.currency(feeId).zF;
         uint256 hUBefore = meta.currency(feeId).hU;
         uint256 fiatOut = _asRouter(feeId, cliff - 1, user, true);
-        assertGt(fiatOut, 0, "not vacuous: the sub-cliff fill is a real fill, not a refusal");
-        assertEq(meta.currency(feeId).qU, 0, "Q_U took nothing");
-        assertEq(meta.currency(feeId).bU, 0, "B_U took nothing");
-        assertEq(meta.currency(feeId).hU - hUBefore, cliff - 1, "and H_U took the whole gross");
-        assertLt(meta.currency(feeId).zF, zFBefore, "Z_F still sold down with no fee collected");
-
-        // At the cliff: the first fee unit lands, split exactly as alpha says (alpha = 1 here).
-        uint256 fee = Math.mulDiv(cliff, GAMMA_30BPS, 1e18);
-        _asRouter(feeId, cliff, user, true);
-        assertEq(meta.currency(feeId).qU, fee, "Q_U took the alpha share of the first fee unit");
-        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, fee, "and the two buckets together took exactly it");
+        assertGt(fiatOut, 0, "not vacuous: the small fill is a real fill, not a refusal");
+        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, 1, "the two buckets took one unit");
+        assertEq(meta.currency(feeId).qU, 1, "all of it to Q_U at alpha = 1");
+        assertEq(meta.currency(feeId).hU - hUBefore, cliff - 2, "and H_U took the rest of the gross");
+        assertLt(meta.currency(feeId).zF, zFBefore, "Z_F sold down");
     }
 
     /// @dev With no premium set there is no facility: the entry runs its normal path, which mints.
@@ -379,18 +366,13 @@ contract OtcTest is ForkFixture {
         assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
     }
 
-    /// @notice The reverse fill's fee floors to ZERO below the same truncation cliff too:
-    /// `OtcLib._bookReverse` derives `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD`
-    /// (`OtcLib.sol:304`) and THEN charges `fee = mulDiv(gross, c.gamma, 1e18)` (`:305`),
-    /// a different base than the forward fill's (gross USDC, not raw filled fiat), but
-    /// the identical truncating shape once `gross` is in hand. Section 3.6 of the review
-    /// brief named this the untested mirror of the forward-fill cliff.
-    /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly:
-    /// `mulDiv(filled, 1e18, 1e18)` cancels with no rounding, leaving one floor division.
-    /// The cliff then lands at the SAME 334 micro-units of USDC the entry and
-    /// forward-fill tests pin, at the SAME 30 bps -- one fee formula, three charging
-    /// paths, the same cliff.
-    function test_reverse_feeFloorsToZeroBelowTheTruncationCliff() public {
+    /// @notice The reverse fill's fee rounds UP too: `OtcLib._bookReverse` derives
+    /// `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD` (`OtcLib.sol:304`) and then charges
+    /// `fee = ceil(gross*gamma)` (`:305`), so a gross under the old floor's cliff still pays one
+    /// unit (#101).
+    /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly and the
+    /// fee is the only rounding: the same 334-unit cliff the entry and forward-fill tests pin.
+    function test_reverse_everyNonzeroFillPaysAtLeastOneUnit() public {
         rateSource = _gateFor("NGNF2"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT); // a second currency draws its own provision from A_U
         bytes32 feeId = _createCurrency("NGNF2", PROVISION, GAMMA_30BPS, ALPHA_BPS);
@@ -407,21 +389,14 @@ contract OtcTest is ForkFixture {
         assertEq(grossCliff, 334, "the same 334 micro-units cliff as the entry and forward-fill paths");
         uint256 filledAtCliff = grossCliff * USDC_TO_WAD;
 
-        // Below the cliff: the fill still takes Z_F up and pays the Hub's cash, fee-free.
+        // Under the old cliff: the fill takes Z_F up, and the Hub's cash pays out less one unit of fee.
         uint256 zFBefore = meta.currency(feeId).zF;
         uint256 hUBefore = meta.currency(feeId).hU;
         uint256 usdOut = _asRouter(feeId, filledAtCliff - USDC_TO_WAD, user, false);
-        assertGt(usdOut, 0, "not vacuous: the sub-cliff fill is a real fill, not a refusal");
-        assertEq(meta.currency(feeId).qU, 0, "Q_U took nothing");
-        assertEq(meta.currency(feeId).bU, 0, "B_U took nothing");
+        assertEq(usdOut, grossCliff - 2, "the gross less its one-unit fee");
+        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, 1, "the two buckets took one unit");
         assertEq(meta.currency(feeId).zF - zFBefore, filledAtCliff - USDC_TO_WAD, "Z_F took the whole fiat leg");
-        assertEq(hUBefore - meta.currency(feeId).hU, usdOut, "and the Hub paid out with no fee withheld");
-
-        // At the cliff: the first fee unit lands, split exactly as alpha says (alpha = 1 here).
-        uint256 fee = Math.mulDiv(grossCliff, GAMMA_30BPS, 1e18);
-        _asRouter(feeId, filledAtCliff, user, false);
-        assertEq(meta.currency(feeId).qU, fee, "Q_U took the alpha share of the first fee unit");
-        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, fee, "and the two buckets together took exactly it");
+        assertEq(hUBefore - meta.currency(feeId).hU, grossCliff - 1, "and the Hub paid the gross");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -330,7 +330,7 @@ contract ContractionTest is ForkFixture {
         meta.deployIdle(_idle());
         assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
         uint256 expected = _optR(id, exitF) / 1e12;
-        expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18);
+        expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18, Math.Rounding.Ceil);
         uint256 venueBefore = meta.aycValue();
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 aUBefore = meta.aU();
