@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -348,5 +349,95 @@ contract BufferFloorTest is ForkFixture {
             assertGe(lens.unreservedFloat() - deployable, lens.bufferFloor(), "the floor survives any deployment");
         }
         assertLe(deployable, lens.unreservedFloat(), "and deployable never exceeds what is free");
+    }
+}
+
+/// @notice #239: the Owner collects the manager purse `T_U`, and nothing else moves.
+contract ManagerPurseTest is ForkFixture {
+    MetaVifi internal metaVifi;
+
+    function setUp() public override {
+        super.setUp();
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        fundUSDC(lp, 1_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 1_000e6);
+        metaVifi.putFloat(1_000e6);
+        metaVifi.accrueManagerFee(100e6);
+        vm.stopPrank();
+    }
+
+    /// @dev This contract holds every role, so it is the Owner here.
+    function test_collectManagerFee_paysTheOwnerAndEmptiesThePurse() public {
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+        vm.expectEmit(address(metaVifi));
+        emit IMetaVifi.ManagerFeeCollected(address(this), 100e6, 0);
+        metaVifi.collectManagerFee(address(this), 100e6);
+
+        assertEq(metaVifi.tU(), 0, "the purse is empty");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 100e6, "the Owner was paid");
+    }
+
+    /// @dev `M_U` falls by exactly what leaves: the float and the reservation stay where they were.
+    function test_collectManagerFee_movesOnlyThePurse() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(200e6);
+        uint256 aU = metaVifi.aU();
+        uint256 aResU = metaVifi.aResU();
+
+        metaVifi.collectManagerFee(address(this), 40e6);
+
+        assertEq(metaVifi.tU(), 60e6, "the purse fell by the collection");
+        assertEq(metaVifi.aU(), aU, "the float did not move");
+        assertEq(metaVifi.aResU(), aResU, "the reservation did not move");
+    }
+
+    /// @dev `to` says where the dollars land, not who may collect: the caller is paid nothing.
+    function test_collectManagerFee_paysTheNamedRecipient() public {
+        address treasury = makeAddr("treasury");
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+        vm.expectEmit(address(metaVifi));
+        emit IMetaVifi.ManagerFeeCollected(treasury, 100e6, 0);
+        metaVifi.collectManagerFee(treasury, 100e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(treasury), 100e6, "the named recipient was paid");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)), before, "and the caller was not");
+    }
+
+    /// @dev THE REASON `to` EXISTS. Relayed through `VifiGovernance.execute`, the core sees
+    /// `msg.sender == address(governance)`, which `canCall` admits mid-`execute`. Paying the caller
+    /// would strand the purse in the manager; the named recipient is paid instead.
+    function test_collectManagerFee_relayedThroughExecutePaysTheRecipientNotTheManager() public {
+        governance.execute(address(metaVifi), abi.encodeCall(MetaVifi.collectManagerFee, (address(this), 100e6)));
+
+        assertEq(metaVifi.tU(), 0, "the purse is empty");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(governance)), 0, "nothing landed in the manager");
+    }
+
+    function test_collectManagerFee_refusesAZeroRecipient() public {
+        vm.expectRevert(MetaVifi.ZeroRecipient.selector);
+        metaVifi.collectManagerFee(address(0), 1e6);
+    }
+
+    function test_collectManagerFee_refusesMoreThanThePurse() public {
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FeeExceedsPurse.selector, uint256(101e6), uint256(100e6)));
+        metaVifi.collectManagerFee(address(this), 101e6);
+    }
+
+    /// @dev Naming itself as the recipient gets a non-Owner nowhere: the gate runs first.
+    function test_collectManagerFee_refusesANonOwner() public {
+        vm.prank(lp);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.collectManagerFee.selector)
+        );
+        metaVifi.collectManagerFee(lp, 1e6);
+    }
+
+    /// @dev A USDC outflow, so the Guardian's stop holds it.
+    function test_collectManagerFee_refusesWhilePaused() public {
+        metaVifi.pause(true, bytes32(0), 1 days);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
+        metaVifi.collectManagerFee(address(this), 1e6);
     }
 }
