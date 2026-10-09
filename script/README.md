@@ -190,8 +190,17 @@ A delayed Curator gets `list-adapter.<adapter>.schedule.curator.json` and
 and execute the schedule batch, wait for the delay, then import and execute the execute batch,
 from the same Safe.
 
-Venues remain listed, including empty and zero-cap venues; issue #195 defines no delist entry
-point, and removal is tracked on its own as issue #263. Deposits use `deployIdle(venue, amount)`.
+Venues remain listed, including empty and zero-cap venues, until the Curator delists them
+(issue #263):
+
+```
+make propose-delist-adapter      CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
+```
+
+`propose-delist-adapter` simulates `delistAdapter` as the configured `[governance].curator` and
+refuses a venue that still holds principal, a watermark or value, or whose valuation read fails.
+It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
+`.execute.curator.json` pair for a delayed Curator, and sends no transaction. Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.
 
 ## Step 4, fund the float

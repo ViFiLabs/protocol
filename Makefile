@@ -118,7 +118,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
 .PHONY: propose-rebind-proof-request bind-proof-request
 .PHONY: approve-issuer approve-issuer-simulate
-.PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter
+.PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
 
@@ -130,7 +130,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
 	propose-currency-admission propose-rebind-proof-request \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate \
-	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter
+	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -423,6 +423,11 @@ propose-list-adapter: check-rpc check-core
 	@$(FORGE) script script/propose/ProposeListAdapter.s.sol:ProposeListAdapter \
 		--sig "run(address,address)" $(CORE) $(ADAPTER) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Checks that the listed ADAPTER is fully unwound and writes the Curator's delisting batch, in the
+# same shapes as propose-list-adapter. The simulation fails for a venue that still holds value.
+propose-delist-adapter: check-rpc check-core
+	@$(FORGE) script script/propose/ProposeDelistAdapter.s.sol:ProposeDelistAdapter \n		--sig "run(address,address)" $(CORE) $(ADAPTER) \n		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a fiat leg for a second currency.
 # The fiat metadata comes from the CURRENCY file. Copy the printed rwa address

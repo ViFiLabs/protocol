@@ -7,11 +7,23 @@ interface IAYCRegistry {
     /**
      * @notice Lists a synchronous USDC venue and fixes its admission row.
      * @dev    Curator-gated through governance, including its execution delay. A venue cannot
-     *         be listed twice or removed. No assets move at listing. A zero cap blocks deposits.
+     *         be listed twice while it is listed. No assets move at listing. A zero cap blocks
+     *         deposits but does not remove the venue; use delistAdapter for that.
      * @param  venue  The adapter bound to this core and its USDC token.
      * @param  params The remaining-principal cap [USDC 6d] and gain ceiling [bps, 0..10,000].
      */
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
+
+    /**
+     * @notice Removes a fully unwound venue from the registry.
+     * @dev    Curator-gated through governance, including its execution delay. Reverts unless the
+     *         venue has zero principal, zero recognition watermark (aycMarked), and a successful
+     *         valuation read of zero. An unreadable venue cannot be delisted, because a failed
+     *         read does not prove the venue is empty. Other venues keep their listing order, which
+     *         is the payment order. The venue starts with no watermark if it is listed again.
+     * @param  venue The listed adapter.
+     */
+    function delistAdapter(address venue) external;
 
     /**
      * @notice Deploys idle USDC into a listed venue within its principal cap.
@@ -33,8 +45,8 @@ interface IAYCRegistry {
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
 
     /**
-     * @notice Returns the number of permanently listed venues.
-     * @return count The number of venues, including zero-cap and empty venues.
+     * @notice Returns the number of listed venues.
+     * @return count The number of venues, including zero-cap and empty venues that are not delisted.
      */
     function adapterCount() external view returns (uint256 count);
 

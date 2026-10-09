@@ -89,9 +89,17 @@ only the L-book — which is what it actually has a claim on.
 ### Issue 195: several AYC venues
 
 D33 now uses an enumerable registry. Each Curator admission fixes a principal exposure cap
-in USDC6 and a gain ceiling in bps. The adapter reads its gain ceiling from that row. There
-is no delist operation. The old singleton slot and selectors remain deprecated; the old
-calls revert. Cap changes and ramps belong to #113.
+in USDC6 and a gain ceiling in bps. The adapter reads its gain ceiling from that row. A zero
+cap stops new deposits but does not remove the venue (#263 adds removal, below). The old
+singleton slot and selectors remain deprecated; the old calls revert. Cap changes and ramps
+belong to #113.
+
+`delistAdapter` (#263) is a delayed Curator call. It removes a venue only when `principal()`
+and `aycMarked` are zero and a successful `valuationInUSDC` read is zero. An unreadable venue
+cannot be delisted, because a failed read does not prove the venue is empty. The venue must
+read again, or be unwound some other way, first. Removal keeps the listing order of the
+other venues, which is the payment order. The watermark is already zero at removal, so a
+venue that is listed again starts as a new venue.
 
 D52's one-venue observation no longer holds. `WaterfallLib.markYield` takes one snapshot
 of all venue values and adds idle USDC to form total backing. A failed read contributes

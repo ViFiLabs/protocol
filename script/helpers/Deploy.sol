@@ -903,8 +903,8 @@ library Deploy {
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
-    /// @dev No unset or re-point: a listed venue stays listed (issue #195's removal decision).
-    /// `exposureCap` and `maxGainBps` are fixed at listing; cap changes belong to issue #113.
+    /// @dev No re-point: `exposureCap` and `maxGainBps` are fixed at listing, and a venue leaves only
+    /// through `delistAdapterCall`. Cap changes belong to issue #113.
     function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
         internal
         pure
@@ -914,6 +914,14 @@ library Deploy {
         calls[0] = SafeBatch.Call({
             to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.listAdapter, (address(a), params))
         });
+    }
+
+    /// @notice The Curator's removal of one fully unwound AYC venue, as one call for one Safe transaction.
+    /// @dev The core refuses a venue with principal, a watermark, value, or an unreadable valuation (issue #263).
+    function delistAdapterCall(MetaVifi meta, address venue) internal pure returns (SafeBatch.Call[] memory calls) {
+        calls = new SafeBatch.Call[](1);
+        calls[0] =
+            SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.delistAdapter, (venue))});
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

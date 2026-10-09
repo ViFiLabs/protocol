@@ -245,6 +245,37 @@ contract AycTest is AycFixture {
         assertEq(meta.adapters(1), address(second));
     }
 
+    /// @dev Delisting is the Curator's door too, and an empty venue leaves through it.
+    function test_delistAdapter_removesAnEmptyVenue() public {
+        vm.expectEmit(true, false, false, false, address(meta));
+        emit IMetaVifi.AdapterDelisted(address(adapter));
+        meta.delistAdapter(address(adapter));
+        assertEq(meta.adapterCount(), 0);
+        assertEq(meta.aycValue(), 0);
+    }
+
+    function test_delistAdapter_revertsForAnUnappointedCaller() public {
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.delistAdapter.selector));
+        meta.delistAdapter(address(adapter));
+    }
+
+    function test_delistAdapter_revertsWhileTheVenueHoldsDollars() public {
+        _createNgn();
+        meta.deployIdle(address(adapter), 25_000e6);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.AYC__VenueNotEmpty.selector,
+                address(adapter),
+                adapter.principal(),
+                meta.aycMarked(address(adapter)),
+                adapter.valuationInUSDC()
+            )
+        );
+        meta.delistAdapter(address(adapter));
+        assertEq(meta.adapterCount(), 1);
+    }
+
     function test_listAdapter_revertsForZeroAdapter() public {
         MetaVifi fresh = _deployCore();
         vm.expectRevert(Errors.AYC__ZeroAdapter.selector);

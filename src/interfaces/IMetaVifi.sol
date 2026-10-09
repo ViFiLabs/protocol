@@ -12,11 +12,17 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// `OracleZk`) declares its events here too, under their own banner, for the same one-site rule.
 interface IMetaVifi {
     /**
-     * @notice Records a venue's permanent admission and fixed risk row.
+     * @notice Records a venue's admission and fixed risk row.
      * @param  adapter The admitted synchronous USDC adapter.
      * @param  params  The principal cap [USDC 6d] and gain ceiling [bps].
      */
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
+
+    /**
+     * @notice Records the removal of a fully unwound venue from the registry.
+     * @param  adapter The delisted adapter.
+     */
+    event AdapterDelisted(address indexed adapter);
 
     /**
      * @notice Reports a failed valuation read during marking or ordered funding.

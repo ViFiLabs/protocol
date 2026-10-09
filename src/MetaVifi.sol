@@ -1289,10 +1289,15 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
 
     /// @inheritdoc IAYCRegistry
     /// @dev Canon lists an adapter as a Curator admission (`listAdapter`, `vificore:1595`).
-    /// Each admission is permanent: the venue custodies real dollars the core must be able
-    /// to pay back out, so nothing may remove it and strand them there.
+    /// A listed venue may custody real dollars the core must be able to pay back out, so only
+    /// `delistAdapter` removes it, and only when it holds none.
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
         AycLib.listAdapter(ayc, usdc, venue, params);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function delistAdapter(address venue) external onlyGovernance {
+        AycLib.delistAdapter(ayc, aycMarked, venue);
     }
 
     /// @notice Canon's P1 entry (`core-maths.md:294-303`), permissionless (D105). It takes `gamma`

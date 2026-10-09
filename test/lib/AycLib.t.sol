@@ -105,6 +105,132 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), 1);
     }
 
+    /*  delisting  */
+
+    function test_delistAdapter_removesTheRowEmitsAndKeepsPaymentOrder() public {
+        FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
+        _list(first, CAP);
+        _list(second, CAP);
+        _list(third, CAP);
+        vm.expectEmit(true, false, false, false, address(core));
+        emit IMetaVifi.AdapterDelisted(address(second));
+        core.delistAdapter(address(second));
+        assertEq(core.adapterCount(), 2);
+        assertEq(core.adapters(0), address(first), "earlier venue keeps its place");
+        assertEq(core.adapters(1), address(third), "later venue moves up, order kept");
+        DataTypes.AdmissionParams memory stored = core.admissionParams(address(second));
+        assertEq(stored.exposureCap, 0, "the admission row is cleared");
+        assertEq(stored.maxGainBps, 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(second)));
+        core.deployIdle(address(second), 1);
+    }
+
+    function test_delistAdapter_removesTheOnlyAndTheLastVenue() public {
+        _list(first, CAP);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+        _list(first, CAP);
+        _list(second, CAP);
+        core.delistAdapter(address(second));
+        assertEq(core.adapterCount(), 1);
+        assertEq(core.adapters(0), address(first));
+    }
+
+    function test_delistAdapter_refusesAnUnlistedVenue() public {
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(first)));
+        core.delistAdapter(address(first));
+    }
+
+    function test_delistAdapter_refusesNonzeroPrincipalAlone() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        core.setMarked(address(first), 0);
+        first.lose(CAP);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), CAP, 0, 0));
+        core.delistAdapter(address(first));
+    }
+
+    function test_delistAdapter_refusesNonzeroWatermarkAlone() public {
+        _list(first, CAP);
+        core.setMarked(address(first), 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), 0, 1, 0));
+        core.delistAdapter(address(first));
+    }
+
+    /// @dev A funded venue fails all three checks at once. The valuation check alone cannot be
+    /// isolated on `BaseAYCAdapter`, which reports zero value while its principal is zero, so a
+    /// donation to an unfunded venue does not block delisting.
+    function test_delistAdapter_refusesAFundedVenue() public {
+        _fundBoth();
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), CAP, CAP, CAP));
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 2);
+    }
+
+    /// @dev A failed read cannot prove the venue is empty, so it is never delisted. The unreadable
+    /// venue has to be unwound or fixed first, then delisted once its read works again.
+    function test_delistAdapter_refusesAnUnreadableVenueEvenWhenItLooksEmpty() public {
+        _list(first, CAP);
+        first.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        core.delistAdapter(address(first));
+        first.setUnreadable(false);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_delistAdapter_succeedsOnceFundUnwoundTheVenueAndLeavesTheOtherUntouched() public {
+        _fundBoth();
+        core.fund(CAP);
+        assertEq(first.principal(), 0);
+        assertEq(core.aycMarked(address(first)), 0);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 1);
+        assertEq(core.adapters(0), address(second));
+        assertEq(core.aycValue(), CAP, "the other venue's value is unchanged");
+        assertEq(core.aycMarked(address(second)), CAP);
+        assertEq(second.principal(), CAP);
+        core.fund(2 * CAP);
+        assertEq(asset.balanceOf(address(core)), 2 * CAP, "the other venue still pays");
+    }
+
+    /// @dev Every registry read skips a delisted venue: a balance or a failed read there changes
+    /// nothing, and `fund` never calls it.
+    function test_delistAdapter_removedVenueIsNotIteratedByAnyRegistryRead() public {
+        _fundBoth();
+        core.fund(CAP);
+        core.delistAdapter(address(first));
+        asset.mint(address(first), 7e6);
+        assertEq(core.aycValue(), CAP);
+        first.setUnreadable(true);
+        (uint256 total, address[] memory failed) = core.aycStatus();
+        assertEq(total, CAP);
+        assertEq(failed.length, 0);
+        (uint256 snapTotal, uint256[] memory values,) = core.snapshot();
+        assertEq(snapTotal, CAP);
+        assertEq(values.length, 1);
+        first.setCannotPay(true);
+        core.fund(CAP + CAP / 2);
+        assertEq(asset.balanceOf(address(first)), 7e6, "fund did not touch the delisted venue");
+        assertEq(second.principal(), CAP / 2, "the listed venue paid");
+    }
+
+    /// @dev A venue that returns has no watermark and no principal from its first life: it is
+    /// treated as new, so a deposit books only its own amount.
+    function test_delistAdapter_relistedVenueCarriesNoStaleWatermark() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        core.fund(2 * CAP);
+        core.delistAdapter(address(first));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500));
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.admissionParams(address(first)).exposureCap, 40e6, "new row, not the old one");
+        assertEq(core.adapters(0), address(first));
+        core.deployIdle(address(first), 40e6);
+        assertEq(core.aycMarked(address(first)), 40e6);
+        assertEq(core.aycValue(), 40e6);
+    }
+
     function test_fund_pullsInListingOrderAndStopsAtTheRequiredAmount() public {
         _fundBoth();
         core.fund(150e6);

@@ -18,6 +18,15 @@ contract AycLibHarness {
         AycLib.listAdapter(registry, i_usdc, venue, params);
     }
 
+    function delistAdapter(address venue) external {
+        AycLib.delistAdapter(registry, aycMarked, venue);
+    }
+
+    /// @dev Test-only: isolates the watermark from the venue's own principal and value.
+    function setMarked(address venue, uint256 value) external {
+        aycMarked[venue] = value;
+    }
+
     function deployIdle(address venue, uint256 amount) external returns (uint256) {
         return AycLib.deployIdle(registry, aycMarked, i_usdc, venue, amount);
     }

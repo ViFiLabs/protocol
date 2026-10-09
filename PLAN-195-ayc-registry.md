@@ -50,9 +50,9 @@ value reduces a watermark with a zero floor. Donations cannot renew a gain allow
 
 ## Removal decision
 
-There is no delist entry point. The specification defines no delist operation. A listed
-venue remains in the enumeration even when its cap and position are zero. This preserves
-its watermark and the payment order. Cap changes and their ramp belong to #113.
+This plan has no delist entry point. A listed venue remains in the enumeration even when its
+cap and position are zero. This preserves its watermark and the payment order. Removal of a
+fully unwound venue is `delistAdapter` (#263). Cap changes and their ramp belong to #113.
 
 ## Verification
 

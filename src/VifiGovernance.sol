@@ -268,12 +268,14 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         ownerSelectors[0] = MetaVifi.collectManagerFee.selector;
         _bind(metaVifi, ownerSelectors, OWNER_ROLE);
 
-        // `listAdapter` is canon's delayed Curator admission (`vificore:1595`).
-        bytes4[] memory curatorSelectors = new bytes4[](2);
+        // `listAdapter` is canon's delayed Curator admission (`vificore:1595`). `delistAdapter`
+        // is its inverse for a fully unwound venue, with the same delay.
+        bytes4[] memory curatorSelectors = new bytes4[](3);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
+        curatorSelectors[1] = MetaVifi.delistAdapter.selector;
         // The parked-book floors are risk parameters, which is the Curator's column (owner
         // follow-up, 2026-09-23); the premium limit below is the Allocator's market view.
-        curatorSelectors[1] = MetaVifi.setOtcFloors.selector;
+        curatorSelectors[2] = MetaVifi.setOtcFloors.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy/withdraw surface. Only an Allocator passes these four through this table. The

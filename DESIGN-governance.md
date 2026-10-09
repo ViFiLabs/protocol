@@ -103,6 +103,7 @@ also put a DELEGATECALL on every `terminate`, including the permissionless colla
 |---|---|---|---|
 | `setFloatStrategy`, `setFactory`, `setRouter` | `onlyDeployer` | Admin, one-shot clause kept (D83) | n/a |
 | `listAdapter(address, AdmissionParams)` | registry admission | Curator, delayed (`vificore:1595`) | n/a |
+| `delistAdapter(address)` | registry removal of an unwound venue | Curator, delayed | n/a |
 | `pushToHub`, `pullFromHub`, `addDepth`, `removeDepth`, `deployIdle` | `onlyDeployer` | Allocator | yes |
 | `deployHubToHeadroom` | `onlyDeployer` | Allocator within cap, Curator above | yes |
 | `registerCurrency` / `ViFiFactory.createCurrency` | `onlyFactory` / `onlyDeployer` | Curator, delayed | yes |

@@ -157,4 +157,27 @@ contract MultiVenueTest is AycFixture {
         assertEq(meta.aycMarked(address(second)), 10_000e6);
         _assertBackingCoversBuckets(_ids(id), "with fully offset loss");
     }
+
+    /// @dev A delisted venue stops being marked, valued and funded, and the venues that stay keep
+    /// their own watermarks and their own gains. The delisted venue is unfunded, so it can leave.
+    function test_delistAdapter_leavesTheOtherVenuesAccountingUnaffected() public {
+        bytes32 id = _createNgn();
+        FaultyAYCAdapter third = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(third), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS));
+        _deployBoth();
+        meta.delistAdapter(address(third));
+        assertEq(meta.adapterCount(), 3, "the Sky venue, first and second remain");
+        _gain(third, 5_000e6);
+        third.setUnreadable(true);
+        _gain(first, 1_000e6);
+        _gain(second, 2_000e6);
+        assertEq(meta.aycValue(), adapter.valuationInUSDC() + 10_000e6 + 10_000e6 + 3_000e6, "no third venue term");
+        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 0, "an unreadable delisted venue is not reported");
+        assertApproxEqAbs(keeper.markYield(), 3_000e6, 4, "only the listed venues' gains book");
+        assertApproxEqAbs(meta.aycMarked(address(first)), 11_000e6, 2);
+        assertApproxEqAbs(meta.aycMarked(address(second)), 12_000e6, 2);
+        assertEq(meta.aycMarked(address(third)), 0);
+        _assertBackingCoversBuckets(_ids(id), "after delisting one venue");
+    }
 }

@@ -43,6 +43,35 @@ library AycLib {
         emit IMetaVifi.AdapterListed(venue, params);
     }
 
+    /// @dev Removal keeps the listing order of the other venues, because that order is the payment
+    /// order. `marked[venue]` is zero here, so a later relisting starts with no watermark.
+    function delistAdapter(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) external {
+        require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        // A failed read cannot prove the venue is empty, so an unreadable venue stays listed.
+        (uint256 live, bool readable) = read(venue, marked[venue]);
+        require(readable, Errors.AYC__UnreadableVenue(venue));
+        uint256 principal = BaseAYCAdapter(venue).principal();
+        uint256 watermark = marked[venue];
+        require(
+            principal == 0 && watermark == 0 && live == 0, Errors.AYC__VenueNotEmpty(venue, principal, watermark, live)
+        );
+
+        delete registry.listed[venue];
+        delete registry.params[venue];
+        uint256 n = registry.venues.length;
+        uint256 i = 0;
+        while (registry.venues[i] != venue) i++;
+        for (; i + 1 < n; i++) {
+            registry.venues[i] = registry.venues[i + 1];
+        }
+        registry.venues.pop();
+        emit IMetaVifi.AdapterDelisted(venue);
+    }
+
     function deployIdle(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,

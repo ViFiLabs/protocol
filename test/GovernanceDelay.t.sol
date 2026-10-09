@@ -299,4 +299,23 @@ contract GovernanceDelayTest is ForkFixture {
         assertEq(meta.admissionParams(address(venue)).exposureCap, 25_000e6);
         assertEq(meta.admissionParams(address(venue)).maxGainBps, 500);
     }
+
+    function test_delistAdapter_queuesCuratorRemovalAndExecutesAfterDelay() public {
+        address venue = _testAdapter();
+        bytes memory listing = _setAdapterCall(venue);
+        vm.prank(curator);
+        governance.schedule(address(meta), listing, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), listing);
+        SafeBatch.Call[] memory calls = Deploy.delistAdapterCall(meta, venue);
+
+        vm.prank(curator);
+        governance.schedule(calls[0].to, calls[0].data, 0);
+        assertEq(meta.adapterCount(), 1, "still listed while queued");
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(calls[0].to, calls[0].data);
+        assertEq(meta.adapterCount(), 0);
+    }
 }
