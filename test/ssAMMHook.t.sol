@@ -1167,18 +1167,31 @@ contract ssAMMHookTest is ForkFixture {
         _swapExactIn(router, key, !ftIsCurrency0, SWAP_IN_FIAT);
     }
 
-    /// @dev The three trades the curve will not price, each named rather than left to a
-    /// panic. `ssAMMMath` already distinguishes "did not converge" from "out of domain"; the
-    /// hook's job is to keep an unpriceable trade from ever reaching them as arithmetic.
+    /// @notice An exact input the curve prices at nothing settles at zero rather than reverting:
+    /// the pool keeps the input, pays nothing, and its reserves rise by exactly that input.
+    /// @dev The core and the pools protect the protocol; the swapper's floor is its router's
+    /// `amountOutMinimum` (#101). A millionth of the fiat leg's smallest unit is the cliff.
+    function test_swap_exactInputThatPricesToNothingSettlesAtZero() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        ssAMMSwapRouter router = _router();
+        ft.mint(address(router), FT_LEG);
+        (uint256 r0, uint256 r1) = hook.reserves();
+
+        uint256 out = _swapExactIn(router, key, ftIsCurrency0, 1);
+
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(out, 0, "the curve prices one wei of FT at nothing");
+        assertEq(ftIsCurrency0 ? a0 : a1, (ftIsCurrency0 ? r0 : r1) + 1, "the pool keeps the input");
+        assertEq(ftIsCurrency0 ? a1 : a0, ftIsCurrency0 ? r1 : r0, "and pays out nothing");
+    }
+
+    /// @dev The trades the curve will not price, each named rather than left to a panic.
+    /// `ssAMMMath` already distinguishes "did not converge" from "out of domain"; the hook's
+    /// job is to keep an unpriceable trade from ever reaching them as arithmetic.
     function test_swap_revertsOnATradeThePoolCannotPrice() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
         ssAMMSwapRouter router = _router();
         ft.mint(address(router), FT_LEG);
-
-        // A millionth of the fiat leg's smallest unit: the curve prices it at nothing, and
-        // the hook refuses to take payment for nothing rather than floor it away.
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.SwapAmountTooSmall.selector)));
-        _swapExactIn(router, key, ftIsCurrency0, 1);
 
         // v4 settles in int128, so an amount past that cannot be paid whatever the curve
         // says.
