@@ -16,8 +16,7 @@ contract DeployAycAdapter is ScriptUtils {
     /// Base Sepolia deployment, so a testnet run must pass one, e.g. a mock ERC-4626).
     function run(address core, address suppliedVault) external returns (ERC4626Adapter adapter) {
         _requireCode(core, "core");
-        address vault =
-            suppliedVault == address(0) ? Deploy.networkConfig(block.chainid).aycVault : suppliedVault;
+        address vault = suppliedVault == address(0) ? Deploy.networkConfig(block.chainid).aycVault : suppliedVault;
         _requireCode(vault, "vault");
 
         vm.startBroadcast(msg.sender);

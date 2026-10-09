@@ -912,9 +912,7 @@ library Deploy {
     {
         calls = new SafeBatch.Call[](1);
         calls[0] = SafeBatch.Call({
-            to: address(meta),
-            value: 0,
-            data: abi.encodeCall(IAYCRegistry.listAdapter, (address(a), params))
+            to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.listAdapter, (address(a), params))
         });
     }
 
