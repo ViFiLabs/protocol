@@ -117,4 +117,16 @@ library DataTypes {
         uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
         uint128 floorZR; // fraction of genesis Z_R, WAD; genesis Z_R = 0 and no fill moves Z_R, so it cannot bind
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Termination types                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice What a call to enforceTermination did
+    enum ThetaOutcome {
+        Sound, // theta is at or above the floor; any breach on record was cleared
+        Checkpointed, // a new breach was recorded and the grace window started
+        Curing, // a recorded breach is still inside its grace window
+        Closed // the grace window passed and the currency was terminated
+    }
 }
