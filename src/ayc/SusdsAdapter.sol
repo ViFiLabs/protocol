@@ -98,6 +98,14 @@ contract SusdsAdapter is BaseAYCAdapter {
         return true;
     }
 
+    /// @dev `swapExactOut(SUSDS, USDC, ...)` pays from the PSM's own USDC, held at its
+    /// `pocket` (the address `setPocket` may deploy it from into a yield strategy), not from
+    /// the PSM contract itself. That balance, not this venue's position, is the bound a
+    /// withdrawal of any size actually meets.
+    function withdrawableNow() external view override returns (uint256) {
+        return i_usdc.balanceOf(PSM.pocket());
+    }
+
     /// @dev `minAmountOut` IS PAR DISCOUNTED BY `maxPremiumBps`, never the live preview. The
     /// preview used to be passed here and protected nothing: `previewSwapExactIn` and
     /// `swapExactIn` both call `_getSwapQuote` against the same `getConversionRate()` read

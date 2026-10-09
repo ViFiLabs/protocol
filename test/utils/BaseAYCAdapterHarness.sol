@@ -34,4 +34,8 @@ contract BaseAYCAdapterHarness is BaseAYCAdapter {
     function _grossValueUSD() internal view override returns (uint256) {
         return i_usdc.balanceOf(address(this));
     }
+
+    function withdrawableNow() external view override returns (uint256) {
+        return i_usdc.balanceOf(address(this));
+    }
 }

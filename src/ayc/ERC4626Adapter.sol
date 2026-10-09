@@ -56,7 +56,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
     /// Clamping the mark was deliberately not done: it would make ordinary borrowing-demand
     /// spikes read as impairment and trip `markYield`'s fail-closed branch. The bound belongs
     /// in the per-adapter exposure caps fixed at Curator admission; liquidity haircuts remain deferred.
-    function withdrawableNow() external view returns (uint256) {
+    function withdrawableNow() external view override returns (uint256) {
         return vault.maxWithdraw(address(this));
     }
 

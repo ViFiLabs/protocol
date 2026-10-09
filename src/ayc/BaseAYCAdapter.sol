@@ -134,4 +134,12 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     /// rather than at the first swap that cannot settle. A default of `true` would let a
     /// new venue inherit the claim without anyone deciding it.
     function isSynchronous() external view virtual returns (bool);
+
+    /// @inheritdoc IBaseAYCAdapter
+    /// @dev Deliberately unimplemented here, same reason as `isSynchronous`: value and
+    /// liquidity are different questions, and each subclass's underlying venue answers the
+    /// liquidity one differently. A default that returned `valuationInUSDC()` would silently
+    /// claim every venue can always pay its whole mark, which is exactly the assumption
+    /// `AycLib.fund` must not make.
+    function withdrawableNow() external view virtual returns (uint256);
 }

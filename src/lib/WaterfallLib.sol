@@ -48,6 +48,7 @@ library WaterfallLib {
         uint256 aU;
         uint256 tU;
         uint256 backing;
+        uint256 gainBacking;
     }
 
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
@@ -170,12 +171,14 @@ library WaterfallLib {
     /// marked` and hence `residual = M_U - idle - live <= marked - live`.
     /// @dev AND STAGE 1 HAS NO CAPACITY AT ALL WHILE THE BOOKS ARE TIGHT, WHICH IS WHY IT IS
     /// NOT THE WHOLE ANSWER. The pre-AYC identity above `aU` (`:280`) generalises with a venue
-    /// bound to `M_U == idle USDC + aycMarked[venue]`, and every path here preserves it —
-    /// genesis, `putFloat`/`drawFloat`, `deployIdle` and `_fund` (which book their friction),
+    /// bound to `M_U <= idle USDC + aycMarked[venue]`, with equality unless idle USDC was
+    /// donated or a pull floored the watermark at zero (`AycLib.fund`'s own note at the
+    /// multi-venue form of this identity, below); every path here keeps the bound — genesis,
+    /// `putFloat`/`drawFloat`, `deployIdle` and `_makeDeliverable` (which book their friction),
     /// the fee skims, and this mark, which advances the watermark by what it BOOKED. Subtract
-    /// it and `slack == aycValue() - aycMarked[venue]`, which is negative exactly when this
+    /// it and `slack >= aycValue() - aycMarked[venue]`, which is negative exactly when this
     /// branch is entered. So the only backing stage 1 can spend is backing the marked venue
-    /// does not account for: a bare USDC donation today (`_fund` says why a donation books
+    /// does not account for: a bare USDC donation today (`_makeDeliverable` says why a donation books
     /// nothing), and in the general shape a SECOND venue's unrecognized gain.
     /// @dev THAT IS NOT IN TENSION WITH THE PER-VENUE KEYING OF `aycMarked`, it is the other
     /// half of it. Keying the watermark per venue is what makes this branch FIRE instead of
@@ -312,12 +315,15 @@ library WaterfallLib {
     /// bounded by `marked - live`, and the shortfall is at most that residual.
     /// @dev AND STAGE 1 HAS NO CAPACITY AT ALL WHILE THE BOOKS ARE TIGHT, WHICH IS WHY IT IS
     /// NOT THE WHOLE ANSWER. The pre-AYC identity above `aU` (`:280`) generalises to
-    /// `M_U == idle USDC + Sum aycMarked[venue]`. Genesis, `putFloat`/`drawFloat`, `deployIdle`
-    /// and `_fund` (which book their friction), the fee skims, and this mark preserve it in
-    /// the absence of donated idle USDC. Subtract it and
-    /// `slack == Sum live[venue] - Sum aycMarked[venue]`. One venue's loss can fit inside
-    /// another venue's unrecognized gain or an idle USDC donation. The gain branch uses
-    /// only the remaining total slack, so an offset gain cannot also be booked as income.
+    /// `M_U <= idle USDC + Sum aycMarked[venue]`, with equality unless idle USDC was donated
+    /// or a pull floored a watermark at zero (`AycLib.fund`, `AycLib.deployIdle`) after
+    /// spending yield that had not been marked; that yield stays as a buffer no gain can
+    /// book, which is the safe direction to be wrong in. Genesis, `putFloat`/`drawFloat`,
+    /// `deployIdle` and `_makeDeliverable` (which book their friction), the fee skims, and
+    /// this mark keep the bound. So `slack >= Sum live[venue] - Sum aycMarked[venue]`. One
+    /// venue's loss can fit inside another venue's unrecognized gain or an idle USDC
+    /// donation. The gain branch uses only the remaining total slack, so an offset gain
+    /// cannot also be booked as income.
     /// @dev THAT IS NOT IN TENSION WITH THE PER-VENUE KEYING OF `aycMarked`, it is the other
     /// half of it. Keying the watermark per venue is what makes this branch FIRE instead of
     /// letting one venue's gain silently cancel another's loss in the arithmetic; stage 1 is
@@ -345,11 +351,21 @@ library WaterfallLib {
         MarkSnapshot memory snapshot;
         uint256 total;
         (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
-        snapshot.backing = usdc.balanceOf(address(this)) + total;
+        uint256 idle = usdc.balanceOf(address(this));
+        snapshot.backing = idle + total;
         MarkContext memory ctx;
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
+        // A loss keeps an unreadable venue at its held mark (`AycLib.read`'s own fallback):
+        // a failed read is not evidence of a loss, so stage 1 and the Vault claim must not
+        // charge one. A gain is the opposite question -- it pays out of `sU`, where claimants
+        // can take it -- so it may only draw on backing this pass actually confirmed, never
+        // on an unreadable venue's held mark, which could be stale in either direction.
+        ctx.gainBacking = idle;
+        for (uint256 i = 0; i < snapshot.readable.length; i++) {
+            if (snapshot.readable[i]) ctx.gainBacking += snapshot.values[i];
+        }
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
             if (!snapshot.readable[i]) {
@@ -423,7 +439,11 @@ library WaterfallLib {
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
         uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
-        uint256 slack = ctx.backing > booked ? ctx.backing - booked : 0;
+        // `booked` still counts every venue, unreadable ones included (`ctx.aU` and the escrow
+        // total do not know which venues read this pass), so while any venue is unreadable
+        // `gainBacking <= backing <= booked` keeps this at zero -- no gain books until every
+        // venue reads again, and the deferred amount stays as slack for that later pass.
+        uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
         uint256 n = currencyIds.length;
         // E_U totalled first, in its own pass: a split that divided by a running total would

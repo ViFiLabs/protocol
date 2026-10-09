@@ -115,6 +115,42 @@ contract AycLibTest is Test {
         assertEq(core.aycMarked(address(second)), 50e6);
     }
 
+    /// @dev A venue's value is not what it can pay right now: a lending vault's withdrawal
+    /// can revert above its own liquidity bound even though the position is worth more. Before
+    /// the fix, a pull sized only by value (100) would hit that bound, revert whole, and skip
+    /// the venue entirely -- `fund(120)` would then revert `VenueCannotPay` even though 160 is
+    /// really available between the two venues. The fix caps the pull by `withdrawableNow()`
+    /// first, so the venue pays what it can and the rest is pulled from the next one.
+    function test_fund_pullsPartialLiquidityBeforeMovingToTheNextVenue() public {
+        _list(first, CAP);
+        _list(second, CAP);
+        core.deployIdle(address(first), CAP);
+        core.deployIdle(address(second), CAP);
+        first.setLiquidityCap(60e6);
+
+        core.fund(120e6);
+
+        assertEq(asset.balanceOf(address(core)), 120e6, "both venues' liquid portions were pulled");
+        assertEq(first.principal(), 40e6, "first paid exactly its 60 of liquidity");
+        assertEq(second.principal(), 40e6, "second paid the remaining 60");
+        assertEq(core.aycMarked(address(first)), 40e6);
+        assertEq(core.aycMarked(address(second)), 40e6);
+    }
+
+    /// @dev A failed `withdrawableNow` read must not block the pull: it is treated the same as
+    /// a reported zero, "unknown", and the existing `withdrawExact` try/catch is still what
+    /// decides whether the venue can actually pay. `first` answers `valuationInUSDC` normally
+    /// here -- only its liquidity read fails -- so without the "unknown, don't cap" rule the
+    /// pull would be capped at zero and the venue skipped even though it can pay in full.
+    function test_fund_treatsAFailedLiquidityReadAsUnknownNotIlliquid() public {
+        _fundBoth();
+        first.setLiquidityUnreadable(true);
+        core.fund(120e6);
+        assertEq(asset.balanceOf(address(core)), 120e6, "first paid in full despite the failed liquidity read");
+        assertEq(first.principal(), 0);
+        assertEq(second.principal(), 80e6);
+    }
+
     function test_fund_skipsUnreadableVenueAndReportsItsHeldValue() public {
         _fundBoth();
         first.setUnreadable(true);

@@ -18,8 +18,23 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     bool public failAfterPull;
     bool public reenterDeposit;
     bool public reenterWithdraw;
+    bool public liquidityUnreadable;
+    uint256 public liquidityCap = type(uint256).max;
 
     constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
+
+    /// @dev Defaults to unbounded, so existing scenarios are unaffected; a test that wants a
+    /// partly liquid venue sets this below its value.
+    function setLiquidityCap(uint256 value) external {
+        liquidityCap = value;
+    }
+
+    /// @dev Independent of `unreadable`: a venue can answer `valuationInUSDC` while its own
+    /// liquidity read fails, the case a test needs to exercise `withdrawableNow`'s own
+    /// try/catch in `AycLib`.
+    function setLiquidityUnreadable(bool value) external {
+        liquidityUnreadable = value;
+    }
 
     function lose(uint256 amount) external {
         i_usdc.transfer(address(0xdead), amount);
@@ -65,6 +80,7 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
 
     function _withdraw(uint256 amount, address to) internal override {
         require(!cannotPay, "FaultyAYCAdapter: cannot pay");
+        require(amount <= liquidityCap, "FaultyAYCAdapter: exceeds liquidity cap");
         if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
         i_usdc.transfer(to, shortPay && amount != 0 ? amount - 1 : amount);
         if (withdrawalLoss != 0) i_usdc.transfer(address(0xdead), withdrawalLoss);
@@ -73,6 +89,14 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
 
     function isSynchronous() external view override returns (bool) {
         return synchronous;
+    }
+
+    /// @dev Reports the configured cap directly, like a real venue's own liquidity bound --
+    /// unlike `valuationInUSDC`, this is never gated by `unreadable`, so a test can force a
+    /// read failure on `withdrawExact`'s post-withdrawal check without also hiding liquidity.
+    function withdrawableNow() external view override returns (uint256) {
+        require(!liquidityUnreadable, "FaultyAYCAdapter: liquidity unreadable");
+        return liquidityCap;
     }
 
     function _grossValueUSD() internal view override returns (uint256) {

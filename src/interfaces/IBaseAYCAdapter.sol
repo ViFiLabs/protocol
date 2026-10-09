@@ -40,6 +40,17 @@ interface IBaseAYCAdapter {
     function isSynchronous() external view returns (bool synchronous);
 
     /**
+     * @notice Returns the dollars the venue can pay out right now, not the venue's value.
+     * @dev    A value can exceed what the venue can actually deliver: a lending vault's
+     *         `valuationInUSDC` reads the share price, not the idle cash backing it, and an
+     *         `swapExactOut`-based venue reads a pool balance that moves independently of
+     *         the position's own value. Callers cap a pull by this before asking for it, so
+     *         one illiquid venue does not revert an exit that other venues could still cover.
+     * @return amount The USDC [6d] the venue would hand over if asked for it this block.
+     */
+    function withdrawableNow() external view returns (uint256 amount);
+
+    /**
      * @notice Returns the only address permitted to move the position.
      * @return core The constructor-bound core.
      */

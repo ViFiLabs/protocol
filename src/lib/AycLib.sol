@@ -91,6 +91,15 @@ library AycLib {
                 continue;
             }
             uint256 pull = Math.min(amount - idle, live);
+            // Cap by what the venue reports it can pay right now, so a position only partly
+            // liquid pays what it can instead of the whole pull reverting and skipping the
+            // venue entirely (the venue is tried again, for the rest, on a later call). A
+            // reported zero is read as "unknown" rather than "illiquid": some conformant
+            // venues misreport zero while a withdrawal would still succeed
+            // (`ERC4626Adapter.withdrawableNow`'s own docblock measures this on the default
+            // venue), and a failed read is the same "unknown".
+            uint256 withdrawable = _withdrawableNow(venue);
+            if (withdrawable != 0) pull = Math.min(pull, withdrawable);
             if (pull == 0) continue;
             try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
                 marked[venue] = consumed >= marked[venue] ? 0 : marked[venue] - consumed;
@@ -162,6 +171,17 @@ library AycLib {
             return (live, true);
         } catch {
             return (fallbackValue, false);
+        }
+    }
+
+    /// @dev A failed read is "unknown", the same as a reported zero; `fund` does not cap a
+    /// pull on either. `type(uint256).max` signals that, so the caller's own `Math.min`
+    /// against `live` is the only bound that survives it.
+    function _withdrawableNow(address venue) private view returns (uint256 amount) {
+        try BaseAYCAdapter(venue).withdrawableNow() returns (uint256 reported) {
+            return reported;
+        } catch {
+            return type(uint256).max;
         }
     }
 }

@@ -92,16 +92,22 @@ contract MultiVenueTest is AycFixture {
         _gainOffsetsLoss(false);
     }
 
-    function test_markYield_unreadableVenueHoldsItsMarkAndAllowsAnotherGain() public {
+    /// @dev An unreadable venue's held mark is evidence for a loss (nothing was booked out, so
+    /// nothing may be booked back) but not for a gain: a gain pays out of `sU`, where
+    /// claimants can take it, and the held mark could be stale in either direction. So the
+    /// gain stays deferred, as slack, for as long as any venue is unreadable -- see
+    /// `test_markYield_unreadableVenueCanRecoverAndBookItsOwnGain` for it booking once every
+    /// venue reads again.
+    function test_markYield_unreadableVenueHoldsItsMarkAndDefersAnotherVenuesGain() public {
         bytes32 id = _createNgn();
         _deployBoth();
         first.setUnreadable(true);
         _gain(second, 1_000e6);
-        assertEq(keeper.markYield(), 1_000e6);
+        assertEq(keeper.markYield(), 0, "a gain cannot be approved while any venue is unreadable");
         assertEq(meta.aycMarked(address(first)), 10_000e6);
-        assertEq(meta.aycMarked(address(second)), 11_000e6);
+        assertEq(meta.aycMarked(address(second)), 10_000e6, "second's gain stays deferred, not booked");
         (uint256 total, address[] memory unreadable) = meta.aycStatus();
-        assertEq(total, 21_000e6);
+        assertEq(total, 21_000e6, "the real total is still reported -- only booking is deferred");
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(first));
         _assertBackingCoversBuckets(_ids(id), "with a held valuation");
@@ -127,11 +133,13 @@ contract MultiVenueTest is AycFixture {
         _gain(first, 1_000e6);
         _gain(second, 1_000e6);
         first.setUnreadable(true);
-        assertEq(keeper.markYield(), 1_000e6);
+        assertEq(keeper.markYield(), 0, "second's real gain defers while first is unreadable");
         assertEq(meta.aycMarked(address(first)), 10_000e6);
+        assertEq(meta.aycMarked(address(second)), 10_000e6, "deferred, not lost");
         first.setUnreadable(false);
-        assertEq(keeper.markYield(), 1_000e6);
+        assertEq(keeper.markYield(), 2_000e6, "both venues' gains book once every venue reads again");
         assertEq(meta.aycMarked(address(first)), 11_000e6);
+        assertEq(meta.aycMarked(address(second)), 11_000e6);
         assertEq(keeper.markYield(), 0);
         (, address[] memory failed) = meta.aycStatus();
         assertEq(failed.length, 0);

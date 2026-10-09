@@ -448,7 +448,7 @@ contract AycTest is AycFixture {
         bytes32 id = _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(1_000e6);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         uint256 aycBefore = meta.aycValue();
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
@@ -468,7 +468,7 @@ contract AycTest is AycFixture {
         bytes32 id = _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(2_500e6);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         uint256 aUBefore = meta.aU();
         uint256 mUBefore = _mU(_ids(id));
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
@@ -492,7 +492,7 @@ contract AycTest is AycFixture {
         _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(2_500e6);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         vm.prank(lp);
         meta.reserveFloat(type(uint256).max);
 
