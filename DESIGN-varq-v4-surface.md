@@ -121,7 +121,9 @@ genesis does. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is 
 shrink it. With the door and the core as sole owner, no other position can take RT out of the
 vpAMM, so RT needs no transfer restriction. That is not a guarantee that RT only ever rests in the
 PoolManager or the core: Uniswap's protocol-fee controller can set a protocol fee on the vpAMM key
-and collect RT, after which `assertRLocation` fails for good. #179's `X_R` ledger addresses that.
+and collect RT out of the PoolManager. Since D131 the R-location check reads the core's `X_R`
+ledger rather than a balance, so that collection no longer bricks the entry; what the fee means
+for the maths is #285.
 
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
@@ -266,3 +268,13 @@ pool cuts short, the contraction's `maxFIn` bounds its exact-out leg, and a comp
 minimum on its final output is the caller's slippage control. The `navL()`-level proof that no
 outsider operation moves the mark is in `vpAMMHook.t.sol` and `vpAMMHookInvariant.t.sol`. The
 paid live-mark brackets stay accepted under the 2026-09-27 no-gate ruling (#270).
+**D131 — `X_R` is a ledger, not a balance (#179).** `Currency.xR` books the RT the core has
+settled into the vpAMM net of what it took back, written from the PoolManager's own delta at the
+four primitives that move R across the pool boundary (`AirlockLib.pushvpAMM` and `_pullvpAMM`,
+`VARQLib.swapRForF` and `_settleR`) and first at genesis. `CoreLib.assertRLocation` checks
+`rt.totalSupply() == xR + zR`, so both sides are the core's own writes. Canon's `S_R = X_R + Z_R`
+is unchanged: with no protocol fee the ledger equals the pool's RT to the wei, which
+`RLocationInvariant.t.sol` asserts across any sequence of the R-moving bodies. Marks still read
+`X_R` off the position's liquidity (`CoreLib.reserves`). No reconcile door: with both sides
+protocol-written only a missed write in the core can break the equality, and a door that rewrites
+the books would hide that rather than fix it.
