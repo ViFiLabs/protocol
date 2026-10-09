@@ -4,10 +4,11 @@ pragma solidity 0.8.30;
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
+import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 
 /// @notice Interface for the core, assembled from the slices in src/interfaces/core/
 /// @dev Events not yet moved to a slice are still declared here
-interface IMetaVifi is IRent, IVARQ {
+interface IMetaVifi is IRent, IVARQ, IOTCDesk {
     /**
      * @notice Records a venue's admission and fixed risk row.
      * @param  adapter The admitted synchronous USDC adapter.
@@ -45,73 +46,6 @@ interface IMetaVifi is IRent, IVARQ {
      * @param  maxAge The venue's maximum trusted price age in seconds.
      */
     event AdapterPriceAging(address indexed adapter, uint256 age, uint256 maxAge);
-
-    /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
-    ///         parked-book floor dials the Curator sets.
-    /// @dev    Three fields, one family. The effective FMR is `O_R + premiumLimit` and is both the
-    ///         routing reference and the fill price, so storing the premium rather than a rate
-    ///         keeps it tracking the oracle. The floors are fractions of each book's own genesis
-    ///         level (`floor x genesis`), measured there rather than against the fill-time book.
-    struct OtcState {
-        uint128 premiumLimit; // fiat per USD, WAD, above O_R; zero means no facility
-        uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
-        uint128 floorZR; // fraction of genesis Z_R, WAD; genesis Z_R = 0 and no fill moves Z_R, so it cannot bind
-    }
-
-    /**
-     * @notice Announces the Allocator's OTC premium limit for one currency.
-     * @dev    Strictly positive: the hard limit canon pins (`otc.md` section 5.1). The effective
-     *         FMR is `O_R + premiumLimit`, so the derived rate tracks the oracle instead of
-     *         drifting stale.
-     * @param  ccy          The VFE, as `keccak256(bytes(currencyName))`.
-     * @param  premiumLimit The premium over `O_R`, fiat per USD WAD, the same unit as `I_R`.
-     */
-    event OtcPremiumLimitSet(bytes32 indexed ccy, uint256 premiumLimit);
-
-    /**
-     * @notice Announces the Curator's parked-book floors for one currency.
-     * @dev    Each floor is a fraction of its own book's genesis level, and bounds only a fill
-     *         that drains that book (`otc.md` section 5.3). A forward fill sells `Z_F`, so it
-     *         may not take `Z_F` below `floorZF x genesis Z_F`, and does not route once `Z_F` is
-     *         at or under it. A reverse fill only raises `Z_F`, so no floor blocks it. The
-     *         E30/S09 arms are F00/F25/F50 on the `Z_F` dial.
-     * @dev    `floorZR` CANNOT BIND TODAY. Its level is `floorZR x genesis Z_R`, canon's genesis
-     *         has `Z_R = 0`, so the level is zero, and no fill moves `Z_R`. Canon keeps the dial,
-     *         so it is recorded, but it bounds nothing until canon gives it a basis (`otc.md`
-     *         section 8.3, docs#152).
-     * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`.
-     * @param  floorZF  The `Z_F` retention fraction, WAD.
-     * @param  floorZR  The `Z_R` retention fraction, WAD. Inert, as above.
-     */
-    event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
-
-    /**
-     * @notice Announces that the shared entry routed a user's flow through OTC instead of the
-     *         normal path: an inventory swap that leaves `S_F`, `S_U`, `S_R`, `X_R` and `Z_R`
-     *         untouched, so `P_R`, `FR` and `lambda` do not move.
-     * @dev    Emitted only when the branch fires, so OTC volume is never read as expansion or
-     *         contraction volume. `filled < amountIn` is the partial-fill signal: the remainder
-     *         ran through ordinary expansion or contraction in the same call (D119).
-     * @param  ccy         The VFE, as `keccak256(bytes(currencyName))`.
-     * @param  forward     True for a forward fill (USD in, parked fiat out), false for a reverse.
-     * @param  caller      The swap's caller (the lock holder that called the core), permissionless:
-     *                     the branch chooses, not the user.
-     * @param  fmr         The effective FMR the fill executed at, fiat per USD, WAD.
-     * @param  amountIn    The request: USDC 6 dp forward, fiat WAD reverse.
-     * @param  filled      The part of the request the bounds admitted, same units.
-     * @param  moved       The other leg: fiat WAD out on a forward, USDC 6 dp out on a reverse.
-     * @param  fee         The fee leg, USDC 6 dp, the shared swap fee `gamma` of the gross.
-     */
-    event OtcFilled(
-        bytes32 indexed ccy,
-        bool indexed forward,
-        address indexed caller,
-        uint256 fmr,
-        uint256 amountIn,
-        uint256 filled,
-        uint256 moved,
-        uint256 fee
-    );
 
     /**
      * @notice Announces that canon's Theorem 2 (`core-maths.md:856`) has run on `id` through the

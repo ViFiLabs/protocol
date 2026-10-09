@@ -10,7 +10,7 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
@@ -138,7 +138,7 @@ contract OtcTest is ForkFixture {
 
         uint256 limit = 1e18;
         vm.expectEmit(address(meta));
-        emit IMetaVifi.OtcPremiumLimitSet(id, limit);
+        emit IOTCDesk.OtcPremiumLimitSet(id, limit);
         meta.setOtcPremiumLimit(id, limit);
         assertEq(meta.otc(id).premiumLimit, limit, "the premium is the Allocator's parameter");
     }
@@ -148,7 +148,7 @@ contract OtcTest is ForkFixture {
         meta.setOtcFloors(id, 1e18 + 1, 0);
 
         vm.expectEmit(address(meta));
-        emit IMetaVifi.OtcFloorsSet(id, FLOOR_F25, FLOOR_F25);
+        emit IOTCDesk.OtcFloorsSet(id, FLOOR_F25, FLOOR_F25);
         meta.setOtcFloors(id, FLOOR_F25, FLOOR_F25);
         assertEq(meta.otc(id).floorZF, FLOOR_F25, "the Z_F dial");
         assertEq(meta.otc(id).floorZR, FLOOR_F25, "the R dial");

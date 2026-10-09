@@ -106,4 +106,15 @@ library DataTypes {
         uint40 pauseStartedAt; // Start of a pause not yet settled against the stretch below; zero = none.
         bool below; // True while theta is below the floor.
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        OTC desk types                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's OTC desk state: the Allocator's premium limit and the Curator's floors
+    struct OtcState {
+        uint128 premiumLimit; // fiat per USD, WAD, above O_R; zero means no facility
+        uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
+        uint128 floorZR; // fraction of genesis Z_R, WAD; genesis Z_R = 0 and no fill moves Z_R, so it cannot bind
+    }
 }
