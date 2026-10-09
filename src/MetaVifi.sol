@@ -28,6 +28,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
+import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -684,8 +685,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// a later successful read.
     mapping(address => uint256) public aycMarked;
 
-    /// @notice The Guardian's singleton stop: the protocol is live again at this timestamp.
-    /// Zero, or any past timestamp, means live.
+    /// @inheritdoc ICircuitBreaker
     /// @dev IT IS A DEADLINE AND NOT A FLAG, which is what removes the keeper. Expiry is
     /// computed at READ time, so a Guardian that goes dark after pausing cannot leave the
     /// protocol stopped: the deadline passes and every gate opens by itself. A boolean would
@@ -702,19 +702,19 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// reads with.
     uint256 public pausedUntil;
 
-    /// @notice The Guardian's per-VFE stop: this currency is live again at this timestamp.
-    /// @notice THESE FOUR ARE MAPPINGS AND NOT `Currency` FIELDS, AND THAT IS A MEASUREMENT
+    /// @inheritdoc ICircuitBreaker
+    /// @dev THESE FOUR ARE MAPPINGS AND NOT `Currency` FIELDS, AND THAT IS A MEASUREMENT
     /// RATHER THAN A PREFERENCE. When it was measured, `expansion` handed its swap leg to a
     /// router that opened with `MetaVifi.Currency memory c = currency(id)`, a full struct copy
     /// on every issuance and every exit. The core swaps the vpAMM itself now (D105), but a swap
     /// caller that reads the entry still pays a cold SLOAD per field whether or not the swap
     /// path reads it.
-    /// @notice MEASURED, AND IT IS NOT SMALL. Carrying these four as struct fields cost 6,744 gas
+    /// @dev MEASURED, AND IT IS NOT SMALL. Carrying these four as struct fields cost 6,744 gas
     /// on `expansion` and 6,678 on `contraction` -- about 2,200 per field, bisected one commit at
     /// a time against a ~271,000 baseline. As mappings that cost is zero, because no swap path
     /// reads any of them: the pause is read by `whenNotPaused`, the co-sign by `terminate`, and
     /// the two defend ledgers by `deployHubToHeadroom`.
-    /// @notice SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
+    /// @dev SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
     /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
     /// currency. It is a payload a swap caller copies.
     mapping(bytes32 => uint256) public pausedUntilOf;
@@ -1128,24 +1128,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
             );
     }
 
-    /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
-    /// scopes, after which the protocol is live again with nobody having to lift it.
-    /// @dev ONE FUNCTION, BOTH DIRECTIONS, AND NO `unpause`. Canon's range is `[0, 7d]`, and
-    /// the zero end IS early release: `pause(..., 0)` writes `block.timestamp`, which every
-    /// reader treats as live because the comparison is strict. Adding an `unpause` would be a
-    /// surface canon never printed, doing what the stated range already does.
-    /// @dev THE DURATION IS REFUSED PAST THE CAP RATHER THAN CLAMPED -- see
-    /// `PauseDurationExceedsMax`.
-    /// @dev AN UNREGISTERED ID IS REFUSED, and that guard is not decoration: without it the
-    /// write would land in a zero entry that `navL()` never walks, so the Guardian would be
-    /// told it had stopped a venue and nothing would have stopped.
-    /// @dev IT IS GUARDIAN-GATED THROUGH THE SAME `onlyGovernance` AS EVERY OTHER DOOR, mapped
-    /// to `GUARDIAN_ROLE` in `VifiGovernance.bindMetaVifi`. Canon gives the Guardian no
-    /// execution delay, which is the point: a stop that had to be scheduled would arrive after
-    /// the emergency.
-    /// @param isGlobal True to stop the whole singleton, false to stop one VFE.
-    /// @param ccy      The VFE to stop. MUST be zero when `isGlobal` -- see `PauseScopeMismatch`.
-    /// @param duration Seconds from now, in `[0, pause_max]`. Zero releases immediately.
+    /// @inheritdoc ICircuitBreaker
     function pause(bool isGlobal, bytes32 ccy, uint256 duration) external onlyGovernance {
         if (duration > i_pauseMax) revert PauseDurationExceedsMax(duration, i_pauseMax);
 
@@ -1165,7 +1148,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
             pausedUntilOf[ccy] = until;
         }
 
-        emit IMetaVifi.PauseSet(isGlobal, ccy, until);
+        emit ICircuitBreaker.PauseSet(isGlobal, ccy, until);
     }
 
     /// @notice Records the Guardian's co-sign on `id`, which is the second half of canon's
@@ -3667,7 +3650,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         return _currency(id);
     }
 
-    /// @notice The configured ceiling on one `pause` call's duration, seconds.
+    /// @inheritdoc ICircuitBreaker
     function pauseMax() external view returns (uint256) {
         return i_pauseMax;
     }
