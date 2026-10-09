@@ -14,13 +14,7 @@ import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
-
-/// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
-/// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which
-/// imports this file back.
-interface IRentIndex {
-    function rentIndex(bytes32 id) external view returns (uint256);
-}
+import {IRent} from "src/interfaces/core/IRent.sol";
 
 // Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
 // (`core-maths.md:514`). The one declaration: `ViFiFactory` refuses a hook whose `commitmentLock` is
@@ -403,7 +397,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev The accumulator, read from the core. It is the only thing this hook asks the core for,
     /// and it is a `view` -- the writes it drives are all local.
     function _rentIndex() internal view returns (uint256) {
-        return IRentIndex(core).rentIndex(currencyId);
+        return IRent(core).rentIndex(currencyId);
     }
 
     /// @dev Canon's `g_i * a_B - d_i` for one holder at a given index: what their CURRENT shares

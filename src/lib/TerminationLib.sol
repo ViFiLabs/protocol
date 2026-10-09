@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -70,7 +71,7 @@ library TerminationLib {
         if (usdcOut > c.bU) usdcOut = c.bU;
         c.bU -= usdcOut;
 
-        emit IMetaVifi.RentClaimed(id, holder, usdcOut);
+        emit IRent.RentClaimed(id, holder, usdcOut);
     }
 
     /// @dev CANON'S SENIOR CLAIM, THE BODY (D91, D94): a holder burns `fiatAmount` of a terminated
