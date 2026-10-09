@@ -579,6 +579,48 @@ contract ssAMMHook is BaseCustomCurve {
         _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
     }
 
+    /// @notice Pays out the value no live or pending share owns (#81): the claims and tokens held
+    /// above the reserve ledger, and, once the locked `address(0)` row is the only owner left, the
+    /// reserves too. Only the core may call it, inside a lock that is already open.
+    /// @dev THE RESERVES MOVE ONLY WHEN NO GUARANTOR REMAINS. While any share is active or pending
+    /// the reserves are theirs pro-rata (D118), so the sweep reaches only what sits above the
+    /// ledger, which no share was ever priced against. Once only the locked row is left, it owns
+    /// everything, and it can never be redeemed, so the reserves are as unowned as a donation.
+    /// @dev THE ROW RESETS WITH THEM. Emptying the reserves under a standing locked row would brick
+    /// the pool, since the next deposit divides by `dBefore = 0`. With both the reserves and the
+    /// supply at zero, the next deposit takes the genesis branch and relocks the row, which is
+    /// what `SSAMM_MINIMUM_LIQUIDITY` guards: the pool reopening while it still held value.
+    /// @dev FRE-PI: the ledgers clear before either leg is paid.
+    /// @param to0 The recipient of the `currency0` leg.
+    /// @param to1 The recipient of the `currency1` leg.
+    /// @return amount0 The `currency0` leg paid, claims and tokens together.
+    /// @return amount1 The `currency1` leg paid.
+    function sweep(address to0, address to1) external returns (uint256 amount0, uint256 amount1) {
+        _onlyCore();
+        if (totalPending == 0 && totalShares == SSAMM_MINIMUM_LIQUIDITY) {
+            reserve0 = 0;
+            reserve1 = 0;
+            shares[address(0)] = 0;
+            totalShares = 0;
+        }
+        PoolKey memory key = poolKey();
+        amount0 = _sweepLeg(key.currency0, reserve0, to0);
+        amount1 = _sweepLeg(key.currency1, reserve1, to1);
+    }
+
+    /// @dev One leg of `sweep`: the ERC-6909 claims above `reserve` are burned and taken to `to`,
+    /// and any of the token held directly is transferred to it.
+    function _sweepLeg(V4Currency currency, uint256 reserve, address to) internal returns (uint256 amount) {
+        uint256 claims = poolManager.balanceOf(address(this), currency.toId()) - reserve;
+        if (claims > 0) {
+            currency.settle(poolManager, address(this), claims, true);
+            currency.take(poolManager, to, claims, false);
+        }
+        uint256 held = currency.balanceOfSelf();
+        if (held > 0) currency.transfer(to, held);
+        amount = claims + held;
+    }
+
     /// @dev `BaseCustomCurve` settles inside an `unlock` of its own. This hook never opens one
     /// (D104, D115), so the base's `unlockCallback` body runs here instead, inline, inside the
     /// lock VifiKeeper already holds. It is reached only from the base's `addLiquidity`, so the
