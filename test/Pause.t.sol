@@ -8,6 +8,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice The Guardian's emergency stop: its two scopes, its read-time expiry, the exemption
@@ -237,7 +238,7 @@ contract PauseTest is ForkFixture {
     function test_pause_emitsTheScopeAndTheDeadline() public {
         bytes32 id = _createNgn();
         vm.expectEmit(true, true, true, true, address(meta));
-        emit IMetaVifi.PauseSet(false, id, block.timestamp + 1 days);
+        emit ICircuitBreaker.PauseSet(false, id, block.timestamp + 1 days);
         vm.prank(guardian);
         meta.pause(false, id, 1 days);
     }
