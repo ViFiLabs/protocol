@@ -160,14 +160,18 @@ contract ssAMMHook is BaseCustomCurve {
     /// initcode the CREATE2 miner hashes for the same reason.
     uint256 public immutable commitmentLock;
 
-    /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself.
-    uint256 internal wadScale0;
-    uint256 internal wadScale1;
+    /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself. Packed into one
+    /// slot: `wadScale` refuses a leg wider than WAD, so a scale is at most `1e18`, inside `uint64`.
+    uint64 internal wadScale0;
+    uint64 internal wadScale1;
 
     /// @dev Both legs in TOKEN units -- never WAD. FT is 18 dp and the fiat leg 6, and
     /// conflating the two is the decimal bug this design has already hit twice.
-    uint256 internal reserve0;
-    uint256 internal reserve1;
+    /// @dev Packed into one slot, since every swap reads and writes both. A `uint128` leg holds
+    /// about 3.4e38 token units, far beyond any currency's 18-dp supply; a write that would exceed
+    /// it reverts through `toUint128` rather than truncating the ledger.
+    uint128 internal reserve0;
+    uint128 internal reserve1;
 
     /// @notice The G-book's total claim on the pool, `S_G` summed over its holders.
     uint256 public totalShares;
@@ -251,8 +255,10 @@ contract ssAMMHook is BaseCustomCurve {
         uint256 scale0 = wadScale(key.currency0);
         uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
-        wadScale0 = scale0;
-        wadScale1 = scale1;
+        // forge-lint: disable-next-line(unsafe-typecast) , wadScale refuses decimals above 18, so a scale is at most 1e18 and fits uint64
+        wadScale0 = uint64(scale0);
+        // forge-lint: disable-next-line(unsafe-typecast) , same bound as the line above
+        wadScale1 = uint64(scale1);
         initializer = sender;
         return selector;
     }
@@ -305,8 +311,8 @@ contract ssAMMHook is BaseCustomCurve {
         }
         if (sharesMinted == 0) revert NoLiquidityToAdd();
 
-        reserve0 = r0 + amount0;
-        reserve1 = r1 + amount1;
+        reserve0 = (r0 + amount0).toUint128();
+        reserve1 = (r1 + amount1).toUint128();
     }
 
     /// @dev The share half of the ledger, run after the base's external call. A leg whose
@@ -533,8 +539,10 @@ contract ssAMMHook is BaseCustomCurve {
         amount0 = Math.mulDiv(r0, sharesBurnt, supply);
         amount1 = Math.mulDiv(r1, sharesBurnt, supply);
 
-        reserve0 = r0 - amount0;
-        reserve1 = r1 - amount1;
+        // forge-lint: disable-next-line(unsafe-typecast) , amount0 is a pro-rata floor of r0, so the difference is at most r0, itself a uint128
+        reserve0 = uint128(r0 - amount0);
+        // forge-lint: disable-next-line(unsafe-typecast) , same bound as the line above
+        reserve1 = uint128(r1 - amount1);
     }
 
     /// @notice The Guarantor's in-kind claim on the G-book after termination: burns all of the
@@ -715,7 +723,12 @@ contract ssAMMHook is BaseCustomCurve {
 
         (uint256 amountIn, uint256 amountOut) = _quote(zeroForOne, rIn, rOut, params.amountSpecified);
 
-        (reserve0, reserve1) = zeroForOne ? (rIn + amountIn, rOut - amountOut) : (rOut - amountOut, rIn + amountIn);
+        // The input leg can outgrow `uint128`, so it is cast checked. The output leg only shrinks
+        // from a `uint128` reserve, so its cast cannot truncate.
+        uint128 newIn = (rIn + amountIn).toUint128();
+        // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
+        uint128 newOut = uint128(rOut - amountOut);
+        (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }

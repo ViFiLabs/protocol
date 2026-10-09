@@ -18,6 +18,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
@@ -539,6 +540,29 @@ contract ssAMMHookTest is ForkFixture {
         // lp made the first deposit, so its own balance is D minus the lock, not the
         // whole of D -- the later deposits above are unaffected by that lock either way.
         assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "and nobody else's balance moved");
+    }
+
+    /// @dev The reserves share one slot as two `uint128`, so a deposit that would carry a leg
+    /// past `type(uint128).max` must revert by name rather than truncate the ledger. The legs are
+    /// the same size in WAD, so the curve prices the deposit and the write is what refuses it.
+    function test_addLiquidity_refusesAReserveBeyondUint128() public {
+        uint256 ftAmount = uint256(type(uint128).max) + 1;
+        uint256 fiatAmount = ftAmount / 1e12;
+        ft.mint(lp, ftAmount);
+        fundCNGN(lp, fiatAmount);
+        (uint256 a0, uint256 a1) = _legs(ftAmount, fiatAmount);
+
+        PoolKey memory k = hook.poolKey();
+        (address t0, address t1) = (V4Currency.unwrap(k.currency0), V4Currency.unwrap(k.currency1));
+        vm.startPrank(lp);
+        IERC20(t0).transfer(address(rentStub), a0);
+        IERC20(t1).transfer(address(rentStub), a1);
+        vm.stopPrank();
+        rentStub.approve(t0, address(hook), a0);
+        rentStub.approve(t1, address(hook), a1);
+
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, a1, lp))));
     }
 
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
