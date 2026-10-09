@@ -1692,7 +1692,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// convenience.
     /// @dev THE PARKED LAYER DRAINS FIRST, and canon's reason is structural rather than a
     /// preference (`:377`): the parked books "sit one step from USD", so out-flows drain them
-    /// by construction and the pool last. `Z_R` is spent before a single unit of `X_R` moves.
+    /// by construction and the pool last. Fiat-backed `Z_R` is spent before `X_R` moves;
+    /// `min(Z_R, Z_F/P_R)` bounds that first leg so a fiat-limited book can reach the pool.
     /// @dev NO NAKED BURN EXISTS HERE. Canon's guard (`:407`): "`Z_R` leaves only by
     /// exercise-with-fiat (neutral) or termination cancellation — no naked burn ... a burn
     /// without exercise would reprice (`P_R = S_F/S_R` rises) and is a new instrument
@@ -1711,7 +1712,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `rOut`: parked R is not purchasable, so spending it cannot degrade what a departing
     /// holder can buy. `residualDepth(id)` computes it off `ExitMath.optimalR`, the same root
     /// `contraction` prices its exit with.
-    /// @dev AND THE BOUND CANNOT BE THE BINDING ONE HERE — MEASURED AND PROVED, see
+    /// @dev WHEN `P_R > rho`, THE BOUND CANNOT BE THE BINDING ONE — MEASURED AND PROVED, see
     /// `residualDepth`. The fiat the exercise needs runs out strictly earlier than the
     /// residual does, so `ParkedFiatShortfall` is what a caller reaching for too much
     /// actually hits unless the residual is checked FIRST, which is why it is. The order is
@@ -3766,21 +3767,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the exercise of the R it comes with. So `r*` is a post-pull quantity by construction, and
     /// a gauge that measured the pre-pull state instead would read `z*` alone and understate a
     /// live VFE by the whole pool leg.
-    /// @dev IT IS THE LARGEST `rOut` A `removeDepth(id, rOut)` ACCEPTS -- ON EVERY STATE WHERE
-    /// `Z_F >= Z_R P_R`, WHICH IS EVERY LIVE STATE THIS CONTRACT REACHES (see the `min` note
-    /// below), AND NOT UNCONDITIONALLY. Canon routes `z*` of parked R; `removeDepth` splits its
-    /// request at `Z_R`, and the two agree only while `z* == Z_R`. Where they do not -- a
-    /// fiat-bound parked book -- a request of `z* + r*` under `z* < Z_R` never reaches the pull
-    /// the gauge priced, so `requiredF` is measured against the un-topped-up `Z_F` and the call
-    /// reverts `ParkedFiatShortfall`. With `P_R > rho` that costs nothing, because the same
-    /// `Z_F` budget forces `r*` to zero and the gauge collapses to `z*`, which P8 does accept;
-    /// it is only canon's `P_R <= rho` regime, where `r*` is `S^res_R` regardless of the budget,
-    /// that could quote a request P8 refuses. That regime is not reachable here (see below).
+    /// @dev THE GAUGE AND P8 USE THE SAME PARKED LIMIT, `z* = min(Z_R, Z_F/P_R)`. A funded
+    /// P7 after a strengthening can leave `z* < Z_R` and `P_R <= rho`, so a request below
+    /// `Z_R` can still need a pool pull. Splitting at `Z_R` alone would skip the fiat the
+    /// gauge includes and revert `ParkedFiatShortfall` (audit finding 13). The regression in
+    /// `Realization.t.sol` reaches this state through funding, P6 and P7, without writing books.
     /// @dev THE TWO BRANCHES ARE CANON'S, VERBATIM (`:774`), and the sign of `P_R - rho` selects
     /// between them:
     ///     `P_R > rho`:  `r* = min(S^res_R, (Z_F - z* P_R)/(P_R - rho))`
     ///     `P_R <= rho`: `r* = S^res_R`
-    /// The first is the fiat budget: `Z_R + Delta_R` R costs `(Z_R + Delta_R) P_R` of fiat and is
+    /// The first is the fiat budget: `z* + Delta_R` R costs `(z* + Delta_R) P_R` of fiat and is
     /// funded by `Z_F + rho*Delta_R`, so the exercise is affordable only while
     /// `Delta_R <= (Z_F - z* P_R)/(P_R - rho)` -- `residualDepth`'s own docblock derives it and
     /// `Depth.t.sol`'s `_parkedFiatCeiling` measures it. In the second "the pool slice brings
@@ -3789,8 +3785,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `r*` IS NOT `residualDepth(id)`, EASY AS CANON IS TO READ THAT WAY. Canon
     /// writes `r*` as the `min` above; `S^res_R` is only its senior arm. `residualDepth`'s
     /// docblock proves from Lemma 3 (`:389`) that the fiat arm is STRICTLY the smaller for every
-    /// `W_F > 0` IN R -- the two coincide only at canon's fully-exited currency (`:406`) -- so
-    /// the `min` resolves to the budget on every state this contract can reach with MATERIAL
+    /// `W_F > 0` IN R WHEN `P_R > rho` -- the two coincide only at canon's fully-exited currency (`:406`) -- so
+    /// the `min` resolves to the budget in that regime with MATERIAL
     /// fiat in circulation. Below roughly `W_F = 4.8e8` wei it resolves to neither reliably:
     /// `residualDepth`'s second docblock measures why, and the answer is that it stops mattering
     /// there because both arms floor to the same 6-dp gauge. Measured on `Realization.t.sol`'s
@@ -3798,23 +3794,24 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// an `r*` of 38,947.37 R, and after one maximal P8 the gauge is ZERO while `residualDepth`
     /// still reports 2,471.44 R. Sizing stage 3a off `S^res_R` would demand dollars from a VFE
     /// that cannot raise a cent and `removeDepth` would answer `ParkedFiatShortfall`. THIS is the
-    /// term the superseded `terminate` guard overstated -- not `z*`, which equals `c.zR` on every live
-    /// state this contract can reach.
+    /// term the superseded `terminate` guard overstated -- not `z*`, which equals `c.zR` on
+    /// that fixture before the maximal pull.
     /// @dev `H_U` AND `Q_U` ARE DELIBERATELY NOT IN IT, though canon's Tier-2 sourcing form adds
     /// them (`liquid^eff_c = z* + r* + H_U + Q_U`, `:774`). Stage 3 is reached only once stage 2
     /// has spent `A_U -> H_U -> Q_U -> C_U` to the unit (`:429`, and `WaterfallLib._vaultClaimTotal` is what
     /// `terminate` and `markYield` measure that with), so those two buckets are empty by the time
     /// this number is asked for. Including them would double-count the claim the ladder has
     /// already absorbed.
-    /// @dev THE `min` ON `z*` AND THE `terminated` EARLY RETURN MASK EACH OTHER, AND BOTH STAY --
-    /// MEASURED BY MUTATION RATHER THAN ARGUED. `Z_R` is the arm that binds on every LIVE state:
-    /// `Z_F - Z_R P_R` is invariant under `_mint`, `expansion` and `contraction` (a constant
+    /// @dev THE `min` ON `z*` AND THE `terminated` EARLY RETURN BOTH STAY. On the original
+    /// genesis fixture, `Z_R` binds: `Z_F - Z_R P_R` is invariant under `_mint`, `expansion`
+    /// at oracle parity, and `contraction` (a constant
     /// 37,000 R of surplus parked fiat on `Realization.t.sol`'s fixture across all three), shrinks
     /// only under a pool-reaching `removeDepth`, and reaches zero exactly at the removal this
-    /// gauge sizes -- which is where `ParkedFiatShortfall` already stands. The state where the
-    /// other arm binds is a TERMINATED entry: `terminate` exercises `Z_F` to the wei and leaves
+    /// gauge sizes -- which is where `ParkedFiatShortfall` already stands. The other arm can
+    /// bind on a live strengthening P7, as the regression now proves. It also binds on a
+    /// TERMINATED entry: `terminate` exercises `Z_F` to the wei and leaves
     /// `Z_R = W_F/P_R` standing as the senior reserve, so `Z_F/P_R` is zero against a `Z_R` of
-    /// 10,500 R. So each of the two alone is inert -- dropping either leaves the suite at 424
+    /// 10,500 R. Each alone was inert in the original suite -- dropping either left it at 424
     /// green -- and dropping BOTH underflows `Z_F - z* P_R` on that entry into an unnamed panic,
     /// which two tests catch. AGENTS.md section 11 admits a guard when "a call can plausibly
     /// succeed while violating it"; here the call cannot even fail cleanly without the pair.
