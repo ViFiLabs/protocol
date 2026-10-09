@@ -5,7 +5,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
 /// @notice Canon's OTC fills (rows P9/P10, `otc.md` section 3): the parked-fiat sell-down and
@@ -32,7 +33,7 @@ library OtcLib {
     /// @dev Strictly positive, which is canon's one hard limit: a zero premium would route on
     /// `O_R` alone and hand the market the oracle rate.
     function setLimit(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
         uint256 premiumLimit
@@ -42,7 +43,7 @@ library OtcLib {
         if (premiumLimit > type(uint128).max) revert MetaVifi.OtcPremiumTooLarge(premiumLimit);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
         otcOf[ccy].premiumLimit = uint128(premiumLimit);
-        emit IMetaVifi.OtcPremiumLimitSet(ccy, premiumLimit);
+        emit IOTCDesk.OtcPremiumLimitSet(ccy, premiumLimit);
     }
 
     /// @notice Sets the Curator's two parked-book floors, as fractions of each book's genesis
@@ -54,7 +55,7 @@ library OtcLib {
     /// so the setter records it, but it bounds nothing until canon gives it a basis (`otc.md`
     /// section 8.3, docs#152).
     function setFloors(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
         uint256 floorZF,
@@ -67,7 +68,7 @@ library OtcLib {
         otcOf[ccy].floorZF = uint128(floorZF);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
         otcOf[ccy].floorZR = uint128(floorZR);
-        emit IMetaVifi.OtcFloorsSet(ccy, floorZF, floorZR);
+        emit IOTCDesk.OtcFloorsSet(ccy, floorZF, floorZR);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -117,7 +118,7 @@ library OtcLib {
     /// the whole input through its caller's callback and delivers the whole output once, so the
     /// fiat leg leaves at the core's single transfer.
     function tryForward(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
@@ -134,7 +135,7 @@ library OtcLib {
     /// exact-in fill at the same size. Unclipped, the fill delivers at least `ftOut`; the surplus
     /// of a wei or so returns to `Z_F` (D120), and `OtcFilled` records the fill before it.
     function tryForwardExactOut(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
@@ -155,7 +156,7 @@ library OtcLib {
     }
 
     function _tryForward(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
@@ -167,7 +168,7 @@ library OtcLib {
         // frame at the booking call carries only `c` and `f`. The optimizer-off, `viaIR`-off build
         // `forge coverage` compiles with has no slot to spare for them.
         {
-            IMetaVifi.OtcState storage o = otcOf[ccy];
+            DataTypes.OtcState storage o = otcOf[ccy];
             if (o.premiumLimit == 0) return (0, 0);
 
             c = CoreLib.currency(currencies, ccy);
@@ -189,7 +190,7 @@ library OtcLib {
         if (f.filled == 0) return (0, 0);
 
         _bookForward(c, rentPerShare, ccy, f);
-        emit IMetaVifi.OtcFilled(ccy, true, msg.sender, f.p, usdIn, f.filled, f.ftOut, f.fee);
+        emit IOTCDesk.OtcFilled(ccy, true, msg.sender, f.p, usdIn, f.filled, f.ftOut, f.fee);
         return (f.filled, f.ftOut);
     }
 
@@ -227,7 +228,7 @@ library OtcLib {
     /// `Z_R` where it was. So it fills even when `Z_F` is under its floor, and moves it back up.
     /// Only the Hub's cash bounds it.
     function tryReverse(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
@@ -243,7 +244,7 @@ library OtcLib {
     /// `ceil(grossUp(usdcOut)*p/1e6)`, and lets the Hub's cap clip it. Unclipped, the fill pays at
     /// least `usdcOut`; the surplus of a raw unit or so returns to `H_U`, which paid it (D120).
     function tryReverseExactOut(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
@@ -264,7 +265,7 @@ library OtcLib {
     }
 
     function _tryReverse(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
@@ -274,7 +275,7 @@ library OtcLib {
         ReverseFillLocals memory f;
         // The trigger and the cap are scoped for the reason `_tryForward`'s are.
         {
-            IMetaVifi.OtcState storage o = otcOf[ccy];
+            DataTypes.OtcState storage o = otcOf[ccy];
             if (o.premiumLimit == 0) return (0, 0);
 
             c = CoreLib.currency(currencies, ccy);
@@ -290,7 +291,7 @@ library OtcLib {
         if (f.filled == 0) return (0, 0);
 
         _bookReverse(c, rentPerShare, ccy, f);
-        emit IMetaVifi.OtcFilled(ccy, false, msg.sender, f.p, fiatIn, f.filled, f.usdcOut, f.fee);
+        emit IOTCDesk.OtcFilled(ccy, false, msg.sender, f.p, fiatIn, f.filled, f.usdcOut, f.fee);
         return (f.filled, f.usdcOut);
     }
 

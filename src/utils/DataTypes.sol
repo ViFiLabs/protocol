@@ -67,4 +67,15 @@ library DataTypes {
         DEVIATION,
         MOVE_BUDGET
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        OTC desk types                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's OTC desk state: the Allocator's premium limit and the Curator's floors
+    struct OtcState {
+        uint128 premiumLimit; // fiat per USD, WAD, above O_R; zero means no facility
+        uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
+        uint128 floorZR; // fraction of genesis Z_R, WAD; genesis Z_R = 0 and no fill moves Z_R, so it cannot bind
+    }
 }

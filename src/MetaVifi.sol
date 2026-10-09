@@ -27,6 +27,8 @@ import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
+import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -749,7 +751,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// two parked-book floors (canon `otc.md` section 5).
     /// @dev A mapping and not `Currency` fields, by the rule the block above states: no swap path
     /// reads it. The three fields pack into one slot.
-    mapping(bytes32 => IMetaVifi.OtcState) internal otcOf;
+    mapping(bytes32 => DataTypes.OtcState) internal otcOf;
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
     /// fees per live Guarantor share (`S_G`: the hook's `totalShares` less its unowned
@@ -1830,27 +1832,18 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /*                    OTC routing ( P9/P10 )                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Sets the Allocator's OTC premium limit for one currency: the premium over `O_R`
-    /// that the effective FMR is derived from, and the rate a routed fill executes at.
-    /// @dev The whole surface is in `OtcLib`; the core keeps the gate and a forwarder.
+    /// @inheritdoc IOTCDesk
     function setOtcPremiumLimit(bytes32 ccy, uint256 premiumLimit) external notTerminated(ccy) onlyGovernance {
         OtcLib.setLimit(otcOf, currencies, ccy, premiumLimit);
     }
 
-    /// @notice Sets the Curator's parked-book floors for one currency, as fractions of each book's
-    /// genesis level.
-    /// @dev The Curator's column, not the Allocator's: the premium limit is a market view, the
-    /// floors are risk parameters (owner follow-up, 2026-09-23).
-    /// @dev Only `floorZF` binds, and only the forward fill. `floorZR` is recorded but cannot bind:
-    /// canon's genesis `Z_R` is zero and no fill moves `Z_R` (`OtcFloorsSet`).
+    /// @inheritdoc IOTCDesk
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
         OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
     }
 
-    /// @notice One currency's OTC routing state.
-    /// @dev The core exposes no quote view: the lens reads this and derives the fillable size from
-    /// the books.
-    function otc(bytes32 ccy) public view returns (IMetaVifi.OtcState memory) {
+    /// @inheritdoc IOTCDesk
+    function otc(bytes32 ccy) public view returns (DataTypes.OtcState memory) {
         return otcOf[ccy];
     }
 
