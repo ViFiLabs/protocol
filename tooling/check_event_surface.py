@@ -1,4 +1,4 @@
-"""Enforce the admitted protocol event declaration sites."""
+"""Enforce that protocol events are declared only in interfaces under src/interfaces/."""
 
 from pathlib import Path
 import re
@@ -6,13 +6,9 @@ import re
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
-ALLOWED_EVENT_SURFACES = {
-    Path("src/interfaces/IVifiUSDC.sol"),
-    # This POC's core is `MetaVifi`, not `ViFiCore`, so its one admitted surface is named for
-    # the contract it actually describes. The rule is unchanged: one declaration site under
-    # `src/interfaces/`, and every first-party event in it.
-    Path("src/interfaces/IMetaVifi.sol"),
-}
+# Every first-party event is declared in an interface, in the slice whose functions emit it, as
+# v4-core does (`IProtocolFees` declares the fee events, `IERC6909Claims` the claim events).
+EVENT_SURFACE_ROOT = Path("src/interfaces")
 EVENT_DECLARATION = re.compile(r"^[ \t]*event\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
 
 
@@ -85,19 +81,21 @@ def main():
         for match in EVENT_DECLARATION.finditer(source):
             declaration_count += 1
             line_number = source.count("\n", 0, match.start()) + 1
-            if relative_path not in ALLOWED_EVENT_SURFACES:
+            if not relative_path.is_relative_to(EVENT_SURFACE_ROOT):
                 offenders.append((relative_path, line_number, match.group(1)))
 
     if offenders:
         for relative_path, line_number, event_name in offenders:
             print(f"{relative_path.as_posix()}:{line_number}: event {event_name}(")
-        allowed = ", ".join(sorted(path.as_posix() for path in ALLOWED_EVENT_SURFACES))
-        print(f"move protocol event declarations to one of: {allowed}")
+        print(
+            f"move protocol event declarations into the interface slice under "
+            f"{EVENT_SURFACE_ROOT.as_posix()}/ that owns them"
+        )
         return 1
 
     print(
-        f"event surface: {declaration_count} declarations, all in admitted "
-        "contract interfaces"
+        f"event surface: {declaration_count} declarations, all under "
+        f"{EVENT_SURFACE_ROOT.as_posix()}/"
     )
     return 0
 

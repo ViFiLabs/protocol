@@ -14,6 +14,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
@@ -307,7 +308,7 @@ library VARQLib {
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // Delta_U * gamma, the terminal skim, rounded up
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
         _book(rentPerShare, c, id, redeemed, fee);
-        emit IMetaVifi.Contraction(id, msg.sender, exitF, usdcOut);
+        emit IVARQ.Contraction(id, msg.sender, exitF, usdcOut);
 
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
@@ -355,7 +356,7 @@ library VARQLib {
         // by up to a wei per R exercised.
         uint256 charged = Math.mulDiv(optR, c.ft.totalSupply(), c.rt.totalSupply(), Math.Rounding.Ceil);
         ftIn = otcFiat + fIn + charged;
-        emit IMetaVifi.Contraction(id, msg.sender, fIn + charged, usdcOut);
+        emit IVARQ.Contraction(id, msg.sender, fIn + charged, usdcOut);
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         _settleR(poolManager, c, fIn, optR);
 

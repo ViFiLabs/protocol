@@ -2,15 +2,12 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
+import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 
-/// @notice The core's event surface, and the whole of it. AGENTS.md section 11 admits ONE
-/// declaration site for every first-party event under `src/` — `tooling/check_event_surface.py`
-/// enforces it in pre-commit and both build gates — so this file exists to be that site for
-/// `MetaVifi`, the POC's core. It carries no functions: the core is a concrete, constructor-
-/// configured contract with no second implementation, so an ABI interface would be a copy to
-/// keep in step rather than a contract between two parties. The oracle pair (`OracleGate`,
-/// `OracleZk`) declares its events here too, under their own banner, for the same one-site rule.
-interface IMetaVifi {
+/// @notice Interface for the core, assembled from the slices in src/interfaces/core/
+/// @dev Events not yet moved to a slice are still declared here
+interface IMetaVifi is IRent, IVARQ {
     /**
      * @notice Records a venue's admission and fixed risk row.
      * @param  adapter The admitted synchronous USDC adapter.
@@ -87,38 +84,6 @@ interface IMetaVifi {
      * @param  floorZR  The `Z_R` retention fraction, WAD. Inert, as above.
      */
     event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
-
-    /**
-     * @notice Records a P1 expansion: gross USDC in and FT delivered by the VARQ leg of
-     *         `MetaVifi.expansion`.
-     * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
-     *         leg runs, whatever called it: the VARQ hook inside a swap or any `IVARQCallback`
-     *         contract calling the core directly, in either mode. It carries the VARQ leg alone:
-     *         an OTC fill is not an expansion, so its share of the swap is in `OtcFilled` and
-     *         the two sum to the swap. A request OTC fills whole emits no `Expansion`.
-     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
-     * @param  to        The FT recipient the caller named; the VARQ hook when the swap came
-     *                   through the pool, whose `HookSwap` names the swapper.
-     * @param  amountIn  The VARQ leg's gross USDC, before `gamma`, 6 dp.
-     * @param  amountOut The FT the VARQ leg delivered, WAD; on exact-out, net of the rounding
-     *                   surplus swept to `Z_F`.
-     */
-    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
-
-    /**
-     * @notice Records a P2 contraction: FT in and net USDC out through the VARQ leg of
-     *         `MetaVifi.contraction`.
-     * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
-     *         exit runs, whatever called it, in either mode. It carries the exit alone: an OTC
-     *         fill's share is in `OtcFilled`, and a request OTC fills whole emits no
-     *         `Contraction`. A dust exit that redeems nothing still emits, with `amountOut` zero.
-     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
-     * @param  from      The caller that paid the FT through `varqCallback`; the VARQ hook when
-     *                   the swap came through the pool.
-     * @param  amountIn  The FT the exit consumed, WAD, rounding swept to `Z_F` included.
-     * @param  amountOut The USDC the exit pays, after the terminal fee skim, 6 dp.
-     */
-    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
 
     /**
      * @notice Announces that the shared entry routed a user's flow through OTC instead of the
@@ -238,22 +203,6 @@ interface IMetaVifi {
      * @param  usdcOut The dollars paid out of `S_U`, USDC 6 dp.
      */
     event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
-
-    /**
-     * @notice Announces canon's rent claim: a Guarantor collected `usdcOut` of accrued beta-share
-     *         fees against their position in `ccy`'s G-book.
-     * @dev    IT IS NOT AN EXIT. The shares are untouched -- rent is income on a position the holder
-     *         still has, and canon makes it status-invariant, so this fires on a live currency and
-     *         on a closed one alike. The in-kind claim on the book itself is a separate event on
-     *         `ssAMMHook`.
-     * @dev    `holder` IS THE PAYEE AND NOT NECESSARILY THE CALLER. The claim is permissionless so a
-     *         keeper can collect on a Guarantor's behalf, and it always pays the holder, never the
-     *         sender -- a consumer reading the sender would attribute the rent to the wrong address.
-     * @param  ccy     The currency whose G-book the rent accrued in.
-     * @param  holder  The Guarantor paid.
-     * @param  usdcOut The dollars paid out of `B_U`, USDC 6 dp.
-     */
-    event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
     /**
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).

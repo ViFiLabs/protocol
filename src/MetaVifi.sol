@@ -25,6 +25,8 @@ import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
+import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -1263,43 +1265,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         AycLib.delistAdapter(ayc, aycMarked, venue);
     }
 
-    /// @notice Canon's P1 entry (`core-maths.md:294-303`), permissionless (D105). It takes `gamma`
-    /// off the gross input, mints VARQ's two legs out of the remainder via `_mint`, swaps all of the
-    /// minted R forward through the vpAMM as the core, and pays `recipient` everything the operation
-    /// produced. The caller pays the USDC in `IVARQCallback.varqCallback`, and the core checks its
-    /// own balance rose by the whole input.
-    /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, positive for exact-out.
-    /// On exact-in, `usdcIn` is canon's `Delta^in_U`, the gross. On exact-out the recipient gets
-    /// exactly the FT asked for and `usdcIn` is a gross that produces it, rounded up in closed form
-    /// in `VARQLib.forward` (D122) and at most a few raw units over the least (D120). The FT the
-    /// rounding over-produces sweeps to `Z_F` (`DESIGN-varq-exact-io.md`).
-    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, and reverts `NotInLock` before
-    /// anything else outside one (D104, D105 as amended 2026-09-28). The core never unlocks. This
-    /// holds even when the OTC branch fills the whole request and the vpAMM is never touched: the
-    /// open lock is what keeps the payment callback out of the doors VifiKeeper reaches (`inLock`).
-    /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119). Canon `otc.md` section 5: when
-    /// the Allocator's FMR is strictly above `P_R`, the parked book serves as much of the request
-    /// as it holds above the `Z_F` floor. The unfilled rest runs through the ordinary mint and swap
-    /// in the same call, and the caller receives one FT output.
-    /// @dev EVERY CALL THAT RUNS THE VARQ LEG EMITS `Expansion` for that leg, direct or through the
-    /// hook; the OTC leg emits `OtcFilled`, so the two events sum to the swap.
-    /// @dev THE FEE DOES NOT REACH THE SWAP. `gamma` is taken on the USDC before either leg is
-    /// minted, so the vpAMM trades against a fee-free constant product: canon's "the swap and the
-    /// quadratic are fee-free physics" (`:371`, Remark 4). `ViFiFactory` refuses `vpammFee` by name.
-    /// @dev THE SWAP LEG MINTS NOTHING. `Delta^swap_F` comes out of `Y_F`, already counted in `S_F`,
-    /// so crediting `zF` with it books a transfer into custody, not new supply. Canon's supply line
-    /// is `S_F' = S_F + Delta_F`, the mint leg alone.
-    /// @dev BOTH PARKED BOOKS END WHERE THEY STARTED on the ordinary path. `_mint` credits `zR` and
-    /// `zF`; the swap moves all of `Delta_R` into the pool and returns `Delta^swap_F` into custody;
-    /// paying `Delta^out_F = Delta_F + Delta^swap_F` debits `zF` by exactly that. `zR` is debited by
-    /// `mintedR`, which `VARQLib.swapRForF`'s `IncompleteFill` guard proves was consumed whole; `zF`
-    /// is credited by the swap's actual return.
-    /// @dev NO SLIPPAGE BOUND HERE. The route's minimum belongs to whoever composes this call.
-    /// @dev THE P STEP is the location pair over the core's own ledgers: `S_R = X_R + Z_R`, and
-    /// the core holding at least `Z_F` (#81). The OTC fill's own fiat check (supply unchanged) runs
-    /// inside `OtcLib`. The fiat clause is a floor on the parked book, not the whole-swap balance
-    /// delta that measured at about 800 B: it needs no before-image.
-    function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
+    /// @inheritdoc IVARQ
+    function expansion(bytes32 id, int256 amount, address recipient, bytes calldata data)
         external
         inLock
         nonReentrant
@@ -1307,10 +1274,10 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 usdcIn, uint256 ftOut)
     {
-        if (amountSpecified == 0) revert ZeroAmount();
+        if (amount == 0) revert ZeroAmount();
         Currency storage c = _currency(id);
 
-        (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amountSpecified);
+        (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amount);
         usdcIn = filled + rest;
         if (rest > 0) {
             (uint256 mintedF, uint256 mintedR,) = _mint(id, rest); // the rest goes here
@@ -1321,15 +1288,15 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
             c.zF -= ftOut; // paid out below
         }
         ftOut += otcFt;
-        if (amountSpecified > 0) {
+        if (amount > 0) {
             // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
-            uint256 want = uint256(amountSpecified);
+            uint256 want = uint256(amount);
             if (ftOut < want) revert VARQLib.ExactOutShortfall(ftOut, want);
             c.zF += ftOut - want; // the rounding surplus sweeps to Z_F
             ftOut = want;
         }
 
-        if (rest > 0) emit IMetaVifi.Expansion(id, recipient, rest, ftOut - otcFt);
+        if (rest > 0) emit IVARQ.Expansion(id, recipient, rest, ftOut - otcFt);
 
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
@@ -1338,57 +1305,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         _assertLocations(c);
     }
 
-    /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow),
-    /// permissionless (D105). It buys back `Delta^opt_R` of R from the vpAMM with part of the
-    /// committed fiat, exercises it against the rest at `P_R`, takes `gamma` off the redeemed
-    /// dollars and pays `recipient` the remainder, out of idle USDC first and the AYC venue for any
-    /// shortfall. The caller pays the FT in `IVARQCallback.varqCallback` before the vpAMM swap,
-    /// since the core pays the PoolManager with it.
-    /// @dev `amountSpecified` is v4's signed amount, as on `expansion`. Exact-out pays exactly the
-    /// USDC asked for: canon Remark 4 (`:371`) fixes `Delta_U = Delta^out_U/(1-gamma)` and so
-    /// `Delta^opt_R`, the vpAMM prices the FT that buys it, and the core asks for that FT after the
-    /// swap (D123).
-    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, as `expansion` does (`inLock`),
-    /// including an OTC-only fill and a dust exit that touch no pool.
-    /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for both modes here.
-    /// The exact-in exit moved there unchanged; the notes below describe it where it runs. The
-    /// payout and the P step stay here, because the payout may need `_makeDeliverable` and `aU`.
-    /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
-    /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
-    /// the same call. The OTC leg's USD and the exit's USD leave in one payment. No floor blocks
-    /// it: the buy-back only raises `Z_F`, so it fills even with `Z_F` under its floor.
-    /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`, direct or
-    /// through the hook; the OTC leg emits `OtcFilled`, so the two events sum to the swap.
-    /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
-    /// the way `drawFloat` and the claims pay: `_makeDeliverable` withdraws only the shortfall, `_bookFriction`
-    /// books what the venue kept against `A_U`, then the transfer. Canon routes it so:
-    /// mechanism-mechanics/vault.md `:87`, "a contraction swap short of custody USDC settles via the
-    /// PSM". The OTC leg's USD and a dust exit's zero ride the same payment.
-    /// @dev THE VENUE CALL RUNS INSIDE THE SWAPPER'S LOCK, AFTER EVERY EFFECT, and that is acceptable
-    /// because each venue passed Curator admission, the shared transient guard and the
-    /// open lock (`inLock`) refuse its re-entry into any balance-moving door, and the vpAMM door
-    /// admits only the core, so it cannot move `X_R` under the P step below. What it costs is the
-    /// swapper's: the venue's gas lands on the swap, and exhausting all listed venues reverts the swap
-    /// with `VenueCannotPay`, as a round trip whose friction exceeds `A_U` reverts it with
-    /// `FrictionExceedsFloat`. V4Quoter simulates the same path, so a quote drawn off the venue
-    /// equals execution.
-    /// @dev THE FEE IS A TERMINAL SKIM. Canon's P2 terms are `E_U' = E_U - Delta^out_U`,
-    /// `Q_U' = Q_U + alpha*Delta_U*gamma`, `B_U' = B_U + beta*Delta_U*gamma` (`:351`) with
-    /// `Delta^out_U = Delta_U(1-gamma)` (`:348`). The base is `Delta_U`, the amount
-    /// `ExitMath.optimalR` has already decided to redeem, so nothing upstream of the quadratic sees
-    /// the fee: the vpAMM leg trades a fee-free constant product and the exercise burns
-    /// `Delta^opt_R * P_R` exactly as at `gamma = 0` (Remark 4, `:371`). Moving the charge earlier
-    /// reintroduces the `ExerciseShortfall` a vpAMM fee produces (`test/FeeParity.t.sol`).
-    /// @dev SUBTLETY 1, canon's correction against `vfe-maths` section 4.2 (`:355`): it burns exactly
-    /// `Delta^opt_R * P_R` of FT. The swap leg `fIn` is paid into the pool's `Y_F` and stays inside
-    /// `S_F`, so burning more would double-count it.
-    /// @dev SUBTLETY 2 (D111): `Delta^ref_F`, zero at the mathematical optimum and a raw unit or two in
-    /// fixed point, sweeps to `Z_F`. Canon core-maths `:371` (Remark 4) already says so; an exact-in
-    /// swap has one output, so a refund had nowhere to go.
-    /// @dev `c.sU` falls by the gross `redeemed`, never by `usdcOut`: Proposition 4's row opens
-    /// `(-Delta_U, -Delta_U, ...)` (`:357`), so `Delta C_U = 0`. The floor on `redeemed` keeps a
-    /// sub-unit of dust on `C_U`, favor-the-protocol.
-    function contraction(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
+    /// @inheritdoc IVARQ
+    function contraction(bytes32 id, int256 amount, address recipient, bytes calldata data)
         external
         inLock
         nonReentrant
@@ -1396,7 +1314,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 ftIn, uint256 usdcOut)
     {
-        (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
+        (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amount, data);
 
         _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall
         usdc.safeTransfer(recipient, usdcOut);
@@ -2312,21 +2230,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         usdc.safeTransfer(msg.sender, usdcOut);
     }
 
-    /// @notice Canon's RENT claim (D91, D95, D96): pays `holder` the beta-share fees their G-book
-    /// position has earned, out of this currency's `B_U`. Returns the dollars paid, USDC 6 dp.
-    /// @dev PERMISSIONLESS AND IT PAYS THE HOLDER, NOT THE CALLER, so a keeper can collect on a
-    /// Guarantor's behalf without being able to redirect a cent of it.
-    /// @dev PAUSE-GATED AND WITH NO LIFECYCLE GATE (D96), which is the opposite pairing to
-    /// `claimFiat` and deliberate in both halves. It is pause-gated because it is a USDC outflow and
-    /// the Guardian's stop is exactly a stop on the protocol moving custodied dollars. It carries no
-    /// `whenTerminated` and no `notTerminated` because canon makes rent status-invariant: live rent
-    /// while the venue quotes, residual rent after it closes.
-    /// @dev THE BODY IS `TerminationLib.claimRent`, DELEGATECALLED, and the per-holder arithmetic is
-    /// `ssAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
-    /// own `rentDebtOf`.
-    /// @param id The currency whose G-book the rent accrued in.
-    /// @param holder The Guarantor to pay.
-    /// @return usdcOut The dollars paid, USDC 6 dp.
+    /// @inheritdoc IRent
     function claimRent(bytes32 id, address holder) external nonReentrant whenNotPaused(id) returns (uint256 usdcOut) {
         usdcOut = TerminationLib.claimRent(currencies, id, holder);
         _bookFriction(_makeDeliverable(usdcOut));
@@ -3323,11 +3227,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         if (shortfall != 0) _raise();
     }
 
-    /// @notice Canon's rent accumulator `a_B` for `id`, which `ssAMMHook` reads before it moves a
-    /// share balance. Zero for a currency that has never accrued beta-share fees.
-    /// @dev THE ONLY THING THE HOOK ASKS THIS CONTRACT FOR, and a `view`: the writes it drives are
-    /// all in the hook's own storage, so the liquidity path pays one staticcall and no cross-contract
-    /// write.
+    /// @inheritdoc IRent
     function rentIndex(bytes32 id) external view returns (uint256) {
         return rentPerShare[id];
     }

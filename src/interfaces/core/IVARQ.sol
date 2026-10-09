@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+/// @notice Interface for the VARQ swap entrypoints on the core
+interface IVARQ {
+    /// @notice Emitted when the VARQ leg of an expansion runs
+    /// @dev Covers the VARQ leg only; any OTC share of the same swap is emitted as OtcFilled
+    /// @param ccy The currency expanded
+    /// @param to The FT recipient
+    /// @param amountIn The USDC paid in, gross of fees, in USDC 6 dp
+    /// @param amountOut The FT delivered, in WAD
+    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
+
+    /// @notice Emitted when the VARQ leg of a contraction runs
+    /// @dev Covers the VARQ leg only; any OTC share of the same swap is emitted as OtcFilled
+    /// @param ccy The currency contracted
+    /// @param from The caller that paid the FT
+    /// @param amountIn The FT paid in, in WAD
+    /// @param amountOut The USDC paid out, net of fees, in USDC 6 dp
+    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
+
+    /// @notice Swaps USDC for the currency's FT
+    /// @dev Must be called inside an open PoolManager lock. The caller pays the USDC in
+    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own
+    /// @param id The currency to expand
+    /// @param amount Negative for an exact USDC input, positive for an exact FT output
+    /// @param recipient The address that receives the FT
+    /// @param data Arbitrary data passed back to the caller in varqCallback
+    /// @return usdcIn The USDC paid in, in USDC 6 dp
+    /// @return ftOut The FT delivered, in WAD
+    function expansion(bytes32 id, int256 amount, address recipient, bytes calldata data)
+        external
+        returns (uint256 usdcIn, uint256 ftOut);
+
+    /// @notice Swaps the currency's FT for USDC
+    /// @dev Must be called inside an open PoolManager lock. The caller pays the FT in
+    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own
+    /// @param id The currency to contract
+    /// @param amount Negative for an exact FT input, positive for an exact USDC output
+    /// @param recipient The address that receives the USDC
+    /// @param data Arbitrary data passed back to the caller in varqCallback
+    /// @return ftIn The FT paid in, in WAD
+    /// @return usdcOut The USDC paid out, in USDC 6 dp
+    function contraction(bytes32 id, int256 amount, address recipient, bytes calldata data)
+        external
+        returns (uint256 ftIn, uint256 usdcOut);
+}
