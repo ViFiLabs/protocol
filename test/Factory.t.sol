@@ -218,7 +218,7 @@ contract FactoryTest is ForkFixture {
     }
 
     function _create(uint256 provision, uint256 premium, uint256 buffer, ssAMMHook h) internal returns (bytes32) {
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -264,11 +264,11 @@ contract FactoryTest is ForkFixture {
             vpammTickSpacing: VPAMM_TICK_SPACING
         });
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        keeper.createCurrency(p);
+        _admit(p);
 
         p.rateSource = rateSource; // The chain's gate, which has not admitted REQ yet.
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        keeper.createCurrency(p);
+        _admit(p);
 
         // Admitted at a fresh rate but with no proof request bound: no proof could ever move it.
         p.currencyName = "UNB";
@@ -276,18 +276,18 @@ contract FactoryTest is ForkFixture {
             keccak256("UNB"), NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
         );
         vm.expectRevert(Errors.Factory__ProofRequestUnbound.selector);
-        keeper.createCurrency(p);
+        _admit(p);
 
         // Admitted but stale: the fixture guard's tauStale is 3 days.
         p.currencyName = "OLD";
         p.rateSource = _gateFor("OLD");
         vm.warp(block.timestamp + 3 days + 1);
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        keeper.createCurrency(p);
+        _admit(p);
 
         p.currencyName = "REQ";
         p.rateSource = _gateFor("REQ");
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
@@ -326,7 +326,7 @@ contract FactoryTest is ForkFixture {
     /// mine at all -- `ssAMMHook`'s own constructor refuses a zero amplification -- so a test
     /// of the factory's range check has to hand a valid hook and an invalid parameter.
     function _createWithA(string memory currencyName, uint256 a, ssAMMHook h) internal returns (bytes32) {
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -355,7 +355,7 @@ contract FactoryTest is ForkFixture {
         internal
         returns (bytes32)
     {
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -389,7 +389,7 @@ contract FactoryTest is ForkFixture {
     /// answers `decimals()` differently to the hook than to anyone else, so the leg cannot be
     /// constructed until the hook it must recognise exists.
     function _createWithFiat(string memory currencyName, address rwaFiat, ssAMMHook h) internal returns (bytes32) {
-        return keeper.createCurrency(_paramsWithFiat(currencyName, rwaFiat, h));
+        return _admit(_paramsWithFiat(currencyName, rwaFiat, h));
     }
 
     /// @dev Builds the params, gate included, so a revert test can arm `expectRevert` after it.
@@ -421,7 +421,7 @@ contract FactoryTest is ForkFixture {
     /// and already-bound refusals are the only tests that want one: every other builder mines
     /// its own and there is no way to reach those two branches through them.
     function _createOnHook(string memory currencyName, address ssammHook) internal returns (bytes32) {
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -447,11 +447,10 @@ contract FactoryTest is ForkFixture {
     /// a property of the CURRENCY rather than of this fixture — read off the registered key,
     /// which `MetaVifi.registerCurrency` will only store if the hook itself is bound to it.
     /// @dev The Issuer's genesis seed in a counter leg other than cNGN (D116): `createCurrency`
-    /// pulls it inside its lock, so the Issuer holds it and has approved the keeper beforehand.
+    /// pulls it inside its lock, so the Issuer holds it and has approved Permit2 beforehand.
     function _fundIssuer(address rwaFiat) internal {
         deal(rwaFiat, issuer, 1e30, true);
-        vm.prank(issuer);
-        IERC20(rwaFiat).approve(address(keeper), type(uint256).max);
+        _approvePermit2(issuer, rwaFiat);
     }
 
     function _hookOf(bytes32 id) internal view returns (ssAMMHook) {
@@ -841,7 +840,7 @@ contract FactoryTest is ForkFixture {
         address fiat24 = address(new Token24());
         ViFiFactory.CurrencyParams memory p = _paramsWithFiat("F24", fiat24, h);
         vm.expectRevert(abi.encodeWithSelector(ssAMMHook.UnsupportedDecimals.selector, fiat24, uint8(24)));
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     /// @dev A^ss is operator-supplied and now enters a curve nothing else bounds. Curve's
@@ -885,7 +884,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint256 fee = 1_000_000; // 1 bps in Curve's 1e10 denomination
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.ssAMMFeeUnsupported.selector, fee));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "FEE",
                 rwaFiat: Addresses.CNGN,
@@ -923,7 +922,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint24 fee = 3000; // 30 bps, the size FeeParityTest measured the shortfall at
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, fee));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "VPF",
                 rwaFiat: Addresses.CNGN,
@@ -1357,8 +1356,7 @@ contract FactoryTest is ForkFixture {
         TwoFacedFiat fiat = new TwoFacedFiat(address(hook));
         // Far past both sizings: an 8-dp read would ask for 100x the 6-dp leg.
         fiat.mint(issuer, 1e30);
-        vm.prank(issuer);
-        fiat.approve(address(keeper), type(uint256).max);
+        _approvePermit2(issuer, address(fiat));
         bytes32 id = _createWithFiat("FROZE", address(fiat), hook);
         MetaVifi.Currency memory c = meta.currency(id);
         PoolId ssammId = _ssammId(c);
@@ -1478,6 +1476,6 @@ contract FactoryTest is ForkFixture {
             vpammTickSpacing: VPAMM_TICK_SPACING
         });
         vm.expectRevert(ViFiFactory.ZeroRwaLeg.selector);
-        keeper.createCurrency(p);
+        _admit(p);
     }
 }

@@ -22,6 +22,7 @@ import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 interface IERC20Meta {
@@ -118,10 +119,12 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal hookSalt;
 
     address internal lp = makeAddr("lp");
-    address internal issuer = makeAddr("issuer");
+    address internal issuer;
+    uint256 internal issuerKey;
 
     function setUp() public {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        (issuer, issuerKey) = makeAddrAndKey("issuer");
 
         // 1. Genesis, through the Deploy library the script uses. The escrow asset is the mock
         //    from `PrepareSepoliaMocks`, which is what makes the mainnet-sized provision possible.
@@ -200,27 +203,36 @@ contract SepoliaDeploymentTest is Test {
         // the real cNGN, minting it is the step gated behind the operator's whitelist.
         fiat.mint(issuer, g.wF / 1e12);
         vm.prank(issuer);
-        fiat.approve(address(keeper), g.wF / 1e12);
-        id = keeper.createCurrency(
-            ViFiFactory.CurrencyParams({
-                currencyName: "NGN",
-                rwaFiat: address(fiat),
-                rateSource: address(rateSource),
-                issuer: issuer,
-                provision: PROVISION,
-                premium: premium,
-                buffer: BUFFER,
-                gamma: 0,
-                thetaMin: THETA_MIN,
-                alphaBps: 10_000,
-                ssammA: SSAMM_A,
-                ssammFee: 0,
-                ssammHook: address(hook),
-                varqHook: address(_deployVARQHook()),
-                vpammFee: 0,
-                vpammTickSpacing: TICK_SPACING
-            })
+        fiat.approve(Addresses.PERMIT2, g.wF / 1e12);
+        ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
+            currencyName: "NGN",
+            rwaFiat: address(fiat),
+            rateSource: address(rateSource),
+            issuer: issuer,
+            provision: PROVISION,
+            premium: premium,
+            buffer: BUFFER,
+            gamma: 0,
+            thetaMin: THETA_MIN,
+            alphaBps: 10_000,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: address(hook),
+            varqHook: address(_deployVARQHook()),
+            vpammFee: 0,
+            vpammTickSpacing: TICK_SPACING
+        });
+        // The Issuer's consent to exactly this currency (#235), signed over Permit2's typed data.
+        VifiKeeper.IssuerPermit memory permit =
+            VifiKeeper.IssuerPermit({amount: g.wF / 1e12, nonce: 0, deadline: block.timestamp, signature: ""});
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(
+            issuerKey,
+            Permit2Digest.seedDigest(
+                block.chainid, Addresses.PERMIT2, address(keeper), p, permit.amount, permit.nonce, permit.deadline
+            )
         );
+        permit.signature = abi.encodePacked(r, s, v);
+        id = keeper.createCurrency(p, permit);
     }
 
     /// @dev One mined hook per currency, against this test contract because under `forge test`

@@ -91,6 +91,9 @@ SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
 # OracleGate (it deploys the chain's OracleZk) and is required for every currency.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
+# The unix time the Issuer's seed permit expires (sign-issuer-permit). No default: it must
+# outlast the Curator's delay, which only the operator knows the schedule of.
+PERMIT_DEADLINE ?=
 
 # Step 3's inputs: the LP share vault (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
@@ -118,7 +121,7 @@ COVERAGE_MIN ?= 95
 .PHONY: fund-float fund-float-simulate
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
 .PHONY: propose-rebind-proof-request bind-proof-request
-.PHONY: approve-issuer approve-issuer-simulate
+.PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
@@ -130,7 +133,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate deploy-lens deploy-lens-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
 	propose-currency-admission propose-rebind-proof-request \
-	fund-float fund-float-simulate approve-issuer approve-issuer-simulate \
+	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 $(FORGE_SCRIPT_TARGETS): compile
 
@@ -378,8 +381,8 @@ check-core:
 check-oracle-gate:
 	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate address> (deployed by deploy-vifi; this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
-# The keeper is what the Curator's admission batch calls (`createCurrency`) and what the Issuer
-# approves: genesis mints the core's vpAMM position inside the keeper's PoolManager lock (D104,
+# The keeper is what the Curator's admission batch calls (`createCurrency`) and what the Issuer's
+# seed permit names as its spender: genesis mints the core's vpAMM position inside the keeper's PoolManager lock (D104,
 # D109), and the factory admits only the keeper `MetaVifi.setKeeper` bound (D112). `VifiKeeper.factory`
 # and `.metaVifi` are its own public immutables, so those recipes take KEEPER alone.
 check-keeper:
@@ -458,21 +461,39 @@ prepare-sepolia-fiat: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# The Issuer approves VifiKeeper for exactly the genesis seed of $(CURRENCY_CONFIG), at its
-# genesis_rate, before the currency's admission batch is prepared. Signed by the file's `issuer`; on
-# a mock chain (no USDC mapped) a short balance is minted from the open-mint MockFiat first.
-#   make approve-issuer KEEPER=0x... CURRENCY=ttd CHAIN_ID=84532
-approve-issuer-simulate: check-issuer-password check-issuer-sender check-rpc check-keeper
+# The Issuer approves Permit2 for exactly the genesis seed of $(CURRENCY_CONFIG), at its
+# genesis_rate. Signed by the file's `issuer`; on a mock chain (no USDC mapped) a short balance is
+# minted from the open-mint MockFiat first. The approval alone moves nothing: the keeper pulls the
+# seed only against the Issuer's signed permit (sign-issuer-permit, #235). It needs no hooks, so
+# it can run any time before admission.
+#   make approve-issuer CURRENCY=ttd CHAIN_ID=84532
+approve-issuer-simulate: check-issuer-password check-issuer-sender check-rpc
 	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
 		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
-		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-approve-issuer: check-issuer-password check-issuer-sender check-rpc check-keeper
+approve-issuer: check-issuer-password check-issuer-sender check-rpc
 	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
 		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
-		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+
+# The Issuer's consent to seed exactly this currency (#235): a Permit2 signature over the full
+# CurrencyParams, hooks included, so it runs after deploy-currency-hooks. Sends no transaction,
+# so it has no -simulate twin. An EOA Issuer signs with its keystore; a contract (Safe) Issuer gets
+# the digest to sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's
+# delay, which propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.
+#   make sign-issuer-permit KEEPER=0x... ORACLE_GATE=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
+sign-issuer-permit: check-issuer-password check-issuer-sender check-rpc check-keeper check-oracle-gate check-permit-deadline
+	@$(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \
+		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) \
+		--sig "run(address,string,address,address,address,uint256)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(PERMIT_DEADLINE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+check-permit-deadline:
+	@test -n "$(PERMIT_DEADLINE)" || { echo "error: PERMIT_DEADLINE unset - pass the unix time the Issuer's seed permit expires, later than the Curator's delay"; exit 1; }
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
 # SSAMM_SALT / VARQ_SALT default to 0 (mine fresh). If a front-run reverted an earlier attempt,
@@ -495,7 +516,8 @@ deploy-currency-hooks: check-password check-sender check-rpc check-keeper
 	@echo "every currency reuses this script, so run-latest.json is overwritten by the next"
 	@echo "one - commit the per-currency archive above, not only run-latest.json (vifi#247)."
 
-# A proposal sends no transaction. It checks the two deployed hooks and simulates the Safe calls.
+# A proposal sends no transaction. It checks the two deployed hooks and the Issuer's seed permit
+# (sign-issuer-permit's file for this currency and chain), and simulates the Safe calls.
 # SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the proposal recomputes
 # each hook's CREATE2 address from its salt and refuses a mismatch, so a hook address alone
 # (without the salt that produced it) is not enough to pass the check (vifi#245).

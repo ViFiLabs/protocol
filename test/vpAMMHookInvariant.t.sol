@@ -91,7 +91,7 @@ contract vpAMMHookInvariantTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        bytes32 id = keeper.createCurrency(
+        bytes32 id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

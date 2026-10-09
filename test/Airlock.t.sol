@@ -94,7 +94,7 @@ contract AirlockTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
     function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -306,7 +306,7 @@ contract AirlockTest is ForkFixture {
         uint256 ceiling = meta.deployableFloat();
         assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, GENESIS_FLOAT + 2, ceiling));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "BIG",
                 rwaFiat: Addresses.CNGN,

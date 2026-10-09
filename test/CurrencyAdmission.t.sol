@@ -10,6 +10,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -27,6 +28,30 @@ contract CuratorCheckWrapper {
     }
 }
 
+/// @dev A wrapper exposes `checkIssuerPermit`'s refusals to `expectRevert`.
+contract IssuerPermitCheckWrapper {
+    function check(
+        VifiKeeper keeper,
+        ViFiFactory.CurrencyParams memory p,
+        VifiKeeper.IssuerPermit memory permit,
+        uint256 seed,
+        uint32 delay
+    ) external view {
+        Deploy.checkIssuerPermit(keeper, p, permit, seed, delay);
+    }
+}
+
+/// @dev Exposes the permit file `sign-issuer-permit` writes and `propose-currency-admission` reads.
+contract IssuerPermitFileWrapper is ScriptUtils {
+    function write(VifiKeeper.IssuerPermit memory permit) external returns (string memory) {
+        return _writeIssuerPermit(address(1), "PERMITTEST", address(2), address(3), permit, bytes32(uint256(4)));
+    }
+
+    function read(string memory path) external view returns (VifiKeeper.IssuerPermit memory) {
+        return _readIssuerPermit(path);
+    }
+}
+
 contract CuratorSimulationWrapper is ScriptUtils {
     function simulate(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls, uint32 delay) external {
         _simulateCuratorBatch(gov, curator, calls, delay);
@@ -38,7 +63,9 @@ contract CuratorSimulationWrapper is ScriptUtils {
 /// @dev The rwaFiat is a fresh `MockFiat` at the file's own decimals, standing in for the testnet
 /// mock the file names, so COP and TTD run at 18 dp and NGN at 6 dp whatever is live on-chain.
 contract CurrencyAdmissionTest is Test {
-    address internal deployer = makeAddr("deployer and issuer");
+    address internal deployer;
+    uint256 internal deployerKey;
+    IssuerPermitCheckWrapper internal permitCheck;
     address internal curator = makeAddr("curator safe");
     address internal guardian = makeAddr("guardian");
     /// @dev The Owner seat must hold code; a stand-in contract, kept to grant a delayed Curator.
@@ -57,6 +84,8 @@ contract CurrencyAdmissionTest is Test {
 
     function setUp() public {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        (deployer, deployerKey) = makeAddrAndKey("deployer and issuer");
+        permitCheck = new IssuerPermitCheckWrapper();
         usdc = new MockUSDC();
         Deploy.GenesisParams memory p = _params(address(usdc));
         vm.startPrank(deployer);
@@ -95,6 +124,54 @@ contract CurrencyAdmissionTest is Test {
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
 
+    /// @dev What `sign-issuer-permit` produces for `p`: the Issuer's signature over exactly these
+    /// params, capped at `amount`, valid for `delay` plus a day.
+    function _signIssuerPermit(ViFiFactory.CurrencyParams memory p, uint256 amount, uint32 delay)
+        internal
+        view
+        returns (VifiKeeper.IssuerPermit memory permit)
+    {
+        permit = VifiKeeper.IssuerPermit({
+            amount: amount,
+            nonce: Deploy.issuerPermitNonce(p.currencyName, block.chainid),
+            deadline: block.timestamp + delay + 1 days,
+            signature: ""
+        });
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(deployerKey, Deploy.issuerPermitDigest(g.keeper, p, permit));
+        permit.signature = abi.encodePacked(r, s, v);
+    }
+
+    /// @dev The params and Issuer permit of the most recent `_admit`, for a test that rechecks them.
+    ViFiFactory.CurrencyParams internal lastParams;
+    VifiKeeper.IssuerPermit internal lastPermit;
+
+    /// @dev The proposal's half of `_admit`: the Issuer signs for exactly `p`, the permit is checked
+    /// as `propose-currency-admission` checks it, and the batch carries it.
+    function _propose(
+        Deploy.ZkOracleParams memory oracle,
+        DataTypes.RateProofRequestParams memory request,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 approved
+    ) internal returns (SafeBatch.Call[] memory calls, uint32 delay) {
+        // The delay depends only on the calls' targets and selectors, not the permit inside them.
+        delay = Deploy.curatorDelay(
+            g.governance, curator, Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, lastPermit)
+        );
+        lastPermit = _signIssuerPermit(p, approved, delay);
+        lastParams = p;
+        calls = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, lastPermit);
+        Deploy.checkIssuerPermit(g.keeper, p, lastPermit, approved, delay);
+    }
+
+    /// @dev What `deploy-currency-hooks` does: mine and deploy both hooks through the CREATE2 proxy.
+    function _deployHooks(uint256 a, uint256 tau) internal returns (address ssammHook, address varqHook) {
+        address pm = address(g.metaVifi.poolManager());
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
+        ssammHook = address(Deploy.ssammHookViaProxy(a, tau, bytes32(ssammSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
+        varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+    }
+
     /// @dev Everything `ProposeCurrencyAdmission` does for one file, then the batch executed as the Curator.
     function _admit(string memory path) internal returns (bytes32 id, uint256 approved) {
         string memory toml = vm.readFile(path);
@@ -108,20 +185,14 @@ contract CurrencyAdmissionTest is Test {
         p.rwaFiat = address(fiat);
         p.issuer = deployer;
 
-        address pm = address(g.metaVifi.poolManager());
-        uint256 tau = Deploy.resolveCommitmentLock(toml);
-        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
-        p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
-        p.varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+        (p.ssammHook, p.varqHook) = _deployHooks(p.ssammA, Deploy.resolveCommitmentLock(toml));
 
         approved = Deploy.previewSeedRwaAmount(p, oracle.genesisRate);
         fiat.mint(deployer, approved);
         vm.prank(deployer);
-        fiat.approve(address(g.keeper), approved);
+        fiat.approve(Addresses.PERMIT2, approved);
 
-        SafeBatch.Call[] memory calls = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
-        uint32 delay = Deploy.curatorDelay(g.governance, curator, calls);
+        (SafeBatch.Call[] memory calls, uint32 delay) = _propose(oracle, request, p, approved);
         assertEq(calls.length, 3, "register, bind, create");
         if (delay == 0) {
             _runCalls(curator, calls);
@@ -133,8 +204,8 @@ contract CurrencyAdmissionTest is Test {
         id = keccak256(bytes(p.currencyName));
     }
 
-    /// @dev Review focus 2: two 6-dp and two 18-dp rwaFiat legs, each approved for exactly what
-    /// genesis pulls, and together drawing the whole float.
+    /// @dev Review focus 2: two 6-dp and two 18-dp rwaFiat legs, each approved to Permit2 and
+    /// signed for exactly what genesis pulls, and together drawing the whole float.
     function test_admission_admitsAllFourCurrencies() public {
         string[4] memory files =
             ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
@@ -180,9 +251,10 @@ contract CurrencyAdmissionTest is Test {
         uint256 ssammSize = p.ssammHook.code.length;
         uint256 varqSize = p.varqHook.code.length;
         Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt, g.metaVifi);
-        SafeBatch.Call[] memory first = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
+        VifiKeeper.IssuerPermit memory permit;
+        SafeBatch.Call[] memory first = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, permit);
         Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt, g.metaVifi);
-        SafeBatch.Call[] memory second = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
+        SafeBatch.Call[] memory second = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, permit);
         assertEq(keccak256(abi.encode(first)), keccak256(abi.encode(second)), "same batch calls");
         assertEq(p.ssammHook.code.length, ssammSize, "ssamm code unchanged");
         assertEq(p.varqHook.code.length, varqSize, "varq code unchanged");
@@ -379,5 +451,84 @@ contract CurrencyAdmissionTest is Test {
             (bool ok,) = calls[i].to.call{value: calls[i].value}(calls[i].data);
             assertTrue(ok, "Curator call succeeds");
         }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              The Issuer's seed permit (#235)               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A currency's params with real hooks and a funded, Permit2-approved Issuer, as they
+    /// stand when `propose-currency-admission` checks the permit.
+    function _signedNgn(uint32 delay)
+        internal
+        returns (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed)
+    {
+        string memory toml = vm.readFile("config/ngn.config.toml");
+        MockFiat fiat = new MockFiat("cNGN", "cNGN", 6);
+        p = Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+        p.rwaFiat = address(fiat);
+        p.issuer = deployer;
+        p.ssammHook = makeAddr("ssamm hook");
+        p.varqHook = makeAddr("varq hook");
+        seed = Deploy.previewSeedRwaAmount(p, Deploy.resolveZkOracle(toml).genesisRate);
+        fiat.mint(deployer, seed);
+        vm.prank(deployer);
+        fiat.approve(Addresses.PERMIT2, seed);
+        permit = _signIssuerPermit(p, seed, delay);
+    }
+
+    function test_checkIssuerPermit_acceptsTheIssuersSignature() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        permitCheck.check(g.keeper, p, permit, seed, 0);
+    }
+
+    function test_checkIssuerPermit_refusesWithoutThePermit2Approval() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.prank(deployer);
+        MockFiat(p.rwaFiat).approve(Addresses.PERMIT2, seed - 1);
+        vm.expectRevert(bytes("issuer approval: run approve-issuer"));
+        permitCheck.check(g.keeper, p, permit, seed, 0);
+    }
+
+    function test_checkIssuerPermit_refusesACapBelowTheSeed() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.expectRevert(bytes("issuer permit below the seed: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, p, permit, seed + 1, 0);
+    }
+
+    /// @dev A delayed Curator redeems the permit only after the delay: one signed for less is
+    /// refused before the schedule batch is written, not when the execute batch fails.
+    function test_checkIssuerPermit_refusesADeadlineInsideTheCuratorDelay() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.expectRevert(bytes("issuer permit expires before admission: re-sign it later-dated"));
+        permitCheck.check(g.keeper, p, permit, seed, 2 days);
+    }
+
+    /// @dev Any field changed after the Issuer signed, here the premium, voids the signature.
+    function test_checkIssuerPermit_refusesASignatureOverOtherParams() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        p.premium += 1;
+        vm.expectRevert(bytes("issuer permit signature: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, p, permit, seed, 0);
+    }
+
+    /// @dev Once admission has redeemed the permit, its nonce is spent: a proposal rerun on the
+    /// same file is refused by name.
+    function test_checkIssuerPermit_refusesASpentNonce() public {
+        (, uint256 approved) = _admit("config/ngn.config.toml");
+        vm.expectRevert(bytes("issuer permit nonce spent: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, lastParams, lastPermit, approved, 0);
+    }
+
+    function test_issuerPermitFile_roundTrips() public {
+        IssuerPermitFileWrapper files = new IssuerPermitFileWrapper();
+        VifiKeeper.IssuerPermit memory permit = VifiKeeper.IssuerPermit({
+            amount: 13_954_500e6, nonce: type(uint256).max - 5, deadline: 1_900_000_000, signature: hex"aabbcc"
+        });
+        VifiKeeper.IssuerPermit memory back = files.read(files.write(permit));
+        assertEq(back.amount, permit.amount, "amount");
+        assertEq(back.nonce, permit.nonce, "a full-width nonce survives JSON");
+        assertEq(back.deadline, permit.deadline, "deadline");
+        assertEq(back.signature, permit.signature, "signature");
     }
 }

@@ -12,6 +12,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The gates `VifiGovernance` opens on a real core and factory: which role reaches which
@@ -58,7 +59,13 @@ contract GovernanceGatesTest is ForkFixture {
         vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
 
         // The binders are the ADMIN's: structure, not appointment.
-        keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
+        keeper = new VifiKeeper(
+            address(governance),
+            IPoolManager(Addresses.POOL_MANAGER),
+            metaVifi,
+            factory,
+            ISignatureTransfer(Addresses.PERMIT2)
+        );
 
         vm.startPrank(admin);
         governance.bindMetaVifi(address(metaVifi));

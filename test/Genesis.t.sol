@@ -126,7 +126,7 @@ contract GenesisTest is ForkFixture {
     }
 
     function _createNgn() internal returns (bytes32) {
-        return keeper.createCurrency(_params("NGN", PROVISION));
+        return _admit(_params("NGN", PROVISION));
     }
 
     /// @dev Definition 10's construction for `id`, recomputed from the registered
@@ -190,7 +190,7 @@ contract GenesisTest is ForkFixture {
     /// In one frame the sixteen mines accumulate past the memory the unoptimized coverage build
     /// can pay for.
     function createProbeCurrency(uint256 i) external returns (bytes32) {
-        return keeper.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
+        return _admit(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
     }
 
     /// @dev The per-ordering half of the assertion above, so both branches are checked by

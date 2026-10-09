@@ -57,7 +57,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(_params("NGN", _deployHookFor(SSAMM_A)));
+        id = _admit(_params("NGN", _deployHookFor(SSAMM_A)));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -112,12 +112,12 @@ contract ssAMMLiquidityTest is ForkFixture {
         MetaVifi.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
         fundCNGN(bob, JOIN / 1e12);
-        vm.startPrank(bob);
-        c.ft.approve(address(keeper), JOIN);
-        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
+        _approvePermit2(bob, address(c.ft));
+        _approvePermit2(bob, Addresses.CNGN);
+        VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN, JOIN / 1e12);
+        vm.prank(bob);
         vm.expectPartialRevert(GuarantorLib.SharesBelowMinimum.selector);
-        keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max);
-        vm.stopPrank();
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max, permit);
     }
 
     /// @dev A closed currency takes no deposit: its book only pays out, through `claimBook`.
@@ -126,12 +126,12 @@ contract ssAMMLiquidityTest is ForkFixture {
         MetaVifi.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
         fundCNGN(bob, JOIN / 1e12);
-        vm.startPrank(bob);
-        c.ft.approve(address(keeper), JOIN);
-        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
+        _approvePermit2(bob, address(c.ft));
+        _approvePermit2(bob, Addresses.CNGN);
+        VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN, JOIN / 1e12);
+        vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1);
-        vm.stopPrank();
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1, permit);
     }
 
     /// @dev A pause does not refuse a deposit, which adds depth and moves no custodied dollar out.
@@ -432,12 +432,12 @@ contract ssAMMLiquidityTest is ForkFixture {
         uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, floor - 1));
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, floor - 1));
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     function test_factoryAdmitsAHookAtExactlyOneDay() public {
         uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
-        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A, floor)));
+        bytes32 ghs = _admit(_params("GHS", _deployHookFor(SSAMM_A, floor)));
         assertEq(_ssamm(ghs).commitmentLock(), floor, "canon's floor itself is admitted");
     }
 
@@ -446,7 +446,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_createCurrency_seedsThessAMMInTheSameCall() public {
-        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A)));
+        bytes32 ghs = _admit(_params("GHS", _deployHookFor(SSAMM_A)));
         ssAMMHook hook = _ssamm(ghs);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(ghs);
         assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:534)");
@@ -462,14 +462,16 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(fiatLeg, rwaAmount, "paired with the issuer's rwaFiat");
     }
 
-    function test_createCurrency_revertsWithoutTheIssuersApproval() public {
+    /// @dev A signed consent is not enough on its own: Permit2 still moves the seed by
+    /// `transferFrom`, so an Issuer that never approved Permit2 for its rwaFiat is refused there.
+    function test_createCurrency_revertsWithoutTheIssuersPermit2Approval() public {
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A));
         vm.prank(issuer);
-        IERC20(Addresses.CNGN).approve(address(keeper), 0);
-        // cNGN on Base is an OpenZeppelin 4.x ERC-20, which refuses by string rather than by the
-        // 5.x custom error: the pull of the Issuer's rwaFiat leg is what fails.
-        vm.expectRevert(bytes("ERC20: insufficient allowance"));
-        keeper.createCurrency(p);
+        IERC20(Addresses.CNGN).approve(Addresses.PERMIT2, 0);
+        // Permit2 moves tokens through solmate's `SafeTransferLib`, which reports any refused
+        // `transferFrom` by this string.
+        vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
+        _admit(p);
     }
 
     /// @dev The genesis shares are ordinary shares: the Issuer's exit waits out `tau` too.
@@ -648,11 +650,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         uint256 fiat = ftAmount / 1e12;
         deal(address(c.ft), who, ftAmount);
         fundCNGN(who, fiat);
-        vm.startPrank(who);
-        c.ft.approve(address(keeper), ftAmount);
-        IERC20(Addresses.CNGN).approve(address(keeper), fiat);
-        shares = keeper.addLiquidity(id, ftAmount, fiat, 1);
-        vm.stopPrank();
+        shares = _deposit(who, id, ftAmount, fiat, 1);
     }
 
     function _remove(address who) internal returns (uint256 ftOut, uint256 fiatOut) {

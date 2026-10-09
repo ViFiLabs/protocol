@@ -122,7 +122,7 @@ abstract contract AycFixture is ForkFixture {
     /// `Q_U`/`B_U`.
     function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma_) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,

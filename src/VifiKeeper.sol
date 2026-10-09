@@ -2,10 +2,9 @@
 pragma solidity 0.8.30;
 
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -27,8 +26,12 @@ __      ___  __ _ _  __
 /// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the swapper's own router.
 /// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
 /// lock this contract opens, so nothing passes through here but calldata and return values. The
-/// Guarantor deposits move their legs straight from the depositor to the core with
-/// `transferFrom`, never through this contract's own balance.
+/// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core
+/// through Permit2, never through this contract's own balance.
+/// @dev IT SPENDS NO ALLOWANCE, ONLY SIGNATURES (#235). Every pull is a Permit2 signature transfer
+/// the owner signed for this one movement: the Issuer's names the whole `CurrencyParams` it seeds,
+/// and a Guarantor's is redeemed only from the Guarantor's own call. No standing approval to this
+/// contract can be spent, so naming an address as the Issuer moves nothing it did not sign for.
 /// @dev THE GUARANTOR DOORS NAME THEIR CALLER AS THE OWNER (D115). `addLiquidity`,
 /// `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` are ungated here and pass
 /// `msg.sender` as the owner to the core, which admits only this contract, so an account can move
@@ -40,8 +43,6 @@ __      ___  __ _ _  __
 /// gated entries to the roles the core used before: `createCurrency` the Curator's,
 /// `addDepth`/`removeDepth` the Allocator's.
 contract VifiKeeper is IUnlockCallback {
-    using SafeERC20 for IERC20;
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Structs Definitions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -63,6 +64,26 @@ contract VifiKeeper is IUnlockCallback {
         SweepssAMM
     }
 
+    /// @notice The Issuer's signed consent to seed one currency (#235): a Permit2
+    /// `PermitWitnessTransferFrom` whose witness is the whole `CurrencyParams`.
+    /// @dev `amount` is a cap: the seed pulls exactly `ViFiFactory.seedAmounts`, which must not
+    /// exceed it. `signature` is the Issuer's ECDSA signature, or whatever its EIP-1271
+    /// `isValidSignature` accepts (empty for a Safe that approved the digest on-chain).
+    struct IssuerPermit {
+        uint256 amount;
+        uint256 nonce;
+        uint256 deadline;
+        bytes signature;
+    }
+
+    /// @notice A Guarantor's signed permit for one deposit: a Permit2 `PermitBatchTransferFrom` of
+    /// exactly the FT and rwaFiat legs, redeemable only from the signer's own `addLiquidity`.
+    struct DepositPermit {
+        uint256 nonce;
+        uint256 deadline;
+        bytes signature;
+    }
+
     /// @notice `unlockCallback` was called by something other than the PoolManager.
     error NotPoolManager();
     /// @notice `VifiGovernance` does not admit `caller` at `selector` right now.
@@ -71,12 +92,28 @@ contract VifiKeeper is IUnlockCallback {
     error NotCurator(address caller);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Constant Variables                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The EIP-712 type of the Issuer's witness: every field of `ViFiFactory.CurrencyParams`,
+    /// in order, so a wallet shows the Issuer each parameter it consents to.
+    string internal constant CURRENCY_PARAMS_TYPE =
+        "CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)";
+    bytes32 internal constant CURRENCY_PARAMS_TYPEHASH = keccak256(bytes(CURRENCY_PARAMS_TYPE));
+    /// @dev Permit2's witness type string: the witness's type, then its nested types in EIP-712
+    /// alphabetical order.
+    string internal constant SEED_WITNESS_TYPESTRING =
+        "CurrencyParams witness)CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)TokenPermissions(address token,uint256 amount)";
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     IPoolManager public immutable poolManager;
     MetaVifi public immutable metaVifi;
     ViFiFactory public immutable factory;
+    /// @notice Uniswap's canonical Permit2, through which every pull is made.
+    ISignatureTransfer public immutable permit2;
     address internal immutable i_governance;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -88,11 +125,18 @@ contract VifiKeeper is IUnlockCallback {
         _;
     }
 
-    constructor(address _governance, IPoolManager _poolManager, MetaVifi _metaVifi, ViFiFactory _factory) {
+    constructor(
+        address _governance,
+        IPoolManager _poolManager,
+        MetaVifi _metaVifi,
+        ViFiFactory _factory,
+        ISignatureTransfer _permit2
+    ) {
         i_governance = _governance;
         poolManager = _poolManager;
         metaVifi = _metaVifi;
         factory = _factory;
+        permit2 = _permit2;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -102,18 +146,26 @@ contract VifiKeeper is IUnlockCallback {
     /// @notice Canon's admission: registers a currency through the factory and seeds its ssAMM
     /// inside one lock, so the core can mint its vpAMM position directly and `S_G > 0` from birth
     /// (D116, `core-maths.md:534`). Curator-gated.
-    /// @dev THE ISSUER FUNDS THE rwaFiat LEG AND MUST HAVE APPROVED THIS CONTRACT FOR IT. The amount
-    /// is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal scale, so it is known
-    /// only once `createCurrency` has initialized the pool: the pull runs inside the lock, after
-    /// registration, straight from `p.issuer` to the core. The `W_F` leg is the one
-    /// `registerCurrency` minted and kept on the core. Both go in through the ordinary
-    /// `MetaVifi.addLiquidity`, with the Issuer as owner, so the genesis shares are ordinary
-    /// shares and subject to `tau` like any other.
-    /// @dev THE ISSUER SHOULD APPROVE EXACTLY THE GENESIS rwaFiat AMOUNT, `W_F / 10^(18 - decimals)`
-    /// (what `ViFiFactory.seedAmounts` reports once registered). Any Curator's `createCurrency` that
-    /// names the same issuer can spend a standing approval, so a larger one is a larger exposure.
-    function createCurrency(ViFiFactory.CurrencyParams calldata p) external onlyGovernance returns (bytes32 id) {
-        id = abi.decode(_run(Op.CreateCurrency, abi.encode(p)), (bytes32));
+    /// @dev THE ISSUER CONSENTS BY SIGNATURE, NEVER BY ALLOWANCE (#235). `permit` is the Issuer's
+    /// Permit2 `PermitWitnessTransferFrom` of `p.rwaFiat` to this contract, whose witness is the
+    /// EIP-712 hash of `p` itself: it seeds this currency, with these parameters, once, before its
+    /// deadline. A Curator who names an address that did not sign, or changes any field after it
+    /// did, is refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
+    /// Issuer signs the same typed data as an EOA.
+    /// @dev The amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal scale, so
+    /// it is known only once `createCurrency` has initialized the pool: the pull runs inside the
+    /// lock, after registration, straight from `p.issuer` to the core, and must not exceed
+    /// `permit.amount`. The `W_F` leg is the one `registerCurrency` minted and kept on the core.
+    /// Both go in through the ordinary `MetaVifi.addLiquidity`, with the Issuer as owner, so the
+    /// genesis shares are ordinary shares and subject to `tau` like any other.
+    /// @dev A SCHEDULED ADMISSION MUST OUTLIVE ITS DELAY: through `VifiGovernance.execute`, the
+    /// permit's deadline has to fall after the Curator's execution delay.
+    function createCurrency(ViFiFactory.CurrencyParams calldata p, IssuerPermit calldata permit)
+        external
+        onlyGovernance
+        returns (bytes32 id)
+    {
+        id = abi.decode(_run(Op.CreateCurrency, abi.encode(p, permit)), (bytes32));
     }
 
     /// @notice Canon's P7 (`MetaVifi.addDepth`) inside one lock. Allocator-gated.
@@ -167,18 +219,45 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller (D115). Pulls
-    /// both legs from the caller onto the core, then makes the deposit inside one lock. The caller
-    /// approves this contract for `ftAmount` FT and `fiatAmount` rwaFiat beforehand. Permissionless.
+    /// both legs from the caller onto the core through Permit2, then makes the deposit inside one
+    /// lock. Permissionless.
+    /// @dev THE CALLER SIGNS, IT DOES NOT APPROVE THIS CONTRACT. `permit` is a Permit2
+    /// `PermitBatchTransferFrom` of exactly `ftAmount` FT and `fiatAmount` rwaFiat to this
+    /// contract, and the caller is its owner: a permit submitted by anyone but its signer asks
+    /// Permit2 to pull from the submitter and is refused. The caller approves Permit2, once per
+    /// token, beforehand.
+    /// @dev A CALLER WITH CODE MUST ANSWER EIP-1271. Permit2 checks any address with code through
+    /// `isValidSignature`, never `ecrecover`, and that includes an EIP-7702 EOA, whose delegate must
+    /// implement it or its own good signature is refused. A contract Guarantor signs its own
+    /// deposit by recording the permit's digest in transient storage before this call and
+    /// answering `isValidSignature` for that digest alone. One that answers for any digest lets
+    /// anyone redeem an old permit of its own against it.
     /// @dev THE LEGS GO STRAIGHT TO THE CORE, before the lock opens, so this contract never holds
     /// them. The core approves the hook for exactly these amounts and the hook takes both in full.
     /// @return shares The shares minted to the caller.
-    function addLiquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
-        external
-        returns (uint256 shares)
-    {
+    function addLiquidity(
+        bytes32 id,
+        uint256 ftAmount,
+        uint256 fiatAmount,
+        uint256 minShares,
+        DepositPermit calldata permit
+    ) external returns (uint256 shares) {
         MetaVifi.Currency memory c = metaVifi.currency(id);
-        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(metaVifi), ftAmount);
-        IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(metaVifi), fiatAmount);
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: address(c.ft), amount: ftAmount});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: c.rwaFiat, amount: fiatAmount});
+        ISignatureTransfer.SignatureTransferDetails[] memory details =
+            new ISignatureTransfer.SignatureTransferDetails[](2);
+        details[0] = ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: ftAmount});
+        details[1] = ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: fiatAmount});
+        permit2.permitTransferFrom(
+            ISignatureTransfer.PermitBatchTransferFrom({
+                permitted: permitted, nonce: permit.nonce, deadline: permit.deadline
+            }),
+            details,
+            msg.sender,
+            permit.signature
+        );
         shares =
             abi.decode(_run(Op.AddLiquidity, abi.encode(id, msg.sender, ftAmount, fiatAmount, minShares)), (uint256));
     }
@@ -227,7 +306,9 @@ contract VifiKeeper is IUnlockCallback {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
         if (op == Op.CreateCurrency) {
-            return abi.encode(_createCurrency(abi.decode(args, (ViFiFactory.CurrencyParams))));
+            (ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit) =
+                abi.decode(args, (ViFiFactory.CurrencyParams, IssuerPermit));
+            return abi.encode(_createCurrency(p, permit));
         }
         if (op == Op.AddLiquidity) {
             (bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares) =
@@ -280,11 +361,46 @@ contract VifiKeeper is IUnlockCallback {
     /// @dev Registration, then the genesis seed, in the one lock `createCurrency` opened (D116).
     /// `minShares` is 1: the Issuer is the book's first depositor, so the deposit mints `D` less the
     /// hook's `SSAMM_MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
-    function _createCurrency(ViFiFactory.CurrencyParams memory p) internal returns (bytes32 id) {
+    function _createCurrency(ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit)
+        internal
+        returns (bytes32 id)
+    {
         id = factory.createCurrency(p);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(id);
-        IERC20(p.rwaFiat).safeTransferFrom(p.issuer, address(metaVifi), rwaAmount);
+        permit2.permitWitnessTransferFrom(
+            ISignatureTransfer.PermitTransferFrom({
+                permitted: ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.amount}),
+                nonce: permit.nonce,
+                deadline: permit.deadline
+            }),
+            ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: rwaAmount}),
+            p.issuer,
+            _currencyParamsHash(p),
+            SEED_WITNESS_TYPESTRING,
+            permit.signature
+        );
         metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1);
+    }
+
+    /// @dev The EIP-712 struct hash of `p`. Encoded in two halves because sixteen fields and the
+    /// type hash exceed the stack; every field is one static word, so the concatenation is the
+    /// same bytes as one `abi.encode`.
+    function _currencyParamsHash(ViFiFactory.CurrencyParams memory p) internal pure returns (bytes32) {
+        bytes memory head = abi.encode(
+            CURRENCY_PARAMS_TYPEHASH,
+            keccak256(bytes(p.currencyName)),
+            p.rwaFiat,
+            p.rateSource,
+            p.issuer,
+            p.provision,
+            p.premium,
+            p.buffer,
+            p.gamma
+        );
+        bytes memory tail = abi.encode(
+            p.thetaMin, p.alphaBps, p.ssammA, p.ssammFee, p.ssammHook, p.varqHook, p.vpammFee, p.vpammTickSpacing
+        );
+        return keccak256(bytes.concat(head, tail));
     }
 
     function _run(Op op, bytes memory args) internal returns (bytes memory) {

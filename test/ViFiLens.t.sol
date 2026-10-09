@@ -81,7 +81,7 @@ contract ViFiLensTest is ForkFixture {
             vpammTickSpacing: VPAMM_TICK_SPACING,
             thetaMin: THETA_MIN
         });
-        ccy = keeper.createCurrency(p);
+        ccy = _admit(p);
         lens = new ViFiLens(metaVifi);
     }
 

@@ -420,7 +420,7 @@ contract TerminationTest is ForkFixture {
     function _openCurrency(uint256 buffer, string memory currencyName, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -457,13 +457,13 @@ contract TerminationTest is ForkFixture {
         fundCNGN(who, fiatAmount);
         uint256 held = ssAMMHook(address(c.ssammKey.hooks)).shares(who);
 
-        vm.startPrank(who);
-        IERC20(address(c.ft)).approve(address(keeper), ftAmount);
-        IERC20(Addresses.CNGN).approve(address(keeper), fiatAmount);
+        _approvePermit2(who, address(c.ft));
+        _approvePermit2(who, Addresses.CNGN);
+        VifiKeeper.DepositPermit memory permit = _depositPermit(who, id, ftAmount, fiatAmount);
+        vm.prank(who);
         uint256 gasBefore = gasleft();
-        keeper.addLiquidity(id, ftAmount, fiatAmount, 1);
+        keeper.addLiquidity(id, ftAmount, fiatAmount, 1, permit);
         lastAddGas = gasBefore - gasleft();
-        vm.stopPrank();
 
         minted = ssAMMHook(address(c.ssammKey.hooks)).shares(who) - held;
         assertGt(minted, 0, "the deposit minted no shares");
@@ -2156,7 +2156,7 @@ contract TerminationTest is ForkFixture {
                 MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
             )
         );
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
