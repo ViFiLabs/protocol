@@ -29,6 +29,7 @@ import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -735,8 +736,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// currency. It is a payload a swap caller copies.
     mapping(bytes32 => uint256) public pausedUntilOf;
 
-    /// @notice The Guardian's co-sign for the governance termination door, as a timestamp. Zero
-    /// means none recorded. It never expires (D76) and nothing clears it -- see `cosignTermination`.
+    /// @inheritdoc ITerminator
     mapping(bytes32 => uint256) public cosignedAtOf;
 
     /// @notice P6 spent by the Allocator inside the current defend window, USDC 6 dp.
@@ -765,7 +765,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// this contract carrying a hook-to-id reverse mapping it does not have.
     mapping(bytes32 => uint256) internal rentPerShare;
 
-    /// @notice This VFE's own theta floor, WAD, taken from its currency file at registration.
+    /// @inheritdoc ITerminator
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82). `MetaVifi.currency(id)` returns the
     /// struct by value and a swap caller copies it, so a field costs every swap
     /// about 2,200 gas whether or not the swap reads it -- and no swap path reads theta. The rule
@@ -776,9 +776,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// means an id nothing was ever registered at -- which `_currency` answers first.
     mapping(bytes32 => uint256) public thetaMinOf;
 
-    /// @notice When this VFE's theta was first MEASURED below the floor, as a timestamp. Zero means
-    /// no breach is on record. Written and cleared by `enforceTermination`, which measures on its
-    /// way in, and never by a read.
+    /// @inheritdoc ITerminator
     mapping(bytes32 => uint256) public thetaBreachedAtOf;
 
     /// @notice Paused seconds already settled against the current theta breach, which the grace
@@ -1193,44 +1191,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         emit ICircuitBreaker.PauseSet(isGlobal, ccy, until);
     }
 
-    /// @notice Records the Guardian's co-sign on `id`, which is the second half of canon's
-    /// `onlyCuratorWithGuardianCosign` (`vificore:159`) and opens the governance arm of
-    /// `terminate` to the Curator, who reaches it through `VifiKeeper.declareTermination` (D113).
-    /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
-    /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Modelling it as
-    /// one 2-of-2 Safe would invent a principal canon does not name and, worse, would hide WHICH
-    /// two roles acted -- the whole point of requiring two is that they are different roles with
-    /// different mandates, which a single multisig address erases from the trace.
-    /// @dev IT DOES NOT EXPIRE (D76), and that is a ruling rather than an oversight. The hazard it
-    /// accepts is real and is recorded rather than mitigated: a co-sign written today can be spent
-    /// a year later by a Curator key compromised in between, with no second Guardian act in
-    /// between. The alternative -- a validity window -- was not chosen here, and the question is
-    /// filed as an open one on docs#111.
-    /// @dev IT IS A TIMESTAMP AND NOT A BOOLEAN, which costs nothing and buys the trace. The
-    /// non-expiry above is exactly why: a reader of a terminated VFE can see how old the
-    /// authorisation was, which is the number that makes the hazard visible after the fact.
-    /// @dev A CO-SIGN CANNOT BE WITHDRAWN, and that is a recorded caveat rather than a mechanism
-    /// (user ruling). Nothing clears `cosignedAtOf[id]` once written; with D76's non-expiry, a
-    /// co-sign is a STANDING CONSENT until the currency terminates. Consequences, all accepted:
-    /// - It OUTLIVES THE SITUATION that prompted it. The Curator may terminate at any later
-    ///   point with no fresh Guardian agreement.
-    /// - It PASSES TO WHOEVER HOLDS THE ROLES LATER. A newly appointed or compromised Curator can
-    ///   spend it, and a newly appointed Guardian cannot retract its predecessor's consent.
-    /// - A co-sign on the WRONG CURRENCY ID cannot be undone.
-    /// - A repeat call only refreshes the timestamp; it never clears the record.
-    /// The rejected alternative is a Guardian-callable function that clears the record. It is
-    /// filed as an open question on docs#111, beside expiry.
-    /// @dev THE PAUSE IS NOT A WAY BACK, AND CANON NEVER MADE IT ONE. An earlier revision said a
-    /// Guardian that changed its mind could pause instead; that was false. Canon's governance door
-    /// carries no `whenNotPaused` (`vificore:1552`), and canon pause-gates only the theta rule door
-    /// `foreclose` (`vificore:1546`), which this core does not have. MEASURED: a co-signed Curator
-    /// terminates through a per-VFE or a global pause (`Termination.t.sol`'s `_terminable()`). The
-    /// only brake is the Owner revoking the Curator, and the next Curator inherits the co-sign.
-    /// @param id The VFE whose governance termination door this opens.
+    /// @inheritdoc ITerminator
     function cosignTermination(bytes32 id) external onlyGovernance {
         _currency(id); // existence, and nothing else -- the record is not a registry field
         cosignedAtOf[id] = block.timestamp;
-        emit IMetaVifi.TerminationCosigned(id, block.timestamp);
+        emit ITerminator.TerminationCosigned(id, block.timestamp);
     }
 
     /// @notice `VifiGovernance`, this core's authority. Public so `ViFiFactory` can read it off
@@ -2315,28 +2280,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         }
     }
 
-    /// @notice Canon's governance door (D90): the Curator closing a currency against a Guardian
-    /// co-sign already on record. It asserts a fact outside the books -- the corridor has ended --
-    /// and nothing in the ledgers has to agree with it. Returns the dollars the Vault's share
-    /// collapsed to the float.
-    /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
-    /// five and contains no "terminator"; the co-sign is a GATE, not a principal.
-    /// @dev THE DOOR KEEPS ITS NAME ON BOTH LAYERS (D113). `VifiKeeper.declareTermination` checks
-    /// the Curator (`isCurator`, membership, so the Curator's execution delay does not apply) and
-    /// emits `TerminationDeclared` naming them; this copy admits only the bound keeper and checks the
-    /// Guardian's co-sign. The door touches the pool, so it runs inside the keeper's lock (D104).
-    /// @dev THE CO-SIGN IS NOT CONSUMED HERE, and cannot be: nothing clears `cosignedAtOf`. See
-    /// `cosignTermination` for the caveat that follows.
-    /// @dev IT IS THE ONE DOOR THAT MARKS. `markYield` refuses exactly where the COLLATERAL door
-    /// opens, so the mark can only sit on a door that does not turn on an impairment -- see
-    /// `_runTermination` for the measurement. Here a refusal is the right answer: a protocol that
-    /// cannot book its own losses must not lock a rate and pay claims against it, and the
-    /// Curator's recourse is `realizeForLoss` first.
-    /// @dev IT CARRIES NO `whenNotPaused`, for canon's reason: canon pause-gates only the theta
-    /// rule door (`vificore:1546`), and prints this door's own signature without it
-    /// (`vificore:1552`).
-    /// @param id The VFE to close.
-    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    /// @inheritdoc ITerminator
     function declareTermination(bytes32 id)
         external
         nonReentrant
@@ -2348,23 +2292,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         return _runTermination(id);
     }
 
-    /// @notice Canon's SENIOR claim (D91, D94): burns `fiatAmount` of a terminated currency's vFiat
-    /// and pays the holder out of that currency's escrow at the rate the touch locked. Returns the
-    /// dollars paid, USDC 6 dp.
-    /// @dev THE BODY IS `TerminationLib.claimFiat`, DELEGATECALLED, and the payout rule and its
-    /// rounding argument are there with it. This is the door.
-    /// @dev IT SETTLES A LIABILITY AND MOVES NOTHING OF THE VAULT'S. The touch already cancelled
-    /// the parked R and released the Vault's share to the float, leaving the escrow holding exactly
-    /// `ceil(W_F / lockedD)` (ruling 2026-10-08), so a claim burns only the holder's fiat and pays
-    /// `d_F / lockedD` out of that escrow: `A_U`, `nav()` and every other bucket stay where they
-    /// are, and no R moves. Every holder is paid at the one rate the touch froze, in any order.
-    /// @dev IT IS A DIRECT CALL AND NOT A LOCK-PLAN OPERATION (D94). Canon makes the claim "the one
-    /// lock-plan operation live on a terminated currency" (`vificore:1562`); this stack has no flash
-    /// accounting at all -- no `unlock`, no callback, no transient storage -- so there is nothing
-    /// for that shape to attach to. Recorded as a divergence rather than an omission.
-    /// @param id The terminated VFE to claim against.
-    /// @param fiatAmount The vFiat to burn, WAD.
-    /// @return usdcOut The dollars paid, USDC 6 dp, floored with the residue protocol-side.
+    /// @inheritdoc ITerminator
     function claimFiat(bytes32 id, uint256 fiatAmount)
         external
         nonReentrant
@@ -2481,52 +2409,14 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         _assertLocations(currencies[id]);
     }
 
-    /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
-    /// promise has been measurably broken for its whole cure window. It is permissionless through
-    /// `VifiKeeper.enforceTermination`, because a rule coming due needs no identity (canon's keeper
-    /// principle), while this copy admits only the bound keeper (D114). It is pause-gated, which is
-    /// canon's own hardening on this door alone (`vificore:1546`).
-    /// @dev IT IS ONE FUNCTION AND IT USED TO BE TWO, AND THE JOIN IS #180's CORRECTION APPLIED
-    /// AGAIN. The measurement lived in a separate `checkpointTheta` for one reason: the clock has to
-    /// start at a MEASURED breach (R4, 2026-07-28), and a door that measured and then REVERTED would
-    /// unwind the checkpoint it had just taken. That is the same mistake `markYield` made -- a
-    /// refusal where a report belonged. This door reports instead, so the measuring call commits and
-    /// R4 is satisfied by one function rather than two. The eighth function was also a fourth
-    /// category in a taxonomy set at three: not a door, not the process, not a claim.
-    /// @dev THE THREE ARMS, NONE OF WHICH REVERTS. Theta at or above the floor clears any standing
-    /// checkpoint -- canon's backfill cancelling a pending foreclosure -- and returns `Sound`. A
-    /// breach with nothing on record starts the clock and returns `Checkpointed`. A breach whose
-    /// record has aged past the grace window, net of paused time, closes the venue. In between it
-    /// returns `Curing`, which is the issuer's window and not a refusal of the caller.
-    /// @dev IDEMPOTENT ON EVERY ARM, which is what makes it safe to poll. A second call inside the
-    /// window re-reads theta and changes nothing; a second call after the close is refused by
-    /// `notTerminated`, like every other door.
-    /// @dev THE OUTCOME IS A RETURN VALUE AND NOT AN EVENT, and the trade is deliberate. An event
-    /// costs a declaration in the admitted surface plus emit sites, against a margin the claims
-    /// still have to fit inside; the terminal arm already emits `Terminated`, and the other three
-    /// are readable from `thetaBreachedAtOf(id)`, a public getter, at any block. So what is missing
-    /// is a log of the MOMENT rather than the fact -- the same gap #186 tracks for the shortfall,
-    /// and it belongs there rather than being solved twice in two different shapes.
-    /// @dev NOTHING CAN SWAP AHEAD OF THE THETA READ IN THE SAME LOCK (#189, D114). Theta's
-    /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock would lift theta
-    /// for the length of that transaction and clear a standing record a moment before it unwound.
-    /// This copy admits only the bound keeper, and `VifiKeeper.enforceTermination` opens a FRESH lock
-    /// for this one call; `PoolManager.unlock` refuses to open inside another lock, so the read can
-    /// never follow a swap in the same lock. The keeper's entry stays permissionless, which keeps
-    /// canon's keeper principle: a rule coming due needs no identity. Outside a lock a holder who
-    /// really moved fiat into the pool keeps it there, which IS the improvement theta measures, so
-    /// the cure arm keeps its canon shape (R4).
-    /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
-    /// @param id The VFE whose promise came due.
-    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
-    /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
+    /// @inheritdoc ITerminator
     function enforceTermination(bytes32 id)
         external
         nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
-        returns (ThetaOutcome outcome, uint256 vaultTake)
+        returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake)
     {
         uint256 breachedAt = thetaBreachedAtOf[id];
 
@@ -2538,7 +2428,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
                 pausedForOf[id] = 0;
                 pauseStartedAtOf[id] = 0;
             }
-            return (ThetaOutcome.Sound, 0);
+            return (DataTypes.ThetaOutcome.Sound, 0);
         }
 
         // ARM 2: broken, and nobody has said so yet. The clock starts HERE, at a measurement this
@@ -2548,16 +2438,16 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
             thetaBreachedAtOf[id] = block.timestamp;
             pausedForOf[id] = 0;
             pauseStartedAtOf[id] = block.timestamp < pausedUntilOf[id] ? block.timestamp : 0;
-            return (ThetaOutcome.Checkpointed, 0);
+            return (DataTypes.ThetaOutcome.Checkpointed, 0);
         }
 
         // ARM 3: broken, on record, and still inside the cure period. The settle runs first so a
         // pause window that ended since the last one is counted before the comparison -- and it can
         // only be a FINISHED window, since `whenNotPaused` refuses this call while one is running.
         _settlePause(id);
-        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) return (ThetaOutcome.Curing, 0);
+        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) return (DataTypes.ThetaOutcome.Curing, 0);
 
-        return (ThetaOutcome.Closed, _runTermination(id));
+        return (DataTypes.ThetaOutcome.Closed, _runTermination(id));
     }
 
     /// @notice Canon's collateral door, which has no entry point of its own (D93): the
@@ -3355,20 +3245,6 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// two of them -- the drift `_escrow` closed for the mark's denominator at `00e1ef7`.
     /// Solidity has no storage pointer to a value type, so the field is selected by this enum
     /// rather than handed to the loop.
-    /// @notice Which arm of `enforceTermination` ran, returned rather than logged -- see that
-    /// function for why. `Sound` is theta at or above the floor, with any standing record cleared;
-    /// `Checkpointed` started the clock; `Curing` is a breach still inside its window; `Closed` ran
-    /// the touch.
-    /// @dev IT IS AN OUTCOME AND NOT A STATUS. A caller reading `Curing` learns what THIS call did,
-    /// not what the venue is: the venue's state is `thetaBreachedAtOf(id)` and `theta(id)`, both
-    /// public and both readable without sending anything.
-    enum ThetaOutcome {
-        Sound,
-        Checkpointed,
-        Curing,
-        Closed
-    }
-
     enum VaultStage {
         HubUsd, // H_U -- canon's row `(0,0,0,0,-y | 0,-y)`
         AlphaFees, // Q_U -- canon's row `(0,0,-y,0,0 | 0,-y)`
@@ -3419,14 +3295,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         return rentPerShare[id];
     }
 
-    /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually
-    /// reach, over the claim that may come at it. Below `theta_min` the convertibility promise is
-    /// broken, and the first `enforceTermination` call to see that starts the cure window.
-    /// @dev THE BODY IS `TerminationLib.theta`, DELEGATECALLED, and the whole derivation -- which
-    /// leg is the numerator, why `W_F` and not the supply, and why a currency with nothing
-    /// circulating answers with the maximum -- is there with it. It moved for EIP-170 headroom, the
-    /// lever this milestone's plan names for exactly this: measured at 291 bytes of `MetaVifi`,
-    /// against a margin the claim paths still have to fit inside.
+    /// @inheritdoc ITerminator
     function theta(bytes32 id) public view returns (uint256) {
         return TerminationLib.theta(currencies, poolManager, id);
     }

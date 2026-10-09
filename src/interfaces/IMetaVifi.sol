@@ -6,10 +6,11 @@ import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 
 /// @notice Interface for the core, assembled from the slices in src/interfaces/core/
 /// @dev Events not yet moved to a slice are still declared here
-interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker {
+interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator {
     /**
      * @notice Records a venue's admission and fixed risk row.
      * @param  adapter The admitted synchronous USDC adapter.
@@ -29,34 +30,6 @@ interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker {
      * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
      */
     event AdapterUnreadable(address indexed adapter, uint256 heldValue);
-
-    /**
-     * @notice Announces that canon's Theorem 2 (`core-maths.md:856`) has run on `id` through the
-     *         collateral-driven door (`:429`): the vpAMM position is unwound, the rate is locked,
-     *         the parked books are exercised and cancelled, and the escrow has partitioned into
-     *         its three claims.
-     * @dev    Emitted exactly once per currency. `MetaVifi.terminate` is the only writer of the
-     *         `terminated` flag and refuses a second pass, so this event is the terminal edge of
-     *         a currency's lifecycle rather than a state that can be re-entered.
-     * @param  id        The currency, as `keccak256(bytes(currencyName))` over its name.
-     * @param  lockedD   The terminal rate-lock, canon's valuation denominator `D = P_R + rho`
-     *                   (Definition 4, `:170`), WAD. It is `D` and NOT the oracle print `O_R`:
-     *                   the claim it settles is `V_F(W_F) = W_F/D`, and `O_R` appears in no
-     *                   valuation function. Every user claim collected afterwards divides by
-     *                   THIS number, whatever later burns do to the live one.
-     * @param  wF        Canon's circulating vFiat `W_F = S_F - Y_F - Z_F` (`:148`), WAD,
-     *                   snapshotted BEFORE the unwind — the senior claim's base. The unwind
-     *                   empties `Y_F` and the exercise and cancellation empty `Z_F`, so from
-     *                   here on `ft.totalSupply()` is this same quantity to the wei the pool's
-     *                   rounding stranded. The escrow left standing is `ceil(wF / lockedD)`.
-     * @param  vaultTake The dollars the Vault's share collapsed through the hub to the float,
-     *                   USDC 6 dp — `Q_U + H_U + C_U + V_R(Z_R)` at the moment of the partition,
-     *                   where `H_U` already carries what the exercise raised and `V_R(Z_R)` is
-     *                   the mark of the parked R the touch cancelled: everything in the escrow
-     *                   above the user claim. `B_U` and the user claim are NOT in it: canon holds
-     *                   both static awaiting collection (`:848`).
-     */
-    event Terminated(bytes32 indexed id, uint256 lockedD, uint256 wF, uint256 vaultTake);
 
     /**
      * @notice Announces one pass of canon's stage 3a (`core-maths.md:429`), the forced
@@ -100,28 +73,6 @@ interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker {
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
     /**
-     * @notice Announces canon's senior claim: a holder burnt `fiat` of a terminated currency's
-     *         vFiat and collected `usdcOut` at the rate the touch locked.
-     * @dev    A CLAIM BURNS THE HOLDER'S FIAT AND NOTHING ELSE. The touch cancels every parked R
-     *         ("termination cancellation", `core-maths.md:407`) and leaves the escrow holding
-     *         exactly the user claim `ceil(W_F / lockedD)` (ruling 2026-10-08), so `usdcOut` is
-     *         `fiat / lockedD` and the escrow falls by that and nothing else.
-     * @dev    `usdcOut` IS FLOORED TO 6 DECIMALS AND THE RESIDUE STAYS PROTOCOL-SIDE, which is the
-     *         same convention every other USDC leg in this contract takes. Against an escrow the
-     *         touch ceiled, those residues are what is left standing in `S_U` after a full
-     *         collection -- a unit or two, never the Vault's.
-     * @param  ccy     The terminated VFE, as `keccak256(bytes(currencyName))`.
-     * @param  holder  The address whose fiat was burnt and whose USDC this paid.
-     * @param  fiat    The vFiat burnt, WAD.
-     * @param  rBurnt  DEPRECATED: always 0 -- the touch cancels the parked R, so no claim burns
-     *                 any. Kept so the event's signature and topic stay stable for indexers;
-     *                 read `fiat` and `usdcOut` instead. It carried the R a claim cancelled at
-     *                 `P_R` under the superseded release-on-each-claim rule.
-     * @param  usdcOut The dollars paid out of `S_U`, USDC 6 dp.
-     */
-    event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
-
-    /**
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
      * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
      *         the float `A_U` rather than the purse; 0 when idle USDC covered the payment.
@@ -143,33 +94,6 @@ interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker {
      * @param  fiatToIssuer The rwaFiat paid to the currency's Issuer, in the token's own decimals.
      */
     event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
-
-    /**
-     * @notice Announces the Guardian's co-sign on `ccy`, the half of canon's
-     *         `onlyCuratorWithGuardianCosign` (`vificore:159`) that opens the governance arm of
-     *         `MetaVifi.terminate` to the Curator.
-     * @dev    IT IS AN AUTHORISATION, NOT AN OUTCOME. A co-signed currency is not a terminated
-     *         one and may never become one: the Curator still has to call `terminate`, and it
-     *         may simply never do so. A consumer that treated this as a wind-down signal would
-     *         announce closures that never happen.
-     * @dev    THE CO-SIGN DOES NOT EXPIRE (D76) AND CANNOT BE WITHDRAWN, so there is no revocation
-     *         event and this is the only record of when the authorisation was granted. That
-     *         matters more than it would under a validity window: the hazard the non-expiry
-     *         accepts is a co-sign spent long after it was written, possibly by a later Curator,
-     *         and the gap between this event and the `Terminated` that follows is what makes that
-     *         visible after the fact. A consumer should read an announced co-sign as standing
-     *         until the currency terminates.
-     * @dev    A GUARDIAN THAT CHANGES ITS MIND HAS NO WAY BACK. `pause` does not stop the
-     *         governance arm of `terminate`, which canon leaves unpaused (`vificore:1552`), and a
-     *         repeat co-sign only refreshes the timestamp. See `MetaVifi.cosignTermination`.
-     * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
-     *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
-     *         one that describes the record.
-     * @param  ccy       The VFE, as `keccak256(bytes(currencyName))`.
-     * @param  cosignedAt The block timestamp written to `Currency.cosignedAt`. Stored as a time
-     *                   rather than a flag precisely so the age of an authorisation can be read.
-     */
-    event TerminationCosigned(bytes32 indexed ccy, uint256 cosignedAt);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                  Oracle (OracleGate, OracleZk)             */
@@ -231,17 +155,4 @@ interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker {
     event ProofRequestBound(
         bytes32 indexed currencyId, address indexed verifier, string trustedUrlPrefix, bytes32 parametersHash
     );
-
-    /**
-     * @notice Announces the Curator spending the Guardian's co-sign on `id` through
-     *         `VifiKeeper.declareTermination`, the governance door (D113).
-     * @dev    EMITTED BY THE KEEPER, NOT THE CORE. The core admits the door only from the
-     *         bound keeper, so its own `msg.sender` is always the keeper; this event is what
-     *         keeps the Curator's identity on chain beside the Guardian's `TerminationCosigned`,
-     *         so the log still shows which two roles acted (D74). `Terminated` follows in the
-     *         same transaction.
-     * @param  id      The VFE, as `keccak256(bytes(symbol))`.
-     * @param  curator The Curator who called the door.
-     */
-    event TerminationDeclared(bytes32 indexed id, address indexed curator);
 }

@@ -7,7 +7,8 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -175,8 +176,8 @@ contract VifiKeeperTest is ForkFixture {
         bytes32 id = keeper.createCurrency(_params("NGN"));
         _exitGenesisBook(core, id);
         vm.prank(makeAddr("nobody"));
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach was measured");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the breach was measured");
         assertEq(core.thetaBreachedAtOf(id), block.timestamp, "and the clock started");
     }
 
@@ -184,7 +185,7 @@ contract VifiKeeperTest is ForkFixture {
         bytes32 id = keeper.createCurrency(_params("NGN"));
         core.cosignTermination(id); // this test holds Guardian
         vm.expectEmit(address(keeper));
-        emit IMetaVifi.TerminationDeclared(id, address(this));
+        emit ITerminator.TerminationDeclared(id, address(this));
         keeper.declareTermination(id);
         assertTrue(core.currency(id).terminated);
     }
@@ -231,8 +232,8 @@ contract VifiKeeperTest is ForkFixture {
 
         vm.startPrank(makeAddr("nobody"));
         assertEq(keeper.markYield(), 0, "the mark still runs");
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "and the rule door still measures");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "and the rule door still measures");
         vm.stopPrank();
     }
 

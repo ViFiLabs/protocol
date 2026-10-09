@@ -5,8 +5,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -115,7 +115,7 @@ library TerminationLib {
 
         c.ft.burn(holder, fiatAmount);
 
-        emit IMetaVifi.Claimed(id, holder, fiatAmount, 0, usdcOut);
+        emit ITerminator.Claimed(id, holder, fiatAmount, 0, usdcOut);
     }
 
     /// @dev CANON'S THETA FOR ONE CURRENCY, WAD: the rwa depth an exiting holder can actually reach,
@@ -271,6 +271,6 @@ library TerminationLib {
         // `S_R = X_R + Z_R` holding after them -- here as `X_R^dust + 0`.
         CoreLib.assertLocations(c);
 
-        emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);
+        emit ITerminator.Terminated(id, c.lockedD, s.wF, vaultTake);
     }
 }

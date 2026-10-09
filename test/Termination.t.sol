@@ -7,6 +7,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -129,7 +130,7 @@ contract ThetaLockProbe is IUnlockCallback {
 
         // 2. THE READ AND THE DOOR, mid-lock, which is what the guard refuses.
         thetaUnderLock = meta.theta(ccy);
-        try keeper.enforceTermination(ccy) returns (MetaVifi.ThetaOutcome, uint256) {
+        try keeper.enforceTermination(ccy) returns (DataTypes.ThetaOutcome, uint256) {
             doorRefused = false;
         } catch (bytes memory reason) {
             doorRefused = true;
@@ -1743,9 +1744,9 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the promise really is broken");
 
-        (MetaVifi.ThetaOutcome outcome, uint256 take) = keeper.enforceTermination(id);
+        (DataTypes.ThetaOutcome outcome, uint256 take) = keeper.enforceTermination(id);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the clock started");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the clock started");
         assertEq(take, 0, "and nothing closed");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "the record is the measurement's own block");
         assertFalse(meta.currency(id).terminated, "the venue is live, with its cure period ahead of it");
@@ -1760,9 +1761,9 @@ contract TerminationTest is ForkFixture {
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
 
         vm.warp(block.timestamp + GRACE_WINDOW - 1);
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "still inside the cure period");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "still inside the cure period");
         assertFalse(meta.currency(id).terminated, "so nothing closed");
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and polling did not restart the clock");
     }
@@ -1791,14 +1792,14 @@ contract TerminationTest is ForkFixture {
         vm.clearMockedCalls();
         assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
 
-        (MetaVifi.ThetaOutcome cured,) = keeper.enforceTermination(id);
-        assertEq(uint256(cured), uint256(MetaVifi.ThetaOutcome.Sound), "the cure is the door's own answer");
+        (DataTypes.ThetaOutcome cured,) = keeper.enforceTermination(id);
+        assertEq(uint256(cured), uint256(DataTypes.ThetaOutcome.Sound), "the cure is the door's own answer");
         assertEq(meta.thetaBreachedAtOf(id), 0, "and it cleared the record");
 
         vm.warp(block.timestamp + 30 days);
 
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Sound), "a month later there is still nothing due");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Sound), "a month later there is still nothing due");
         assertFalse(meta.currency(id).terminated, "the venue stayed open");
     }
 
@@ -1812,8 +1813,8 @@ contract TerminationTest is ForkFixture {
         meta.pause(false, id, 5 days);
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two days of cure are still owed");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "two days of cure are still owed");
         assertFalse(meta.currency(id).terminated, "so the venue is still open");
     }
 
@@ -1864,9 +1865,9 @@ contract TerminationTest is ForkFixture {
 
         vm.warp(block.timestamp + 6 days);
         vm.prank(address(0xBEEF));
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the second call is a poll, not a restart");
         assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
     }
 
@@ -1888,8 +1889,8 @@ contract TerminationTest is ForkFixture {
         // paid from before it would draw the venue (D110).
         _expansion(id, 1_000e6, makeAddr("holder"));
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
-        (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
-        assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
+        (DataTypes.ThetaOutcome opened,) = keeper.enforceTermination(id);
+        assertEq(uint256(opened), uint256(DataTypes.ThetaOutcome.Checkpointed), "the breach is on record");
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the venue is broken before the attack");
 
@@ -1930,11 +1931,11 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(strict, 0.05e18);
         _thinTheBook(lax, 0.05e18);
 
-        (MetaVifi.ThetaOutcome strictOutcome,) = keeper.enforceTermination(strict);
-        (MetaVifi.ThetaOutcome laxOutcome,) = keeper.enforceTermination(lax);
+        (DataTypes.ThetaOutcome strictOutcome,) = keeper.enforceTermination(strict);
+        (DataTypes.ThetaOutcome laxOutcome,) = keeper.enforceTermination(lax);
 
-        assertEq(uint256(strictOutcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the strict promise broke");
-        assertEq(uint256(laxOutcome), uint256(MetaVifi.ThetaOutcome.Sound), "the lax one held, on the same depth");
+        assertEq(uint256(strictOutcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the strict promise broke");
+        assertEq(uint256(laxOutcome), uint256(DataTypes.ThetaOutcome.Sound), "the lax one held, on the same depth");
     }
 
     /// @dev AND THE BAND IS CONFIG, SO THE REFUSAL IS THE CONTRACT'S LAST WORD ON IT. A currency
@@ -3289,8 +3290,8 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "the fixture really is in breach");
 
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the first call starts the clock");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the first call starts the clock");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
     }
 

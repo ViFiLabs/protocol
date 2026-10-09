@@ -7,7 +7,8 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
@@ -155,15 +156,16 @@ contract VifiKeeper is IUnlockCallback {
     /// termination in the timelocked set, so the Curator's execution delay does not apply.
     function declareTermination(bytes32 id) external returns (uint256 vaultTake) {
         if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert NotCurator(msg.sender);
-        emit IMetaVifi.TerminationDeclared(id, msg.sender);
+        emit ITerminator.TerminationDeclared(id, msg.sender);
         vaultTake = abi.decode(_run(Op.DeclareTermination, abi.encode(id)), (uint256));
     }
 
     /// @notice The rule door (D114), permissionless. It opens a FRESH lock for the one call, and
     /// `PoolManager.unlock` refuses to open inside another lock, so nothing can swap the vpAMM
     /// ahead of the theta read in the same lock (#189).
-    function enforceTermination(bytes32 id) external returns (MetaVifi.ThetaOutcome outcome, uint256 vaultTake) {
-        (outcome, vaultTake) = abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (MetaVifi.ThetaOutcome, uint256));
+    function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake) {
+        (outcome, vaultTake) =
+            abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (DataTypes.ThetaOutcome, uint256));
     }
 
     /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller (D115). Pulls
@@ -269,7 +271,7 @@ contract VifiKeeper is IUnlockCallback {
         }
         if (op == Op.MarkYield) return abi.encode(metaVifi.markYield());
         if (op == Op.DeclareTermination) return abi.encode(metaVifi.declareTermination(abi.decode(args, (bytes32))));
-        (MetaVifi.ThetaOutcome outcome, uint256 vaultTake) = metaVifi.enforceTermination(abi.decode(args, (bytes32)));
+        (DataTypes.ThetaOutcome outcome, uint256 vaultTake) = metaVifi.enforceTermination(abi.decode(args, (bytes32)));
         return abi.encode(outcome, vaultTake);
     }
 
