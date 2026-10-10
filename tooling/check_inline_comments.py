@@ -8,6 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Files whose `//` comments are already clean. Each cleanup PR adds its files here.
 # The last cleanup PR deletes this list, so the check then covers every file in `src/`.
 CLEANED = (
+    "src/hooks/ssAMMHook.sol",
     "src/lib/AirlockLib.sol",
     "src/lib/CoreLib.sol",
     "src/lib/OtcLib.sol",
