@@ -6,18 +6,9 @@ import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 
-// THE DEPLOY-TIME RANGE for `SusdsAdapter.maxPremiumBps`, not the policy. Canon fixes
-// per-asset admission values "inside the deploy-time ranges" (`core-maths.md:427`, the G-48
-// pattern), so the outer bound is immutable in code while the value inside it is configured:
-// see `config.toml`'s `[ayc].susds_max_premium_bps`. A premium bound past this is not a bound
-// at all -- at 1.5 USDS per sUSDS the venue has decades of Sky Savings Rate accrual before par
-// is that far away -- so anything above it is a typo rather than a policy.
-//
-// File level, not a contract member, so `script/helpers/Deploy.sol` can reach it by a named
-// import and the figure lives in exactly one place (AGENTS.md section 12). Solidity does not
-// admit `SusdsAdapter.MAX_PREMIUM_BPS` for a contract-level constant, which is what a first
-// attempt at this tried. NatSpec is not valid on a file-level variable (solc 6546), which is
-// why this block is `//` rather than `///` -- the same shape `MetaVifi`'s `USDC_TO_WAD` takes.
+// The deploy-time range for `SusdsAdapter.maxPremiumBps`, not the policy: the value inside it
+// is set in `config.toml`. A bound above this is a typo. File level so `script/helpers/Deploy.sol`
+// imports it by name; `//` because NatSpec is not valid on a file-level variable.
 uint256 constant SUSDS_MAX_PREMIUM_BPS = 5_000;
 
 /// @notice The sUSDS venue: USDC in and out through Sky's PSM3, with the position held as
