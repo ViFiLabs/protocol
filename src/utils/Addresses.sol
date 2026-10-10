@@ -78,11 +78,18 @@ library Addresses {
 
     // ======================================= Arc testnet (5042002) =======================================
 
-    // owner() answers. 17,025 bytes of runtime, built from the same v4-core source with a lower
-    // optimizer setting than Base's 24,009 bytes, so it is not byte-identical. Arc has no
-    // canonical v4 deployment, and this testnet is a proof of concept.
-    // https://testnet.arcscan.app/address/0x1d70945634f618eefdf9edaadb59b9a183cef929
-    address internal constant POOL_MANAGER_ARC_TESTNET = 0x1d70945634F618eefdF9EDaAdB59B9A183CEF929;
+    // Uniswap's official v4 PoolManager on Arc, 24,009 bytes like Base's. owner() answers. Uniswap
+    // lists it for Arc at https://developers.uniswap.org/contracts/v4/deployments, and the testnet
+    // RPC serves the same code.
+    // https://testnet.arcscan.app/address/0x8366a39CC670B4001A1121B8F6A443A643e40951
+    address internal constant POOL_MANAGER_ARC_TESTNET = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
+    // Uniswap's stock Universal Router on Arc; poolManager() == POOL_MANAGER_ARC_TESTNET. It decodes
+    // the 5-field `ExactInputParams` with `minHopPriceX36`; Base's router decodes the 4-field one.
+    address internal constant UNIVERSAL_ROUTER_ARC_TESTNET = 0x4fcA4a51Ab4F23A7447b3284fBd7D73289A89Fb1;
+    // Uniswap's stock V4Quoter on Arc; poolManager() == POOL_MANAGER_ARC_TESTNET.
+    address internal constant V4_QUOTER_ARC_TESTNET = 0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94;
+    // Uniswap's stock StateView on Arc; poolManager() == POOL_MANAGER_ARC_TESTNET.
+    address internal constant STATE_VIEW_ARC_TESTNET = 0xF3334192D15450CdD385c8B70e03f9A6bD9E673b;
     // Reclaim has no verifier on Arc. This is the `MockReclaimVerifier` that step 0
     // (`prepare-sepolia-mocks`) deploys, at the address recorded here.
     address internal constant RECLAIM_VERIFIER_ARC_TESTNET = 0x0e016E72bc629e757E0241D33f9e07B089FDaAac;
