@@ -14,6 +14,10 @@ contract AddressesViewWrapper {
     function poolManager() external view returns (address) {
         return Addresses.poolManager();
     }
+
+    function reclaimVerifier() external view returns (address) {
+        return Addresses.reclaimVerifier();
+    }
 }
 
 /// @notice The chain-resolved views, pure: no fork, no RPC.
@@ -39,6 +43,14 @@ contract AddressesChainTest is Test {
         vm.chainId(Addresses.BASE_SEPOLIA);
         assertEq(views.usdc(), Addresses.USDC_BASE_SEPOLIA, "usdc");
         assertEq(views.poolManager(), Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager");
+    }
+
+    function test_views_resolveArcTestnetRows() public {
+        vm.chainId(Addresses.ARC_TESTNET);
+        assertEq(views.poolManager(), Addresses.POOL_MANAGER_ARC_TESTNET, "poolmanager");
+        assertEq(views.reclaimVerifier(), Addresses.RECLAIM_VERIFIER_ARC_TESTNET, "reclaim verifier");
+        vm.expectRevert(abi.encodeWithSelector(Addresses.UnsupportedChain.selector, Addresses.ARC_TESTNET));
+        views.usdc();
     }
 
     function test_views_refuseAnUncoveredChain() public {

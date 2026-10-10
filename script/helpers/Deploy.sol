@@ -427,7 +427,7 @@ library Deploy {
     /// unlisted chain, and a real Issuer there may hold mint rights on its own token, so inferring
     /// "mock" from an absent mapping would mint real supply.
     function mockMintChain(uint256 chainId) internal pure returns (bool) {
-        return chainId == Addresses.BASE_SEPOLIA;
+        return chainId == Addresses.BASE_SEPOLIA || chainId == Addresses.ARC_TESTNET;
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -489,6 +489,8 @@ library Deploy {
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
             network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
+        } else if (chainId == Addresses.ARC_TESTNET) {
+            network.poolManager = Addresses.POOL_MANAGER_ARC_TESTNET;
         }
     }
 
@@ -1158,6 +1160,7 @@ library Deploy {
     {
         currencyId = _currencyId(toml);
         request.verifier = Addresses.reclaimVerifier();
+        require(request.verifier != address(0), "reclaim verifier unset");
         request.trustedUrlPrefix = toml.readString(".zk_oracle.trusted_url_prefix");
         require(ReclaimProofUtils.validUrlPrefix(request.trustedUrlPrefix), "trusted_url_prefix");
         string memory parameters = toml.readString(".zk_oracle.request_parameters");

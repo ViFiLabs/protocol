@@ -102,6 +102,13 @@ contract NetworkConfigTest is Test {
         assertEq(network.aycVault, address(0), "ayc vault is the operator's");
     }
 
+    function test_networkConfig_arcTestnetMapsOnlyThePoolManager() public view {
+        Deploy.NetworkConfig memory network = wrapper.networkConfig(Addresses.ARC_TESTNET);
+        assertEq(network.poolManager, Addresses.POOL_MANAGER_ARC_TESTNET, "poolmanager");
+        assertEq(network.usdc, address(0), "usdc is the operator's");
+        assertEq(network.aycVault, address(0), "ayc vault is the operator's");
+    }
+
     function test_networkConfig_unlistedChainIsEmpty() public view {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(31_337);
         assertEq(network.usdc, address(0), "usdc");
@@ -258,8 +265,9 @@ contract NetworkConfigTest is Test {
     /// @dev `approve-issuer` tops a short Issuer up with `mint` only where the rwaFiat is known to be
     /// an open-mint mock. An allow-list, not "no USDC mapped": an unlisted chain maps nothing, and a
     /// real Issuer there may hold mint rights on its own token.
-    function test_mockMintChain_isBaseSepoliaOnly() public view {
+    function test_mockMintChain_isTheTestnetsOnly() public view {
         assertTrue(wrapper.mockMintChain(Addresses.BASE_SEPOLIA), "base sepolia runs the mocks");
+        assertTrue(wrapper.mockMintChain(Addresses.ARC_TESTNET), "arc testnet runs the mocks");
         assertFalse(wrapper.mockMintChain(Addresses.BASE), "base mainnet");
         assertFalse(wrapper.mockMintChain(1), "an unlisted chain");
         assertFalse(wrapper.mockMintChain(31_337), "a bare anvil");

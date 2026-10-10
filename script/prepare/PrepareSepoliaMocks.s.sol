@@ -5,11 +5,14 @@ import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
+import {MockReclaimVerifier} from "src/mocks/MockReclaimVerifier.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice Step 0 on Base Sepolia: the escrow asset, fiat leg, and AYC venue.
+/// @notice Step 0 on Base Sepolia and Arc testnet: the escrow asset, fiat leg, and AYC venue.
+/// Arc also gets a `MockReclaimVerifier`, since Reclaim has no verifier there.
 /// These mocks let the rest of the sequence bind its testnet dependencies.
 /// something real to bind. Everything else it rents is live on 84532 (`docs/sepolia-recon.md`).
 /// @dev TESTNET-ONLY BY CONSTRUCTION: it refuses any chain whose `Deploy.networkConfig` rents a
@@ -28,6 +31,7 @@ contract PrepareSepoliaMocks is ScriptUtils {
         MockUSDC usdc;
         MockFiat fiat;
         MockERC4626 vault;
+        MockReclaimVerifier verifier;
         uint256 chainId;
     }
 
@@ -62,6 +66,8 @@ contract PrepareSepoliaMocks is ScriptUtils {
         MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
         usdc.mint(deployer, USDC_STARTER);
         fiat.mint(deployer, FIAT_STARTER);
+        MockReclaimVerifier verifier;
+        if (block.chainid == Addresses.ARC_TESTNET) verifier = new MockReclaimVerifier();
         vm.stopBroadcast();
 
         console.log("MockUSDC:         %s", address(usdc));
@@ -72,16 +78,21 @@ contract PrepareSepoliaMocks is ScriptUtils {
         console.log("  deployer holds: %s", fiat.balanceOf(deployer));
         console.log("MockVAULT:        %s", address(vault));
         console.log("  asset:          %s", vault.asset());
+        if (address(verifier) != address(0)) {
+            console.log("MockVERIFIER:     %s", address(verifier));
+            console.log("  record it as Addresses.RECLAIM_VERIFIER_ARC_TESTNET");
+        }
         console.log("");
         console.log("Next:");
-        console.log("  make deploy-vifi CHAIN_ID=84532 USDC=%s VAULT=%s", address(usdc), address(vault));
+        console.log("  make deploy-vifi CHAIN_ID=%s USDC=%s", block.chainid, address(usdc));
+        console.log("  deploy-ayc-adapter VAULT=%s, then propose-list-adapter", address(vault));
         console.log("  %s [currency.%s]:", currencyConfigPath, block.chainid);
         console.log("    rwa    = \"%s\"", address(fiat));
         console.log("  then fund-float, approve-issuer, deploy-currency-hooks and propose-currency-admission");
 
         _writeRunReport(address(usdc), address(fiat), address(vault));
 
-        deployment = Deployment({usdc: usdc, fiat: fiat, vault: vault, chainId: block.chainid});
+        deployment = Deployment({usdc: usdc, fiat: fiat, vault: vault, verifier: verifier, chainId: block.chainid});
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

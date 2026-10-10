@@ -85,7 +85,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
 
-## Step 0, mocks (Base Sepolia only)
+## Step 0, mocks (testnets only)
 
 ```
 make prepare-sepolia-mocks CHAIN_ID=84532 CURRENCY=ngn   # MockUSDC, the cNGN MockFiat, MockERC4626
@@ -116,11 +116,18 @@ For a chain or currency with none yet:
 3. Cut the next release. Its currency file now carries the addresses step 0 produced, so the
    real deployment (step 1 onward) runs from a tag like every other step.
 
+**Arc testnet (`5042002`)** runs the same step 0 with `CHAIN_ID=5042002`. Reclaim has no verifier
+there, so step 0 also deploys a `MockReclaimVerifier` that accepts any proof. Record its address in
+`Addresses.RECLAIM_VERIFIER_ARC_TESTNET` before the release that runs step 1. `OracleZk` still checks
+the request. The PoolManager and the Safe are listed in
+`Addresses.sol` and `config.toml`. A block holds 30M gas, so a Safe call must stay under that.
+Fund the float with more than the provisions: the vifiUSDC entry fee (`[vault_fees]`) takes a cut, and the core can draw only 99% of the float's assets. Deposit at least `provisions / 0.99 / (1 - entry fee)`.
+
 ## Step 1, genesis
 
 ```
-make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC> VAULT=<MockERC4626>
-make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC> VAULT=<MockERC4626>
+make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>
+make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
 One broadcast, in the order the dependencies force (`Deploy.genesis`):

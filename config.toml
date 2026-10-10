@@ -115,6 +115,18 @@ guardian  = "0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa"
 curator = 0
 grant   = 0
 
+# Arc testnet, a proof of concept: one Safe holds all five roles, with no Curator delay.
+[governance.5042002]
+admin     = "0xc28d0d6fc7A19713aBe095Fa1c3cc458C398DF40"
+owner     = "0xc28d0d6fc7A19713aBe095Fa1c3cc458C398DF40"
+curator   = "0xc28d0d6fc7A19713aBe095Fa1c3cc458C398DF40"
+allocator = "0xc28d0d6fc7A19713aBe095Fa1c3cc458C398DF40"
+guardian  = "0xc28d0d6fc7A19713aBe095Fa1c3cc458C398DF40"
+
+[governance.5042002.delays]
+curator = 0
+grant   = 0
+
 # Canon's windows, seconds. Each sits inside a range compiled into Solidity,
 # which config may TIGHTEN and never loosen (D77) - the same shape
 # susds_max_premium_bps takes against SUSDS_MAX_PREMIUM_BPS, and canon's own

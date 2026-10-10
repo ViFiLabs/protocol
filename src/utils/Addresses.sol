@@ -8,6 +8,7 @@ pragma solidity 0.8.30;
 library Addresses {
     uint256 internal constant BASE = 8453;
     uint256 internal constant BASE_SEPOLIA = 84532;
+    uint256 internal constant ARC_TESTNET = 5042002;
 
     /// @dev Refused by every view for a chain with no row, rather than served a Base address
     /// that holds no code there.
@@ -75,25 +76,40 @@ library Addresses {
     // https://sepolia.basescan.org/address/0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5
     address internal constant RECLAIM_VERIFIER_BASE_SEPOLIA = 0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5;
 
+    // ======================================= Arc testnet (5042002) =======================================
+
+    // owner() answers. 17,025 bytes of runtime, built from the same v4-core source with a lower
+    // optimizer setting than Base's 24,009 bytes, so it is not byte-identical. Arc has no
+    // canonical v4 deployment, and this testnet is a proof of concept.
+    // https://testnet.arcscan.app/address/0x1d70945634f618eefdf9edaadb59b9a183cef929
+    address internal constant POOL_MANAGER_ARC_TESTNET = 0x1d70945634F618eefdF9EDaAdB59B9A183CEF929;
+    // Reclaim has no verifier on Arc. This is the `MockReclaimVerifier` that step 0
+    // (`prepare-sepolia-mocks`) deploys, at the address recorded here.
+    address internal constant RECLAIM_VERIFIER_ARC_TESTNET = 0x0e016E72bc629e757E0241D33f9e07B089FDaAac;
+
     // ======================================= Chain-resolved views =======================================
 
-    /// @notice True on Base mainnet, false on Base Sepolia. Any other chain is refused. The one
+    /// @notice True on Base mainnet, false on Base Sepolia and Arc testnet. Any other chain is refused. The one
     /// chain gate: the views below and the scripts' per-chain resolvers both reach it.
     function isMainnet() internal view returns (bool) {
         if (block.chainid == BASE) return true;
-        if (block.chainid == BASE_SEPOLIA) return false;
+        if (block.chainid == BASE_SEPOLIA || block.chainid == ARC_TESTNET) return false;
         revert UnsupportedChain(block.chainid);
     }
 
+    /// @dev Arc testnet has no mapped USDC: its escrow asset is the step 0 `MockUSDC`.
     function usdc() internal view returns (address) {
+        if (block.chainid == ARC_TESTNET) revert UnsupportedChain(block.chainid);
         return isMainnet() ? USDC : USDC_BASE_SEPOLIA;
     }
 
     function poolManager() internal view returns (address) {
+        if (block.chainid == ARC_TESTNET) return POOL_MANAGER_ARC_TESTNET;
         return isMainnet() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
     }
 
     function reclaimVerifier() internal view returns (address) {
+        if (block.chainid == ARC_TESTNET) return RECLAIM_VERIFIER_ARC_TESTNET;
         return isMainnet() ? RECLAIM_VERIFIER : RECLAIM_VERIFIER_BASE_SEPOLIA;
     }
 

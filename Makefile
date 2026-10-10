@@ -28,6 +28,7 @@ CHAIN_ID ?= $(BASE_SEPOLIA_CHAIN_ID)
 # (read straight from RPC_MAINNET by the tests), never a deploy target.
 RPC_URL_84532 ?= $(RPC_BASE_SEPOLIA)
 RPC_URL_8453 ?= $(RPC_BASE)
+RPC_URL_5042002 ?= $(RPC_ARC_TESTNET)
 RPC_URL_31337 ?= http://127.0.0.1:8545
 RPC_URL = $(RPC_URL_$(CHAIN_ID))
 
@@ -296,7 +297,7 @@ prepare-sepolia-mocks: check-password check-sender check-rpc
 # mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
 # -- that is the Curator's own delayed call, afterward: deploy-ayc-adapter then
 # propose-list-adapter. The -simulate twin differs only by omitting --broadcast; run it first.
-# USDC and VAULT are required where the network maps none (Base Sepolia), refused where it does.
+# USDC is required where the network maps none (testnets), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
@@ -313,20 +314,20 @@ prepare-sepolia-mocks: check-password check-sender check-rpc
 # ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
 # so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
 # holds no code.
-#   make deploy-vifi USDC=0x... VAULT=0x...   # Base Sepolia, over the prepare-sepolia-mocks MockUSDC and MockERC4626
+#   make deploy-vifi USDC=0x...   # a testnet, over the prepare-sepolia-mocks MockUSDC
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
 # A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
 # `block.chainid`, and 31337 says nothing about which chain was forked.
 deploy-vifi-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/deploy/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address,address)" $(USDC) $(VAULT) \
+		--sig "run(address)" $(USDC) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-password check-sender check-rpc
 	@$(FORGE) script script/deploy/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address,address)" $(USDC) $(VAULT) \
+		--sig "run(address)" $(USDC) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
