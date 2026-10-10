@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-// The 6-dp USDC escrow domain against the 18-dp domain shares and every canon quantity live in.
+// The 6-dp USDC escrow domain against the 18-dp domain shares and the protocol quantities live in.
 // Declared here rather than imported from `MetaVifi.sol`, which would drag the whole of `MetaVifi` and its
 // v4 stack into a contract that deliberately depends on neither: `vifiUSDC` reaches `MetaVifi`
 // through its narrow float interface, and that is the entire coupling.
@@ -33,8 +33,8 @@ abstract contract VifiUSDCStorage {
         uint64 cutoffTime; // end of THIS epoch's request window
         uint64 eligibleTime; // cutoffTime + the cooldown in force when it opened
         bool fulfilled; // pE and obligation computed; the whole batch burned
-        uint256 sharesRequested; // canon's R_E, fixed at cutoff
-        uint256 pE; // WAD USDC/share, canon's p_E = N(t_f)/s(t_f)
+        uint256 sharesRequested; // R_E, fixed at cutoff
+        uint256 pE; // WAD USDC/share, p_E = N(t_f)/s(t_f)
         uint256 obligation; // USDC-6 NET payable, struck once
         uint256 paid; // USDC-6 cumulatively committed to this epoch
     }
@@ -91,9 +91,8 @@ abstract contract VifiUSDCStorage {
     /// The Guardian has no row here because the pause it operates is read from `MetaVifi`.
     address internal immutable i_governance;
 
-    // Canon's `s` -- the share supply -- is the inherited ERC-20's `totalSupply()` and has no
-    // declaration of its own here. Noted because the layout below reads against Definition 11's
-    // symbols, and `s` is the one that is missing from it.
+    // `s`, the share supply, is the inherited ERC-20's `totalSupply()` and has no declaration of
+    // its own here.
 
     /// @notice ERC-7540 operator approvals: `operators[controller][operator]`.
     mapping(address => mapping(address => bool)) internal operators;
