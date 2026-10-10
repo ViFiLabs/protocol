@@ -190,7 +190,7 @@ fmt-check:
 lint-events:
 	@python3 tooling/check_event_surface.py
 
-# Keep spec provenance out of the inline `//` comments of the cleaned source files.
+# Keep spec provenance out of the inline `//` comments in `src/`.
 lint-comments:
 	@python3 tooling/check_inline_comments.py
 

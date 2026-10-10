@@ -1,30 +1,11 @@
-"""Keep spec provenance out of the inline `//` comments of the cleaned source files."""
+"""Keep spec provenance out of the inline `//` comments in `src/`."""
 
 from pathlib import Path
 import re
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# Files whose `//` comments are already clean. Each cleanup PR adds its files here.
-# The last cleanup PR deletes this list, so the check then covers every file in `src/`.
-CLEANED = (
-    "src/MetaVifi.sol",
-    "src/ViFiFactory.sol",
-    "src/VifiGovernance.sol",
-    "src/ayc/SusdsAdapter.sol",
-    "src/hooks/VARQHook.sol",
-    "src/hooks/ssAMMHook.sol",
-    "src/lib/AirlockLib.sol",
-    "src/lib/CoreLib.sol",
-    "src/lib/OtcLib.sol",
-    "src/lib/TerminationLib.sol",
-    "src/lib/VARQLib.sol",
-    "src/lib/WaterfallLib.sol",
-    "src/math/GenesisMath.sol",
-    "src/utils/Addresses.sol",
-    "src/vault/VifiUSDC.sol",
-    "src/vault/VifiUSDCStorage.sol",
-)
+SRC_ROOT = REPO_ROOT / "src"
 # Comments that start with one of these are tool directives, not prose.
 DIRECTIVES = ("SPDX", "forge-lint", "slither-disable")
 BANNED = (
@@ -86,10 +67,11 @@ def inline_comments(source):
 
 def main():
     offenders = []
+    files = sorted(SRC_ROOT.rglob("*.sol"))
 
-    for name in CLEANED:
-        source = (REPO_ROOT / name).read_text(encoding="utf-8")
-        for line, text in inline_comments(source):
+    for solidity_file in files:
+        name = solidity_file.relative_to(REPO_ROOT).as_posix()
+        for line, text in inline_comments(solidity_file.read_text(encoding="utf-8")):
             if text.startswith(DIRECTIVES):
                 continue
             for label, pattern in BANNED:
@@ -101,7 +83,7 @@ def main():
         print("remove spec provenance from these `//` comments; state the fact in plain words")
         return 1
 
-    print(f"inline comments: {len(CLEANED)} cleaned file(s), no spec provenance")
+    print(f"inline comments: {len(files)} files, no spec provenance")
     return 0
 
 
