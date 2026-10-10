@@ -14,6 +14,7 @@ CLEANED = (
     "src/lib/TerminationLib.sol",
     "src/lib/VARQLib.sol",
     "src/lib/WaterfallLib.sol",
+    "src/math/GenesisMath.sol",
 )
 # Comments that start with one of these are tool directives, not prose.
 DIRECTIVES = ("SPDX", "forge-lint", "slither-disable")
