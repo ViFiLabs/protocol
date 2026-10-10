@@ -119,7 +119,8 @@ For a chain or currency with none yet:
 **Arc testnet (`5042002`)** runs the same step 0 with `CHAIN_ID=5042002`. Reclaim has no verifier
 there, so step 0 also deploys a `MockReclaimVerifier` that accepts any proof. Record its address in
 `Addresses.RECLAIM_VERIFIER_ARC_TESTNET` before the release that runs step 1. `OracleZk` still checks
-the request. The PoolManager and the Safe are listed in
+the request, so `make publish-mock-rate ORACLE_ZK=<OracleZk> CURRENCY=ngn RATE=<text> CHAIN_ID=5042002`
+publishes a rate with a hand-built proof. The PoolManager and the Safe are listed in
 `Addresses.sol` and `config.toml`. A block holds 30M gas, so a Safe call must stay under that.
 Fund the float with more than the provisions: the vifiUSDC entry fee (`[vault_fees]`) takes a cut, and the core can draw only 99% of the float's assets. Deposit at least `provisions / 0.99 / (1 - entry fee)`.
 

@@ -118,7 +118,7 @@ COVERAGE_MIN ?= 95
 .PHONY: fund-float fund-float-simulate
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
 .PHONY: propose-rebind-proof-request bind-proof-request
-.PHONY: approve-issuer approve-issuer-simulate
+.PHONY: approve-issuer approve-issuer-simulate publish-mock-rate
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
@@ -463,6 +463,14 @@ approve-issuer: check-issuer-password check-issuer-sender check-rpc check-keeper
 		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
 		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+
+# Publish a rate to OracleZk with a hand-built proof. Arc testnet only: it needs the MockReclaimVerifier
+# bound. RATE is the page text, for example 1330.5. Keeps the rate fresh within tau_stale.
+#   make publish-mock-rate ORACLE_ZK=0x... CURRENCY=ngn RATE=1330.5 CHAIN_ID=5042002
+publish-mock-rate: check-password check-sender check-rpc
+	@test -n "$(ORACLE_ZK)" || { echo "error: ORACLE_ZK unset - OracleZk from broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json"; exit 1; }
+	@test -n "$(RATE)" || { echo "error: RATE unset - for example RATE=1330.5"; exit 1; }
+	@$(FORGE) script script/interactions/PublishMockRate.s.sol:PublishMockRate 		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,string)" $(ORACLE_ZK) $(CURRENCY_CONFIG) $(RATE) 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
 # SSAMM_SALT / VARQ_SALT default to 0 (mine fresh). If a front-run reverted an earlier attempt,
