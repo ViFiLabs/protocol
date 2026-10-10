@@ -9,6 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The last cleanup PR deletes this list, so the check then covers every file in `src/`.
 CLEANED = (
     "src/lib/AirlockLib.sol",
+    "src/lib/CoreLib.sol",
     "src/lib/WaterfallLib.sol",
 )
 # Comments that start with one of these are tool directives, not prose.
