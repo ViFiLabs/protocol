@@ -345,15 +345,10 @@ contract VifiUSDC is
         uint256 batch = current.sharesRequested;
         uint256 supply = totalSupply();
 
-        // Priced before the burn, because `p_E = N(t_f)/s(t_f)` counts the escrowed shares: they
-        // are still outstanding when the price is struck.
-        //
-        // Deviates: priced against the netted NAV, not the gross one. The spec assumes
-        // `outstandingObligation` is zero here, but `settlementEpoch` advances when an epoch is
-        // fully funded, while `outstandingObligation` clears only as claimants collect. So a prior
-        // epoch's undelivered cash is routinely still owed. With `p = N_live/s`, burning `R` and
-        // netting `R*p` leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this
-        // batch by the unclaimed remainder of the last one.
+        // Priced before the burn, while the escrowed shares are still outstanding.
+        // Deviates: priced against the netted NAV, not the gross one. A prior epoch's undelivered
+        // cash is routinely still owed (`outstandingObligation` clears as claimants collect), and
+        // gross would over-price this batch by it.
         uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 
         uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
