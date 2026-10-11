@@ -20,6 +20,11 @@ import {Addresses} from "src/utils/Addresses.sol";
 // why this block is `//` rather than `///` -- the same shape `MetaVifi`'s `USDC_TO_WAD` takes.
 uint256 constant SUSDS_MAX_PREMIUM_BPS = 5_000;
 
+interface IRhoProvider {
+    /// @notice Returns the timestamp anchoring the current extrapolated rate.
+    function getRho() external view returns (uint256 rho);
+}
+
 /// @notice The sUSDS venue: USDC in and out through Sky's PSM3, with the position held as
 /// sUSDS. Three hooks against `BaseAYCAdapter`, which carries the core gate, the cost basis,
 /// the plausibility ceiling and the USDC surface the core calls.
@@ -96,6 +101,12 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// nominally synchronous venue fail to pay on the day it matters.
     function isSynchronous() external pure override returns (bool) {
         return true;
+    }
+
+    /// @dev `rho` shows when the relay of Sky rate changes last refreshed. An old value does
+    /// not prove the price is wrong because the provider extrapolates it from chi, ssr and rho.
+    function priceUpdatedAt() external view override returns (uint256) {
+        return IRhoProvider(PSM.rateProvider()).getRho();
     }
 
     /// @dev `swapExactOut(SUSDS, USDC, ...)` pays from the PSM's own USDC, held at its

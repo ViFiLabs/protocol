@@ -27,7 +27,7 @@ contract AycLibTest is Test {
     }
 
     function _list(FaultyAYCAdapter venue, uint256 cap) internal {
-        core.listAdapter(address(venue), DataTypes.AdmissionParams(cap, 2_000));
+        core.listAdapter(address(venue), DataTypes.AdmissionParams(cap, 2_000, 21 days));
     }
 
     function _fundBoth() internal {
@@ -38,7 +38,7 @@ contract AycLibTest is Test {
     }
 
     function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500, 21 days);
         vm.expectEmit(true, false, false, true, address(core));
         emit IMetaVifi.AdapterListed(address(first), params);
         core.listAdapter(address(first), params);
@@ -49,14 +49,15 @@ contract AycLibTest is Test {
         DataTypes.AdmissionParams memory stored = core.admissionParams(address(first));
         assertEq(stored.exposureCap, CAP);
         assertEq(stored.maxGainBps, 500);
+        assertEq(stored.maxAge, 21 days);
     }
 
     function test_listAdapter_refusesZeroDuplicateAndCodelessAddresses() public {
         vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
-        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0));
+        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0, 21 days));
         address noCode = makeAddr("no code");
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AdapterHasNoCode.selector, noCode));
-        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0));
+        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0, 21 days));
         _list(first, CAP);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AlreadyListed.selector, address(first)));
         _list(first, CAP);
@@ -78,7 +79,23 @@ contract AycLibTest is Test {
 
     function test_listAdapter_refusesGainCeilingAboveRange() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GainCeilingOutOfRange.selector, 10_001));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 10_001));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 10_001, 21 days));
+    }
+
+    function test_listAdapter_acceptsMaxAgeBounds() public {
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days));
+        core.listAdapter(address(second), DataTypes.AdmissionParams(CAP, 500, 30 days));
+        assertEq(core.admissionParams(address(first)).maxAge, 1 days);
+        assertEq(core.admissionParams(address(second)).maxAge, 30 days);
+    }
+
+    function test_listAdapter_refusesMaxAgeOutsideRange() public {
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 0));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 1 days - 1));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 30 days + 1));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1));
     }
 
     function test_deployIdle_capUsesPrincipalAndRefusesCapPlusOne() public {
@@ -121,6 +138,7 @@ contract AycLibTest is Test {
         DataTypes.AdmissionParams memory stored = core.admissionParams(address(second));
         assertEq(stored.exposureCap, 0, "the admission row is cleared");
         assertEq(stored.maxGainBps, 0);
+        assertEq(stored.maxAge, 0);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(second)));
         core.deployIdle(address(second), 1);
     }
@@ -222,7 +240,7 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), CAP);
         core.fund(2 * CAP);
         core.delistAdapter(address(first));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500, 21 days));
         assertEq(core.aycMarked(address(first)), 0);
         assertEq(core.admissionParams(address(first)).exposureCap, 40e6, "new row, not the old one");
         assertEq(core.adapters(0), address(first));

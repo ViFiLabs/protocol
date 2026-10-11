@@ -10,6 +10,9 @@ import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
+uint256 constant AYC_MAX_AGE_MIN = 1 days;
+uint256 constant AYC_MAX_AGE_MAX = 30 days;
+
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
 /// and its immutable USDC token. Admission rows are fixed; listing order is payment order.
@@ -30,6 +33,10 @@ library AycLib {
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
         require(params.maxGainBps <= 10_000, Errors.AYC__GainCeilingOutOfRange(params.maxGainBps));
+        require(
+            params.maxAge >= AYC_MAX_AGE_MIN && params.maxAge <= AYC_MAX_AGE_MAX,
+            Errors.AYC__MaxAgeOutOfRange(params.maxAge)
+        );
         BaseAYCAdapter candidate = BaseAYCAdapter(venue);
         address core = candidate.metaVifi();
         require(core == address(this), Errors.AYC__WrongCore(address(this), core));

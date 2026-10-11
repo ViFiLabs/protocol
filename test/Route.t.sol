@@ -82,7 +82,7 @@ contract RouteTest is ForkFixture {
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be

@@ -77,7 +77,7 @@ contract GovernanceDelayTest is ForkFixture {
     function test_delayedCurator_cannotCallDirectly() public {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
     }
 
     /// @dev Executing before the delay has elapsed is refused by the QUEUE, not by the core --
@@ -270,7 +270,10 @@ contract GovernanceDelayTest is ForkFixture {
     /// effect is one readable pointer -- `meta.adapter()` -- so every test above can assert
     /// whether the scheduled call actually landed rather than only whether it reverted.
     function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
-        return abi.encodeCall(MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000)));
+        return
+            abi.encodeCall(
+                MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days))
+            );
     }
 
     function _testAdapter() internal returns (address) {
@@ -279,7 +282,7 @@ contract GovernanceDelayTest is ForkFixture {
 
     function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
         ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500, 21 days);
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
 
         vm.startPrank(curator);
@@ -298,6 +301,7 @@ contract GovernanceDelayTest is ForkFixture {
         assertEq(meta.adapters(0), address(venue));
         assertEq(meta.admissionParams(address(venue)).exposureCap, 25_000e6);
         assertEq(meta.admissionParams(address(venue)).maxGainBps, 500);
+        assertEq(meta.admissionParams(address(venue)).maxAge, 21 days);
     }
 
     function test_delistAdapter_queuesCuratorRemovalAndExecutesAfterDelay() public {

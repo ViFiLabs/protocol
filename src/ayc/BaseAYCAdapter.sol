@@ -128,6 +128,11 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     }
 
     /// @inheritdoc IBaseAYCAdapter
+    /// @dev Deliberately unimplemented here, same reason as `isSynchronous`: each venue must
+    /// identify its own price source, and no default should silently claim that source is fresh.
+    function priceUpdatedAt() external view virtual returns (uint256);
+
+    /// @inheritdoc IBaseAYCAdapter
     /// @dev Deliberately unimplemented here. Every AYC venue must settle a withdrawal in the
     /// same transaction that asks for it, and forcing
     /// each subclass to answer means a queued-redemption venue is refused at admission

@@ -41,6 +41,11 @@ contract ERC4626Adapter is BaseAYCAdapter {
         return true;
     }
 
+    /// @dev Its price is the vault share price and has no outside source to become stale.
+    function priceUpdatedAt() external view override returns (uint256) {
+        return block.timestamp;
+    }
+
     /// @notice What the venue reports it would pay this adapter right now, USDC 6 dp.
     /// @dev READ THE CAVEAT BEFORE TRUSTING THIS. On a conformant ERC-4626 it is the position
     /// clamped to currently-returnable liquidity. On the **default venue it returns 0**, and

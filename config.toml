@@ -236,6 +236,9 @@ rr_max = "1500000000000000000"
 # Per-venue principal cap in USDC6; zero disables deposits.
 exposure_cap = "0"
 max_gain_bps = 2_000
+# Maximum price age in seconds. 1_814_400 is 21 days: 7 days of margin after one
+# missed refresh on the measured 14-day cadence. Code admits 1 to 30 days.
+max_age = 1_814_400
 susds_max_premium_bps = 2_000
 
 # Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key

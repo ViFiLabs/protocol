@@ -395,22 +395,41 @@ contract NetworkConfigTest is Test {
 
     function test_resolveAdmissionParams_readsQuotedUsdcCapAndZeroGainCeiling() public view {
         DataTypes.AdmissionParams memory params =
-            wrapper.admissionParams('[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0');
+            wrapper.admissionParams('[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400');
         assertEq(params.exposureCap, 25_000e6);
         assertEq(params.maxGainBps, 0);
+        assertEq(params.maxAge, 21 days);
     }
 
     function test_resolveAdmissionParams_acceptsZeroCapAndRefusesOutOfRangeGain() public {
         DataTypes.AdmissionParams memory params =
-            wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000");
+            wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400");
         assertEq(params.exposureCap, 0);
         assertEq(params.maxGainBps, 10_000);
         vm.expectRevert(bytes("max_gain_bps"));
-        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001");
+        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001\nmax_age = 1814400");
+    }
+
+    function test_resolveAdmissionParams_acceptsMaxAgeBounds() public view {
+        DataTypes.AdmissionParams memory minimum =
+            wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400");
+        DataTypes.AdmissionParams memory maximum =
+            wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000");
+        assertEq(minimum.maxAge, 1 days);
+        assertEq(maximum.maxAge, 30 days);
+    }
+
+    function test_resolveAdmissionParams_refusesMaxAgeOutsideRange() public {
+        vm.expectRevert(bytes("max_age"));
+        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 0");
+        vm.expectRevert(bytes("max_age"));
+        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86399");
+        vm.expectRevert(bytes("max_age"));
+        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592001");
     }
 
     function test_resolveAdmissionParams_refusesMissingCap() public {
         vm.expectRevert();
-        wrapper.admissionParams("[ayc]\nmax_gain_bps = 2000");
+        wrapper.admissionParams("[ayc]\nmax_gain_bps = 2000\nmax_age = 1814400");
     }
 }

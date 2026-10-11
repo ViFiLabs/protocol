@@ -182,6 +182,10 @@ contract ERC4626AdapterTest is ForkFixture {
         assertTrue(adapter.isSynchronous(), "a 4626 withdraw settles in the transaction that asks");
     }
 
+    function test_priceUpdatedAt_isTheCurrentBlock() public view {
+        assertEq(adapter.priceUpdatedAt(), block.timestamp);
+    }
+
     /// @dev MEASURED QUIRK, PINNED SO IT IS NOT MISTAKEN FOR A BUG LATER. The default venue is
     /// Morpho Vaults V2, whose `maxWithdraw`/`maxRedeem` report 0 while `withdraw` succeeds --
     /// so `withdrawableNow()` reads 0 on a position that is fully withdrawable, and a caller

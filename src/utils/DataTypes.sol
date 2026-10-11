@@ -9,6 +9,7 @@ library DataTypes {
     struct AdmissionParams {
         uint256 exposureCap; // Remaining principal, USDC 6 decimals.
         uint256 maxGainBps; // Maximum admitted gain over principal, bps.
+        uint256 maxAge; // Maximum price age, seconds.
     }
 
     struct AycRegistry {

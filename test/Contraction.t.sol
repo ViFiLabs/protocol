@@ -71,7 +71,7 @@ abstract contract ContractionFixture is ForkFixture {
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -507,7 +507,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
-        meta.listAdapter(address(sky), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(sky), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
         meta.deployIdle(address(adapter), 1e6);
         meta.deployIdle(address(sky), _idle());
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
@@ -522,7 +522,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
         meta.deployIdle(address(adapter), 1_000e6);
         meta.deployIdle(address(sibling), _idle());
         uint256 held = meta.aycMarked(address(adapter));
@@ -557,7 +557,7 @@ contract ContractionReentryTest is ContractionFixture {
         vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         meta.setVault(address(vault));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
