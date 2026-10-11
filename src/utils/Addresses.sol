@@ -25,13 +25,10 @@ library Addresses {
     address internal constant SUSDS = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
     // usdc()/usds()/susds() return the three above
     address internal constant PSM3 = 0x1601843c5E9bC251A3272907010AFa41Fa18347E;
-    // name()="Steakhouse Prime USDC", symbol()="steakUSDC", asset()==USDC. A Morpho Vaults V2
-    // vault on Base, holding 448,532,188 USDC at FORK_BLOCK. Chosen over Sky's PSM3 on depth: PSM3
-    // is a peg module with bare inventory, so it absorbs only 1,072,325 USDC, and deploying 1.8M
-    // reverts `SUsds/insufficient-balance`. This vault takes 1.8M and returns it for 1 raw unit.
-    // Sky direct does not exist on Base: sUSDS here is a bridged ERC-20 and `deposit()` reverts.
-    // Caveat: `maxWithdraw` and `maxRedeem` return 0 while `withdraw` succeeds, so the venue's
-    // liquidity bound is unobservable here; see `ERC4626Adapter.withdrawableNow`.
+    // name()="Steakhouse Prime USDC", symbol()="steakUSDC", asset()==USDC. A Morpho Vaults V2 vault
+    // on Base, chosen over Sky's PSM3 on depth: PSM3 is bare inventory and 1.8M reverts. Sky
+    // direct does not exist on Base (sUSDS is a bridged ERC-20: `asset()`, `deposit()`, `mint()`
+    // and `convertToShares()` revert). `maxWithdraw` and `maxRedeem` read 0 though `withdraw` works.
     address internal constant MORPHO_PRIME_USDC = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
     // A contract, not an EOA: owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
