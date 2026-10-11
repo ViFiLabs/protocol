@@ -9,13 +9,17 @@ SRC_ROOT = REPO_ROOT / "src"
 # Comments that start with one of these are tool directives, not prose.
 DIRECTIVES = ("SPDX", "forge-lint", "slither-disable")
 BANNED = (
-    ("spec word", re.compile(r"\bcanon\b", re.IGNORECASE)),
+    ("spec word", re.compile(r"\b(?:canon|spec|specs)\b", re.IGNORECASE)),
     ("markdown file", re.compile(r"\.md\b")),
-    ("line cite", re.compile(r"\.(?:sol|md|py):\d+|\(:\d+\)|`:\d+`|\blines? \d+\b")),
+    ("doc name", re.compile(r"\b(?:core-maths|vificore|architecture-map|tech-spec)\b")),
+    ("doc name", re.compile(r"\b(?:product-design\b|DESIGN-[\w-]+)")),
+    ("line cite", re.compile(r"\.(?:sol|md|py):\d+|\(:\d+\)|`:\d+`")),
+    ("bare cite", re.compile(r"\b[A-Za-z][\w-]*:\d{2,}\b")),
     ("issue number", re.compile(r"#\d+")),
     ("date", re.compile(r"\b20\d\d-\d\d-\d\d\b")),
-    ("spec id", re.compile(r"\b(?:G-\d+|E-\d+|OQ-\d+|[DIP]\d{1,3})\b")),
-    ("spec definition", re.compile(r"\b(?:Definition|Proposition|Lemma|Theorem) \d+")),
+    ("spec id", re.compile(r"\b(?:G-\d+|E-\d+|OQ-\d+|[DIP]\d{1,3}|INV\d+)\b")),
+    ("spec definition", re.compile(r"\b(?:Definition|Proposition|Lemma|Theorem|Remark) \d+")),
+    ("spec section", re.compile(r"\b[Ss]ections? \d+")),
     ("test name", re.compile(r"\b(?:test|testFuzz|testFail|invariant)_\w+|\.t\.sol\b")),
 )
 
