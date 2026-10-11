@@ -98,6 +98,22 @@ contract AycLibTest is Test {
         core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1));
     }
 
+    function test_read_treatsTheAgeBoundaryAndFutureTimestampAsFresh() public {
+        vm.warp(100 days);
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 10e6);
+
+        first.setPriceUpdatedAt(block.timestamp - 21 days);
+        assertEq(core.aycValue(), 110e6, "age equal to maxAge is fresh");
+
+        first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+        assertEq(core.aycValue(), CAP, "maxAge plus one is stale");
+
+        first.setPriceUpdatedAt(block.timestamp + 1);
+        assertEq(core.aycValue(), 110e6, "a future timestamp has zero age");
+    }
+
     function test_deployIdle_capUsesPrincipalAndRefusesCapPlusOne() public {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
@@ -193,6 +209,14 @@ contract AycLibTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
         core.delistAdapter(address(first));
         first.setUnreadable(false);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_delistAdapter_removesAnEmptyStaleVenue() public {
+        vm.warp(100 days);
+        _list(first, CAP);
+        first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
         core.delistAdapter(address(first));
         assertEq(core.adapterCount(), 0);
     }
@@ -312,6 +336,40 @@ contract AycLibTest is Test {
         assertEq(values[0], CAP);
         assertFalse(readable[0]);
         assertTrue(readable[1]);
+    }
+
+    function test_staleVenueUsesItsWatermarkEverywhereButFundStillPulls() public {
+        vm.warp(100 days);
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 10e6);
+        first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+
+        assertEq(core.aycValue(), CAP);
+        (uint256 statusTotal, address[] memory silent) = core.aycStatus();
+        assertEq(statusTotal, CAP);
+        assertEq(silent.length, 1);
+        assertEq(silent[0], address(first));
+        (uint256 snapshotTotal, uint256[] memory values, bool[] memory readable) = core.snapshot();
+        assertEq(snapshotTotal, CAP);
+        assertEq(values[0], CAP);
+        assertFalse(readable[0]);
+
+        core.fund(150e6);
+        assertEq(asset.balanceOf(address(core)), 150e6, "fund still pulled from the stale venue");
+        assertEq(asset.balanceOf(address(first)), 60e6);
+    }
+
+    function test_priceUpdatedAtRevertMakesTheVenueSilent() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 10e6);
+        first.setPriceUpdatedAtUnreadable(true);
+
+        assertEq(core.aycValue(), CAP);
+        (, address[] memory silent) = core.aycStatus();
+        assertEq(silent.length, 1);
+        assertEq(silent[0], address(first));
     }
 
     function test_fund_skipsVenueThatCannotPay() public {

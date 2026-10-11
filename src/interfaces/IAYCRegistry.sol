@@ -58,20 +58,20 @@ interface IAYCRegistry {
     function adapters(uint256 index) external view returns (address venue);
 
     /**
-     * @notice Returns aggregate AYC value with failed-read venues held at their watermarks.
+     * @notice Returns aggregate AYC value with silent venues held at their watermarks.
      * @dev    Values depend on external vault previews and can change or be manipulated. A held
      *         watermark is stale, not a promise of cash. Never use this return as a settlement
-     *         price or an assertion of available liquidity. Use aycStatus to inspect failed reads.
-     * @return total The sum of admitted values or failed-read watermarks [USDC 6d].
+     *         price or an assertion of available liquidity. Use aycStatus to inspect silent venues.
+     * @return total The sum of admitted values or silent-venue watermarks [USDC 6d].
      */
     function aycValue() external view returns (uint256 total);
 
     /**
-     * @notice Returns the same total as aycValue and the venues whose reads failed.
+     * @notice Returns the same total as aycValue and the venues that are unreadable or stale.
      * @dev    External previews can be manipulated and watermarks can be stale. This is a status
      *         read, never a settlement price or a guarantee that any venue can pay.
      * @return total      Aggregate AYC value, with watermark fallback [USDC 6d].
-     * @return unreadable The failed-read adapters, in listing order.
+     * @return unreadable The unreadable or stale adapters, in listing order.
      */
     function aycStatus() external view returns (uint256 total, address[] memory unreadable);
 }

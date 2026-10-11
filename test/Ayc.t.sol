@@ -105,6 +105,12 @@ abstract contract AycFixture is ForkFixture {
         vm.stopPrank();
     }
 
+    function _refreshSusdsRho() internal {
+        vm.mockCall(
+            IPSM3(Addresses.PSM3).rateProvider(), abi.encodeWithSignature("getRho()"), abi.encode(block.timestamp)
+        );
+    }
+
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         return _createCurrency("NGN", PROVISION);
@@ -711,6 +717,7 @@ contract AycTest is AycFixture {
 
         // Real appreciation from the real venue, not a mock: sUSDS accrues per second.
         vm.warp(block.timestamp + 30 days);
+        _refreshSusdsRho();
 
         uint256 unrecognized = meta.aycValue() - meta.aycMarked(address(adapter));
         assertGt(unrecognized, 0, "the venue earned something over 30 days");
@@ -806,6 +813,7 @@ contract AycTest is AycFixture {
         _createNgn();
         meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
+        _refreshSusdsRho();
 
         uint256 first = keeper.markYield();
         assertGt(first, 0, "the first mark recognizes the gain");
@@ -857,6 +865,7 @@ contract AycTest is AycFixture {
         bytes32 id = _createNgn();
         meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
+        _refreshSusdsRho();
 
         uint256 drawBefore = meta.maxDraw();
         uint256 snapshot = vm.snapshotState();
@@ -944,6 +953,7 @@ contract AycTest is AycFixture {
 
         meta.deployIdle(address(adapter), _idle());
         vm.warp(block.timestamp + 30 days);
+        _refreshSusdsRho();
         uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
         uint256 purseA = _cU(meta, a);
 
@@ -959,6 +969,7 @@ contract AycTest is AycFixture {
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
+        _refreshSusdsRho();
 
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 floatBefore = meta.aU();

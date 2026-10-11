@@ -25,8 +25,8 @@ interface IMetaVifi {
     event AdapterDelisted(address indexed adapter);
 
     /**
-     * @notice Reports a failed valuation read during marking or ordered funding.
-     * @param  adapter The unreadable venue; its withdrawal is skipped.
+     * @notice Reports an unreadable or stale venue during marking, or an unreadable venue during funding.
+     * @param  adapter The unreadable or stale venue.
      * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
      */
     event AdapterUnreadable(address indexed adapter, uint256 heldValue);

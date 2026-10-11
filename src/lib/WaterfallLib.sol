@@ -337,8 +337,8 @@ library WaterfallLib {
     /// exists for, so `test/Impairment.t.sol` binds the ERC-4626 venue and pins the identity
     /// across every path that moves money, plus the absorption at and either side of the
     /// boundary.
-    /// @dev Read every venue once. Total backing and each venue's value use that snapshot.
-    /// A failed read holds its watermark and does not enter either booking branch.
+    /// @dev Read every venue once under AycLib's silent-venue posture. Total backing and each
+    /// venue's value use that snapshot.
     function markYield(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -389,11 +389,8 @@ library WaterfallLib {
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
-        // A loss keeps an unreadable venue at its held mark (`AycLib.read`'s own fallback):
-        // a failed read is not evidence of a loss, so stage 1 and the Vault claim must not
-        // charge one. A gain is the opposite question -- it pays out of `sU`, where claimants
-        // can take it -- so it may only draw on backing this pass actually confirmed, never
-        // on an unreadable venue's held mark, which could be stale in either direction.
+        // AycLib's silent-venue posture keeps an untrusted venue at its held mark. A gain may
+        // only draw on backing this pass actually confirmed.
         ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
     }
 

@@ -16,6 +16,10 @@ uint256 constant AYC_MAX_AGE_MAX = 30 days;
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
 /// and its immutable USDC token. Admission rows are fixed; listing order is payment order.
+/// A venue is silent when its valuation or timestamp read reverts or its price is older than
+/// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. `fund`
+/// and `delistAdapter` still use a stale venue that answers. A venue that burns its own gas is not
+/// handled here.
 library AycLib {
     using SafeERC20 for IERC20;
 
@@ -58,9 +62,9 @@ library AycLib {
         address venue
     ) external {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
-        // A failed read cannot prove the venue is empty, so an unreadable venue stays listed.
-        (uint256 live, bool readable) = read(venue, marked[venue]);
-        require(readable, Errors.AYC__UnreadableVenue(venue));
+        // Delisting follows the answering rule stated in the library header.
+        (uint256 live, bool answered) = _answer(venue);
+        require(answered, Errors.AYC__UnreadableVenue(venue));
         uint256 principal = BaseAYCAdapter(venue).principal();
         uint256 watermark = marked[venue];
         require(
@@ -121,8 +125,9 @@ library AycLib {
         uint256 n = registry.venues.length;
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (uint256 live, bool readable) = read(venue, marked[venue]);
-            if (!readable) {
+            // Funding follows the answering rule stated in the library header.
+            (uint256 live, bool answered) = _answer(venue);
+            if (!answered) {
                 emit IMetaVifi.AdapterUnreadable(venue, marked[venue]);
                 continue;
             }
@@ -164,7 +169,7 @@ library AycLib {
         readable = new bool[](n);
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (values[i], readable[i]) = read(venue, marked[venue]);
+            (values[i], readable[i]) = read(registry, marked, venue);
             total += values[i];
         }
     }
@@ -177,7 +182,7 @@ library AycLib {
         uint256 n = registry.venues.length;
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (uint256 live,) = read(venue, marked[venue]);
+            (uint256 live,) = read(registry, marked, venue);
             total += live;
         }
     }
@@ -192,7 +197,7 @@ library AycLib {
         uint256 count;
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (uint256 live, bool readable) = read(venue, marked[venue]);
+            (uint256 live, bool readable) = read(registry, marked, venue);
             total += live;
             if (!readable) failed[count++] = venue;
         }
@@ -202,11 +207,26 @@ library AycLib {
         }
     }
 
-    function read(address venue, uint256 fallbackValue) internal view returns (uint256 venueValue, bool readable) {
-        try BaseAYCAdapter(venue).valuationInUSDC() returns (uint256 live) {
-            return (live, true);
+    function read(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked, address venue)
+        internal
+        view
+        returns (uint256 venueValue, bool trusted)
+    {
+        (uint256 live, bool answered) = _answer(venue);
+        if (!answered) return (marked[venue], false);
+
+        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 updatedAt) {
+            uint256 age = updatedAt < block.timestamp ? block.timestamp - updatedAt : 0;
+            if (age <= registry.params[venue].maxAge) return (live, true);
+        } catch {}
+        return (marked[venue], false);
+    }
+
+    function _answer(address venue) private view returns (uint256 live, bool answered) {
+        try BaseAYCAdapter(venue).valuationInUSDC() returns (uint256 value) {
+            return (value, true);
         } catch {
-            return (fallbackValue, false);
+            return (0, false);
         }
     }
 
