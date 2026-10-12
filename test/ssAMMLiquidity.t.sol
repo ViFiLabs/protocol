@@ -28,8 +28,10 @@ contract ssAMMLiquidityTest is ForkFixture {
     address internal rateSource;
     bytes32 internal id;
 
-    address internal bob = makeAddr("bob");
-    address internal alice = makeAddr("alice");
+    // Not "bob" and "alice": those labels' keys are public, and both addresses are EIP-7702
+    // delegated on Base, so Permit2 would ask their delegates for EIP-1271 and be refused.
+    address internal bob = makeAddr("bob the guarantor");
+    address internal alice = makeAddr("alice the guarantor");
 
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 100_000e6;

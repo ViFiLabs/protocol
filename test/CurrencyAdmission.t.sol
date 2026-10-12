@@ -492,8 +492,9 @@ contract CurrencyAdmissionTest is Test {
 
     function test_checkIssuerPermit_refusesACapBelowTheSeed() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        permit.amount = seed - 1;
         vm.expectRevert(bytes("issuer permit below the seed: run sign-issuer-permit"));
-        permitCheck.check(g.keeper, p, permit, seed + 1, 0);
+        permitCheck.check(g.keeper, p, permit, seed, 0);
     }
 
     /// @dev A delayed Curator redeems the permit only after the delay: one signed for less is
@@ -516,6 +517,10 @@ contract CurrencyAdmissionTest is Test {
     /// same file is refused by name.
     function test_checkIssuerPermit_refusesASpentNonce() public {
         (, uint256 approved) = _admit("config/ngn.config.toml");
+        // Admission spent the Permit2 allowance too; restore it so the nonce is what refuses.
+        MockFiat(lastParams.rwaFiat).mint(deployer, approved);
+        vm.prank(deployer);
+        MockFiat(lastParams.rwaFiat).approve(Addresses.PERMIT2, approved);
         vm.expectRevert(bytes("issuer permit nonce spent: run sign-issuer-permit"));
         permitCheck.check(g.keeper, lastParams, lastPermit, approved, 0);
     }

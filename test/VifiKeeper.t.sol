@@ -331,6 +331,12 @@ contract VifiKeeperTest is ForkFixture {
     function test_createCurrency_refusesAReplayedNonce() public {
         uint256 nonce = permitNonce;
         _admit(_params("NGN"));
+        // The second admission must reach the nonce check, so the float covers its provision too.
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+        core.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
         ViFiFactory.CurrencyParams memory p = _params("GHS");
         permitNonce = nonce;
         VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
@@ -400,7 +406,7 @@ contract VifiKeeperTest is ForkFixture {
 
     function test_addLiquidity_depositsThroughTheGuarantorsSignedPermit() public {
         bytes32 id = _admit(_params("NGN"));
-        address bob = makeAddr("bob");
+        address bob = makeAddr("bob the guarantor");
         _fund(bob, id);
 
         uint256 shares = _deposit(bob, id, JOIN_FT, JOIN_FIAT, 1);
@@ -415,7 +421,7 @@ contract VifiKeeperTest is ForkFixture {
     /// less than the deposit is a signature over a different message.
     function test_addLiquidity_refusesAPermitForLessThanTheDeposit() public {
         bytes32 id = _admit(_params("NGN"));
-        address bob = makeAddr("bob");
+        address bob = makeAddr("bob the guarantor");
         _fund(bob, id);
         VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN_FT - 1, JOIN_FIAT);
         vm.prank(bob);
@@ -427,7 +433,7 @@ contract VifiKeeperTest is ForkFixture {
     /// mempool and submitted by someone else asks Permit2 to pull from the submitter, and fails.
     function test_addLiquidity_refusesSomeoneElsesPermit() public {
         bytes32 id = _admit(_params("NGN"));
-        address alice = makeAddr("alice");
+        address alice = makeAddr("alice the guarantor");
         address mallory = makeAddr("mallory");
         _fund(alice, id);
         _fund(mallory, id);
@@ -440,7 +446,7 @@ contract VifiKeeperTest is ForkFixture {
 
     function test_addLiquidity_refusesAReplayedPermit() public {
         bytes32 id = _admit(_params("NGN"));
-        address bob = makeAddr("bob");
+        address bob = makeAddr("bob the guarantor");
         _fund(bob, id);
         VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN_FT / 2, JOIN_FIAT / 2);
         vm.prank(bob);
@@ -452,7 +458,7 @@ contract VifiKeeperTest is ForkFixture {
 
     function test_addLiquidity_refusesAnExpiredPermit() public {
         bytes32 id = _admit(_params("NGN"));
-        address bob = makeAddr("bob");
+        address bob = makeAddr("bob the guarantor");
         _fund(bob, id);
         VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN_FT, JOIN_FIAT);
         vm.warp(permit.deadline + 1);

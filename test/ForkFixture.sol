@@ -325,8 +325,12 @@ abstract contract ForkFixture is Test {
         shares = keeper.addLiquidity(id, ftAmount, fiatAmount, minShares, permit);
     }
 
-    function _sign(uint256 key, bytes32 digest) internal pure returns (bytes memory) {
+    /// @dev REFUSES A SIGNER WITH CODE ON THE FORK. A `makeAddr` label's key is public, and some
+    /// (`bob`, `alice`) are EIP-7702 delegated on Base, so Permit2 would check the signature through
+    /// the delegate's EIP-1271 instead of `ecrecover`. Pick another label.
+    function _sign(uint256 key, bytes32 digest) internal view returns (bytes memory) {
         require(key != 0, "no key for this signer: make it with makeAddr");
+        require(vm.addr(key).code.length == 0, "signer has code on the fork: pick another makeAddr label");
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
         return abi.encodePacked(r, s, v);
     }
