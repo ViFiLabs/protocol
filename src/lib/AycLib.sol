@@ -93,6 +93,11 @@ library AycLib {
         uint256 amount
     ) external returns (uint256 friction) {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        {
+            // A deposit books the venue's own quote as realized, so a silent venue cannot take one.
+            (, bool trusted) = read(registry, marked, venue);
+            require(trusted, Errors.AYC__UnreadableVenue(venue));
+        }
         BaseAYCAdapter adapter = BaseAYCAdapter(venue);
         uint256 principal = adapter.principal();
         uint256 cap = registry.params[venue].exposureCap;
@@ -242,8 +247,9 @@ library AycLib {
         if (!answered) return (marked[venue], false);
 
         try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 updatedAt) {
-            uint256 age = updatedAt < block.timestamp ? block.timestamp - updatedAt : 0;
-            if (age <= registry.params[venue].maxAge) return (live, true);
+            if (updatedAt <= block.timestamp && block.timestamp - updatedAt <= registry.params[venue].maxAge) {
+                return (live, true);
+            }
         } catch {}
         return (marked[venue], false);
     }

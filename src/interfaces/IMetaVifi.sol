@@ -14,7 +14,8 @@ interface IMetaVifi {
     /**
      * @notice Records a venue's admission and fixed risk row.
      * @param  adapter The admitted synchronous USDC adapter.
-     * @param  params  The principal cap [USDC 6d] and gain ceiling [bps].
+     * @param  params  The principal cap [USDC 6d], gain ceiling [bps], and fixed maximum price age
+     *                 [seconds, 1 day..30 days].
      */
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 

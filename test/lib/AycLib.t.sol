@@ -98,7 +98,7 @@ contract AycLibTest is Test {
         core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1));
     }
 
-    function test_read_treatsTheAgeBoundaryAndFutureTimestampAsFresh() public {
+    function test_read_treatsTheAgeBoundaryAsFreshAndFutureTimestampAsStale() public {
         vm.warp(100 days);
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
@@ -111,7 +111,7 @@ contract AycLibTest is Test {
         assertEq(core.aycValue(), CAP, "maxAge plus one is stale");
 
         first.setPriceUpdatedAt(block.timestamp + 1);
-        assertEq(core.aycValue(), 110e6, "a future timestamp has zero age");
+        assertEq(core.aycValue(), CAP, "a future timestamp is stale");
     }
 
     function test_silentHeld_countsAStaleVenueWatermark() public {

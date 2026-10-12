@@ -75,6 +75,37 @@ contract SilentVenueTest is AycFixture {
         }
     }
 
+    function test_deployIdle_refusesAStaleEmptyVenueUntilItsPriceIsFresh() public {
+        _createNgn();
+        _makeStale();
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(silent)));
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        assertEq(meta.aycMarked(address(silent)), 0);
+        assertEq(meta.aycSilentHeld(), 0);
+
+        silent.setPriceUpdatedAt(block.timestamp);
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        assertEq(meta.aycMarked(address(silent)), VENUE_DEPOSIT);
+    }
+
+    function test_futurePriceTimestamp_isSilentUntilItEqualsBlockTime() public {
+        _createNgn();
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        uint256 watermark = meta.aycMarked(address(silent));
+
+        silent.setPriceUpdatedAt(block.timestamp + 1);
+        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 1);
+        assertEq(unreadable[0], address(silent));
+        assertEq(meta.aycSilentHeld(), watermark);
+
+        silent.setPriceUpdatedAt(block.timestamp);
+        (, unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 0);
+        assertEq(meta.aycSilentHeld(), 0);
+    }
+
     function test_priceAgeAtWarningBoundaryEmitsWhileTrusted() public {
         silent.setPriceUpdatedAt(block.timestamp - AGE_WARN);
 

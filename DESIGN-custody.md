@@ -122,11 +122,12 @@ A silent venue stays at its watermark. It books no gain and no loss. `aycStatus`
 `AdapterUnreadable` reports it. A watermark is stale and does not prove cash. It is a placeholder.
 
 While a silent venue holds a watermark, value-out closes. `contraction`, `collectManagerFee`
-and `VifiUSDC.fulfillEpoch` revert, and `aycSilentHeld` is the sum that decides it. Value-in
-stays open, because a deposit adds backing. The claim of an epoch that is already struck stays
-open, because its price is fixed. The wind-down doors stay open: `markYield`, `realizeForLoss`,
-`declareTermination` and `enforceTermination`. A silent venue with a zero watermark holds
-nothing, so it closes nothing.
+and `VifiUSDC.fulfillEpoch` revert, and `aycSilentHeld` is the sum that decides it. `deployIdle`
+refuses a silent venue because it moves existing backing and adds none. Value-in through
+`putFloat`, deposits and mints stays open because each adds backing. The claim of an epoch that
+is already struck stays open, because its price is fixed. The wind-down doors stay open:
+`markYield`, `realizeForLoss`, `declareTermination` and `enforceTermination`. A silent venue with
+a zero watermark holds nothing, so it closes nothing.
 
 `fund` and `delistAdapter` still use a stale venue that answers. A stale venue can be unwound,
 and an empty one can be delisted. A venue that does not answer cannot.
