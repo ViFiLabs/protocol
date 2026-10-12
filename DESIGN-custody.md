@@ -89,7 +89,7 @@ only the L-book — which is what it actually has a claim on.
 ### Issue 195: several AYC venues
 
 D33 now uses an enumerable registry. Each Curator admission fixes a principal exposure cap
-in USDC6 and a gain ceiling in bps. The adapter reads its gain ceiling from that row. A zero
+in USDC6, a gain ceiling in bps and a maximum price age in seconds. The adapter reads its gain ceiling from that row. A zero
 cap stops new deposits but does not remove the venue (#263 adds removal, below). The old
 singleton slot and selectors remain deprecated; the old calls revert. Cap changes and ramps
 belong to #113.
@@ -102,10 +102,9 @@ other venues, which is the payment order. The watermark is already zero at remov
 venue that is listed again starts as a new venue.
 
 D52's one-venue observation no longer holds. `WaterfallLib.markYield` takes one snapshot
-of all venue values and adds idle USDC to form total backing. A failed read contributes
-that venue's watermark and emits `AdapterUnreadable`; `aycStatus` also reports failed reads.
-This held value can be stale and does not prove liquidity (#115). Each loss booking is
-bounded by that venue's own marked-value decrease. Each gain booking is bounded by total
+of all venue values and adds idle USDC to form total backing. A silent venue contributes
+its watermark and emits `AdapterUnreadable`; `aycStatus` also reports it (see issue #115,
+below). Each loss booking is bounded by that venue's own marked-value decrease. Each gain booking is bounded by total
 remaining slack. Thus a gain that absorbs another venue's loss cannot also be booked as
 income. Watermarks advance only by values actually booked.
 
@@ -113,6 +112,43 @@ income. Watermarks advance only by values actually booked.
 withdrawal and tries the next venue. A guarded withdrawal checks exact token receipt and
 its final valuation before it returns consumed value. Failure rolls back that venue's
 whole pull. If the complete payment is unavailable, the whole transaction reverts.
+
+### Issue 115: silent and stale venues
+
+A venue is silent when its valuation or price-age read reverts, or its price is older than
+`maxAge`. `AycLib` states this rule once, in its header. Every reader follows it.
+
+A silent venue stays at its watermark. It books no gain and no loss. `aycStatus` lists it and
+`AdapterUnreadable` reports it. A watermark is stale and does not prove cash. It is a placeholder.
+
+While a silent venue holds a watermark, value-out closes. `contraction`, `collectManagerFee`
+and `VifiUSDC.fulfillEpoch` revert, and `aycSilentHeld` is the sum that decides it. Value-in
+stays open, because a deposit adds backing. The claim of an epoch that is already struck stays
+open, because its price is fixed. The wind-down doors stay open: `markYield`, `realizeForLoss`,
+`declareTermination` and `enforceTermination`. A silent venue with a zero watermark holds
+nothing, so it closes nothing.
+
+`fund` and `delistAdapter` still use a stale venue that answers. A stale venue can be unwound,
+and an empty one can be delisted. A venue that does not answer cannot.
+
+Declined: carrying a silent venue at zero (a deposit made while it is silent would take the whole
+recovery), a decaying discount (nobody can measure the decay yet), and halting mint (a mint at a
+held price only hurts the new depositor, and it adds backing).
+
+`maxAge` is fixed at listing, from 1 to 30 days. The sUSDS venue uses 21 days. Its rate provider
+refreshed about every 14 days in the 90 days before 2026-10-11. For that venue the check shows
+that the relay of Sky rate changes went dark. It does not show a wrong price, because the
+provider extrapolates the rate.
+
+Known limit, left open on purpose: there is no exit from a permanent silence. A venue that
+reverts forever cannot be unwound or delisted, so value-out stays closed. The exposure cap limits
+how much is stuck, but the gate covers the whole protocol. A delayed Curator write-down through
+the waterfall is the likely fix. It needs a spec ruling and a timelock class first.
+
+Also left open: the venue calls have no gas limit, and a venue that returns fewer than 32 bytes
+reverts its caller outside the `try`. PR #260 recorded the first. Both belong with the read
+isolation of issue #195. A gas cap was measured (the Morpho valuation costs 138,938 gas when cold)
+and not built, because a cap makes every `nav()` read revert for a caller with little gas.
 
 ## The shape
 
