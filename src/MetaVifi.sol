@@ -1432,6 +1432,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 ftIn, uint256 usdcOut)
     {
+        _requireNoSilentHeld();
         (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
 
         _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall (D110)
@@ -1537,6 +1538,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @param to The recipient, normally the Owner itself. Never zero.
     /// @param amount The dollars to collect, USDC 6 dp, at most `tU`.
     function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
+        _requireNoSilentHeld();
         if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
         tU -= amount;
@@ -3221,6 +3223,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         return AycLib.fund(ayc, aycMarked, usdc, amount);
     }
 
+    function _requireNoSilentHeld() internal view {
+        uint256 held = aycSilentHeld();
+        if (held != 0) revert Errors.AYC__SilentVenueHeld(held);
+    }
+
     /// @notice How much of the float may leave right now.
     /// @dev `aU` ALONE, never the idle USDC balance — see `drawFloat`. The float is a
     /// ledger of what is allocatable, and `_makeDeliverable` is what makes the assets follow it.
@@ -3556,6 +3563,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// venue's watermark; `aycStatus` exposes which reads failed.
     function aycValue() public view returns (uint256) {
         return AycLib.value(ayc, aycMarked);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function aycSilentHeld() public view returns (uint256) {
+        return AycLib.silentHeld(ayc, aycMarked);
     }
 
     /// @inheritdoc IAYCRegistry

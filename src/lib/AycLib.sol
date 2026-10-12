@@ -187,6 +187,20 @@ library AycLib {
         }
     }
 
+    /// @dev Applies the silent-venue posture stated in the library header.
+    function silentHeld(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
+        external
+        view
+        returns (uint256 held)
+    {
+        uint256 n = registry.venues.length;
+        for (uint256 i = 0; i < n; i++) {
+            address venue = registry.venues[i];
+            (, bool trusted) = read(registry, marked, venue);
+            if (!trusted) held += marked[venue];
+        }
+    }
+
     function status(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view

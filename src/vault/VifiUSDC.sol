@@ -86,6 +86,8 @@ interface IMetaVifiFloat {
     /// only by the previews, to bound the gain the next mark will book.
     function adapter() external view returns (address);
     function aycValue() external view returns (uint256);
+    /// @dev The held silent-venue value that closes a fresh redemption-price strike, USDC 6 dp.
+    function aycSilentHeld() external view returns (uint256);
     function aycMarked(address venue) external view returns (uint256);
 }
 
@@ -169,6 +171,8 @@ contract VifiUSDC is
     error AlreadyFulfilled(uint64 epoch);
 
     error EpochNotEligible(uint64 epoch, uint64 eligibleTime);
+
+    error SilentVenueHeld(uint256 held);
 
     error ExceedsClaimable(uint256 requested, uint256 claimable);
 
@@ -336,6 +340,8 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function fulfillEpoch() external nonReentrant {
         _requireNotPaused();
+        uint256 held = IMetaVifiFloat(i_metaVifi).aycSilentHeld();
+        if (held != 0) revert SilentVenueHeld(held);
         rollOpenEpoch();
 
         uint64 epoch = settlementEpoch;

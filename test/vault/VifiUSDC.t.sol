@@ -213,6 +213,21 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertApproxEqAbs(obligation, 40e6, 1);
     }
 
+    function test_fulfillEpoch_refusesSilentHeldWhileDepositStaysOpen() public {
+        _deposit(alice, 100e6);
+        _request(alice, 50e18);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        uint256 held = 20e6;
+        metaVifi.setAycSilentHeld(held);
+
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.SilentVenueHeld.selector, held));
+        vault.fulfillEpoch();
+
+        assertGt(_deposit(bob, 10e6), 0, "value-in stays open");
+        assertEq(metaVifi.aycSilentHeld(), held);
+    }
+
     /// @dev Ruled 2026-10-06: a struck, funded, unclaimed obligation is the Vault's LAST stage. A
     /// loss the unreserved float and the rest of the Vault claim can absorb never reaches it, so
     /// once the mark books the loss every claim is live again, with no new cash needed.

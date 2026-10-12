@@ -114,6 +114,38 @@ contract AycLibTest is Test {
         assertEq(core.aycValue(), 110e6, "a future timestamp has zero age");
     }
 
+    function test_silentHeld_countsAStaleVenueWatermark() public {
+        vm.warp(100 days);
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+
+        assertEq(core.silentHeld(), CAP);
+    }
+
+    function test_silentHeld_ignoresAnEmptyStaleVenue() public {
+        vm.warp(100 days);
+        _list(first, CAP);
+        first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+
+        assertEq(core.silentHeld(), 0);
+    }
+
+    function test_silentHeld_ignoresAFreshVenue() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+
+        assertEq(core.silentHeld(), 0);
+    }
+
+    function test_silentHeld_countsAnUnreadableVenueWatermark() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        first.setUnreadable(true);
+
+        assertEq(core.silentHeld(), CAP);
+    }
+
     function test_deployIdle_capUsesPrincipalAndRefusesCapPlusOne() public {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);

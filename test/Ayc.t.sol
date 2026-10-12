@@ -12,6 +12,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -535,6 +536,38 @@ contract AycTest is AycFixture {
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
         meta.collectManagerFee(address(this), 2_500e6);
+    }
+
+    function test_collectManagerFee_revertsWhileAStaleVenueHoldsValueAndRecoversAfterRefresh() public {
+        _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(1_000e6);
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        meta.deployIdle(address(sibling), 1_000e6);
+        uint256 held = meta.aycMarked(address(sibling));
+        sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, held));
+        meta.collectManagerFee(address(this), 1_000e6);
+
+        sibling.setPriceUpdatedAt(block.timestamp);
+        meta.collectManagerFee(address(this), 1_000e6);
+        assertEq(meta.tU(), 0);
+    }
+
+    function test_collectManagerFee_worksWhileAnEmptyVenueIsStale() public {
+        _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(1_000e6);
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+
+        meta.collectManagerFee(address(this), 1_000e6);
+
+        assertEq(meta.tU(), 0);
+        assertEq(meta.aycSilentHeld(), 0);
     }
 
     /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --

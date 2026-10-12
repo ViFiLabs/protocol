@@ -67,6 +67,13 @@ interface IAYCRegistry {
     function aycValue() external view returns (uint256 total);
 
     /**
+     * @notice Returns the held silent-venue value that gates value-out.
+     * @dev    A held watermark is stale, not a promise of cash.
+     * @return held The sum of silent venues' recognition watermarks [USDC 6d].
+     */
+    function aycSilentHeld() external view returns (uint256 held);
+
+    /**
      * @notice Returns the same total as aycValue and the venues that are unreadable or stale.
      * @dev    External previews can be manipulated and watermarks can be stale. This is a status
      *         read, never a settlement price or a guarantee that any venue can pay.
