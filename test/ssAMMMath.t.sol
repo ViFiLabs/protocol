@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice The stableswap invariant, pinned against a closed form, a round trip, D
 /// conservation across a swap, and the amplification ordering a constant-product curve
@@ -90,6 +91,56 @@ contract ssAMMMathTest is Test {
     function test_y_revertsOutOfDomain() public {
         vm.expectRevert(ssAMMMath.OutOfDomain.selector);
         ssAMMMath.y(1, 129235283466363132073419459699, 993561);
+    }
+
+    /// @dev The iterate's own bound: `c` and `b` are representable at this pair, but `y` seeds
+    /// at `D = 1e39`, above `2**128`, so squaring it would overflow. It refuses by name.
+    function test_y_refusesAnIterateBeyondUint128() public {
+        vm.expectRevert(ssAMMMath.OutOfDomain.selector);
+        ssAMMMath.y(1e40, 1e39, 100);
+    }
+
+    /// @dev `y` squares its iterate with a plain multiply behind a `uint128` bound, where it used
+    /// `mulDiv(yy, yy, 1)` behind mulDiv's own overflow check. The two refuse exactly the same
+    /// iterates, so over any input they return the same root or both revert. `_yMulDiv` is the
+    /// previous implementation, kept here verbatim as the reference. The bounds reach past
+    /// `2**128` so the refusal branch is exercised, not only the solve.
+    function test_fuzz_y_plainSquareMatchesMulDiv(uint256 x, uint256 dInvariant, uint256 a) public view {
+        x = bound(x, 1, 1e40);
+        dInvariant = bound(dInvariant, 1, 1e40);
+        a = bound(a, 1, 10_000);
+
+        (bool okNew, bytes memory retNew) = address(this).staticcall(abi.encodeCall(this.yNew, (x, dInvariant, a)));
+        (bool okOld, bytes memory retOld) = address(this).staticcall(abi.encodeCall(this.yMulDiv, (x, dInvariant, a)));
+
+        assertEq(okNew, okOld, "both solve or both refuse");
+        assertEq(retNew, retOld, "the same root, or the same revert");
+    }
+
+    function yNew(uint256 x, uint256 dInvariant, uint256 a) external pure returns (uint256) {
+        return ssAMMMath.y(x, dInvariant, a);
+    }
+
+    function yMulDiv(uint256 x, uint256 dInvariant, uint256 a) external pure returns (uint256) {
+        uint256 ann = a * 4;
+        uint256 c = dInvariant;
+        c = _refMulDiv(c, dInvariant, x * 2);
+        c = _refMulDiv(c, dInvariant, ann * 2);
+        uint256 b = x + dInvariant / ann;
+
+        uint256 yy = dInvariant;
+        for (uint256 i = 0; i < 255; i++) {
+            uint256 yPrev = yy;
+            yy = (_refMulDiv(yy, yy, 1) + c) / (2 * yy + b - dInvariant);
+            if (yy > yPrev ? yy - yPrev <= 1 : yPrev - yy <= 1) return yy;
+        }
+        revert ssAMMMath.DidNotConverge();
+    }
+
+    function _refMulDiv(uint256 p, uint256 q, uint256 denominator) private pure returns (uint256) {
+        (uint256 high,) = Math.mul512(p, q);
+        if (high != 0 && denominator <= high) revert ssAMMMath.OutOfDomain();
+        return Math.mulDiv(p, q, denominator);
     }
 
     function _ffi(string memory fn, uint256 x, uint256 other, uint256 a) internal returns (uint256) {

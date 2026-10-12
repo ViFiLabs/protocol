@@ -72,10 +72,10 @@ contract SusdsAdapter is BaseAYCAdapter {
 
     /// @notice How far above par sUSDS may be priced before `_deploy` refuses, in basis
     /// points. Read from `config.toml`'s `[ayc].susds_max_premium_bps` by
-    /// `Deploy.resolveSusdsMaxPremiumBps` and passed in, the same path `maxGainBps` takes:
+    /// `Deploy.resolveSusdsMaxPremiumBps` and passed in:
     /// section 8's second bucket, a ViFi decision an operator retunes per deployment and per
-    /// venue. Canon's actor for it is the Curator at admission; this POC has no Curator role,
-    /// so the operator sets it and the constructor freezes it.
+    /// venue. The operator sets it before Curator admission, and the constructor freezes it.
+    /// The core registry separately fixes the gain ceiling at admission.
     /// @dev IT MUST BE REVISITED OVER THE VENUE'S LIFE, because the savings rate compounds
     /// into it. Measured at `Addresses.FORK_BLOCK` the live rate is
     /// `1.108156666934249563e27`, i.e. 1,082 bps of premium, so a bound under 1,082 refuses
@@ -84,12 +84,10 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// the adapter paying.
     uint256 internal immutable maxPremiumBps;
 
-    constructor(address metaVifi_, uint256 maxGainBps_, uint256 maxPremiumBps_)
-        BaseAYCAdapter(metaVifi_, Addresses.USDC, maxGainBps_)
-    {
-        if (maxPremiumBps_ > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(maxPremiumBps_);
-        maxPremiumBps = maxPremiumBps_;
-        usdc.approve(Addresses.PSM3, type(uint256).max);
+    constructor(address _metaVifi, uint256 _maxPremiumBps) BaseAYCAdapter(_metaVifi, Addresses.USDC) {
+        if (_maxPremiumBps > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(_maxPremiumBps);
+        maxPremiumBps = _maxPremiumBps;
+        i_usdc.approve(Addresses.PSM3, type(uint256).max);
         SUSDS.approve(Addresses.PSM3, type(uint256).max);
     }
 
@@ -98,6 +96,14 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// nominally synchronous venue fail to pay on the day it matters.
     function isSynchronous() external pure override returns (bool) {
         return true;
+    }
+
+    /// @dev `swapExactOut(SUSDS, USDC, ...)` pays from the PSM's own USDC, held at its
+    /// `pocket` (the address `setPocket` may deploy it from into a yield strategy), not from
+    /// the PSM contract itself. That balance, not this venue's position, is the bound a
+    /// withdrawal of any size actually meets.
+    function withdrawableNow() external view override returns (uint256) {
+        return i_usdc.balanceOf(PSM.pocket());
     }
 
     /// @dev `minAmountOut` IS PAR DISCOUNTED BY `maxPremiumBps`, never the live preview. The

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {ControlledRateSource} from "./Factory.t.sol";
@@ -9,6 +10,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -158,8 +160,8 @@ contract RealizationTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -217,7 +219,7 @@ contract RealizationTest is ForkFixture {
     /// derivation in the file header is taken at.
     function _funded() internal returns (bytes32 id) {
         id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
     }
 
     /// @dev A fresh strengthening rate and a funded P7 leave more parked R than parked fiat
@@ -232,7 +234,7 @@ contract RealizationTest is ForkFixture {
         meta.deployHubToHeadroom(id, 1_250_000e6);
         source.setRate(50e18);
         keeper.addDepth(id, 50_000e6);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 rate = _pR(meta, id);
@@ -306,7 +308,7 @@ contract RealizationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
         // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
         // large enough to open it for `dead` closes its siblings in the same call -- and this
@@ -724,7 +726,7 @@ contract RealizationTest is ForkFixture {
     function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         ids = new bytes32[](2);
         ids[0] = a;
         ids[1] = b;
@@ -737,7 +739,7 @@ contract RealizationTest is ForkFixture {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         c = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         ids = _ids(a, b, c);
     }
 
@@ -805,6 +807,7 @@ contract RealizationTest is ForkFixture {
             c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR,
             string.concat(at, ": S_R = X_R + Z_R after the driver")
         );
+        assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), string.concat(at, ": '+L+'"));
     }
 
     /// @dev OVER-REALIZING IS THE FAILURE MODE THIS STAGE EXISTS TO AVOID, so the test measures
@@ -985,6 +988,33 @@ contract RealizationTest is ForkFixture {
         uint256 y = keeper.markYield();
         assertApproxEqAbs(y, residual, ids.length, "the mark books the whole loss back, raise included");
         assertApproxEqAbs(BackingBound.mU(meta, ids), mBefore, ids.length, "and the books are where they started");
+    }
+
+    function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(healthy), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        _fillFloat(10_000e6);
+        meta.deployIdle(address(healthy), 10_000e6);
+
+        uint256 healthyMark = meta.aycMarked(address(healthy));
+        uint256 impairedMark = meta.aycMarked(address(adapter));
+        uint256 mBefore = BackingBound.mU(meta, ids);
+        uint256 residual = _vaultClaim(ids) + meta.liquidCapacityTotal() / 2;
+        _repriceVenue(mBefore - _idle() - healthyMark - residual);
+
+        keeper.markYield();
+        assertEq(meta.aycMarked(address(healthy)), healthyMark, "the healthy venue keeps its mark");
+        assertLt(meta.aycMarked(address(adapter)), impairedMark, "stage 3 lowers the impaired venue mark");
+        assertEq(
+            _idle() + meta.aycMarked(address(adapter)) + meta.aycMarked(address(healthy)),
+            BackingBound.mU(meta, ids),
+            "the aggregate watermark follows the booked loss"
+        );
+
+        vm.clearMockedCalls();
+        assertApproxEqAbs(keeper.markYield(), residual, ids.length, "recovery books the whole loss");
+        assertEq(meta.aycMarked(address(healthy)), healthyMark, "recovery leaves the healthy venue unchanged");
     }
 
     /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
@@ -1206,7 +1236,7 @@ contract RealizationTest is ForkFixture {
     function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = b;
         ids[1] = a;

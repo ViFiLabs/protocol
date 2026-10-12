@@ -151,6 +151,7 @@ library AirlockLib {
 
         (uint256 paid0, uint256 paid1) = _add(poolManager, key, liq);
         (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+        c.xR += rPaid; // the X_R ledger moves by the R the pool's delta charged
     }
 
     /// @dev The external door onto the balanced pull, for `MetaVifi.terminate`. `_removeDepth`
@@ -200,6 +201,7 @@ library AirlockLib {
         _take(poolManager, key.currency1, got1);
 
         (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
+        c.xR -= rGot; // the X_R ledger moves by the R the pool's delta credited
     }
 
     /// @dev Adds `liq` to the core's position and pays the pool exactly what it charged.
@@ -417,6 +419,6 @@ library AirlockLib {
         CoreLib.burn(c, requiredF, rExercised);
 
         // FRE-PI's P step, as in `addDepth`.
-        CoreLib.assertRLocation(poolManager, c);
+        CoreLib.assertLocations(c);
     }
 }

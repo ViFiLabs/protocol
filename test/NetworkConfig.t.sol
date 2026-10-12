@@ -5,11 +5,16 @@ import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the network config, the
 /// resolver and the currency file's chain tables are reached through this thin wrapper.
 contract NetworkConfigWrapper {
+    function admissionParams(string memory toml) external pure returns (DataTypes.AdmissionParams memory) {
+        return Deploy.resolveAdmissionParams(toml);
+    }
+
     function networkConfig(uint256 chainId) external pure returns (Deploy.NetworkConfig memory) {
         return Deploy.networkConfig(chainId);
     }
@@ -382,5 +387,30 @@ contract NetworkConfigTest is Test {
         a.curator = mapped;
         a.allocator = mapped;
         a.guardian = mapped;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    AYC admission params                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_resolveAdmissionParams_readsQuotedUsdcCapAndZeroGainCeiling() public view {
+        DataTypes.AdmissionParams memory params =
+            wrapper.admissionParams('[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0');
+        assertEq(params.exposureCap, 25_000e6);
+        assertEq(params.maxGainBps, 0);
+    }
+
+    function test_resolveAdmissionParams_acceptsZeroCapAndRefusesOutOfRangeGain() public {
+        DataTypes.AdmissionParams memory params =
+            wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000");
+        assertEq(params.exposureCap, 0);
+        assertEq(params.maxGainBps, 10_000);
+        vm.expectRevert(bytes("max_gain_bps"));
+        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001");
+    }
+
+    function test_resolveAdmissionParams_refusesMissingCap() public {
+        vm.expectRevert();
+        wrapper.admissionParams("[ayc]\nmax_gain_bps = 2000");
     }
 }

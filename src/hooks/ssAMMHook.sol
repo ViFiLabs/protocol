@@ -160,14 +160,18 @@ contract ssAMMHook is BaseCustomCurve {
     /// initcode the CREATE2 miner hashes for the same reason.
     uint256 public immutable commitmentLock;
 
-    /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself.
-    uint256 internal wadScale0;
-    uint256 internal wadScale1;
+    /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself. Packed into one
+    /// slot: `wadScale` refuses a leg wider than WAD, so a scale is at most `1e18`, inside `uint64`.
+    uint64 internal wadScale0;
+    uint64 internal wadScale1;
 
     /// @dev Both legs in TOKEN units -- never WAD. FT is 18 dp and the fiat leg 6, and
     /// conflating the two is the decimal bug this design has already hit twice.
-    uint256 internal reserve0;
-    uint256 internal reserve1;
+    /// @dev Packed into one slot, since every swap reads and writes both. A `uint128` leg holds
+    /// about 3.4e38 token units, far beyond any currency's 18-dp supply; a write that would exceed
+    /// it reverts through `toUint128` rather than truncating the ledger.
+    uint128 internal reserve0;
+    uint128 internal reserve1;
 
     /// @notice The G-book's total claim on the pool, `S_G` summed over its holders.
     uint256 public totalShares;
@@ -251,8 +255,10 @@ contract ssAMMHook is BaseCustomCurve {
         uint256 scale0 = wadScale(key.currency0);
         uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
-        wadScale0 = scale0;
-        wadScale1 = scale1;
+        // forge-lint: disable-next-line(unsafe-typecast) , wadScale refuses decimals above 18, so a scale is at most 1e18 and fits uint64
+        wadScale0 = uint64(scale0);
+        // forge-lint: disable-next-line(unsafe-typecast) , same bound as the line above
+        wadScale1 = uint64(scale1);
         initializer = sender;
         return selector;
     }
@@ -305,8 +311,8 @@ contract ssAMMHook is BaseCustomCurve {
         }
         if (sharesMinted == 0) revert NoLiquidityToAdd();
 
-        reserve0 = r0 + amount0;
-        reserve1 = r1 + amount1;
+        reserve0 = (r0 + amount0).toUint128();
+        reserve1 = (r1 + amount1).toUint128();
     }
 
     /// @dev The share half of the ledger, run after the base's external call. A leg whose
@@ -533,8 +539,10 @@ contract ssAMMHook is BaseCustomCurve {
         amount0 = Math.mulDiv(r0, sharesBurnt, supply);
         amount1 = Math.mulDiv(r1, sharesBurnt, supply);
 
-        reserve0 = r0 - amount0;
-        reserve1 = r1 - amount1;
+        // forge-lint: disable-next-line(unsafe-typecast) , amount0 is a pro-rata floor of r0, so the difference is at most r0, itself a uint128
+        reserve0 = uint128(r0 - amount0);
+        // forge-lint: disable-next-line(unsafe-typecast) , same bound as the line above
+        reserve1 = uint128(r1 - amount1);
     }
 
     /// @notice The Guarantor's in-kind claim on the G-book after termination: burns all of the
@@ -577,6 +585,48 @@ contract ssAMMHook is BaseCustomCurve {
         rentDebtOf[owner] = 0;
 
         _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
+    }
+
+    /// @notice Pays out the value no live or pending share owns (#81): the claims and tokens held
+    /// above the reserve ledger, and, once the locked `address(0)` row is the only owner left, the
+    /// reserves too. Only the core may call it, inside a lock that is already open.
+    /// @dev THE RESERVES MOVE ONLY WHEN NO GUARANTOR REMAINS. While any share is active or pending
+    /// the reserves are theirs pro-rata (D118), so the sweep reaches only what sits above the
+    /// ledger, which no share was ever priced against. Once only the locked row is left, it owns
+    /// everything, and it can never be redeemed, so the reserves are as unowned as a donation.
+    /// @dev THE ROW RESETS WITH THEM. Emptying the reserves under a standing locked row would brick
+    /// the pool, since the next deposit divides by `dBefore = 0`. With both the reserves and the
+    /// supply at zero, the next deposit takes the genesis branch and relocks the row, which is
+    /// what `SSAMM_MINIMUM_LIQUIDITY` guards: the pool reopening while it still held value.
+    /// @dev FRE-PI: the ledgers clear before either leg is paid.
+    /// @param to0 The recipient of the `currency0` leg.
+    /// @param to1 The recipient of the `currency1` leg.
+    /// @return amount0 The `currency0` leg paid, claims and tokens together.
+    /// @return amount1 The `currency1` leg paid.
+    function sweep(address to0, address to1) external returns (uint256 amount0, uint256 amount1) {
+        _onlyCore();
+        if (totalPending == 0 && totalShares == SSAMM_MINIMUM_LIQUIDITY) {
+            reserve0 = 0;
+            reserve1 = 0;
+            shares[address(0)] = 0;
+            totalShares = 0;
+        }
+        PoolKey memory key = poolKey();
+        amount0 = _sweepLeg(key.currency0, reserve0, to0);
+        amount1 = _sweepLeg(key.currency1, reserve1, to1);
+    }
+
+    /// @dev One leg of `sweep`: the ERC-6909 claims above `reserve` are burned and taken to `to`,
+    /// and any of the token held directly is transferred to it.
+    function _sweepLeg(V4Currency currency, uint256 reserve, address to) internal returns (uint256 amount) {
+        uint256 claims = poolManager.balanceOf(address(this), currency.toId()) - reserve;
+        if (claims > 0) {
+            currency.settle(poolManager, address(this), claims, true);
+            currency.take(poolManager, to, claims, false);
+        }
+        uint256 held = currency.balanceOfSelf();
+        if (held > 0) currency.transfer(to, held);
+        amount = claims + held;
     }
 
     /// @dev `BaseCustomCurve` settles inside an `unlock` of its own. This hook never opens one
@@ -665,7 +715,12 @@ contract ssAMMHook is BaseCustomCurve {
     /// hide a real bug behind the same selector as a legitimate no-route. What the hook refuses
     /// itself is only what would otherwise reach `ssAMMMath` as arithmetic rather than as a
     /// curve: an empty pool, a trade that would empty a leg, an amount larger than v4's own
-    /// `int128` settlement, and one too small to price at all.
+    /// `int128` settlement, and an exact output too small to charge for.
+    /// @dev AN EXACT INPUT THAT PRICES TO NOTHING SETTLES AT ZERO, it is not refused. The pool
+    /// keeps the input and pays no output, which costs the pool nothing; whether a trade that
+    /// returns nothing is worth sending is the swapper's question, answered by its router's
+    /// `amountOutMinimum` (#101). Only the exact-output cliff below stays refused, because there
+    /// the pool would hand over output for no input.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
@@ -673,7 +728,12 @@ contract ssAMMHook is BaseCustomCurve {
 
         (uint256 amountIn, uint256 amountOut) = _quote(zeroForOne, rIn, rOut, params.amountSpecified);
 
-        (reserve0, reserve1) = zeroForOne ? (rIn + amountIn, rOut - amountOut) : (rOut - amountOut, rIn + amountIn);
+        // The input leg can outgrow `uint128`, so it is cast checked. The output leg only shrinks
+        // from a `uint128` reserve, so its cast cannot truncate.
+        uint128 newIn = (rIn + amountIn).toUint128();
+        // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
+        uint128 newOut = uint128(rOut - amountOut);
+        (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }
@@ -721,7 +781,6 @@ contract ssAMMHook is BaseCustomCurve {
             // reserve above the old one. Written as a comparison rather than as a bare
             // subtraction so a solver that did would revert by name instead of underflowing.
             amountOut = _fromWad(!zeroForOne, newOutWad < rOutWad ? rOutWad - newOutWad : 0, false);
-            if (amountOut == 0) revert SwapAmountTooSmall();
             // Only reachable by draining the output leg to under one of its own token units;
             // refused because a leg at zero leaves a pool `d` can no longer be solved for.
             if (amountOut >= rOut) revert InsufficientReserves();

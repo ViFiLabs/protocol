@@ -40,6 +40,15 @@ contract MetaVifiHarness is MetaVifi {
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
     }
 
+    /// @notice Test-only booking bug: `amount` of the core's fiat leaves custody with no `Z_F`
+    /// write, which is the defect the fiat-location P step exists to catch (#81).
+    /// @dev A SEEDED DEFECT, NOT A REACHABLE STATE. No production path moves FT out of the core
+    /// without debiting `zF` beside it; this stands in for a future one that forgets to, so
+    /// each door's P step can be shown to fire at its own call site.
+    function exposed_leakFiat(bytes32 id, address to, uint256 amount) external {
+        IERC20(address(currencies[id].ft)).safeTransfer(to, amount);
+    }
+
     /// @notice Test-only read of I2's rounding tolerance `epsilon` (`core-maths.md:231`),
     /// which production keeps `internal` because no caller needs it: the budget it guards is
     /// enforced on the issuance path, never requested from anyone.

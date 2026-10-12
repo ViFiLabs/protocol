@@ -111,7 +111,7 @@ def forward(
     if filled == 0:
         return (0, 0, 0, 0, 0, 4)
 
-    fee = _floor(filled * gamma, WAD)
+    fee = _ceil(filled * gamma, WAD)
     alpha_share, beta_share = _split_fee(fee, total_shares, alpha_bps)
     ft_out = _floor((filled - fee) * USDC_TO_WAD * p, WAD)
     return (filled, fee, alpha_share, beta_share, ft_out, 0)
@@ -132,7 +132,7 @@ def reverse(h_u, gamma, premium_limit, rate, p_r, is_stale, fiat_in, total_share
         return (0, 0, 0, 0, 0, 4)
 
     gross = _floor(filled * WAD, p) // USDC_TO_WAD
-    fee = _floor(gross * gamma, WAD)
+    fee = _ceil(gross * gamma, WAD)
     alpha_share, beta_share = _split_fee(fee, total_shares, alpha_bps)
     usdc_out = gross - fee
     return (filled, fee, alpha_share, beta_share, usdc_out, 0)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {Test} from "@forge-std/Test.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -39,7 +40,7 @@ abstract contract VARQExactIOBase is ForkFixture {
     uint256 internal constant FLOOR_F25 = 0.25e18;
     /// @dev D120's bounds on an exact-out expansion's input over the least, in raw USDC units.
     uint256 internal constant MAX_OVERCHARGE_NO_FEE = 2;
-    uint256 internal constant MAX_OVERCHARGE = 4;
+    uint256 internal constant MAX_OVERCHARGE = 3;
 
     MetaVifi internal core;
     CallbackCaller internal caller;
@@ -54,8 +55,9 @@ abstract contract VARQExactIOBase is ForkFixture {
         rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
-        core.setAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
+        core.listAdapter(
+            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
         );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -182,7 +184,7 @@ abstract contract VARQExactIOBase is ForkFixture {
 
     /// @dev Runs an exact-out contraction of `usdcWant` and checks D123 under D121's ceiling: the
     /// payout is exact, `S_U` falls by the ceiling gross, and the fee it books is the rest, which is
-    /// `floor(gross*gamma)` or one raw unit more.
+    /// exactly `ceil(gross*gamma)`, the fee exact-in books on the same gross.
     function _assertContractionFee(bytes32 cid, uint256 usdcWant) internal {
         MetaVifi.Currency memory c = core.currency(cid);
         uint256 aliceBefore = _usdc(alice);
@@ -190,13 +192,12 @@ abstract contract VARQExactIOBase is ForkFixture {
         MetaVifi.Currency memory a = core.currency(cid);
         uint256 gross = c.sU - a.sU;
         uint256 booked = (a.qU + a.bU) - (c.qU + c.bU);
-        uint256 floorFee = Math.mulDiv(gross, c.gamma, 1e18);
+        uint256 ceilFee = Math.mulDiv(gross, c.gamma, 1e18, Math.Rounding.Ceil);
         assertEq(usdcOut, usdcWant, "reports the target");
         assertEq(_usdc(alice) - aliceBefore, usdcWant, "pays exactly the target");
         assertEq(gross, Math.mulDiv(usdcWant, 1e18, 1e18 - c.gamma, Math.Rounding.Ceil), "the ceiling gross");
         assertEq(booked, gross - usdcWant, "the fee is the rest of the gross");
-        assertGe(booked, floorFee, "at least the fee's floor");
-        assertLe(booked, floorFee + 1, "and at most one raw unit over it");
+        assertEq(booked, ceilFee, "exactly the fee's ceiling");
         _assertBooks(cid);
     }
 
@@ -312,7 +313,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     }
 
     /// @notice Exact-out pays exactly; exact-in of the same FT pays within one raw unit of it (the
-    /// root floors, and exact-in books the gross-up's last unit as payout rather than fee).
+    /// root floors).
     /// forge-config: default.fuzz.runs = 256
     function test_fuzz_contraction_exactOutAgreesWithExactIn(uint256 usdcWant, bool fee) public {
         bytes32 cid = _pick(fee);
@@ -329,7 +330,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     }
 
     /// @notice D123's fee under the ceiling gross-up (D121), with and without a fee: exact payout,
-    /// and a fee of `floor(gross*gamma)` or one raw unit more.
+    /// and a fee of exactly `ceil(gross*gamma)`.
     /// forge-config: default.fuzz.runs = 256
     function test_fuzz_contraction_exactOutFeeIsBounded(uint256 usdcWant, bool fee) public {
         bytes32 cid = _pick(fee);
@@ -1021,17 +1022,17 @@ contract VARQMathTest is Test {
         gamma = bound(gamma, 0, 5e16);
         uint256 g = VARQMath.grossUp(net, gamma);
         assertEq(g, Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil), "the single ceiling");
-        assertGe(g - Math.mulDiv(g, gamma, 1e18), net, "the net covers the target");
+        assertEq(g - Math.mulDiv(g, gamma, 1e18, Math.Rounding.Ceil), net, "the net is the target, to the unit");
     }
 
-    /// @notice The ceiling is at most two grosses over the least (D121), and the fee it leaves is at
-    /// most one raw unit over the fee's floor.
-    function test_fuzz_grossUp_isWithinTwoOfTheLeast(uint256 net, uint256 gamma) public pure {
+    /// @notice The ceiling is the least gross whose net covers the target (D121): one gross less
+    /// falls short, and the fee it leaves is exactly the fee's ceiling.
+    function test_fuzz_grossUp_isTheLeast(uint256 net, uint256 gamma) public pure {
         net = bound(net, 1, 1e30);
         gamma = bound(gamma, 0, 5e16);
         uint256 g = VARQMath.grossUp(net, gamma);
-        if (g >= 3) assertLt((g - 3) - Math.mulDiv(g - 3, gamma, 1e18), net, "the least is at most two below");
-        assertLe(g - net, Math.mulDiv(g, gamma, 1e18) + 1, "the fee is at most its floor plus one");
+        assertLt((g - 1) - Math.mulDiv(g - 1, gamma, 1e18, Math.Rounding.Ceil), net, "one gross less falls short");
+        assertEq(g - net, Math.mulDiv(g, gamma, 1e18, Math.Rounding.Ceil), "the fee is its ceiling");
     }
 
     function test_grossUp_isTheIdentityWithoutAFee() public pure {

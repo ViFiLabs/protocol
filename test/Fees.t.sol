@@ -131,7 +131,7 @@ contract FeesTest is RouteTest {
     /// rather than read back off the contract -- a test that asked `MetaVifi` for the number it
     /// is checking `MetaVifi` against would agree with it however wrong it was.
     function _expectedFee(uint256 usdcIn, uint256 gamma) internal pure returns (uint256) {
-        return Math.mulDiv(usdcIn, gamma, 1e18);
+        return Math.mulDiv(usdcIn, gamma, 1e18, Math.Rounding.Ceil);
     }
 
     /// @dev Drives `contraction` inside the swapper's lock, `Contraction.t.sol`'s own routine:
@@ -270,54 +270,56 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*     P1's truncation cliff: the fee floored to zero          */
+    /*      P1's fee rounds up: no nonzero entry is fee-free       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The entry fee floors to ZERO below a cliff the entry size controls:
-    /// `fee = mulDiv(usdcIn, gamma, 1e18)` is zero for every `usdcIn` under
-    /// `ceilDiv(1e18, gamma)`, which at 30 bps is 334 micro-units of USDC. Below the
-    /// cliff a sub-cent entry pays no fee at all, and Proposition 3 still holds to
-    /// the unit: the whole gross reaches the ledgers, no unit leaves the escrow.
-    /// @dev THE SPL-SWAP CLASS, PINNED AS A DECISION RATHER THAN FIXED. A fee that
-    /// floors to zero is the shape the Solana Program Library swap was drained
-    /// through: a caller splits one paying entry into many free ones. The economics
-    /// do not reward the split at THIS rate on THIS chain: 334 units of USDC is
-    /// $0.000334, the fee dodged per split entry is under $0.000001, and every split
-    /// entry is its own transaction, so the split costs more than it dodges at 30
-    /// bps. That is a property of the rate, not of the shape: at `MAX_GAMMA` (5%)
-    /// the cliff drops to 20 units and the dodge per entry rises 16x, and a
-    /// gas-priced re-check belongs with any `gamma` change. If the split ever pays,
-    /// the fix is a one-unit minimum fee on a nonzero entry, an owner decision, not
-    /// a rounding change made here.
-    /// @dev THE CLIFF IS EXACT, NOT APPROXIMATE. `ceilDiv(1e18, gamma)` is the first
-    /// `usdcIn` whose fee floors to 1 rather than 0, and both sides are asserted:
-    /// the entry one unit under the cliff collects nothing into either bucket, and
-    /// the entry at the cliff collects the first unit, split exactly as the
-    /// fixture's alpha says.
-    function test_fees_theEntryFeeFloorsToZeroBelowTheTruncationCliff() public {
+    /// @notice The entry fee rounds UP, so every nonzero entry at `gamma > 0` pays at least one
+    /// raw unit: `fee = ceil(usdcIn*gamma)`. Proposition 3 still holds to the unit: the whole
+    /// gross reaches the ledgers, and none leaves the escrow.
+    /// @dev THE SPL-SWAP CLASS, CLOSED BY THE ROUNDING (#101). A fee that floors to zero is the
+    /// shape the Solana Program Library swap was drained through: a caller splits one paying
+    /// entry into many free ones. Under a floor, every entry under `ceilDiv(1e18, gamma)` (334
+    /// micro-units at 30 bps) paid nothing; under the ceiling there is no such entry.
+    /// @dev Both sides of the old cliff are asserted: the entry one unit under it now collects one
+    /// unit, split exactly as the fixture's alpha says, and the entry at it collects the ceiling
+    /// of its own product, two units.
+    function test_fees_everyNonzeroEntryPaysAtLeastOneUnit() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
-        assertEq(_expectedFee(cliff, GAMMA_30BPS), 1, "the first entry size that pays any fee at all");
-        assertEq(_expectedFee(cliff - 1, GAMMA_30BPS), 0, "and one unit under it collects nothing");
+        assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "the floor would have charged nothing here");
+        assertEq(_expectedFee(cliff - 1, GAMMA_30BPS), 1, "the ceiling charges one unit");
 
-        // Below the cliff: nothing reaches either bucket, and the escrow still takes
-        // the whole gross. Both charging paths (the OTC fill and the mint) floor the
-        // same shape, so the assertion is on the escrow's total, not on one ledger.
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 eUBefore = c.sU + c.hU + c.qU + c.bU;
         uint256 ftOut = _expansion(id, cliff - 1, makeAddr("user"));
         c = meta.currency(id);
-        assertGt(ftOut, 0, "not vacuous: the sub-cliff entry is a real entry, not a refusal");
-        assertEq(c.qU, 0, "Q_U took nothing");
-        assertEq(c.bU, 0, "B_U took nothing");
+        assertGt(ftOut, 0, "not vacuous: the small entry is a real entry, not a refusal");
+        assertEq(c.qU, Math.mulDiv(1, ALPHA_60PCT, 10_000), "Q_U took the alpha share of the one unit");
+        assertEq(c.qU + c.bU, 1, "and the two buckets together took exactly it");
         assertEq(c.sU + c.hU + c.qU + c.bU - eUBefore, cliff - 1, "and the escrow took the whole gross");
 
-        // At the cliff: the first fee unit lands, split exactly as the alpha says.
         uint256 fee = _expectedFee(cliff, GAMMA_30BPS);
+        assertEq(fee, 2, "334 units at 30 bps is 1.002 units of fee, rounded up");
         _expansion(id, cliff, makeAddr("user"));
         c = meta.currency(id);
-        assertEq(c.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "Q_U took the alpha share of the first fee unit");
-        assertEq(c.qU + c.bU, fee, "and the two buckets together took exactly it");
+        assertEq(c.qU + c.bU, 1 + fee, "the second entry's buckets took its ceiling");
+    }
+
+    /// @notice One raw unit in at `gamma > 0` is all fee: its net is zero, so it mints nothing and
+    /// swaps nothing, and the entry settles with zero FT out rather than reverting. The swapper's
+    /// floor is its router's minimum, not the core's (#101).
+    function test_fees_aOneUnitEntryIsAllFee() public {
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 supplyBefore = c.ft.totalSupply();
+        uint256 bucketsBefore = c.qU + c.bU;
+
+        uint256 ftOut = _expansion(id, 1, makeAddr("user"));
+
+        c = meta.currency(id);
+        assertEq(ftOut, 0, "nothing out");
+        assertEq(c.qU + c.bU - bucketsBefore, 1, "the unit is fee");
+        assertEq(c.ft.totalSupply(), supplyBefore, "and nothing minted");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -520,7 +522,7 @@ contract FeesTest is RouteTest {
     function test_fees_backingBoundCoversBothFeeBuckets() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(meta.aU() / 2);
+        meta.deployIdle(meta.adapters(0), meta.aU() / 2);
         assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
 
         _expansion(id, FEE_IN, makeAddr("user"));
@@ -650,7 +652,7 @@ contract FeesTest is RouteTest {
         ExitArm memory arm = _runExitArm(GAMMA_30BPS, ALPHA_60PCT, FEE_IN);
 
         uint256 redeemed = arm.rBurned / 1e12; // Delta_U = Delta^opt_R floored to 6dp
-        uint256 fee = Math.mulDiv(redeemed, GAMMA_30BPS, 1e18); // Delta_U * gamma
+        uint256 fee = Math.mulDiv(redeemed, GAMMA_30BPS, 1e18, Math.Rounding.Ceil); // Delta_U * gamma, rounded up
         uint256 alphaShare = Math.mulDiv(fee, ALPHA_60PCT, 10_000);
 
         emit log_named_uint("redeemed Delta_U            ", redeemed);
@@ -693,7 +695,7 @@ contract FeesTest is RouteTest {
         vm.revertToState(snap);
         ExitArm memory free = _runExitArm(0, ALPHA_60PCT, FEE_IN - entryFee);
 
-        uint256 exitFee = Math.mulDiv(free.usdcOut, GAMMA_30BPS, 1e18);
+        uint256 exitFee = Math.mulDiv(free.usdcOut, GAMMA_30BPS, 1e18, Math.Rounding.Ceil);
         emit log_named_uint("Delta^opt_R, gamma arm      ", charged.rBurned);
         emit log_named_uint("Delta^opt_R, fee-free arm   ", free.rBurned);
         emit log_named_uint("usdcOut, gamma arm          ", charged.usdcOut);
@@ -742,7 +744,11 @@ contract FeesTest is RouteTest {
 
         assertGt(folded.qU, 0, "not vacuous: a skim was taken");
         assertEq(folded.bU, 0, "no rent accrued to a book with no holder");
-        assertEq(folded.qU, Math.mulDiv(folded.rBurned / 1e12, GAMMA_30BPS, 1e18), "and it is the whole skim");
+        assertEq(
+            folded.qU,
+            Math.mulDiv(folded.rBurned / 1e12, GAMMA_30BPS, 1e18, Math.Rounding.Ceil),
+            "and it is the whole skim"
+        );
 
         bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
         assertGt(hook.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "the second currency's Guarantor book is live");

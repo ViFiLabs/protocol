@@ -11,6 +11,26 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// keep in step rather than a contract between two parties. The oracle pair (`OracleGate`,
 /// `OracleZk`) declares its events here too, under their own banner, for the same one-site rule.
 interface IMetaVifi {
+    /**
+     * @notice Records a venue's admission and fixed risk row.
+     * @param  adapter The admitted synchronous USDC adapter.
+     * @param  params  The principal cap [USDC 6d] and gain ceiling [bps].
+     */
+    event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
+
+    /**
+     * @notice Records the removal of a fully unwound venue from the registry.
+     * @param  adapter The delisted adapter.
+     */
+    event AdapterDelisted(address indexed adapter);
+
+    /**
+     * @notice Reports a failed valuation read during marking or ordered funding.
+     * @param  adapter The unreadable venue; its withdrawal is skipped.
+     * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
+     */
+    event AdapterUnreadable(address indexed adapter, uint256 heldValue);
+
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
     ///         parked-book floor dials the Curator sets.
     /// @dev    Three fields, one family. The effective FMR is `O_R + premiumLimit` and is both the
@@ -223,6 +243,19 @@ interface IMetaVifi {
      * @param  friction The venue friction the float bore, USDC 6 dp.
      */
     event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
+
+    /**
+     * @notice Announces a sweep of `ccy`'s ssAMM: value in the pool that no live or pending share
+     *         owns left it, the FT into the core's parked book and the rwaFiat to the Issuer (#81).
+     * @dev    TWO SOURCES, ONE EVENT. Tokens and ERC-6909 claims sent straight to the hook sit above
+     *         its reserve ledger and are swept whenever they exist. The reserves themselves are
+     *         swept only once the locked `address(0)` row is their sole owner, after the last
+     *         Guarantor has left, and that sweep also resets the row so the pool reopens empty.
+     * @param  ccy          The currency whose ssAMM was swept.
+     * @param  ftToZF       The FT credited to `Z_F`, WAD.
+     * @param  fiatToIssuer The rwaFiat paid to the currency's Issuer, in the token's own decimals.
+     */
+    event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
 
     /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.

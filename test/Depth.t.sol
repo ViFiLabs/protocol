@@ -186,6 +186,7 @@ contract DepthTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar left the contract");
 
         assertEq(_pooledR(id), pooledBefore + rPooled, "the pool took exactly the slice reported");
+        assertEq(c.xR, _pooledR(id), "pushvpAMM: the X_R ledger is the pool's real holding");
         assertEq(c.zR, before.zR + ADD * 1e12 - rPooled, "Z_R carries the mint's R less the slice");
         assertEq(c.zF, before.zF + mintedF - fPooled, "and Z_F the mint's fiat less the slice");
     }
@@ -342,6 +343,7 @@ contract DepthTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar left the contract");
         assertEq(pooledBefore - _pooledR(id), rExercised - before.zR, "the pool covered only what Z_R could not");
         assertEq(c.zR, 0, "and the parked book was drained first, to the wei");
+        assertEq(c.xR, _pooledR(id), "_pullvpAMM: the X_R ledger is the pool's real holding");
     }
 
     /// @dev THE SAME CONSERVATION PROPERTY, and here it needs no rate condition at all. Canon's E-8 guard
@@ -457,6 +459,34 @@ contract DepthTest is ForkFixture {
 
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
         keeper.removeDepth(id, zR + residual);
+    }
+
+    /// @notice The fiat-location P step (#81): both depth passages write `zF`, so each refuses
+    /// to finish while the core holds less fiat than `Z_F` books.
+    /// @dev Production change this catches: either passage writing `zF` without running the
+    /// shared P step, or the fiat clause leaving it.
+    function test_addDepth_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _genesis();
+        _leakOneUnitPastZF(id);
+
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.addDepth(id, ADD);
+    }
+
+    function test_removeDepth_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _genesis();
+        _leakOneUnitPastZF(id);
+
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.removeDepth(id, ADD * 1e12);
+    }
+
+    /// @dev Seeds the booking bug: moves out every unit of fiat the core holds above `zF`, plus
+    /// one, so the book claims exactly one unit more than custody holds.
+    function _leakOneUnitPastZF(bytes32 id) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
+        meta.exposed_leakFiat(id, makeAddr("sink"), surplus + 1);
     }
 
     function test_removeDepth_revertsForAnUnappointedCaller() public {

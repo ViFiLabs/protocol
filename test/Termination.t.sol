@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -261,8 +263,8 @@ contract TerminationTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -285,7 +287,7 @@ contract TerminationTest is ForkFixture {
     /// establishes the same posture for the same reason.
     function _genesis(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         id = _fundedCurrency(buffer, currencyName, MINT_IN);
-        meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertGt(c.qU, 0, "not vacuous: Q_U is a real bucket for the partition to collapse");
@@ -550,6 +552,24 @@ contract TerminationTest is ForkFixture {
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
     }
 
+    /// @notice The fiat-location P step (#81) at the termination door: the unwind credits the
+    /// pulled fiat to `zF` and burns the exercise out of it, so it refuses to close the currency
+    /// while the core holds less fiat than `Z_F` books.
+    /// @dev Production change this catches: `terminate` writing `zF` without the shared P step.
+    /// @dev Driven through `declareTermination`, which reaches the unwind with no depth removal
+    /// ahead of it; `realizeForLoss` would trip `_removeDepth`'s copy of the check first.
+    function test_terminate_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _terminable();
+        _cosign(id);
+        address curator = _appointCurator();
+        MetaVifi.Currency memory c = meta.currency(id);
+        meta.exposed_leakFiat(id, makeAddr("sink"), c.ft.balanceOf(address(meta)) - c.zF + 1);
+
+        vm.prank(curator);
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.declareTermination(id);
+    }
+
     /// @dev The state everything below starts from: a REAL termination, driven
     /// through `terminate` at the same one-unit-past-the-boundary door every test above uses.
     /// There is deliberately no second way to set the flag -- `terminate` is its only writer, and
@@ -566,7 +586,7 @@ contract TerminationTest is ForkFixture {
     function _terminatedAndOneLive() internal returns (bytes32 dead, bytes32 live) {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
         // here would close the siblings this fixture exists to keep live. Declaring first, on a
@@ -585,7 +605,7 @@ contract TerminationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
         // here would close the siblings this fixture exists to keep live. Declaring first, on a
@@ -846,7 +866,7 @@ contract TerminationTest is ForkFixture {
     function test_forceTermination_skipsTheEntryThatIsNotDueRatherThanReverting() public {
         bytes32 dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(dead, live);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -912,7 +932,7 @@ contract TerminationTest is ForkFixture {
     function test_realizeForLoss_closesAVfeImpairedAfterTheGaugesWereDrainedFlat() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(a, b);
 
         // Exactly the registry's whole capacity past the claim: the sweep drains every gauge and
@@ -946,7 +966,7 @@ contract TerminationTest is ForkFixture {
     function test_markYield_reportsWhatNothingCanAbsorbRatherThanReverting() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -991,7 +1011,7 @@ contract TerminationTest is ForkFixture {
     function test_markYield_stepsOverATerminatedEntryWithSurfacedHeadroom() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
 
         vm.prank(holder);
         meta.claimFiat(dead, fiat / 2);
@@ -1042,7 +1062,7 @@ contract TerminationTest is ForkFixture {
     function test_realizeForLoss_isNotBlockedByATerminatedEntrysSurfacedHeadroom() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
 
         vm.prank(holder);
         meta.claimFiat(dead, fiat / 2);
@@ -2074,6 +2094,7 @@ contract TerminationTest is ForkFixture {
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(meta.navLP(id), 0, "the position mark is gone");
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R still, which the P step also asserts");
+        assertEq(c.xR, pooled, "the pull: the X_R ledger is the pool's real holding, dust included");
         assertLt(pooled, 1e12, "and what the pool kept is below one raw USDC unit of R");
         assertEq(meta.residualDepth(id), 0, "there is no removable depth left to take");
     }
@@ -2366,7 +2387,7 @@ contract TerminationTest is ForkFixture {
         // The second VFE is what lets `unmet` outgrow a drained currency's whole capacity.
         bytes32 healthy = _openCurrency(ZETA_HALF, "NGN");
         _mintWithFee(healthy, MINT_IN);
-        meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0); // the venue is a total loss, so backing is nothing at all
 
         _close(drained);
@@ -2393,7 +2414,7 @@ contract TerminationTest is ForkFixture {
         _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
-        meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0);
 
         uint256 capacity = _capacity(drained);
@@ -2426,7 +2447,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesEvenTheEntryStage3aAsksNothingOf() public {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         keeper.removeDepth(drained, _capacity(drained) * 1e12);
         bytes32[] memory ids = _ids(drained, funded);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
@@ -2473,7 +2494,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesTheVfesStage3aDrainedFlat() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -2854,6 +2875,66 @@ contract TerminationTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          The X_R ledger: RT the core did not move          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev v4's ceiling on a protocol fee, 1000 pips (0.1%), in both directions: the low 12 bits
+    /// price zeroForOne and the high 12 bits oneForZero.
+    uint24 internal constant MAX_PROTOCOL_FEE = 1000 | (1000 << 12);
+
+    /// @dev #179's brick, through the one door the vpAMM door cannot shut (#285). The PoolManager's
+    /// fee controller turns a protocol fee on for the vpAMM key, an expansion's R->F leg pays it in
+    /// RT, and `collectProtocolFees` moves that RT out of the PoolManager with no hook in the path.
+    /// Against `rt.balanceOf(poolManager)` every R-moving body reverted
+    /// `RLocationInvariantViolated` from then on, `terminate` included; against the ledger all five
+    /// still run. The fee is switched off again before the five, so this measures the R check and
+    /// not the exit maths' fee-0 assumption, which is #285's.
+    function test_rLocation_survivesAProtocolFeeCollectedOutOfThePoolManager() public {
+        bytes32 id = _terminable();
+        MetaVifi.Currency memory c = meta.currency(id);
+        V4Currency rt = V4Currency.wrap(address(c.rt));
+
+        _setvpAMMProtocolFee(c.vpammKey, MAX_PROTOCOL_FEE);
+        _expansion(id, MINT_IN, makeAddr("feePayer"));
+        _setvpAMMProtocolFee(c.vpammKey, 0);
+
+        uint256 accrued = IPoolManager(Addresses.POOL_MANAGER).protocolFeesAccrued(rt);
+        assertGt(accrued, 0, "not vacuous: the R->F leg paid its protocol fee in RT");
+        uint256 pooledBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
+        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
+        IPoolManager(Addresses.POOL_MANAGER).collectProtocolFees(makeAddr("feeRecipient"), rt, 0);
+        assertEq(
+            c.rt.balanceOf(Addresses.POOL_MANAGER),
+            pooledBefore - accrued,
+            "the collection moved RT out of the PoolManager past the core"
+        );
+
+        _allFiveRMovingBodiesRun(id);
+    }
+
+    /// @dev Drives every body that ends on the R-location P step -- `expansion`, `contraction`,
+    /// `addDepth`, `removeDepth`, `terminate` -- and asserts the equality from outside after them.
+    function _allFiveRMovingBodiesRun(bytes32 id) internal {
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _contraction(id, holder, fiat / 2, holder);
+        keeper.addDepth(id, HUB_PUSH / 2);
+        keeper.removeDepth(id, (HUB_PUSH / 4) * 1e12);
+        _declare(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertTrue(c.terminated, "terminate completed");
+        assertEq(c.rt.totalSupply(), c.xR + c.zR, "S_R = X_R + Z_R over the core's own ledgers");
+    }
+
+    /// @dev Sets a protocol fee on the vpAMM key as the PoolManager's own fee controller, the only
+    /// address v4 lets do it, at the pinned block.
+    function _setvpAMMProtocolFee(PoolKey memory key, uint24 fee) internal {
+        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
+        IPoolManager(Addresses.POOL_MANAGER).setProtocolFee(key, fee);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*        The governance door: Curator + Guardian co-sign       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -3145,7 +3226,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Real vault shares enter through a donor deposit. No protocol storage is changed.
     function _donateUnmarkedYield(uint256 yieldBps) internal returns (uint256 before) {
-        if (_idle() != 0) meta.deployIdle(_idle());
+        if (_idle() != 0) meta.deployIdle(meta.adapters(0), _idle());
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 donation = adapter.principal() * yieldBps / 10_000;
         fundUSDC(address(this), donation);
@@ -3221,5 +3302,17 @@ contract TerminationTest is ForkFixture {
         uint256 payout = _contraction(id, holder, fiat * fractionBps / 10_000, holder);
         assertEq(IERC20(Addresses.USDC).balanceOf(holder) - balanceBefore, payout);
         _assertYieldAfterPayout(id, before, payout);
+    }
+
+    function test_terminate_unreadableSiblingDoesNotBlockTheRaise() public {
+        bytes32 id = _atTheDoor();
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS));
+        sibling.setUnreadable(true);
+        _close(id);
+        assertTrue(meta.currency(id).terminated);
+        (, address[] memory failed) = meta.aycStatus();
+        assertEq(failed.length, 1);
+        assertEq(failed[0], address(sibling));
     }
 }

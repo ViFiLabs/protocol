@@ -7,7 +7,6 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -59,8 +58,7 @@ contract CurrencyAdmissionTest is Test {
     function setUp() public {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
         usdc = new MockUSDC();
-        MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
-        Deploy.GenesisParams memory p = _params(address(usdc), address(vault));
+        Deploy.GenesisParams memory p = _params(address(usdc));
         vm.startPrank(deployer);
         g = Deploy.genesis(p, deployer);
         vm.stopPrank();
@@ -74,10 +72,9 @@ contract CurrencyAdmissionTest is Test {
         vm.stopPrank();
     }
 
-    function _params(address usdc_, address vault_) internal returns (Deploy.GenesisParams memory p) {
+    function _params(address usdc_) internal returns (Deploy.GenesisParams memory p) {
         string memory config = vm.readFile("config.toml");
         p.usdc = usdc_;
-        p.aycVault = vault_;
         p.rrMax = Deploy.resolveRrMax(config);
         ownerHolder = address(new MockUSDC());
         p.appointment = VifiGovernance.Appointment({
@@ -94,7 +91,6 @@ contract CurrencyAdmissionTest is Test {
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
-        p.maxGainBps = Deploy.resolveMaxGainBps(config);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }

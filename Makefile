@@ -62,11 +62,13 @@ VIFI_SENDER ?= $(if $(PASSWORD),$(shell $(CAST) wallet address $(VIFI_ACCOUNT_FL
 # not a bare `0`: forge ABI-decodes the script arguments, and `0` is not a valid `address`
 # literal ("odd number of digits").
 #
-# USDC is the escrow asset and VAULT the AYC venue, both bound by `deploy-vifi`. What
-# a currency pairs against (rwa, oracle) is not an argument: it is keyed by chain id in
+# USDC is the escrow asset, bound by `deploy-vifi`. VAULT is the AYC venue, bound later
+# by `deploy-ayc-adapter`, once genesis has deployed the core it needs. What a currency
+# pairs against (rwa, oracle) is not an argument: it is keyed by chain id in
 # config/ngn.config.toml.
 #
 USDC ?= 0x0000000000000000000000000000000000000000
+ADAPTER ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 
 # The currency every mock, approve-issuer and proposal recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
@@ -117,6 +119,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
 .PHONY: propose-rebind-proof-request bind-proof-request
 .PHONY: approve-issuer approve-issuer-simulate
+.PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
 
@@ -127,7 +130,8 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate deploy-lens deploy-lens-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
 	propose-currency-admission propose-rebind-proof-request \
-	fund-float fund-float-simulate approve-issuer approve-issuer-simulate
+	fund-float fund-float-simulate approve-issuer approve-issuer-simulate \
+	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -287,41 +291,43 @@ prepare-sepolia-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the six
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the seven
 # delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
-# (setKeeper), the VifiUSDC share vault (setVault), the AYC adapter (setAdapter) and the chain's
-# OracleGate (Curator doors mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)].
-# The -simulate twin differs only by omitting --broadcast; run it first. USDC and VAULT are
-# required where the network maps none (Base Sepolia), refused where it does.
+# (setKeeper), the VifiUSDC share vault (setVault) and the chain's OracleGate (Curator doors
+# mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
+# -- that is the Curator's own delayed call, afterward: deploy-ayc-adapter then
+# propose-list-adapter. The -simulate twin differs only by omitting --broadcast; run it first.
+# USDC is required where the network maps none (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
-# TerminationLib carries one of its own for AirlockLib. `forge script` resolves
-# that graph in dependency order and prepends the three library deployments to
-# the broadcast by itself, via CREATE2 -- so their addresses are a pure function
-# of their bytecode and a REDEPLOY reuses them with no flag either (measured: 8
-# transactions on the first run, 5 on the second). See the header of
-# script/deploy/DeployVifi.s.sol for why the alternatives (a foundry.toml `libraries`
-# key, this flag, four `forge create`s) are worse; passing --libraries with a
-# wrong address is caught by Deploy.checkLibraryLinks, not silently linked.
+# TerminationLib carries one of its own for AirlockLib; WaterfallLib carries one of
+# its own for AycLib. `forge script` resolves that graph in dependency order and
+# prepends the library deployments to the broadcast by itself, via CREATE2 -- so
+# their addresses are a pure function of their bytecode and a REDEPLOY reuses them
+# with no flag either (measured: 8 transactions on the first run, 5 on the second).
+# See the header of script/deploy/DeployVifi.s.sol for why the alternatives (a
+# foundry.toml `libraries` key, this flag, four `forge create`s) are worse; passing
+# --libraries with a wrong address is caught by Deploy.checkLibraryLinks, not
+# silently linked.
 #
 # ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
 # so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
 # holds no code.
-#   make deploy-vifi USDC=0x... VAULT=0x...   # Base Sepolia, over the prepare-sepolia-mocks MockUSDC and MockERC4626
+#   make deploy-vifi USDC=0x...   # Base Sepolia, over the prepare-sepolia-mocks MockUSDC
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
 # A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
 # `block.chainid`, and 31337 says nothing about which chain was forked.
 deploy-vifi-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/deploy/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address,address)" $(USDC) $(VAULT) \
+		--sig "run(address)" $(USDC) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-password check-sender check-rpc
 	@$(FORGE) script script/deploy/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address,address)" $(USDC) $(VAULT) \
+		--sig "run(address)" $(USDC) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
@@ -395,6 +401,34 @@ deploy-lens: check-password check-sender check-rpc check-core
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
+
+# Run once per venue. VAULT overrides the network default (Morpho on Base mainnet). Any key
+# deploys, like deploy-currency-hooks.
+deploy-ayc-adapter-simulate: check-password check-sender check-rpc check-core
+	@$(FORGE) script script/deploy/DeployAycAdapter.s.sol:DeployAycAdapter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address,address)" $(CORE) $(VAULT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-ayc-adapter: check-password check-sender check-rpc check-core
+	@$(FORGE) script script/deploy/DeployAycAdapter.s.sol:DeployAycAdapter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address,address)" $(CORE) $(VAULT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Checks the deployed ADAPTER and writes the Curator's listing batch: one immediate batch, or
+# a schedule and an execute batch for a delayed Curator. Admission reads exposure_cap (USDC6)
+# and max_gain_bps from [ayc] in config.toml. The proposal sends no transaction.
+propose-list-adapter: check-rpc check-core
+	@$(FORGE) script script/propose/ProposeListAdapter.s.sol:ProposeListAdapter \
+		--sig "run(address,address)" $(CORE) $(ADAPTER) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Checks that the listed ADAPTER is fully unwound and writes the Curator's delisting batch, in the
+# same shapes as propose-list-adapter. The simulation fails for a venue that still holds value.
+propose-delist-adapter: check-rpc check-core
+	@$(FORGE) script script/propose/ProposeDelistAdapter.s.sol:ProposeDelistAdapter \n		--sig "run(address,address)" $(CORE) $(ADAPTER) \n		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a fiat leg for a second currency.
 # The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
