@@ -18,7 +18,7 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 import {SignatureVerification} from "v4-periphery/lib/permit2/src/libraries/SignatureVerification.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
-import {ContractGuarantor, ContractIssuer, NoSignatureAccount} from "test/utils/ContractSigners.sol";
+import {ContractGuarantor, ContractIssuer, Ecdsa1271Delegate, NoSignatureAccount} from "test/utils/ContractSigners.sol";
 
 /// @notice VifiKeeper, the one lock opener for non-swap work (D104, D109, D112-D114): each entry
 /// opens one lock and makes one call inside it, the core admits only the keeper at the doors it
@@ -506,5 +506,23 @@ contract VifiKeeperTest is ForkFixture {
         vm.prank(dave);
         vm.expectRevert();
         keeper.addLiquidity(id, JOIN_FT, JOIN_FIAT, 1, permit);
+    }
+
+    /// @dev The common 7702 case: a delegate that implements EIP-1271 by checking the EOA's own
+    /// key. Permit2 asks the delegate, the delegate accepts the EOA's signature, and the deposit
+    /// lands. The delegation is set here rather than read off the fork, whose public-key addresses
+    /// anyone can re-delegate.
+    function test_addLiquidity_acceptsA7702AccountWhoseDelegateImplementsEip1271() public {
+        bytes32 id = _admit(_params("NGN"));
+        address frank = makeAddr("frank the guarantor");
+        _fund(frank, id);
+        VifiKeeper.DepositPermit memory permit = _depositPermit(frank, id, JOIN_FT, JOIN_FIAT);
+        vm.etch(frank, abi.encodePacked(hex"ef0100", address(new Ecdsa1271Delegate())));
+
+        vm.prank(frank);
+        uint256 shares = keeper.addLiquidity(id, JOIN_FT, JOIN_FIAT, 1, permit);
+
+        assertGt(shares, 0, "the deposit minted shares");
+        assertEq(ssAMMHook(address(core.currency(id).ssammKey.hooks)).shares(frank), shares, "to the 7702 account");
     }
 }

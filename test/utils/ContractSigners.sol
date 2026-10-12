@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -78,5 +79,18 @@ contract ContractIssuer is IERC1271 {
 contract NoSignatureAccount {
     function ping() external pure returns (bool) {
         return true;
+    }
+}
+
+/// @notice An EIP-7702 delegate that implements EIP-1271 the way the mainstream stateless
+/// delegates do: under delegation `address(this)` is the EOA, so it accepts exactly the signatures
+/// the EOA's own key made.
+contract Ecdsa1271Delegate is IERC1271 {
+    function isValidSignature(bytes32 digest, bytes calldata signature) external view returns (bytes4) {
+        (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, signature);
+        return
+            err == ECDSA.RecoverError.NoError && signer == address(this)
+                ? IERC1271.isValidSignature.selector
+                : bytes4(0);
     }
 }
