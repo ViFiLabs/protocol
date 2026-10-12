@@ -12,6 +12,15 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 contract SilentVenueTest is AycFixture {
+    struct StaleSourceSnapshot {
+        uint256 held;
+        uint256 expectedValue;
+        uint256 maxDraw;
+        uint256 reserved;
+        uint256 backing;
+        bool lossMarked;
+    }
+
     uint256 internal constant VENUE_DEPOSIT = 10_000e6;
     uint256 internal constant RESERVE = 5_000e6;
     uint256 internal constant MANAGER_FEE = 1_000e6;
@@ -62,35 +71,44 @@ contract SilentVenueTest is AycFixture {
         _deployBothVenues();
         _reserveFloat();
 
-        uint256 held = meta.aycMarked(address(silent));
-        uint256 expectedValue = adapter.valuationInUSDC() + held;
-        uint256 maxDrawBefore = meta.maxDraw();
-        (uint256 reservedBefore, uint256 backingBefore, bool lossMarkedBefore) = meta.vaultLiquidity();
+        StaleSourceSnapshot memory beforeState;
+        beforeState.held = meta.aycMarked(address(silent));
+        beforeState.expectedValue = adapter.valuationInUSDC() + beforeState.held;
+        beforeState.maxDraw = meta.maxDraw();
+        (beforeState.reserved, beforeState.backing, beforeState.lossMarked) = meta.vaultLiquidity();
         _makeStale();
 
-        assertEq(meta.aycValue(), expectedValue);
-        (uint256 statusValue, address[] memory unreadable) = meta.aycStatus();
-        assertEq(statusValue, expectedValue);
-        assertEq(unreadable.length, 1);
-        assertEq(unreadable[0], address(silent));
+        assertEq(meta.aycValue(), beforeState.expectedValue);
+        {
+            (uint256 statusValue, address[] memory unreadable) = meta.aycStatus();
+            assertEq(statusValue, beforeState.expectedValue);
+            assertEq(unreadable.length, 1);
+            assertEq(unreadable[0], address(silent));
+        }
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterUnreadable(address(silent), held);
+        emit IMetaVifi.AdapterUnreadable(address(silent), beforeState.held);
         assertEq(keeper.markYield(), 0);
-        assertEq(meta.aycMarked(address(silent)), held);
-        assertEq(meta.maxDraw(), maxDrawBefore);
-        (uint256 reservedAfter, uint256 backingAfter, bool lossMarkedAfter) = meta.vaultLiquidity();
-        assertEq(reservedAfter, reservedBefore);
-        assertEq(backingAfter, backingBefore);
-        assertEq(lossMarkedAfter, lossMarkedBefore);
+        assertEq(meta.aycMarked(address(silent)), beforeState.held);
+        assertEq(meta.maxDraw(), beforeState.maxDraw);
+        {
+            (uint256 reservedAfter, uint256 backingAfter, bool lossMarkedAfter) = meta.vaultLiquidity();
+            assertEq(reservedAfter, beforeState.reserved);
+            assertEq(backingAfter, beforeState.backing);
+            assertEq(lossMarkedAfter, beforeState.lossMarked);
+        }
 
         (address holder, uint256 exitF) = _prepareContraction(id);
-        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, held)));
+        vm.expectRevert(
+            _viaVARQ(meta, id, abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, beforeState.held))
+        );
         swapper.contraction(id, exitF, holder);
 
         silent.setPriceUpdatedAt(block.timestamp);
-        (, unreadable) = meta.aycStatus();
-        assertEq(unreadable.length, 0);
+        {
+            (, address[] memory unreadable) = meta.aycStatus();
+            assertEq(unreadable.length, 0);
+        }
         _assertContractionPays(id, holder, exitF);
     }
 
