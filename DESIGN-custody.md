@@ -140,6 +140,11 @@ refreshed about every 14 days in the 90 days before 2026-10-11. For that venue t
 that the relay of Sky rate changes went dark. It does not show a wrong price, because the
 provider extrapolates the rate.
 
+`AdapterPriceAging` warns when a trusted venue reaches 70% of `maxAge`. For sUSDS this is
+14.7 days, about one day past the measured 14 day refresh. Every mark emits it while the age
+stays in the warning window, and it keeps no storage. `markYield` is permissionless, so a bot
+can call it to get the signal. It only warns. The gate and the silent rule are unchanged.
+
 Known limit, left open on purpose: there is no exit from a permanent silence. A venue that
 reverts forever cannot be unwound or delisted, so value-out stays closed. The exposure cap limits
 how much is stuck, but the gate covers the whole protocol. A delayed Curator write-down through

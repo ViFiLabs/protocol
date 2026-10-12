@@ -355,6 +355,7 @@ library WaterfallLib {
                 emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
                 continue;
             }
+            AycLib.warnAging(registry, ctx.venue);
             ctx.marked = aycMarked[ctx.venue];
             ctx.live = snapshot.values[i];
             if (ctx.live < ctx.marked) {

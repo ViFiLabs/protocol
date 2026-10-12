@@ -12,6 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
+uint256 constant AYC_AGE_WARN_BPS = 7_000;
 
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
@@ -20,6 +21,7 @@ uint256 constant AYC_MAX_AGE_MAX = 30 days;
 /// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. `fund`
 /// and `delistAdapter` still use a stale venue that answers. A venue that burns its own gas is not
 /// handled here.
+/// `warnAging` reports trusted venues approaching the boundary during every mark.
 library AycLib {
     using SafeERC20 for IERC20;
 
@@ -153,6 +155,16 @@ library AycLib {
             if (idle >= amount) return friction;
         }
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
+    }
+
+    function warnAging(DataTypes.AycRegistry storage registry, address venue) external {
+        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 updatedAt) {
+            uint256 age = updatedAt < block.timestamp ? block.timestamp - updatedAt : 0;
+            uint256 maxAge = registry.params[venue].maxAge;
+            if (age <= maxAge && age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) {
+                emit IMetaVifi.AdapterPriceAging(venue, age, maxAge);
+            }
+        } catch {}
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

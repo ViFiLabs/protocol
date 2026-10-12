@@ -10,6 +10,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {Vm} from "@forge-std/Vm.sol";
 
 contract SilentVenueTest is AycFixture {
     struct StaleSourceSnapshot {
@@ -24,6 +25,8 @@ contract SilentVenueTest is AycFixture {
     uint256 internal constant VENUE_DEPOSIT = 10_000e6;
     uint256 internal constant RESERVE = 5_000e6;
     uint256 internal constant MANAGER_FEE = 1_000e6;
+    uint256 internal constant AGE_WARN = 1_270_080;
+    bytes32 internal constant ADAPTER_PRICE_AGING_TOPIC = keccak256("AdapterPriceAging(address,uint256,uint256)");
 
     FaultyAYCAdapter internal silent;
     TestSwapper internal swapper;
@@ -64,6 +67,58 @@ contract SilentVenueTest is AycFixture {
         uint256 paid = swapper.contraction(id, exitF, holder);
         assertGt(paid, 0);
         assertEq(IERC20(Addresses.USDC).balanceOf(holder) - before, paid);
+    }
+
+    function _assertNoAdapterPriceAging(Vm.Log[] memory logs) internal pure {
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != ADAPTER_PRICE_AGING_TOPIC);
+        }
+    }
+
+    function test_priceAgeAtWarningBoundaryEmitsWhileTrusted() public {
+        silent.setPriceUpdatedAt(block.timestamp - AGE_WARN);
+
+        vm.expectEmit(true, false, false, true, address(meta));
+        emit IMetaVifi.AdapterPriceAging(address(silent), AGE_WARN, 21 days);
+        keeper.markYield();
+
+        assertEq(meta.aycSilentHeld(), 0);
+        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 0);
+    }
+
+    function test_priceAgeBelowWarningBoundaryDoesNotEmit() public {
+        silent.setPriceUpdatedAt(block.timestamp - AGE_WARN + 1);
+
+        vm.recordLogs();
+        keeper.markYield();
+        _assertNoAdapterPriceAging(vm.getRecordedLogs());
+    }
+
+    function test_priceAgeAtMaxEmitsAndPastMaxIsUnreadable() public {
+        silent.setPriceUpdatedAt(block.timestamp - 21 days);
+
+        vm.expectEmit(true, false, false, true, address(meta));
+        emit IMetaVifi.AdapterPriceAging(address(silent), 21 days, 21 days);
+        keeper.markYield();
+        assertEq(meta.aycSilentHeld(), 0);
+        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 0);
+
+        silent.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+        vm.recordLogs();
+        vm.expectEmit(true, false, false, true, address(meta));
+        emit IMetaVifi.AdapterUnreadable(address(silent), 0);
+        keeper.markYield();
+        _assertNoAdapterPriceAging(vm.getRecordedLogs());
+    }
+
+    function test_freshVenuesDoNotEmitPriceAging() public {
+        silent.setPriceUpdatedAt(block.timestamp);
+
+        vm.recordLogs();
+        keeper.markYield();
+        _assertNoAdapterPriceAging(vm.getRecordedLogs());
     }
 
     function test_staleSource_holdsTheWatermarkEverywhere() public {

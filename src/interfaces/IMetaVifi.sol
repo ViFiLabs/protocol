@@ -31,6 +31,16 @@ interface IMetaVifi {
      */
     event AdapterUnreadable(address indexed adapter, uint256 heldValue);
 
+    /**
+     * @notice Reports that a trusted venue's price is old.
+     * @dev Emitted by every mark while `age` is at least 70% of `maxAge` and no greater than
+     *      `maxAge`. Past `maxAge`, the venue is silent and `AdapterUnreadable` is emitted instead.
+     * @param  adapter The trusted venue.
+     * @param  age The price age in seconds.
+     * @param  maxAge The venue's maximum trusted price age in seconds.
+     */
+    event AdapterPriceAging(address indexed adapter, uint256 age, uint256 maxAge);
+
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
     ///         parked-book floor dials the Curator sets.
     /// @dev    Three fields, one family. The effective FMR is `O_R + premiumLimit` and is both the
