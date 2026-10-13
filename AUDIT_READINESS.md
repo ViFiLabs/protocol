@@ -50,8 +50,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Path | Scope | Note |
 |------|-------|------|
 | `src/` except `src/mocks/` | IN | `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, nine libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/`, `utils/`, `interfaces/` |
-| `script/` | IN | deploy, prepare and propose scripts |
-| `src/mocks/`, `test/` | OUT | testnet and test code |
+| `script/`, `src/mocks/`, `test/` | OUT | Deploy scripts are out of scope for now. Mocks are testnet code. |
 | `lib/` | OUT | Vendored: v4-core, v4-periphery, OpenZeppelin, uniswap-hooks, spark-psm, erc20-helpers. `reclaim-contracts` is a 7-file copy committed here. `openzeppelin-contracts-upgradeable` stays for planned hook upgradeability. No file imports it today. |
 
 | Parameter | Value |
@@ -148,17 +147,17 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Static analysis (Slither) | Not run. The team finds that Slither gives many false positives. |
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan flags 20 of 249 external and public functions with no NatSpec. Eight need it: the six external `AycLib` functions and `SplitLeg.mint` and `burn`. |
-| Compiler warnings | 11, six first-party (below). |
+| Compiler warnings | 11: two in `src/`, four in `script/` (out of scope), five in vendored code (below). |
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Not done (issue #56). The FREI-PI pattern is a rule in `AGENTS.md`. |
-| Deploy scripts in scope, areas of uncertainty | Scripts are in scope (section 5). The team names no areas of uncertainty. |
+| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5), though the checklist suggests including them. The team names no areas of uncertainty. |
 | Spellcheck, outside sanity check | `[TODO: TEAM INPUT]` |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
 | Tool | Result |
 |------|--------|
-| `forge build --force --skip 'test/**' --sizes` | Passes in 65 s with 11 solc warnings. First-party: `src/math/ssAMMMath.sol:28` (shadowing), `src/lib/WaterfallLib.sol:378` (can be `view`), and four in `script/helpers/Deploy.sol` (lines 439, 726, 901, 1138). Five are in vendored code. |
+| `forge build --force --skip 'test/**' --sizes` | Passes in 65 s with 11 solc warnings. In `src/`: `math/ssAMMMath.sol:28` (shadowing) and `lib/WaterfallLib.sol:378` (can be `view`). In `script/helpers/Deploy.sol` (out of scope): lines 439, 726, 901, 1138. Five are in vendored code. |
 | `forge lint --only-lint=unsafe-typecast src` (the CI step) | 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:271`, `:492` and `VifiUSDCStorage.sol:208`, `:213`. The step passes no `--deny`, so it never fails. |
 | Forge's built-in lint during the build | `src/`: 163 warnings and 230 notes. The largest groups: `unused-return`, `require-revert-in-loop`, `block-timestamp`, `reentrancy-events`. `forge fmt --check` and the event-surface and layout checks pass. |
 
@@ -195,6 +194,6 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | High | Do the CEI and reentrancy review of the direct doors and commit its artifact (issue #56) |
 | High | Fix or accept the open high-priority issues (section 8) |
 | High | Set the mainnet Admin and Owner holders (section 6) |
-| Medium | Fix the six first-party compiler warnings. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) |
+| Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) |
 | Medium | Align the coverage floor (95% in the Makefile, 90% in CI). Fix the `foundry.toml` comment that lists four linked libraries instead of seven. |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` (issue #221) |
