@@ -40,7 +40,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Toolchain | Foundry `v1.8.1` (the CI pin), git submodules, Python 3 with `mpmath==1.3.0` (differential tests), `RPC_BASE` (archive Base mainnet URL for fork tests). Commands: [README.md](./README.md) (build, test) and [script/README.md](./script/README.md) (deploy). |
 | Tests | 1,132 `test*` functions, 41 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 100,000 on merge, fixed seed. 8 invariant tests in 3 suites. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
 | Last full run | 2026-10-13, `6b954ae`: 1,149 tests in 78 suites. All passed, none skipped. |
-| Coverage | **99.1% lines** (2617 of 2640), 97.8% statements, **87.7% branches** (465 of 530), 98.7% functions (`make coverage` recipe, `src/` without mocks). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 40%, `TerminationLib` 50%. The Makefile floor is 95%. `buildspecs/coverage.yml` enforces 90%. |
+| Coverage | **99.1% lines** (2617 of 2640), 97.8% statements, **87.7% branches** (465 of 530), 98.7% functions (`make coverage` recipe, `src/` without mocks). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 40%, `TerminationLib` 50%. The Makefile floor is 95% and excludes `src/mocks/`. `buildspecs/coverage.yml` enforces 90% and drops only `test/` and `script/`, so CI also counts `src/mocks/`. |
 
 ## 5. Security Review Scope
 
@@ -56,7 +56,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 |-----------|-------|
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | None today: no proxy. The team may add upgradeability to the hooks. Seven libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib` (`Deploy.checkLibraryLinks`). |
-| Tokens | USDC (6 decimals) is the only asset. FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core holds Uniswap v4 position NFTs. No ERC-777. Core maths uses 18 decimals and rounds in favour of the protocol. |
+| Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core holds Uniswap v4 position NFTs. Core maths uses 18 decimals and rounds in favour of the protocol. |
 | Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,099 B of 24,576 B: 477 B spare, so a fix that adds code can break deployability. |
 
 ## 6. Actors & Roles
@@ -67,7 +67,8 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 |-------|-------|-------|
 | **Admin** | Role table, target closure, one-shot pointer doors. Appoints the Owner and the Guardian. | None |
 | **Owner** | Appoints the Curator and the Allocator. Sets vifiUSDC fees. Collects the manager purse. | None |
-| **Curator** | Lists AYC venues, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing, declares termination. | Delay, then Guardian veto |
+| **Curator** | Lists and delists AYC venues, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet. |
+| **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
 | **Anyone** | `expansion`, `contraction`, `markYield`, `realizeForLoss`, `enforceTermination`, `convertExcessHeadroom`, `publishRate` (with a Reclaim proof), Guarantor liquidity, vifiUSDC deposits and redemptions. | n/a |
@@ -81,11 +82,19 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 |------|--------------------|-------|
 | Centralization | Accepted for v1 | The Admin and the Curator are multisigs. V1 stays carefully centralized behind multisig access. V2 aims to decentralize step by step with governance token holders. |
 | Rogue admin takes user funds | Accepted for v1 | Same reason. The Admin can remap any door instantly. The Owner cannot touch the core except the purse. |
-| Odd tokens (fee-on-transfer, rebasing) | No | USDC only. Morpho shares grow in price. sUSDS is priced through PSM3. |
+| Odd tokens (fee-on-transfer, rebasing, pausable, blacklist) | Yes, for rwaFiat | USDC, Morpho shares and sUSDS are known. Each currency adds an rwaFiat token that the Curator chooses. See the rwaFiat assumptions below. |
 | External pause or blacklist | Yes | USDC can pause or blacklist. A venue can limit withdrawals. |
 | Oracle | Yes | Reclaim proofs. The gate applies a band, a move budget and staleness limits. |
 | External venue | Yes | A venue can misreport, go silent or fail to pay (issue #115). |
 | EIP compliance | Yes | ERC-4626, ERC-7540 and ERC-2612 on vifiUSDC. |
+
+**rwaFiat tokens.** The Curator names the rwaFiat token of each currency in `createCurrency` (`ViFiFactory.CurrencyParams`). On Base mainnet the repo sets one: cNGN, 6 decimals (`Addresses.sol`, `config/ngn.config.toml`). The other currencies have Base Sepolia mocks only.
+`VifiKeeper` moves the token with `safeTransferFrom`, and the ssAMM books the amount it asks for (`ssAMMHook._getAmountIn`). No code compares balances before and after. No test uses a fee-on-transfer or rebasing token. The code assumes that each admitted rwaFiat:
+- delivers the full amount on every transfer (no fee, no burn)
+- does not rebase
+- reports a fixed `decimals()` of 18 or less (`UnsupportedDecimals` refuses more)
+
+The code does not enforce these rules on-chain. A pause or blacklist by the rwaFiat issuer can block the deposits and payouts of that token.
 
 ## 8. Known Issues
 
@@ -131,7 +140,8 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 | Reclaim Protocol | ZK proofs for oracle rates | High | Witness network trust. `OracleZk` checks origin. `OracleGate` applies policy. |
 | Morpho Vaults V2 (Steakhouse Prime USDC) | Default AYC venue | Medium | Liquidity limit is unobservable. |
 | Sky PSM3 and sUSDS | Second AYC venue | Medium | Finite inventory. Can refuse large deposits. |
-| Circle USDC | The only asset | Medium | Can pause or blacklist. |
+| Circle USDC | The asset of the vault and the AYC venues | Medium | Can pause or blacklist. |
+| rwaFiat tokens (cNGN on Base mainnet) | The counter leg of each ssAMM | Medium | Chosen by the Curator. Rules in section 7. |
 
 ## 11. Previous Audits and Resources
 
@@ -143,14 +153,14 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Check | State |
 |-------|-------|
 | Latest Solidity, libraries, tests, fuzz | Solc `0.8.30`. OpenZeppelin and Uniswap v4. Tests, fuzz and invariants: section 4. |
-| Static analysis (Slither) | Not run. The team finds that Slither gives many false positives. |
+| Static analysis (Slither) | Not run. The team finds that Slither gives many false positives. The checklist lists it as bare minimum (section 15). |
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan flags 20 of 249 external and public functions with no NatSpec. Eight need it: the six external `AycLib` functions and `SplitLeg.mint` and `burn`. |
 | Compiler warnings | 11: two in `src/`, four in `script/` (out of scope), five in vendored code (below). |
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Not done (issue #56). The FREI-PI pattern is a rule in `AGENTS.md`. |
-| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5), though the checklist suggests including them. The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | None recorded. |
+| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5). The checklist lists them as bare minimum (section 15). The team names no areas of uncertainty. |
+| Spellcheck, outside sanity check | None recorded. The checklist lists both as bare minimum (section 15). |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
@@ -192,7 +202,12 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | High | Re-pin the audit commit at code freeze (section 5) |
 | High | Do the CEI and reentrancy review of the direct doors and commit its artifact (issue #56) |
 | High | Fix or accept the open high-priority issues (section 8) |
-| High | Set the mainnet Admin and Owner holders (section 6) |
+| High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) |
+| High | Confirm the rwaFiat rules (section 7). Check each rwaFiat token against them before the Curator creates its currency, cNGN first. |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) |
-| Medium | Align the coverage floor (95% in the Makefile, 90% in CI). Fix the `foundry.toml` comment that lists four linked libraries instead of seven. |
+| Medium | Align the coverage floor and scope: 95% without mocks in the Makefile, 90% with mocks in CI. Fix the `foundry.toml` comment that lists four linked libraries instead of seven. |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` (issue #221) |
+| Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. |
+| Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. |
+| Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit |
+| Low | Run a spellchecker on `src/`, `docs/` and the READMEs |
