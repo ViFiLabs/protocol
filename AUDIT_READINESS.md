@@ -29,9 +29,9 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **4,480** |
-| Complexity score | **3,878** |
-| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without mocks: 49 files, 14,339 lines, 8,163 comment lines. nSLOC includes interfaces. Largest: `MetaVifi` 767, `VifiUSDC` 479. |
+| nSLOC | **4,480** in the 49 in-scope files (4,389 in the 38 files without interfaces) |
+| Complexity score | **3,878** (3,688 without interfaces) |
+| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without `src/mocks/`, the scope in section 5. `script/` is out of scope and not counted. 14,339 lines, 8,163 of them comments. Largest: `MetaVifi` 767, `VifiUSDC` 479. |
 | Security review timeline | Not set. No external audit yet. |
 
 ## 4. Setup and Tests
