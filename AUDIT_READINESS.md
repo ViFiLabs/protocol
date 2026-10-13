@@ -1,7 +1,6 @@
 # ViFi Protocol: Audit Readiness
 
-**Status**: Draft for review. Part of issue #300. Facts checked against `main` at commit `6b954ae` on 2026-10-13.
-Each `[TODO]` marks an answer that only the team can give. Section 15 ranks the open items.
+**Status**: Facts checked against `main` at commit `6b954ae` on 2026-10-13. Section 15 lists the open items.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -122,7 +121,7 @@ The code adds three checks. `FLocationInvariantViolated`: the core holds at leas
 
 The design docs (`mechanism-mechanics/`) name more structural invariants. This document does not check how `main` enforces each. Ledger: no user-held R, no rwaFiat term in `M_U`, the oracle cannot move the ledger, seniority is Vault then Beta then Fiat. Pricing: contraction never reprices (Prop 5), no naked burn of `Z_R`. Vault: share operations are price-invariant (Prop 10), NAV is never cached, vifiUSDC redeems from `A_U` only. Governance: zero-delta closure, bounded discretion, the pause expires by itself.
 
-`[TODO: TEAM INPUT, confirm the vault access invariant holds for the seams reserveFloat, releaseFloat and accrueManagerFee. The docs name only putFloat and drawFloat.]`
+The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` (USDC out) move tokens. `reserveFloat`, `releaseFloat` and `accrueManagerFee` only change ledger buckets (`aResU`, `aU`, `tU`), so the access invariant holds for them.
 
 ## 10. External Dependencies
 
@@ -151,7 +150,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Not done (issue #56). The FREI-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5), though the checklist suggests including them. The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | `[TODO: TEAM INPUT]` |
+| Spellcheck, outside sanity check | None recorded. |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
