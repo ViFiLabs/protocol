@@ -143,6 +143,26 @@ library AycLib {
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
     }
 
+    /// @dev Assign a stage-3 write-down to venues with losses that remain after stages 1 and 2.
+    /// A venue with no readable loss keeps its mark. Any amount caused by another asset stays
+    /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC.
+    function lowerWatermarksForRaise(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        uint256 realized
+    ) external {
+        uint256 remaining = realized;
+        for (uint256 i = 0; i < registry.venues.length && remaining != 0; i++) {
+            address venue = registry.venues[i];
+            uint256 prior = marked[venue];
+            (uint256 live, bool readable) = read(venue, prior);
+            if (!readable || live >= prior) continue;
+            uint256 reduction = Math.min(remaining, prior - live);
+            marked[venue] = prior - reduction;
+            remaining -= reduction;
+        }
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Valuation Functions                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

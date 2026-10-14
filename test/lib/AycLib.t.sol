@@ -37,6 +37,29 @@ contract AycLibTest is Test {
         core.deployIdle(address(second), CAP);
     }
 
+    function test_lowerWatermarksForRaise_assignsOnlyRemainingReadableLosses() public {
+        _fundBoth();
+        first.lose(30e6);
+        second.lose(50e6);
+
+        core.lowerWatermarksForRaise(60e6);
+        assertEq(core.aycMarked(address(first)), 70e6);
+        assertEq(core.aycMarked(address(second)), 70e6);
+
+        second.setUnreadable(true);
+        core.lowerWatermarksForRaise(20e6);
+        assertEq(core.aycMarked(address(first)), 70e6, "a fully assigned loss cannot be assigned again");
+        assertEq(core.aycMarked(address(second)), 70e6, "an unreadable venue keeps its mark");
+    }
+
+    function test_lowerWatermarksForRaise_leavesHealthyVenueUnchanged() public {
+        _fundBoth();
+        first.lose(30e6);
+        core.lowerWatermarksForRaise(40e6);
+        assertEq(core.aycMarked(address(first)), 70e6);
+        assertEq(core.aycMarked(address(second)), CAP, "other losses do not lower a healthy venue");
+    }
+
     function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {
         DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500);
         vm.expectEmit(true, false, false, true, address(core));

@@ -387,7 +387,9 @@ library AirlockLib {
         // balanced pull below is supply-neutral, so it is the same number afterwards.
         uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
 
-        uint256 fromParked = Math.min(rOut, c.zR);
+        // Match liquidCapacity's fiat-backed parked leg. A strengthening P7 can leave
+        // Z_F/P_R below Z_R, so the remainder needs the pool's fiat even below Z_R.
+        uint256 fromParked = Math.min(rOut, Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)));
         rExercised = fromParked;
 
         // === LEG 1: the balanced pull, and only for what the parked book could not cover.
