@@ -222,6 +222,10 @@ library TerminationLib {
         c.hU += s.usdcToHub;
         CoreLib.burn(c, s.requiredF, s.rExercised);
 
+        // The cancellation below zeroes `Z_F`, so the fiat clause can only fire here: a core that
+        // holds less fiat than `Z_F` books must refuse with the named error, not inside the burn.
+        CoreLib.assertLocations(c);
+
         // === THE CANCELLATION (`:407`, `:862`): "the parked `Z_R` is protocol-held and cancels
         // in the final partition at its mark `V_R(Z_R)`". After the pull `X_R` is the pool's
         // stranded wei, so every R the core owns is parked and this burns `S_R` down to that wei.
