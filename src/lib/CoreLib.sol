@@ -99,6 +99,10 @@ library CoreLib {
     /// `navL()` included, and `nav()` with it, which is the number `VifiUSDC` prices every
     /// deposit and every fulfilment against. The budget is enforced where the R is minted for exactly that reason: there
     /// is no un-minting it afterwards.
+    /// @dev IT IS NEVER ASKED OF A CLOSED ENTRY, AND MUST NOT BE. The touch cancels the parked R and
+    /// leaves `S_U` at the user claim (`TerminationLib.terminate`), so `S_U - S_R` there is the
+    /// senior claim, not a purse. Every caller skips terminated entries (`WaterfallLib`'s sums
+    /// and stages) or is gated `notTerminated` (the issuance paths through `lambda`/`fundedR`).
     function headroom(MetaVifi.Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
@@ -349,6 +353,11 @@ library CoreLib {
         bytes32 id
     ) internal view returns (uint256) {
         MetaVifi.Currency storage c = currency(currencies, id);
+        // A closed venue has no pool depth left to remove, and the touch cancelled its parked R,
+        // so `S_R` is the pool's stranded wei and the `P_R` below would divide by it. Every other
+        // caller is behind `notTerminated` or `liquidCapacity`'s own early return; this is the
+        // public view's answer.
+        if (c.terminated) return 0;
         (uint256 xR, uint256 yF) = reserves(poolManager, c);
         uint256 sF = c.ft.totalSupply();
         uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked

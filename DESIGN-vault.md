@@ -204,7 +204,8 @@ Term for term:
 | `V_F(Z_F) + V_R(Z_R)` | `parked` | `MetaVifi._marks` |
 
 It is canon's `N`, exactly, and `B_U` is correctly excluded (the docblock argues it: "`c.qU` and
-NOT `c.bU`"). Two gaps remain, neither of them composition:
+NOT `c.bU`"). A terminated entry is skipped (D127): its `NAV_LP` collapsed to `A_U` at the touch,
+and what its escrow still holds is the user claim and the rent. Two gaps remain, neither of them composition:
 
 1. **Decimal domain.** `navL()` returns USDC-6; vifiUSDC needs 18d WAD (vifiusdc §2.2; vificore
    §6.6 "Named views do not scale… `nav()` returns 18d WAD").

@@ -87,9 +87,10 @@ library WaterfallLib {
     /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
     /// weight rather than as a revert. BOTH branches also step over the entry in their own loops
     /// now (#190): the gain branch always did, and the impairment stage's debit loop
-    /// (`_absorbStage`) had to gain the same skip once `TerminationLib.claimFiat` made a
-    /// terminated entry's buckets no longer provably empty. `_absorbStage` names the full
-    /// argument where its own loop lives.
+    /// (`_absorbStage`) had to gain the same skip once a terminated entry's buckets were no
+    /// longer provably empty -- and since the touch leaves the escrow at the user claim over a
+    /// dust `S_R`, that skip is what keeps the senior claim out of the Purse stage.
+    /// `_absorbStage` names the full argument where its own loop lives.
     /// @dev AND THE GAIN LOOP'S `continue` IS NOT A STATICITY NICETY, IT IS AN OVER-RECOGNITION
     /// GUARD, MEASURED. Drop it and the shares are computed against a denominator the terminated
     /// entry is NOT part of, so they sum to more than the gain: on the two-currency fixture in
@@ -541,26 +542,19 @@ library WaterfallLib {
     /// mark to apportion across in either direction. The rule, and the prior art that reached it
     /// independently, are recorded once at `_escrowTotal`; the backing bound is the other
     /// question and gets the other sum, also recorded there.
-    /// @dev THE HARM IT IS *NOT* PREVENTING, WRITTEN DOWN SO IT IS NOT RE-ASSERTED. An earlier
-    /// rationale for this said a stage-2 debit against a terminated entry would take Beta and
-    /// Fiat money. It cannot, on two independent counts: `VaultStage` has no Beta rung at all
-    /// (see the enum), and the Purse stage's `have` is `CoreLib.headroom(c)` = `S_U - S_R`, which cannot
-    /// reach `S_R` -- the user claim's backing -- however large the computed share. The enum and
-    /// that cap are what hold the Vault -> Beta -> Fiat ordering; this weight is about staticity.
-    /// @dev THE DEBIT LOOP SKIPS A TERMINATED ENTRY, AND THE REASON IS NAMED HERE RATHER THAN
-    /// LEFT TO BE REDISCOVERED. A terminated entry's three stage buckets were provably empty right
-    /// up until `TerminationLib.claimFiat` (`:108`) added a FOURTH `_burn` call site, gated
-    /// `whenTerminated` rather than `notTerminated` like the other three: each claim burns R
-    /// against the entry's frozen `P_R` and surfaces `V_R(d_R)` as fresh headroom by design
-    /// (`TerminationLib.sol:90-93`). So `S_U == S_R` does NOT hold once a terminated entry has
-    /// been claimed against, and `CoreLib.headroom(c)` is non-zero from the first claim onward --
-    /// the precondition the old no-skip argument rested on is false, not merely untested.
-    /// @dev THE SKIP IS LOAD-BEARING FOR THE WEIGHT, NOT ONLY THE CAP. `_escrowTotal({liveOnly:
-    /// true})` already excludes a terminated entry from `eTotal`; without this skip the loop still
-    /// visited it, so pass 1's `need * E_U(i) / eTotal` priced its share against a total it is not
-    /// part of -- a share nothing proportions. Skipping the entry keeps the weight set and the
-    /// debit set in agreement, and keeps the Purse stage off a terminated entry's `sU` entirely,
-    /// rather than merely bounded by headroom.
+    /// @dev THE DEBIT LOOP SKIPS A TERMINATED ENTRY, AND SINCE THE TOUCH CANCELS THE PARKED R IT IS
+    /// THE SKIP THAT HOLDS SENIORITY. `TerminationLib.terminate` leaves a closed entry's `sU` at
+    /// exactly the user claim and its `S_R` at the pool's stranded wei (ruling 2026-10-08), so the
+    /// Purse stage's `have`, `CoreLib.headroom(c) = S_U - S_R`, would read the WHOLE senior claim
+    /// as purse. Without this skip the `C_U` stage could pay the vault's loss out of the dollars
+    /// standing behind a closed currency's holders, inverting Vault -> Beta -> Fiat (`:429`) --
+    /// `VaultStage` has no Beta rung, so this skip and the `liveOnly` weight are what keep both
+    /// the rent and the user claim out of the junior waterfall.
+    /// @dev THE SKIP IS LOAD-BEARING FOR THE WEIGHT AS WELL. `_escrowTotal({liveOnly: true})`
+    /// excludes a terminated entry from `eTotal`; without this skip the loop would still visit it,
+    /// so pass 1's `need * E_U(i) / eTotal` would price its share against a total it is not part
+    /// of -- a share nothing proportions. Skipping the entry keeps the weight set and the debit
+    /// set in agreement.
     function _absorbStage(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -647,16 +641,15 @@ library WaterfallLib {
     /// spends each bucket to the unit before the next is touched, so the two agree exactly;
     /// this reads the buckets because `terminate` must not run the stages to find out.
     /// @dev IT SKIPS A TERMINATED ENTRY, FOR THE SAME REASON `_absorbStage` DOES (WRITTEN OUT IN
-    /// FULL THERE): `terminate` zeroes `H_U` and `Q_U`, but `TerminationLib.claimFiat` surfaces
-    /// non-zero headroom on a terminated entry by design, so "contributes zero by construction" no
-    /// longer holds past the first claim. Without the skip this total would overstate what
-    /// `_absorbStage` can actually drain, and `impairmentResidual`'s `vaultClaim` output (the
-    /// capacity `_realizationNeed` and `terminate` refuse stage 3 against, `:396-403`) would be
-    /// wrong in the same direction -- an inflated `vaultClaim` can make their shared
+    /// FULL THERE): a closed entry's `S_U` is the user claim over a dust `S_R`, so
+    /// `CoreLib.headroom` would count the senior claim as Vault capacity. Without the skip this
+    /// total would overstate what `_absorbStage` can actually drain, and `impairmentResidual`'s
+    /// `vaultClaim` output (the capacity `_realizationNeed` and `terminate` refuse stage 3 against)
+    /// would be wrong in the same direction -- an inflated `vaultClaim` can make their shared
     /// `residual <= vaultClaim` guard read "covered" when it is not, which answers
     /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach and
-    /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door,
-    /// `:429`) on an affected VFE.
+    /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door, `:429`)
+    /// on an affected VFE.
     /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
     function _vaultClaimTotal(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32[] storage currencyIds)
         private
@@ -749,15 +742,24 @@ library WaterfallLib {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
-            (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
             MetaVifi.Currency storage c = currencies[id];
+            // A CLOSED ENTRY'S `NAV_LP` IS ZERO, AND IT IS SKIPPED RATHER THAN SUMMED TO ZERO.
+            // Theorem 2 collapsed the Vault's share through the hub to the float at the touch
+            // (`:848`), so what is left in this entry is the user claim in `sU` and the rent in
+            // `bU` -- a liability and somebody else's money, neither of them the vault's. Summing
+            // it would read the escrow through `CoreLib.headroom` as a purse: with the parked R
+            // cancelled `S_R` is dust, so `S_U - S_R` is the whole user claim, and vifiUSDC would
+            // price its shares off dollars owed to the holders of a closed currency.
+            if (c.terminated) continue;
+            (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
             // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
             // Guarantor's rent and belongs to Proposition 9's separate claimant.
             total += (c.qU + c.hU + CoreLib.headroom(c)) * USDC_TO_WAD + position + parked;
         }
     }
 
-    /// @dev `MetaVifi.navLP(id)`'s body: the position mark alone, floored to 6 dp.
+    /// @dev `MetaVifi.navLP(id)`'s body: the position mark alone, floored to 6 dp. Zero for a closed
+    /// currency, whose position the touch unwound (`_marks` says why it does not divide).
     function navLP(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
         external
         view
@@ -799,49 +801,33 @@ library WaterfallLib {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         // Principal only: the vpAMM position cannot accrue LP fees (`CoreLib.reserves` says why).
         (uint256 rtAmt, uint256 ftAmt) = CoreLib.reserves(poolManager, c);
-        // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
-        // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
-        // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's
-        // `mulDiv` panics on a zero denominator, so without this line one emptied currency panics
-        // `navL()` for the whole registry -- and `navL()` is what the vifiUSDC strategy reports as
-        // its share price.
+        // === A CLOSED ENTRY, OR ONE WITH NO REDEMPTION SUPPLY, MARKS ZERO RATHER THAN DIVIDING (#187).
+        // `pR` is `S_F/S_R` and OZ's `mulDiv` panics on a zero denominator, so without this line one
+        // such entry panics `navLP(id)` -- and, through `navWad`, would have panicked `navL()` for
+        // the whole registry, which is what the vifiUSDC strategy reports as its share price.
         //
-        // THE ANSWER IS ZERO BY CONSTRUCTION AND NOT BY LUCK. With no R in existence the pool holds
-        // none and the parked book is empty, so every numerator below is already zero; what is
-        // undefined is only the rate they would have been divided by.
+        // A TERMINATED ENTRY REACHES IT ON EVERY TERMINATION NOW, NOT AS AN EDGE CASE. The touch
+        // cancels the whole parked R book (ruling 2026-10-08, `TerminationLib.terminate`), so
+        // `S_R` is left as the wei the pool's rounding stranded: zero, or a few wei over which
+        // `pR` is a ratio about dust. The answer is zero by canon rather than by construction --
+        // the position and the parked books collapsed to the float at the touch, so a closed
+        // entry's `NAV_LP` is zero (Definition 11) -- and `navWad` skips the entry before it gets
+        // here; `navLP(id)` is what still asks.
+        //
+        // A LIVE ENTRY KEEPS THE SUPPLY HALF OF THE GUARD, AND THE BURDEN IS STILL A PROOF. The
+        // claim path that used to drive a currency's `S_R` toward zero is gone, but canon admits a
+        // live currency whose circulating fiat falls to zero, after which "P8 drains `X_R` flat"
+        // (`:406`) and the exercise can take the redemption supply down to residue. AGENTS.md
+        // section 11 admits a guard where a call can plausibly succeed while violating it; removing
+        // this needs a proof that `S_R` cannot reach zero on a live entry, not the absence of a
+        // measurement showing that it can.
         //
         // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
         // answer, and `CoreLib.rr`'s `type(uint256).max` sentinel does NOT transfer here. `rr` gets
-        // away with it because its one consumer never divides by it -- `convertExcessHeadroom`
-        // compares `S_U` against `RR^max * S_R`, well defined at zero. Every consumer of `pR` does
-        // arithmetic with it, and the first settles it: `dMark` is `pR + rho`, so the sentinel
-        // OVERFLOWS. It would not avoid the revert, it would turn panic `0x12` into panic `0x11` and
-        // move the failure a frame further from its cause. A rate of zero is no better in the other
-        // direction: `dMark` would read `rho`, quietly stop equalling the lock, and `liquidCapacity`
-        // would return zero where it should have shouted. So the honest answer -- "this currency has
-        // no supply to have a ratio of" -- stays, `pR` and `dMark` keep reverting there, and what a
-        // settled currency was worth is its own `lockedD`.
-        //
-        // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
-        // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
-        // `navL()` is the sum `nav()` projects and vifiUSDC prices every share against -- for every
-        // currency at once, permanently. Nor is the
-        // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
-        // at +125 B under viaIR while this lived on `MetaVifi`, because the optimizer shares the
-        // getter better than a copy.
-        //
-        // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
-        // Driving a currency to full collection (the Issuer takes its book after the close, then
-        // holder and Issuer claim everything they hold,
-        // `test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected`) bottoms out at a few
-        // hundred wei of fiat and a few of R left as protocol-held dust (219 and 2 when first
-        // measured, on a book that was never seeded), so `pR` still has a denominator and this branch is not entered. That shows the panic
-        // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
-        // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
-        // guard where a call can plausibly succeed while violating it, and the burden here sits with
-        // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
-        // absence of a measurement showing that it can.
-        if (c.rt.totalSupply() == 0) return (0, 0);
+        // away with it because its one consumer never divides by it. Every consumer of `pR` does
+        // arithmetic with it: `dMark` is `pR + rho`, so the sentinel OVERFLOWS, and a rate of zero
+        // would have `dMark` read `rho` and quietly stop equalling the lock.
+        if (c.terminated || c.rt.totalSupply() == 0) return (0, 0);
         uint256 _rho = CoreLib.rho(poolManager, c);
         uint256 D = CoreLib.pR(c) + _rho;
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
