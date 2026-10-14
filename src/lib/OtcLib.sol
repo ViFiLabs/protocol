@@ -177,8 +177,9 @@ library OtcLib {
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (0, 0);
 
-            // One raw USDC unit's worth of fiat is held back: the fee's own floor leaves a residue of
-            // up to one raw unit, which multiplies through `p` and could land the leg past the floor.
+            // One raw USDC unit's worth of fiat is held back. It was needed while the fee floored,
+            // whose residue of up to one raw unit could land the leg past the floor; the fee now
+            // rounds up (#101), so the net never exceeds `cap*(1-gamma)` and this is spare margin.
             uint256 held = _floorZF(c, o.floorZF) + f.p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
             uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, f.p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
@@ -201,7 +202,7 @@ library OtcLib {
         bytes32 ccy,
         ForwardFillLocals memory f
     ) private {
-        f.fee = Math.mulDiv(f.filled, c.gamma, 1e18);
+        f.fee = Math.mulDiv(f.filled, c.gamma, 1e18, Math.Rounding.Ceil);
         (f.alphaShare, f.betaShare, f.liveShares) = CoreLib.splitFee(c, f.fee);
         f.ftOut = Math.mulDiv((f.filled - f.fee) * USDC_TO_WAD, f.p, 1e18);
 
@@ -302,7 +303,7 @@ library OtcLib {
         ReverseFillLocals memory f
     ) private {
         uint256 gross = Math.mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD;
-        f.fee = Math.mulDiv(gross, c.gamma, 1e18);
+        f.fee = Math.mulDiv(gross, c.gamma, 1e18, Math.Rounding.Ceil);
         (f.alphaShare, f.betaShare, f.liveShares) = CoreLib.splitFee(c, f.fee);
         f.usdcOut = gross - f.fee;
 
@@ -332,7 +333,8 @@ library OtcLib {
     /// @dev The P step for a fill, narrowed: no mint, no burn. The fill used to check the core's own
     /// fiat balance moved by exactly its fiat leg, but the leg now moves at the core's single
     /// transfer, and a whole-swap balance check in `MetaVifi` costs about 800 B that EIP-170 does
-    /// not leave. What stays checkable here is that the fill issued nothing.
+    /// not leave. What stays checkable here is that the fill issued nothing; that the parked book
+    /// is backed is the door's own P step (`CoreLib.assertLocations`, #81).
     function _assertSupplyUnchanged(MetaVifi.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
         if (c.ft.totalSupply() != supplyBefore) revert MetaVifi.OtcFiatLocationInvariantViolated(ccy);
     }

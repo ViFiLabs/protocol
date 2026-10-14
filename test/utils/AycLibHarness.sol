@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {AycLib} from "src/lib/AycLib.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+
+contract AycLibHarness {
+    DataTypes.AycRegistry internal registry;
+    mapping(address => uint256) public aycMarked;
+    IERC20 internal immutable i_usdc;
+
+    constructor(IERC20 _usdc) {
+        i_usdc = _usdc;
+    }
+
+    function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external {
+        AycLib.listAdapter(registry, i_usdc, venue, params);
+    }
+
+    function delistAdapter(address venue) external {
+        AycLib.delistAdapter(registry, aycMarked, venue);
+    }
+
+    /// @dev Test-only: isolates the watermark from the venue's own principal and value.
+    function setMarked(address venue, uint256 value) external {
+        aycMarked[venue] = value;
+    }
+
+    function deployIdle(address venue, uint256 amount) external returns (uint256) {
+        return AycLib.deployIdle(registry, aycMarked, i_usdc, venue, amount);
+    }
+
+    function fund(uint256 amount) external returns (uint256) {
+        return AycLib.fund(registry, aycMarked, i_usdc, amount);
+    }
+
+    function lowerWatermarksForRaise(uint256 realized) external {
+        AycLib.lowerWatermarksForRaise(registry, aycMarked, realized);
+    }
+
+    function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
+        return registry.params[venue];
+    }
+
+    function adapters(uint256 index) external view returns (address) {
+        return registry.venues[index];
+    }
+
+    function adapterCount() external view returns (uint256) {
+        return registry.venues.length;
+    }
+
+    function aycValue() external view returns (uint256) {
+        return AycLib.value(registry, aycMarked);
+    }
+
+    function aycStatus() external view returns (uint256, address[] memory) {
+        return AycLib.status(registry, aycMarked);
+    }
+
+    function snapshot() external view returns (uint256, uint256[] memory, bool[] memory) {
+        return AycLib.snapshot(registry, aycMarked);
+    }
+}

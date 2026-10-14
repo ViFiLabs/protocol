@@ -22,7 +22,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 library BackingBound {
     /// @dev The bound's LEFT side: every dollar the singleton is accountable for.
     function mU(MetaVifi meta, bytes32[] memory ids) internal view returns (uint256 total) {
-        total = meta.aU();
+        // `T_U` too: with the purse live the aggregate is `A_U + T_U + Sum_i E_U(i)` (Definition
+        // 14), and a sum without it under-reports by exactly the accrued fees.
+        total = meta.aU() + meta.tU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
             total += c.sU + c.hU + c.qU + c.bU;

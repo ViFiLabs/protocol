@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+
+contract AycLibTest is Test {
+    AdapterAssetMock internal asset;
+    AycLibHarness internal core;
+    FaultyAYCAdapter internal first;
+    FaultyAYCAdapter internal second;
+    uint256 internal constant CAP = 100e6;
+
+    function setUp() public {
+        asset = new AdapterAssetMock();
+        core = new AycLibHarness(IERC20(address(asset)));
+        first = new FaultyAYCAdapter(address(core), address(asset));
+        second = new FaultyAYCAdapter(address(core), address(asset));
+        asset.mint(address(core), 200e6);
+    }
+
+    function _list(FaultyAYCAdapter venue, uint256 cap) internal {
+        core.listAdapter(address(venue), DataTypes.AdmissionParams(cap, 2_000));
+    }
+
+    function _fundBoth() internal {
+        _list(first, CAP);
+        _list(second, CAP);
+        core.deployIdle(address(first), CAP);
+        core.deployIdle(address(second), CAP);
+    }
+
+    function test_lowerWatermarksForRaise_assignsOnlyRemainingReadableLosses() public {
+        _fundBoth();
+        first.lose(30e6);
+        second.lose(50e6);
+
+        core.lowerWatermarksForRaise(60e6);
+        assertEq(core.aycMarked(address(first)), 70e6);
+        assertEq(core.aycMarked(address(second)), 70e6);
+
+        second.setUnreadable(true);
+        core.lowerWatermarksForRaise(20e6);
+        assertEq(core.aycMarked(address(first)), 70e6, "a fully assigned loss cannot be assigned again");
+        assertEq(core.aycMarked(address(second)), 70e6, "an unreadable venue keeps its mark");
+    }
+
+    function test_lowerWatermarksForRaise_leavesHealthyVenueUnchanged() public {
+        _fundBoth();
+        first.lose(30e6);
+        core.lowerWatermarksForRaise(40e6);
+        assertEq(core.aycMarked(address(first)), 70e6);
+        assertEq(core.aycMarked(address(second)), CAP, "other losses do not lower a healthy venue");
+    }
+
+    function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500);
+        vm.expectEmit(true, false, false, true, address(core));
+        emit IMetaVifi.AdapterListed(address(first), params);
+        core.listAdapter(address(first), params);
+        _list(second, 0);
+        assertEq(core.adapterCount(), 2);
+        assertEq(core.adapters(0), address(first));
+        assertEq(core.adapters(1), address(second));
+        DataTypes.AdmissionParams memory stored = core.admissionParams(address(first));
+        assertEq(stored.exposureCap, CAP);
+        assertEq(stored.maxGainBps, 500);
+    }
+
+    function test_listAdapter_refusesZeroDuplicateAndCodelessAddresses() public {
+        vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
+        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0));
+        address noCode = makeAddr("no code");
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AdapterHasNoCode.selector, noCode));
+        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0));
+        _list(first, CAP);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AlreadyListed.selector, address(first)));
+        _list(first, CAP);
+        assertEq(core.adapterCount(), 1);
+    }
+
+    function test_listAdapter_refusesWrongCoreWrongAssetAndAsynchronousVenue() public {
+        FaultyAYCAdapter wrong = new FaultyAYCAdapter(address(this), address(asset));
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__WrongCore.selector, address(core), address(this)));
+        _list(wrong, CAP);
+        wrong = new FaultyAYCAdapter(address(core), address(0x1234));
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__WrongUsdc.selector, address(asset), address(0x1234)));
+        _list(wrong, CAP);
+        first.setSynchronous(false);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AsynchronousAdapter.selector, address(first)));
+        _list(first, CAP);
+        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_listAdapter_refusesGainCeilingAboveRange() public {
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GainCeilingOutOfRange.selector, 10_001));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 10_001));
+    }
+
+    function test_deployIdle_capUsesPrincipalAndRefusesCapPlusOne() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 10e6);
+        assertEq(core.aycValue(), 110e6);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__ExposureCapExceeded.selector, address(first), CAP, 1, CAP));
+        core.deployIdle(address(first), 1);
+        assertEq(first.principal(), CAP);
+        assertEq(core.aycMarked(address(first)), CAP);
+    }
+
+    function test_deployIdle_zeroCapRetainsVenueAndDisablesEvenZeroDeposit() public {
+        _list(first, 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__ExposureCapExceeded.selector, address(first), 0, 0, 0));
+        core.deployIdle(address(first), 0);
+        assertEq(core.adapters(0), address(first));
+        assertEq(core.aycValue(), 0);
+    }
+
+    function test_deployIdle_refusesAnUnlistedVenue() public {
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(first)));
+        core.deployIdle(address(first), 1);
+    }
+
+    /*  delisting  */
+
+    function test_delistAdapter_removesTheRowEmitsAndKeepsPaymentOrder() public {
+        FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
+        _list(first, CAP);
+        _list(second, CAP);
+        _list(third, CAP);
+        vm.expectEmit(true, false, false, false, address(core));
+        emit IMetaVifi.AdapterDelisted(address(second));
+        core.delistAdapter(address(second));
+        assertEq(core.adapterCount(), 2);
+        assertEq(core.adapters(0), address(first), "earlier venue keeps its place");
+        assertEq(core.adapters(1), address(third), "later venue moves up, order kept");
+        DataTypes.AdmissionParams memory stored = core.admissionParams(address(second));
+        assertEq(stored.exposureCap, 0, "the admission row is cleared");
+        assertEq(stored.maxGainBps, 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(second)));
+        core.deployIdle(address(second), 1);
+    }
+
+    function test_delistAdapter_removesTheOnlyAndTheLastVenue() public {
+        _list(first, CAP);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+        _list(first, CAP);
+        _list(second, CAP);
+        core.delistAdapter(address(second));
+        assertEq(core.adapterCount(), 1);
+        assertEq(core.adapters(0), address(first));
+    }
+
+    function test_delistAdapter_refusesAnUnlistedVenue() public {
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(first)));
+        core.delistAdapter(address(first));
+    }
+
+    function test_delistAdapter_refusesNonzeroPrincipalAlone() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        core.setMarked(address(first), 0);
+        first.lose(CAP);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), CAP, 0, 0));
+        core.delistAdapter(address(first));
+    }
+
+    function test_delistAdapter_refusesNonzeroWatermarkAlone() public {
+        _list(first, CAP);
+        core.setMarked(address(first), 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), 0, 1, 0));
+        core.delistAdapter(address(first));
+    }
+
+    /// @dev A funded venue fails all three checks at once. The valuation check alone cannot be
+    /// isolated on `BaseAYCAdapter`, which reports zero value while its principal is zero, so a
+    /// donation to an unfunded venue does not block delisting.
+    function test_delistAdapter_refusesAFundedVenue() public {
+        _fundBoth();
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), CAP, CAP, CAP));
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 2);
+    }
+
+    /// @dev A failed read cannot prove the venue is empty, so it is never delisted. The unreadable
+    /// venue has to be unwound or fixed first, then delisted once its read works again.
+    function test_delistAdapter_refusesAnUnreadableVenueEvenWhenItLooksEmpty() public {
+        _list(first, CAP);
+        first.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        core.delistAdapter(address(first));
+        first.setUnreadable(false);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_delistAdapter_succeedsOnceFundUnwoundTheVenueAndLeavesTheOtherUntouched() public {
+        _fundBoth();
+        core.fund(CAP);
+        assertEq(first.principal(), 0);
+        assertEq(core.aycMarked(address(first)), 0);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 1);
+        assertEq(core.adapters(0), address(second));
+        assertEq(core.aycValue(), CAP, "the other venue's value is unchanged");
+        assertEq(core.aycMarked(address(second)), CAP);
+        assertEq(second.principal(), CAP);
+        core.fund(2 * CAP);
+        assertEq(asset.balanceOf(address(core)), 2 * CAP, "the other venue still pays");
+    }
+
+    /// @dev Every registry read skips a delisted venue: a balance or a failed read there changes
+    /// nothing, and `fund` never calls it.
+    function test_delistAdapter_removedVenueIsNotIteratedByAnyRegistryRead() public {
+        _fundBoth();
+        core.fund(CAP);
+        core.delistAdapter(address(first));
+        asset.mint(address(first), 7e6);
+        assertEq(core.aycValue(), CAP);
+        first.setUnreadable(true);
+        (uint256 total, address[] memory failed) = core.aycStatus();
+        assertEq(total, CAP);
+        assertEq(failed.length, 0);
+        (uint256 snapTotal, uint256[] memory values,) = core.snapshot();
+        assertEq(snapTotal, CAP);
+        assertEq(values.length, 1);
+        first.setCannotPay(true);
+        core.fund(CAP + CAP / 2);
+        assertEq(asset.balanceOf(address(first)), 7e6, "fund did not touch the delisted venue");
+        assertEq(second.principal(), CAP / 2, "the listed venue paid");
+    }
+
+    /// @dev A venue that returns has no watermark and no principal from its first life: it is
+    /// treated as new, so a deposit books only its own amount.
+    function test_delistAdapter_relistedVenueCarriesNoStaleWatermark() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        core.fund(2 * CAP);
+        core.delistAdapter(address(first));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500));
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.admissionParams(address(first)).exposureCap, 40e6, "new row, not the old one");
+        assertEq(core.adapters(0), address(first));
+        core.deployIdle(address(first), 40e6);
+        assertEq(core.aycMarked(address(first)), 40e6);
+        assertEq(core.aycValue(), 40e6);
+    }
+
+    function test_fund_pullsInListingOrderAndStopsAtTheRequiredAmount() public {
+        _fundBoth();
+        core.fund(150e6);
+        assertEq(asset.balanceOf(address(core)), 150e6);
+        assertEq(first.principal(), 0);
+        assertEq(second.principal(), 50e6);
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.aycMarked(address(second)), 50e6);
+    }
+
+    /// @dev A venue's value is not what it can pay right now: a lending vault's withdrawal
+    /// can revert above its own liquidity bound even though the position is worth more. Before
+    /// the fix, a pull sized only by value (100) would hit that bound, revert whole, and skip
+    /// the venue entirely -- `fund(120)` would then revert `VenueCannotPay` even though 160 is
+    /// really available between the two venues. The fix caps the pull by `withdrawableNow()`
+    /// first, so the venue pays what it can and the rest is pulled from the next one.
+    function test_fund_pullsPartialLiquidityBeforeMovingToTheNextVenue() public {
+        _list(first, CAP);
+        _list(second, CAP);
+        core.deployIdle(address(first), CAP);
+        core.deployIdle(address(second), CAP);
+        first.setLiquidityCap(60e6);
+
+        core.fund(120e6);
+
+        assertEq(asset.balanceOf(address(core)), 120e6, "both venues' liquid portions were pulled");
+        assertEq(first.principal(), 40e6, "first paid exactly its 60 of liquidity");
+        assertEq(second.principal(), 40e6, "second paid the remaining 60");
+        assertEq(core.aycMarked(address(first)), 40e6);
+        assertEq(core.aycMarked(address(second)), 40e6);
+    }
+
+    /// @dev A failed `withdrawableNow` read must not block the pull: it is treated the same as
+    /// a reported zero, "unknown", and the existing `withdrawExact` try/catch is still what
+    /// decides whether the venue can actually pay. `first` answers `valuationInUSDC` normally
+    /// here -- only its liquidity read fails -- so without the "unknown, don't cap" rule the
+    /// pull would be capped at zero and the venue skipped even though it can pay in full.
+    function test_fund_treatsAFailedLiquidityReadAsUnknownNotIlliquid() public {
+        _fundBoth();
+        first.setLiquidityUnreadable(true);
+        core.fund(120e6);
+        assertEq(asset.balanceOf(address(core)), 120e6, "first paid in full despite the failed liquidity read");
+        assertEq(first.principal(), 0);
+        assertEq(second.principal(), 80e6);
+    }
+
+    function test_fund_skipsUnreadableVenueAndReportsItsHeldValue() public {
+        _fundBoth();
+        first.setUnreadable(true);
+        vm.expectEmit(true, false, false, true, address(core));
+        emit IMetaVifi.AdapterUnreadable(address(first), CAP);
+        core.fund(80e6);
+        assertEq(first.principal(), CAP);
+        assertEq(second.principal(), 20e6);
+        (uint256 value, address[] memory failed) = core.aycStatus();
+        assertEq(value, 120e6);
+        assertEq(failed.length, 1);
+        assertEq(failed[0], address(first));
+        (uint256 total, uint256[] memory values, bool[] memory readable) = core.snapshot();
+        assertEq(total, value);
+        assertEq(values[0], CAP);
+        assertFalse(readable[0]);
+        assertTrue(readable[1]);
+    }
+
+    function test_fund_skipsVenueThatCannotPay() public {
+        _fundBoth();
+        first.setCannotPay(true);
+        core.fund(80e6);
+        assertEq(first.principal(), CAP);
+        assertEq(second.principal(), 20e6);
+    }
+
+    function test_fund_rollsBackShortPaymentBeforeTryingNextVenue() public {
+        _fundBoth();
+        first.setShortPay(true);
+        core.fund(80e6);
+        assertEq(asset.balanceOf(address(first)), CAP);
+        assertEq(first.principal(), CAP);
+        assertEq(asset.balanceOf(address(core)), 80e6);
+        assertEq(second.principal(), 20e6);
+    }
+
+    function test_fund_rollsBackPostPullReadFailureBeforeTryingNextVenue() public {
+        _fundBoth();
+        first.setFailAfterPull(true);
+        core.fund(80e6);
+        assertFalse(first.unreadable());
+        assertEq(first.principal(), CAP);
+        assertEq(asset.balanceOf(address(first)), CAP);
+        assertEq(second.principal(), 20e6);
+    }
+
+    function test_fund_exhaustionRollsBackSuccessfulEarlierPulls() public {
+        _fundBoth();
+        second.setCannotPay(true);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MetaVifi.VenueCannotPay.selector,
+                CAP,
+                150e6,
+                abi.encodeWithSignature("Error(string)", "FaultyAYCAdapter: cannot pay")
+            )
+        );
+        core.fund(150e6);
+        assertEq(asset.balanceOf(address(core)), 0);
+        assertEq(first.principal(), CAP);
+        assertEq(core.aycMarked(address(first)), CAP);
+    }
+
+    function test_fund_idleCashAvoidsVenueReads() public {
+        _list(first, CAP);
+        first.setUnreadable(true);
+        core.fund(100e6);
+        assertEq(asset.balanceOf(address(core)), 200e6);
+    }
+
+    function test_deployIdle_repeatedDepositsAndWithdrawalUseRemainingBasis() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), 60e6);
+        core.deployIdle(address(first), 40e6);
+        asset.burn(address(core), 100e6);
+        core.fund(25e6);
+        assertEq(first.principal(), 75e6);
+        core.deployIdle(address(first), 25e6);
+        assertEq(first.principal(), CAP);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__ExposureCapExceeded.selector, address(first), CAP, 1, CAP));
+        core.deployIdle(address(first), 1);
+    }
+
+    function test_fuzz_deployIdle_capBoundary(uint96 capSeed, uint96 initialSeed) public {
+        uint256 cap = bound(uint256(capSeed), 1, 200e6);
+        uint256 initial = bound(uint256(initialSeed), 0, cap);
+        _list(first, cap);
+        core.deployIdle(address(first), initial);
+        core.deployIdle(address(first), cap - initial);
+        assertEq(first.principal(), cap);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__ExposureCapExceeded.selector, address(first), cap, 1, cap));
+        core.deployIdle(address(first), 1);
+    }
+
+    function test_deployIdle_booksLossDuringDeposit() public {
+        _list(first, 200e6);
+        core.deployIdle(address(first), 100e6);
+        first.setDepositLoss(120e6);
+        assertEq(core.deployIdle(address(first), 100e6), 120e6);
+        assertEq(core.aycMarked(address(first)), 80e6);
+        assertEq(core.aycValue(), 80e6);
+        assertEq(first.principal(), 200e6);
+    }
+
+    function test_fund_reportsWithdrawalFrictionAgainstOnlyThePayingVenue() public {
+        _fundBoth();
+        first.setWithdrawalLoss(10e6);
+        assertEq(core.fund(80e6), 10e6);
+        assertEq(asset.balanceOf(address(core)), 80e6);
+        assertEq(core.aycMarked(address(first)), 10e6);
+        assertEq(core.aycMarked(address(second)), CAP);
+    }
+}

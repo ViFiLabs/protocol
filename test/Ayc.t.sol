@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Errors} from "src/utils/Errors.sol";
+import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -26,7 +30,7 @@ import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 /// registry. `meta` is a `MetaVifiHarness` so the mint helper below can drive `_mint`
 /// directly, the same reason `Mint.t.sol` needs one -- `split`, the function this fixture
 /// used to call, is gone now that `expansion` supersedes it.
-contract AycTest is ForkFixture {
+abstract contract AycFixture is ForkFixture {
     /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
     /// basis. Far above anything sUSDS earns on these horizons -- 30 days is ~0.5% --
     /// so it never binds on honest yield, while a venue claiming a multiple of what
@@ -74,14 +78,14 @@ contract AycTest is ForkFixture {
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployCore();
-        // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
+        // `lp` stands in for the vault, as `Genesis.t.sol` binds it.
         meta.setVault(lp);
-        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
-        meta.setAdapter(address(adapter));
+        adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -210,44 +214,72 @@ contract AycTest is ForkFixture {
     function _valueAum() internal view returns (uint256) {
         return BackingBound.valueAum(meta);
     }
+}
 
+contract AycTest is AycFixture {
     /*  the venue pointer  */
 
-    function test_setAdapter_bindsTheVenue() public {
+    function test_listAdapter_listsTheVenue() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
-        assertEq(address(fresh.adapter()), address(0), "unbound until set");
-        fresh.setAdapter(address(venue));
-        assertEq(address(fresh.adapter()), address(venue), "bound");
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
+        assertEq(fresh.adapterCount(), 0, "unbound until set");
+        fresh.listAdapter(address(venue), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        vm.snapshotGasLastCall("listAdapter");
+        assertEq(fresh.adapters(0), address(venue), "bound");
     }
 
-    /// @dev The venue custodies real dollars, so the pointer takes the same deployer gate
-    /// `setFactory` takes: an address that can re-point it can strand every
-    /// deployed dollar at the old venue.
-    function test_setAdapter_revertsForAnUnappointedCaller() public {
+    /// @dev Admission is a Curator action. The fixture assigns no role to lp.
+    function test_listAdapter_revertsForAnUnappointedCaller() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setAdapter.selector));
-        fresh.setAdapter(address(venue));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
+        fresh.listAdapter(address(venue), DataTypes.AdmissionParams(type(uint256).max, 2_000));
     }
 
-    /// @dev Once-only, for the same reason: a second bind would leave the dollars already
-    /// swapped into sUSDS unreachable, since `aycValue` and `_fund` both read only the
-    /// current pointer.
-    function test_setAdapter_revertsWhenAlreadySet() public {
-        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
-        vm.expectRevert(MetaVifi.AdapterAlreadySet.selector);
-        meta.setAdapter(address(second));
+    /// @dev A new listing keeps the first venue reachable and preserves listing order.
+    function test_listAdapter_acceptsASecondVenue() public {
+        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        meta.listAdapter(address(second), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        assertEq(meta.adapterCount(), 2);
+        assertEq(meta.adapters(1), address(second));
     }
 
-    /// @dev A zero venue is not "no venue": it would pass the once-only guard's
-    /// already-set test forever after, so binding zero would permanently consume the one
-    /// bind this core gets.
-    function test_setAdapter_revertsForZeroAdapter() public {
+    /// @dev Delisting is the Curator's door too, and an empty venue leaves through it.
+    function test_delistAdapter_removesAnEmptyVenue() public {
+        vm.expectEmit(true, false, false, false, address(meta));
+        emit IMetaVifi.AdapterDelisted(address(adapter));
+        meta.delistAdapter(address(adapter));
+        assertEq(meta.adapterCount(), 0);
+        assertEq(meta.aycValue(), 0);
+    }
+
+    function test_delistAdapter_revertsForAnUnappointedCaller() public {
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.delistAdapter.selector));
+        meta.delistAdapter(address(adapter));
+    }
+
+    function test_delistAdapter_revertsWhileTheVenueHoldsDollars() public {
+        _createNgn();
+        meta.deployIdle(address(adapter), 25_000e6);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.AYC__VenueNotEmpty.selector,
+                address(adapter),
+                adapter.principal(),
+                meta.aycMarked(address(adapter)),
+                adapter.valuationInUSDC()
+            )
+        );
+        meta.delistAdapter(address(adapter));
+        assertEq(meta.adapterCount(), 1);
+    }
+
+    function test_listAdapter_revertsForZeroAdapter() public {
         MetaVifi fresh = _deployCore();
-        vm.expectRevert(MetaVifi.ZeroAdapter.selector);
-        fresh.setAdapter(address(0));
+        vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
+        fresh.listAdapter(address(0), DataTypes.AdmissionParams(type(uint256).max, 2_000));
     }
 
     /*  the valuation  */
@@ -265,7 +297,7 @@ contract AycTest is ForkFixture {
     /// direction once anything was withdrawn against it.
     function test_aycValue_isTheVenuesRealizableValuation() public {
         _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         assertGt(meta.aycValue(), 0, "not vacuous: dollars really are deployed");
         assertEq(meta.aycValue(), adapter.valuationInUSDC(), "the core reports the venue's own valuation");
     }
@@ -279,7 +311,8 @@ contract AycTest is ForkFixture {
         _createNgn();
         uint256 idleBefore = _idle();
 
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
+        vm.snapshotGasLastCall("deployIdle");
 
         assertEq(idleBefore - _idle(), 25_000e6, "the dollars left the core");
         assertEq(IERC20(Addresses.SUSDS).balanceOf(address(meta)), 0, "and the core holds no sUSDS itself");
@@ -289,8 +322,8 @@ contract AycTest is ForkFixture {
     function test_deployIdle_revertsForAnUnappointedCaller() public {
         _createNgn();
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.deployIdle.selector));
-        meta.deployIdle(25_000e6);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, IAYCRegistry.deployIdle.selector));
+        meta.deployIdle(address(adapter), 25_000e6);
     }
 
     /// @dev The guard buys a MESSAGE, not a safety property, and the distinction is worth
@@ -299,8 +332,8 @@ contract AycTest is ForkFixture {
     /// unrelated token failure rather than as "this core has no venue bound".
     function test_deployIdle_revertsWhenNoVenueIsBound() public {
         MetaVifi fresh = _deployCore();
-        vm.expectRevert(MetaVifi.NoAdapter.selector);
-        fresh.deployIdle(1e6);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(0)));
+        fresh.deployIdle(address(0), 1e6);
     }
 
     /// @dev THE BUCKETS DO NOT MOVE (canon `:89`). Deploying reclassifies nothing:
@@ -314,7 +347,7 @@ contract AycTest is ForkFixture {
         uint256 sBBefore = meta.currency(b).sU;
         uint256 floatBefore = meta.aU();
 
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
 
         assertEq(meta.currency(a).sU, sABefore, "NGN's escrow is untouched");
         assertEq(meta.currency(b).sU, sBBefore, "GHS's escrow is untouched");
@@ -333,7 +366,7 @@ contract AycTest is ForkFixture {
         uint256 floatBefore = meta.aU();
         uint256 backingBefore = _idle() + meta.aycValue();
 
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
 
         uint256 charged = floatBefore - meta.aU();
         uint256 lost = backingBefore - (_idle() + meta.aycValue());
@@ -349,7 +382,7 @@ contract AycTest is ForkFixture {
         assertEq(meta.reserveFloat(reserved), reserved);
         uint256 backingBefore = _idle() + meta.aycValue();
 
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
 
         assertEq(backingBefore - (_idle() + meta.aycValue()), 1, "the venue cost one raw USDC unit");
         assertEq(meta.aU(), reserved, "the last free unit paid the cost");
@@ -366,7 +399,7 @@ contract AycTest is ForkFixture {
         uint256 idleBefore = _idle();
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
 
         assertEq(meta.aU(), reserved);
         assertEq(meta.aResU(), reserved);
@@ -380,7 +413,7 @@ contract AycTest is ForkFixture {
         uint256 floatBefore = meta.aU();
 
         vm.record();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         (bytes32[] memory reads, bytes32[] memory writes) = vm.accesses(rt);
 
         assertEq(floatBefore - meta.aU(), 1, "exercise nonzero venue friction");
@@ -404,7 +437,7 @@ contract AycTest is ForkFixture {
         assertGt(_idle(), 25_000e6, "and the escrow's dollars are still here to deploy");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
     }
 
     /*  paying out of the venue  */
@@ -415,7 +448,7 @@ contract AycTest is ForkFixture {
     /// entitled to make.
     function test_maxDraw_boundsByTheFloatLedgerNotTheIdleBalance() public {
         _createNgn();
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
 
         assertEq(_idle(), 0, "not one idle dollar left");
         assertEq(meta.maxDraw(), meta.aU(), "maxDraw is the float ledger");
@@ -427,7 +460,7 @@ contract AycTest is ForkFixture {
     /// it asked for and the venue's position falls by it.
     function test_drawFloat_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         uint256 aycBefore = meta.aycValue();
         uint256 draw = 20_000e6;
 
@@ -440,12 +473,70 @@ contract AycTest is ForkFixture {
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
+    /// @dev #239: collecting the manager purse pays out of the venue when idle is short, in exact
+    /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
+    function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
+        bytes32 id = _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(1_000e6);
+        meta.deployIdle(address(adapter), _idle());
+        uint256 aycBefore = meta.aycValue();
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+
+        meta.collectManagerFee(address(this), 1_000e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1_000e6, "the Owner was paid in full");
+        assertEq(meta.tU(), 0, "the purse is empty");
+        assertApproxEqAbs(aycBefore - meta.aycValue(), 1_000e6, 1, "and the venue's position fell by it");
+        _assertBackingCoversBuckets(_ids(id), "after a purse collection that reached into the venue");
+    }
+
+    /// @dev The venue's friction books against the float, as it does on every other payout: the
+    /// Vault directs the AYC and captures its return, so it bears its costs (core-maths E-9,
+    /// "junior by control and by reward"). The purse is paid in full and the event names the
+    /// friction. 2,500e6 is a measured 1-unit PSM3 rounding on this fixture.
+    function test_collectManagerFee_theFloatBearsTheVenueFriction() public {
+        bytes32 id = _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(2_500e6);
+        meta.deployIdle(address(adapter), _idle());
+        uint256 aUBefore = meta.aU();
+        uint256 mUBefore = _mU(_ids(id));
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+
+        vm.expectEmit(address(meta));
+        emit IMetaVifi.ManagerFeeCollected(address(this), 2_500e6, 1);
+        meta.collectManagerFee(address(this), 2_500e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
+        assertEq(meta.tU(), 0, "the whole purse was collected in one call");
+        assertEq(aUBefore - meta.aU(), 1, "the float bore the venue's 1-unit friction");
+        assertEq(mUBefore - _mU(_ids(id)), 2_500e6 + 1, "M_U fell by the payout and the friction");
+        _assertBackingCoversBuckets(_ids(id), "after a purse collection that paid friction");
+    }
+
+    /// @dev THE LIVENESS EDGE THIS SHARES WITH EVERY PAYOUT. With the float wholly reserved for a
+    /// redeemer, a 1-unit friction has no unreserved float to book against, so the collection
+    /// refuses `FrictionExceedsFloat` rather than reaching into the reservation or down canon's
+    /// ladder. Pinned here so the fix lands against a test.
+    function test_collectManagerFee_refusesWhenNoUnreservedFloatCanAbsorbTheFriction() public {
+        _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(2_500e6);
+        meta.deployIdle(address(adapter), _idle());
+        vm.prank(lp);
+        meta.reserveFloat(type(uint256).max);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        meta.collectManagerFee(address(this), 2_500e6);
+    }
+
     /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --
     /// a `_fund` that withdrew unconditionally would pay PSM3's rounding on every draw and
     /// churn the position for nothing.
     function test_drawFloat_leavesTheVenueAloneWhenIdleCovers() public {
         _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         uint256 aycBefore = meta.aycValue();
 
         vm.prank(lp);
@@ -463,7 +554,7 @@ contract AycTest is ForkFixture {
     /// the subtraction underflow into an unlabelled panic.
     function test_drawFloat_revertsWhenFrictionEatsTheLastOfTheFloat() public {
         _createNgn();
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         uint256 max = meta.maxDraw();
 
         vm.prank(lp);
@@ -488,7 +579,7 @@ contract AycTest is ForkFixture {
     function _drawWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
         // No currency claims: almost 100% of principal can leave through the float door.
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         uint256 basis = adapter.principal();
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 donation = basis * yieldBps / 10_000;
@@ -518,7 +609,7 @@ contract AycTest is ForkFixture {
     /// exactly why it does not care where the assets sit.
     function test_registerCurrency_succeedsWithEveryDollarDeployed() public {
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         assertEq(_idle(), 0, "every dollar is in the venue before the currency exists");
 
         bytes32 id = _createCurrency("NGN", PROVISION);
@@ -538,7 +629,7 @@ contract AycTest is ForkFixture {
     /// above backing is the protocol owing more than it holds.
     function test_backing_coversEveryBucket() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(meta.aU() / 2);
+        meta.deployIdle(address(adapter), meta.aU() / 2);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 mU = meta.aU() + c.sU + c.hU + c.qU + c.bU;
         // Not vacuous, and the guard is load-bearing: an `aycValue` stuck at zero makes
@@ -557,7 +648,7 @@ contract AycTest is ForkFixture {
     /// break the bound rather than eat into a cushion.
     function test_backing_hasNoSlackTheInequalityCouldHideBehind() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(meta.aU() + c.sU + c.hU + c.qU + c.bU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
         assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
@@ -575,7 +666,7 @@ contract AycTest is ForkFixture {
         _mint(a, MINT_IN);
         _assertBackingCoversBuckets(_ids(a), "after a mint");
 
-        meta.deployIdle(_idle() / 2);
+        meta.deployIdle(address(adapter), _idle() / 2);
         _assertBackingCoversBuckets(_ids(a), "after deployIdle");
 
         bytes32 b = _createCurrency("GHS", PROVISION_2);
@@ -586,7 +677,7 @@ contract AycTest is ForkFixture {
 
         // Deploy everything so the draw below MUST come out of the venue -- otherwise the
         // last assertion measures an idle balance and the whole test proves nothing new.
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         assertEq(_idle(), 0, "nothing idle is left to pay from");
         _assertBackingCoversBuckets(_ids(a, b), "with every dollar deployed");
 
@@ -612,7 +703,7 @@ contract AycTest is ForkFixture {
     /// `test_markYield_leavesTheFloatUntilP5AndThenTheHubHarvestIt` is the other half of it.
     function test_markYield_raisesNavByTheAppreciation() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
 
         uint256 navBefore = meta.navL();
         uint256 floatBefore = meta.aU();
@@ -642,7 +733,7 @@ contract AycTest is ForkFixture {
         _createNgn();
         uint256 floatBefore = meta.aU();
 
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         uint256 y = keeper.markYield();
 
         assertEq(y, 0, "a deposit in the same block earned nothing and is recognized as nothing");
@@ -657,7 +748,7 @@ contract AycTest is ForkFixture {
         // EVERY idle dollar, so the draw below has no choice but to reach into the venue.
         // Deploying a fixed amount and leaving idle behind makes `_fund` a no-op and the
         // test vacuous — it then passes whether or not the withdrawal is booked at all.
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         uint256 aycBefore = meta.aycValue();
 
         vm.prank(lp);
@@ -690,7 +781,7 @@ contract AycTest is ForkFixture {
     /// the mechanism, not as a regression this pass expects fixed.
     function test_markYield_recognizesARawDonationToTheAdapterAsYield() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         keeper.markYield(); // settles the fixture to a clean baseline before the donation
 
         uint256 markedBefore = meta.aycMarked(address(adapter));
@@ -713,7 +804,7 @@ contract AycTest is ForkFixture {
     /// first one moved the watermark up to the live valuation.
     function test_markYield_isIdempotentWithinABlock() public {
         _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
 
         uint256 first = keeper.markYield();
@@ -735,7 +826,7 @@ contract AycTest is ForkFixture {
     /// drives, one raw unit of loss against tight books, is still worth pinning at this seam.
     function test_markYield_absorbsAnImpairmentAgainstTheVaultClaim() public {
         _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
 
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 floatBefore = meta.aU();
@@ -764,7 +855,7 @@ contract AycTest is ForkFixture {
     /// still harvest something -- which is precisely what the snapshot subtracts off.
     function test_markYield_leavesTheFloatUntilP5AndThenTheHubHarvestIt() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
 
         uint256 drawBefore = meta.maxDraw();
@@ -797,7 +888,7 @@ contract AycTest is ForkFixture {
     function test_markYield_splitsAcrossCurrenciesInProportionToEu() public {
         bytes32 a = _createNgn();
         bytes32 b = _createCurrency("GHS", PROVISION_2);
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
 
         uint256 eA = meta.currency(a).sU + meta.currency(a).hU;
@@ -851,7 +942,7 @@ contract AycTest is ForkFixture {
         uint256 twoTermA = ca.sU + ca.hU;
         uint256 twoTermB = cb.sU + cb.hU;
 
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
         vm.warp(block.timestamp + 30 days);
         uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
         uint256 purseA = _cU(meta, a);
@@ -866,7 +957,7 @@ contract AycTest is ForkFixture {
 
     function test_markYield_recognizesNothingWithNoCurrencyRegistered() public {
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
         vm.warp(block.timestamp + 30 days);
 
         uint256 marked = meta.aycMarked(address(adapter));
@@ -885,9 +976,17 @@ contract AycTest is ForkFixture {
     /// the SHAPE: the bound venue carries a mark and an unrelated address carries none.
     function test_aycMarked_isKeyedByVenue() public {
         _createNgn();
-        meta.deployIdle(25_000e6);
+        meta.deployIdle(address(adapter), 25_000e6);
 
         assertGt(meta.aycMarked(address(adapter)), 0, "the bound venue carries its own mark");
         assertEq(meta.aycMarked(makeAddr("anotherVenue")), 0, "and an unadmitted one carries none");
+    }
+
+    function test_deprecatedSelectors_refuseImplicitVenueSelection() public {
+        vm.expectRevert(Errors.AYC__DeprecatedSelector.selector);
+        meta.setAdapter(address(adapter));
+        vm.expectRevert(Errors.AYC__DeprecatedSelector.selector);
+        meta.deployIdle(0);
+        assertEq(meta.adapterCount(), 1);
     }
 }

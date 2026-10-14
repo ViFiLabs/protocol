@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
+import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
@@ -42,8 +43,9 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 /// THE KEEPER HOLDS NO ROLE. The core admits `VifiKeeper` by an address it binds once
 /// (`MetaVifi.setKeeper`, D112), so none of the levers above can block or open the keeper doors.
 ///
-/// The OWNER holds APPOINTMENT and nothing else: it grants and revokes the Curator and the
-/// Allocator. It has no door on `MetaVifi` at all.
+/// The OWNER holds APPOINTMENT and the fees: it grants and revokes the Curator and the Allocator,
+/// sets vifiUSDC's fees (`bindVault`, #230) and collects the purse they fill
+/// (`collectManagerFee`, #239). That collection is its only door on `MetaVifi`.
 ///
 /// THE GUARDIAN IS ADMINISTERED BY THE ADMIN, NOT THE OWNER, and that is the load-bearing edge in
 /// the diagram. Revocation in `AccessManager` is instant. If the Owner administered the Guardian, a
@@ -235,7 +237,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// newly added external function is Admin-only until it is mapped -- fail-closed. `terminate`
     /// is the deliberate exception and appears in no list: its collateral arm is canon's
     /// "mandatory and unvetoable" (`core-maths.md:429`), so the core carries that door's two-armed
-    /// guard itself. The ten keeper doors appear in no list either: the core admits the bound
+    /// guard itself. The eleven keeper doors appear in no list either: the core admits the bound
     /// keeper by address (`onlyKeeper`, D112), so this table cannot block or open them.
     /// @dev IT IS TWO BINDERS AND NOT ONE because a core exists and is governed before the keeper
     /// is constructed against it, and a deployment may hold a core with no keeper at all.
@@ -246,8 +248,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         metaVifiBound = true;
 
         // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
-        // Owner's -- which leaves the Owner no door on the core at all (its one door is vifiUSDC's
-        // fees, in `bindVault`). They stay once-only in the
+        // Owner's. They stay once-only in the
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
         // `expansion` and `contraction` are deliberately absent: they are permissionless (D105),
@@ -259,12 +260,22 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         adminSelectors[2] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
-        // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
-        bytes4[] memory curatorSelectors = new bytes4[](2);
-        curatorSelectors[0] = MetaVifi.setAdapter.selector;
+        // The Owner's one door on the core: collecting the manager purse its fees fill (#239,
+        // ruled 2026-09-29; the Owner names the recipient, 2026-10-08, so a collection relayed
+        // through `execute` does not pay this contract). Its other door is vifiUSDC's fees, in
+        // `bindVault`.
+        bytes4[] memory ownerSelectors = new bytes4[](1);
+        ownerSelectors[0] = MetaVifi.collectManagerFee.selector;
+        _bind(metaVifi, ownerSelectors, OWNER_ROLE);
+
+        // `listAdapter` is canon's delayed Curator admission (`vificore:1595`). `delistAdapter`
+        // is its inverse for a fully unwound venue, with the same delay.
+        bytes4[] memory curatorSelectors = new bytes4[](3);
+        curatorSelectors[0] = MetaVifi.listAdapter.selector;
+        curatorSelectors[1] = MetaVifi.delistAdapter.selector;
         // The parked-book floors are risk parameters, which is the Curator's column (owner
         // follow-up, 2026-09-23); the premium limit below is the Allocator's market view.
-        curatorSelectors[1] = MetaVifi.setOtcFloors.selector;
+        curatorSelectors[2] = MetaVifi.setOtcFloors.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy/withdraw surface. Only an Allocator passes these four through this table. The
@@ -273,7 +284,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         bytes4[] memory allocatorSelectors = new bytes4[](5);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
-        allocatorSelectors[2] = MetaVifi.deployIdle.selector;
+        allocatorSelectors[2] = IAYCRegistry.deployIdle.selector;
         allocatorSelectors[3] = MetaVifi.deployHubToHeadroom.selector;
         allocatorSelectors[4] = MetaVifi.setOtcPremiumLimit.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
@@ -314,8 +325,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice Writes canon's two vifiUSDC parameter rows. Runs once; see `bindMetaVifi` for why
     /// that does not freeze the mapping.
     /// @dev The fees are the Owner's and the epoch timing the Curator's (architecture-map G-50 and
-    /// D-I; #230). This is the Owner's only door in the protocol: canon expects the Owner to be a
-    /// timelock contract, so it carries no execution delay here. The Curator's delay applies to
+    /// D-I; #230). Its other door is collecting the purse these fees fill (`bindMetaVifi`, #239).
+    /// Canon expects the Owner to be a timelock contract, so it carries no execution delay here.
+    /// The Curator's delay applies to
     /// `setEpochTiming` as it does to every other Curator row.
     /// @param vault `vifiUSDC`, constructed against this contract.
     function bindVault(address vault) external onlyAuthorized {

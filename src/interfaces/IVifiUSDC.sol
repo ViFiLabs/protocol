@@ -131,8 +131,12 @@ interface IVifiUSDC {
      * @dev    Permissionless. The caller chooses when an eligible epoch is priced. Booked
      *         pool marks are live and user trades can change them. This is not a price quote.
      *         The core must report no unbooked custody loss before the price is fixed.
-     *         Apply loss marks through the keeper first. A same-block pool trade does not
-     *         delay fulfilment. A later loss delays claims without changing this price.
+     *         Apply loss marks through the keeper first. Any unbooked venue gain is then booked
+     *         through `VifiKeeper.markYield` before fees and the price, so the stayers do not keep
+     *         the batch's share of it. A same-block pool trade does not delay fulfilment. A later
+     *         loss delays claims without changing this price. Reverts when called from inside
+     *         another `MetaVifi` door (a swap callback), whose mid-swap ledger the core refuses to
+     *         report.
      */
     function fulfillEpoch() external;
 
@@ -208,6 +212,11 @@ interface IVifiUSDC {
     /**
      * @notice Deposit gross USDC and mint shares at live NAV, after the entry fee.
      * @dev    NAV includes live pool marks that user trades can change. Shares round down. The Deposit event records gross assets.
+     *         Reverts while the core reports an unbooked custody loss; otherwise any unbooked
+     *         venue gain is booked through `VifiKeeper.markYield` first, so the existing holders
+     *         keep it. Opens a v4 lock for that mark, so it cannot run inside another lock.
+     *         Reverts `PriceUndefined` at zero equity with live shares, and with no shares while
+     *         the NAV is below the struck obligations and pending fees.
      * @param  assets Gross payment, in raw USDC units.
      * @param  receiver Account that receives 18-decimal shares.
      * @return shares Shares minted, with 18 decimals.
@@ -216,7 +225,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Mint exactly the requested shares.
-     * @dev    Accrue time fees first. The gross USDC cost includes the entry fee and rounds up in raw asset units. NAV includes live pool marks.
+     * @dev    Mark and accrue time fees first, as `deposit` does. The gross USDC cost includes the entry fee and rounds up in raw asset units. NAV includes live pool marks.
      * @param  shares Exact 18-decimal share count.
      * @param  receiver Account that receives the shares.
      * @return assets Gross raw USDC paid.
@@ -252,7 +261,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Estimate deposit shares after the entry fee.
-     * @dev    Live pool marks can change this estimate. Pending time fees can make the actual mint larger. This is not a redemption quote.
+     * @dev    Live pool marks can change this estimate. It counts the venue's whole unmarked gain, an upper bound on what the deposit's mark books, so pending time fees and the mark can only make the actual mint larger. This is not a redemption quote.
      * @param  assets Gross raw USDC payment.
      * @return shares Estimated 18-decimal shares, rounded down.
      */
@@ -260,7 +269,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Estimate the gross USDC cost of an exact share mint.
-     * @dev    Includes the entry fee and final upward rounding. Pending time fees can lower the actual cost. Live pool marks can change the estimate.
+     * @dev    Includes the entry fee and final upward rounding. It counts the venue's whole unmarked gain, so pending time fees and the mark can only lower the actual cost. Live pool marks can change the estimate.
      * @param  shares Exact 18-decimal shares.
      * @return assets Estimated gross raw USDC payment.
      */
@@ -268,7 +277,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the deposit limit.
-     * @dev    Zero during a global pause, or zero equity with live shares.
+     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return assets Raw USDC limit.
      */
@@ -276,7 +285,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the mint limit.
-     * @dev    Zero during a global pause, or zero equity with live shares.
+     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return shares 18-decimal share limit.
      */

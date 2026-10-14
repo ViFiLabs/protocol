@@ -59,7 +59,8 @@ contract VifiKeeper is IUnlockCallback {
         AddLiquidity,
         RequestRemoveLiquidity,
         RemoveLiquidity,
-        ClaimBook
+        ClaimBook,
+        SweepssAMM
     }
 
     /// @notice `unlockCallback` was called by something other than the PoolManager.
@@ -211,6 +212,14 @@ contract VifiKeeper is IUnlockCallback {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
+    /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the
+    /// core's parked book, the rwaFiat to the Issuer (#81). Permissionless.
+    /// @return ftToZF The FT credited to `Z_F`, WAD.
+    /// @return fiatToIssuer The rwaFiat paid to the Issuer.
+    function sweepssAMM(bytes32 id) external returns (uint256 ftToZF, uint256 fiatToIssuer) {
+        (ftToZF, fiatToIssuer) = abi.decode(_run(Op.SweepssAMM, abi.encode(id)), (uint256, uint256));
+    }
+
     /// @notice The PoolManager's callback: makes the one call the entry asked for, inside the lock.
     /// @dev Only the PoolManager may call it, and it calls back only the address that called
     /// `unlock`, so the payload is always one this contract encoded.
@@ -239,6 +248,10 @@ contract VifiKeeper is IUnlockCallback {
             (bytes32 id, address owner) = abi.decode(args, (bytes32, address));
             (uint256 ftOut, uint256 fiatOut) = metaVifi.claimBook(id, owner);
             return abi.encode(ftOut, fiatOut);
+        }
+        if (op == Op.SweepssAMM) {
+            (uint256 ftToZF, uint256 fiatToIssuer) = metaVifi.sweepssAMM(abi.decode(args, (bytes32)));
+            return abi.encode(ftToZF, fiatToIssuer);
         }
         if (op == Op.AddDepth) {
             (bytes32 id, uint256 usdcFromHub) = abi.decode(args, (bytes32, uint256));

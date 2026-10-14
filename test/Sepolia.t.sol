@@ -181,8 +181,8 @@ contract SepoliaDeploymentTest is Test {
         // 3. The fiat and vault mocks, and the AYC venue over the vault one.
         fiat = new MockFiat("cNGN", "cNGN", 6);
         vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
-        adapter = Deploy.aycAdapter(meta, MAX_GAIN_BPS, address(vault));
-        Deploy.bindAdapter(meta, adapter);
+        adapter = Deploy.aycAdapter(meta, address(vault));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
 
         // 4. The currency: admitted to the chain's oracle gate, per-currency hook mined and
         //    deployed, then the registration that draws the provision.
@@ -298,7 +298,7 @@ contract SepoliaDeploymentTest is Test {
         uint256 cUBefore = _cU(meta, id);
 
         // 1. The core deploys idle USDC into the vault through the adapter.
-        meta.deployIdle(VENUE_DEPOSIT);
+        meta.deployIdle(meta.adapters(0), VENUE_DEPOSIT);
         assertEq(adapter.principal(), VENUE_DEPOSIT, "the basis is the dollars in");
         assertGt(vault.balanceOf(address(adapter)), 0, "the vault holds the position");
         assertEq(meta.aycValue(), VENUE_DEPOSIT, "marked at basis");
@@ -314,7 +314,7 @@ contract SepoliaDeploymentTest is Test {
         assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 
         // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
-        meta.deployIdle(IERC20(address(usdc)).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(address(usdc)).balanceOf(address(meta)));
 
         // 5. The LP exits, and the exit is ASYNCHRONOUS now: request, wait out the cooldown,
         // fulfil, then claim. The rented strategy's synchronous `withdraw` is what vifiUSDC

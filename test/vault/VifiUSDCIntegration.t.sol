@@ -12,6 +12,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 contract VifiUSDCIntegrationTest is ForkFixture {
@@ -23,8 +24,8 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         super.setUp();
         core = _deployGovernedCore(RR_MAX);
         lens = new ViFiLens(core);
-        adapter = new ERC4626Adapter(address(core), Addresses.USDC, 2_000, Addresses.MORPHO_PRIME_USDC);
-        core.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000));
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -37,7 +38,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(core), type(uint256).max);
         core.putFloat(1_000e6);
         vm.stopPrank();
-        core.deployIdle(500e6);
+        core.deployIdle(address(adapter), 500e6);
     }
 
     function _loss(uint256 assets) internal {
@@ -127,7 +128,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(reservedBefore, floatBefore, "the loss spared the reservation and took the free float");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1e6, 0));
-        core.deployIdle(1e6);
+        core.deployIdle(address(adapter), 1e6);
 
         assertEq(core.aU(), floatBefore);
         assertEq(core.aResU(), reservedBefore);
@@ -142,7 +143,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         vault.deposit(1_000e6, lp);
         vault.requestRedeem(100e18, lp, lp);
         vm.stopPrank();
-        core.deployIdle(500e6);
+        core.deployIdle(address(adapter), 500e6);
         _loss(300e6);
         (, uint64 eligible,,,,) = vault.epochAt(1);
         vm.warp(eligible);
@@ -167,7 +168,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         (, uint64 eligible,,,,) = vault.epochAt(1);
         vm.warp(eligible);
         vault.fulfillEpoch();
-        core.deployIdle(500e6);
+        core.deployIdle(address(adapter), 500e6);
         _loss(300e6);
         assertEq(vault.maxRedeem(lp), 0, "custody bound applies before the mark");
         keeper.markYield();

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {BaseAYCAdapterHarness, AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
@@ -9,12 +13,18 @@ contract BaseAYCAdapterTest is Test {
     uint256 internal constant MAX_GAIN_BPS = 2_000;
     AdapterAssetMock internal asset;
     BaseAYCAdapterHarness internal adapter;
+    FaultyAYCAdapter internal callbackAdapter;
+    bool internal callbackWithdraw;
     address internal payee = makeAddr("payee");
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        adapter = new BaseAYCAdapterHarness(address(this), address(asset), MAX_GAIN_BPS);
+        adapter = new BaseAYCAdapterHarness(address(this), address(asset));
         asset.approve(address(adapter), type(uint256).max);
+    }
+
+    function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory) {
+        return DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS);
     }
 
     function _deposit(uint256 amount) internal {
@@ -149,5 +159,34 @@ contract BaseAYCAdapterTest is Test {
         uint256 before = adapter.valuationInUSDC();
         _deposit(1_000e6);
         assertEq(adapter.valuationInUSDC(), before + 1_200e6);
+    }
+
+    function reenter() external {
+        if (callbackWithdraw) callbackAdapter.withdrawExact(0, payee);
+        else callbackAdapter.deposit(0);
+    }
+
+    function test_deposit_refusesReentryAndRestoresPrincipal() public {
+        callbackAdapter = new FaultyAYCAdapter(address(this), address(asset));
+        callbackAdapter.setReentry(true, false);
+        asset.mint(address(this), 100e6);
+        asset.approve(address(callbackAdapter), 100e6);
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        callbackAdapter.deposit(100e6);
+        assertEq(callbackAdapter.principal(), 0);
+        assertEq(asset.balanceOf(address(this)), 100e6);
+    }
+
+    function test_withdrawExact_refusesReentryAndRestoresPrincipal() public {
+        callbackAdapter = new FaultyAYCAdapter(address(this), address(asset));
+        asset.mint(address(this), 100e6);
+        asset.approve(address(callbackAdapter), 100e6);
+        callbackAdapter.deposit(100e6);
+        callbackAdapter.setReentry(false, true);
+        callbackWithdraw = true;
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        callbackAdapter.withdrawExact(10e6, payee);
+        assertEq(callbackAdapter.principal(), 100e6);
+        assertEq(asset.balanceOf(payee), 0);
     }
 }

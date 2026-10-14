@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {TestSwapper} from "./TestSwapper.sol";
@@ -50,8 +51,9 @@ contract vpAMMHookTest is ForkFixture {
         address rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
-        core.setAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
+        core.listAdapter(
+            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
         );
         factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -245,6 +247,59 @@ contract vpAMMHookTest is ForkFixture {
             )
         );
         outsider.donate(key, 1e15, 1e15);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              Outsiders cannot move the mark (#178)         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice `navL()` reads the vpAMM's live `slot0` through `rho`, so the door's refusals are only
+    /// worth what they keep off that read. Every pool operation an outsider can attempt on a
+    /// currency's vpAMM key, including the swap taken as ERC-6909 claims that moves the price without
+    /// moving any ERC-20 balance, leaves `navL()` and the price exactly where they were.
+    /// @dev Production change this catches: any loosening of the door that lets a non-core sender
+    /// reach the pool, which would let a swap of a few dollars reprice the vault's reported NAV.
+    function test_outsiderPoolOperationsLeaveNavLUnchanged() public {
+        _fundOutsider(1_000e18);
+        PoolKey memory key = _vpammKey();
+        uint256 navBefore = core.navL();
+        uint160 priceBefore = _sqrtPrice(key);
+
+        _tryOutsider(abi.encodeCall(outsider.swap, (key, true, -100e18)));
+        _tryOutsider(abi.encodeCall(outsider.swap, (key, false, -100e18)));
+        _tryOutsider(abi.encodeCall(outsider.swap, (key, true, 1e18)));
+        _tryOutsider(abi.encodeCall(outsider.swapToClaims, (key, true, -100e18)));
+        _tryOutsider(abi.encodeCall(outsider.swapToClaims, (key, false, -100e18)));
+        _tryOutsider(abi.encodeCall(outsider.addLiquidity, (key, 1e18)));
+        _tryOutsider(abi.encodeCall(outsider.donate, (key, 1e18, 1e18)));
+        vm.expectRevert();
+        IPoolManager(Addresses.POOL_MANAGER).initialize(key, SQRT_PRICE_1_1);
+
+        assertEq(_sqrtPrice(key), priceBefore, "no outsider operation moved the vpAMM price");
+        assertEq(core.navL(), navBefore, "so navL() reads exactly what it read before");
+    }
+
+    /// @notice The swap half of the same property, over the size and both directions and both
+    /// settlement routes.
+    function test_fuzz_outsiderSwapLeavesNavLUnchanged(uint256 size, bool zeroForOne, bool toClaims) public {
+        size = bound(size, 1, 1_000e18);
+        _fundOutsider(2_000e18);
+        PoolKey memory key = _vpammKey();
+        uint256 navBefore = core.navL();
+
+        bytes memory call = toClaims
+            ? abi.encodeCall(outsider.swapToClaims, (key, zeroForOne, -int256(size)))
+            : abi.encodeCall(outsider.swap, (key, zeroForOne, -int256(size)));
+        _tryOutsider(call);
+
+        assertEq(core.navL(), navBefore, "an outsider swap of any size leaves navL() unchanged");
+    }
+
+    /// @dev Runs one outsider call and requires that the door refused it: the outsider holds both
+    /// legs, so a call that went through would be the door failing, not an unfunded call.
+    function _tryOutsider(bytes memory call) internal {
+        (bool ok,) = address(outsider).call(call);
+        assertFalse(ok, "the door refused the outsider");
     }
 
     /// @dev A key over two fresh tokens naming the door, as a stranger would build one.

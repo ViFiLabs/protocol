@@ -264,7 +264,7 @@ library TerminationLib {
         // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull, the exercise and the
         // cancellation all move R, and Proposition 9's partition-completeness (`:673`) rests on
         // `S_R = X_R + Z_R` holding after them -- here as `X_R^dust + 0`.
-        CoreLib.assertRLocation(poolManager, c);
+        CoreLib.assertLocations(c);
 
         emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);
     }

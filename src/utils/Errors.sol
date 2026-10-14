@@ -5,6 +5,24 @@ library Errors {
     error Vault__LossNotMarked();
     error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
 
+    error AYC__ZeroAdapter();
+    error AYC__AdapterHasNoCode(address venue);
+    error AYC__AlreadyListed(address venue);
+    error AYC__NotListed(address venue);
+    error AYC__WrongCore(address expected, address actual);
+    error AYC__WrongUsdc(address expected, address actual);
+    error AYC__AsynchronousAdapter(address venue);
+    error AYC__GainCeilingOutOfRange(uint256 bps);
+    error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
+    error AYC__DeprecatedSelector();
+    error AYC__UnreadableVenue(address venue);
+    error AYC__VenueNotEmpty(address venue, uint256 principal, uint256 marked, uint256 value);
+
+    error AYCAdapter__NotMetaVifi();
+    error AYCAdapter__ZeroMetaVifi();
+    error AYCAdapter__ZeroUsdc();
+    error AYCAdapter__PaymentMismatch(uint256 expected, uint256 received);
+
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();
 

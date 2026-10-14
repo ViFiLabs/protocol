@@ -77,6 +77,21 @@ interface IMetaVifiFloat {
      * @return lossMarked True if there is no unbooked custody gap.
      */
     function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked);
+
+    /// @dev The bound `VifiKeeper`, whose permissionless `markYield` this vault runs before it
+    /// prices a deposit or a strike. A view: it adds no value-moving path across this boundary.
+    function keeper() external view returns (address);
+
+    /// @dev The bound AYC venue, its realizable value (USDC 6 dp) and its marked watermark. Read
+    /// only by the previews, to bound the gain the next mark will book.
+    function adapter() external view returns (address);
+    function aycValue() external view returns (uint256);
+    function aycMarked(address venue) external view returns (uint256);
+}
+
+/// @notice The one `VifiKeeper` door this vault calls: `MetaVifi.markYield` inside a fresh lock.
+interface IVifiKeeperMark {
+    function markYield() external returns (uint256 y);
 }
 
 /// @notice `vifiUSDC`: the assetless ERC-7540 share ledger over `MetaVifi`'s float.
@@ -288,7 +303,7 @@ contract VifiUSDC is
     {
         _prepareDeposit();
         if (shares == 0) revert ZeroShares();
-        assets = previewMint(shares);
+        assets = _grossForShares(shares, liveNav());
         _checkDeposit(assets);
         _settleDeposit(assets, Math.mulDiv(assets, entryFeeBps, BPS), shares, receiver);
     }
@@ -328,8 +343,7 @@ contract VifiUSDC is
         if (current.fulfilled) revert AlreadyFulfilled(epoch);
         if (block.timestamp < current.eligibleTime) revert EpochNotEligible(epoch, current.eligibleTime);
 
-        (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
-        if (!lossMarked) revert Errors.Vault__LossNotMarked();
+        _markBeforePricing();
         _accrueTimeFees();
 
         uint256 batch = current.sharesRequested;
@@ -476,8 +490,6 @@ contract VifiUSDC is
     function _accrueTimeFees() internal {
         uint64 last = lastFeeAccrual;
         uint64 present = uint64(block.timestamp);
-        if (present == last) return;
-
         uint16 mgmt = mgmtFeeBps;
         uint16 perf = perfFeeBps;
         uint256 supply = totalSupply();
@@ -485,13 +497,21 @@ contract VifiUSDC is
         if ((mgmt == 0 && perf == 0) || supply == 0) return;
 
         uint256 booked = liveNav();
-        uint256 owed; // WAD
+        uint256 mgmtOwed; // WAD
 
-        if (mgmt != 0) {
-            owed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
+        if (mgmt != 0 && present != last) {
+            mgmtOwed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
         }
+        uint256 owed = mgmtOwed;
+        // THE PERFORMANCE CHECK RUNS EVERY CALL, NOT ONCE PER BLOCK: a strike in the block of an
+        // earlier touch must still charge the gain its own mark just booked (2026-10-08 audit
+        // finding 18). The management fee is time-based, so it alone waits for the clock.
         if (perf != 0) {
-            uint256 price = Math.mulDiv(booked + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
+            // THE GAIN BASE IS THE PRICE AFTER THE MANAGEMENT FEE COMES OFF. Canon's base is the
+            // share-price gain and "no dollar is taxed twice" (core-maths Remark 9); the price
+            // before it would bill the management fee itself as performance.
+            uint256 net = booked > mgmtOwed ? booked - mgmtOwed : 0;
+            uint256 price = Math.mulDiv(net + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
             if (price > highWaterMark) {
                 owed += Math.mulDiv(Math.mulDiv(price - highWaterMark, supply, 1e18), perf, BPS);
                 highWaterMark = price;
@@ -500,9 +520,13 @@ contract VifiUSDC is
 
         // FLOORED, so the residue stays with the holders rather than the purse. The fee debits
         // `A_U`, the same float redemptions draw from, so this also rounds in the direction that
-        // keeps the backing behind the senior claims intact.
+        // keeps the backing behind the senior claims intact. The sub-unit remainder carries to
+        // the next accrual instead of being dropped, or frequent touches would floor the
+        // management fee away entirely.
         // QUEUED, NOT BOOKED: the caller settles once it has funded the redeemers (`_settleFees`).
+        owed += feeDustWad;
         pendingFees += owed / USDC_TO_WAD;
+        feeDustWad = owed % USDC_TO_WAD;
     }
 
     /// @dev Books the queued fees, as much as the unreserved float covers, AFTER the settlement
@@ -510,9 +534,11 @@ contract VifiUSDC is
     /// manager's claim and ranks behind redeemers whose shares have burned, so it may never take
     /// float an epoch is waiting on, and a fee the float cannot cover waits instead of reverting.
     function _settleFees() internal {
+        // FUNDS FIRST, FEE OR NO FEE. Fresh float goes to a struck epoch before anything else
+        // can take it, whether or not a fee is waiting behind it (2026-10-08 audit lead).
+        _fund(settlementEpoch);
         uint256 pending = pendingFees;
         if (pending == 0) return;
-        _fund(settlementEpoch);
         pendingFees = pending - IMetaVifiFloat(i_metaVifi).accrueManagerFee(pending);
     }
 
@@ -544,17 +570,53 @@ contract VifiUSDC is
     /// satisfy ERC-4626, so using it as the divisor would reintroduce exactly the floor that
     /// `nav()` exists to avoid.
     function _convertToShares(uint256 assets, Math.Rounding rounding) internal view override returns (uint256) {
-        return Math.mulDiv(
-            assets * USDC_TO_WAD, totalSupply() + 10 ** _decimalsOffset(), liveNav() + _virtualAssets(), rounding
-        );
+        return _toShares(assets, liveNav(), rounding);
     }
 
     /// @dev Assets from shares at the same ratio, returning USDC-6.
     /// @dev The inverse, in the same domain and with the same pair.
     function _convertToAssets(uint256 shares, Math.Rounding rounding) internal view override returns (uint256) {
-        uint256 wad =
-            Math.mulDiv(shares, liveNav() + _virtualAssets(), totalSupply() + 10 ** _decimalsOffset(), rounding);
+        return _toAssets(shares, liveNav(), rounding);
+    }
+
+    /// @dev `_convertToShares` at a given netted nav, WAD.
+    function _toShares(uint256 assets, uint256 netNav, Math.Rounding rounding) internal view returns (uint256) {
+        return
+            Math.mulDiv(
+                assets * USDC_TO_WAD, totalSupply() + 10 ** _decimalsOffset(), netNav + _virtualAssets(), rounding
+            );
+    }
+
+    /// @dev `_convertToAssets` at a given netted nav, WAD.
+    function _toAssets(uint256 shares, uint256 netNav, Math.Rounding rounding) internal view returns (uint256) {
+        uint256 wad = Math.mulDiv(shares, netNav + _virtualAssets(), totalSupply() + 10 ** _decimalsOffset(), rounding);
         return rounding == Math.Rounding.Ceil ? Math.ceilDiv(wad, USDC_TO_WAD) : wad / USDC_TO_WAD;
+    }
+
+    /// @dev The netted nav a deposit would price at after `_markBeforePricing`, WAD, as an upper
+    /// bound: the venue's whole unmarked gain, though the mark books at most that (it floors the
+    /// split and books nothing with no live escrow). An upper bound is the side ERC-4626 needs, since
+    /// a higher nav previews no more shares for a deposit and no fewer assets for a mint.
+    function _previewNav() internal view returns (uint256) {
+        IMetaVifiFloat core = IMetaVifiFloat(i_metaVifi);
+        uint256 live = core.aycValue();
+        uint256 marked = core.aycMarked(core.adapter());
+        return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
+    }
+
+    /// @dev The gross USDC-6 a mint of `shares` costs at `netNav`: assets rounded up, then grossed
+    /// up by the floor-based entry fee.
+    function _grossForShares(uint256 shares, uint256 netNav) internal view returns (uint256) {
+        uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
+        return net == 0 ? 0 : Math.mulDiv(net - 1, BPS, BPS - entryFeeBps) + 1;
+    }
+
+    /// @dev Whether a deposit or mint can go through: not paused, no unbooked loss (the mark would
+    /// refuse), and a defined price (`_priceDefined`).
+    function _depositOpen() internal view returns (bool) {
+        if (_isPaused()) return false;
+        (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        return lossMarked && _priceDefined();
     }
 
     /// @dev The delay rule in one function. What it deliberately does NOT do is decide or trigger
@@ -667,16 +729,38 @@ contract VifiUSDC is
     function _prepareDeposit() internal {
         _requireNotPaused();
         rollOpenEpoch();
+        _markBeforePricing();
         _accrueTimeFees();
+    }
+
+    /// @dev EVERY PRICE THIS VAULT STRIKES IS STRUCK ON A FRESH MARK (2026-10-08). An unbooked
+    /// loss refuses, as the strike already did (ruled 2026-10-06): the loss flow runs through the
+    /// keeper first. An unbooked gain is booked here, through the keeper's own permissionless door,
+    /// so a depositor cannot buy in below it and a strike cannot pay a redeemer out below it. Without
+    /// this, depositing and then calling `VifiKeeper.markYield` in one transaction took a slice of
+    /// yield the existing holders earned (audit findings 2, 4, 14 and 19).
+    function _markBeforePricing() internal {
+        (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        if (!lossMarked) revert Errors.Vault__LossNotMarked();
+        IVifiKeeperMark(IMetaVifiFloat(i_metaVifi).keeper()).markYield();
     }
 
     function _checkDeposit(uint256 assets) internal view {
         if (assets == 0) revert ZeroAssets();
-        if (totalSupply() == 0) {
-            if (assets < MIN_FIRST_DEPOSIT) revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
-        } else if (liveNav() == 0) {
-            revert PriceUndefined();
+        if (totalSupply() == 0 && assets < MIN_FIRST_DEPOSIT) {
+            revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
         }
+        if (!_priceDefined()) revert PriceUndefined();
+    }
+
+    /// @dev Whether a deposit has a price that does not pay someone else's claim. With shares
+    /// live, the holders' equity must be positive. With none, the NAV must still cover what the
+    /// queue and the purse are owed, or the new dollars would make up the old redeemers' shortfall
+    /// (2026-10-08 audit findings 10 and 11): `liveNav()` saturates at zero and cannot tell an empty
+    /// vault from one in deficit.
+    function _priceDefined() internal view returns (bool) {
+        if (totalSupply() != 0) return liveNav() != 0;
+        return IMetaVifiFloat(i_metaVifi).nav() >= (outstandingObligation + pendingFees) * USDC_TO_WAD;
     }
 
     function _settleDeposit(uint256 assets, uint256 fee, uint256 shares, address receiver) internal {
@@ -790,23 +874,22 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function previewDeposit(uint256 assets) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return _convertToShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), Math.Rounding.Floor);
+        return _toShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), _previewNav(), Math.Rounding.Floor);
     }
 
     /// @inheritdoc IVifiUSDC
     function previewMint(uint256 shares) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        uint256 net = _convertToAssets(shares, Math.Rounding.Ceil);
-        return net == 0 ? 0 : Math.mulDiv(net - 1, BPS, BPS - entryFeeBps) + 1;
+        return _grossForShares(shares, _previewNav());
     }
 
     /// @inheritdoc IVifiUSDC
     function maxDeposit(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return (_isPaused() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
+        return _depositOpen() ? type(uint256).max : 0;
     }
 
     /// @inheritdoc IVifiUSDC
     function maxMint(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return (_isPaused() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
+        return _depositOpen() ? type(uint256).max : 0;
     }
 
     /// @inheritdoc IVifiUSDC

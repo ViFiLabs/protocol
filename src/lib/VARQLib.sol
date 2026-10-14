@@ -87,6 +87,9 @@ library VARQLib {
         external
         returns (uint256 fOut)
     {
+        // A one-raw-unit entry at `gamma > 0` is all fee and mints no R; `PoolManager.swap` would
+        // revert `SwapAmountCannotBeZero` on it, so it swaps nothing instead (#101).
+        if (rIn == 0) return 0;
         // Giving R, taking F: zeroForOne names R's side, true exactly when FT is not currency0.
         bool zeroForOne = !c.ftIsCurrency0;
         BalanceDelta d = poolManager.swap(
@@ -103,6 +106,7 @@ library VARQLib {
         fOut = uint256(uint128(fLeg));
         _pay(poolManager, address(c.rt), rIn);
         poolManager.take(V4Currency.wrap(address(c.ft)), address(this), fOut);
+        c.xR += rIn; // the X_R ledger moves by the R the core settled into the pool
     }
 
     /// @notice Exact-out: buys exactly `rOut` of the currency's RT from the vpAMM, spending at most
@@ -158,6 +162,7 @@ library VARQLib {
     function _settleR(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 fIn, uint256 rOut) private {
         _pay(poolManager, address(c.ft), fIn);
         poolManager.take(V4Currency.wrap(address(c.rt)), address(this), rOut);
+        c.xR -= rOut; // the X_R ledger moves by the R the core took out of the pool
     }
 
     /// @notice Asks the swap's caller for `owed` of `token` through `IVARQCallback`, and checks the
@@ -299,7 +304,7 @@ library VARQLib {
             optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
         }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
-        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
+        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // Delta_U * gamma, the terminal skim, rounded up
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
         _book(rentPerShare, c, id, redeemed, fee);
         emit IMetaVifi.Contraction(id, msg.sender, exitF, usdcOut);
@@ -326,8 +331,10 @@ library VARQLib {
     /// what falls out of the swap. The swap leaves the core owing F inside the lock; the callback
     /// then collects exactly what is owed and the core settles. The ledger effects still land
     /// before either interaction.
-    /// @dev The fee is `redeemed - usdcOut`, at least `floor(redeemed*gamma)`: the gross-up's
-    /// rounding is fee, so every raw unit of `Delta_U` is booked (D120).
+    /// @dev The fee is `redeemed - usdcOut`, which is exactly `ceil(redeemed*gamma)`, the fee an
+    /// exact-in exit of the same `Delta_U` books: the gross-up is the least gross whose net covers
+    /// `usdcOut` (D121), so its net is `usdcOut` to the unit and every raw unit of `Delta_U` is
+    /// booked (D120).
     function _exitExactOut(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -424,6 +431,10 @@ library VARQLib {
     /// control. `Pool.swap`'s `amountSpecified == 0` early return sits before either price-limit
     /// check, so a route that leaned on it would have no bound at all. The contraction's real bound
     /// on this leg is `maxFIn`; a composed route's is its own minimum on the final output.
+    /// @dev THE EXTREME LIMIT IS DELIBERATE, NOT AN UNSET DEFAULT (D130, #178). A tighter bound would
+    /// guard against a price someone else moved before this leg runs, and since D108 only the core
+    /// can move this pool: `vpAMMHook` refuses every other swapper, liquidity add and donation.
+    /// `IncompleteFill` already refuses a fill the pool cuts short.
     function _limit(bool zeroForOne) private pure returns (uint160) {
         return zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
     }

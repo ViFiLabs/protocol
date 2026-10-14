@@ -18,6 +18,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
@@ -539,6 +540,29 @@ contract ssAMMHookTest is ForkFixture {
         // lp made the first deposit, so its own balance is D minus the lock, not the
         // whole of D -- the later deposits above are unaffected by that lock either way.
         assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "and nobody else's balance moved");
+    }
+
+    /// @dev The reserves share one slot as two `uint128`, so a deposit that would carry a leg
+    /// past `type(uint128).max` must revert by name rather than truncate the ledger. The legs are
+    /// the same size in WAD, so the curve prices the deposit and the write is what refuses it.
+    function test_addLiquidity_refusesAReserveBeyondUint128() public {
+        uint256 ftAmount = uint256(type(uint128).max) + 1;
+        uint256 fiatAmount = ftAmount / 1e12;
+        ft.mint(lp, ftAmount);
+        fundCNGN(lp, fiatAmount);
+        (uint256 a0, uint256 a1) = _legs(ftAmount, fiatAmount);
+
+        PoolKey memory k = hook.poolKey();
+        (address t0, address t1) = (V4Currency.unwrap(k.currency0), V4Currency.unwrap(k.currency1));
+        vm.startPrank(lp);
+        IERC20(t0).transfer(address(rentStub), a0);
+        IERC20(t1).transfer(address(rentStub), a1);
+        vm.stopPrank();
+        rentStub.approve(t0, address(hook), a0);
+        rentStub.approve(t1, address(hook), a1);
+
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, a1, lp))));
     }
 
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
@@ -1143,18 +1167,31 @@ contract ssAMMHookTest is ForkFixture {
         _swapExactIn(router, key, !ftIsCurrency0, SWAP_IN_FIAT);
     }
 
-    /// @dev The three trades the curve will not price, each named rather than left to a
-    /// panic. `ssAMMMath` already distinguishes "did not converge" from "out of domain"; the
-    /// hook's job is to keep an unpriceable trade from ever reaching them as arithmetic.
+    /// @notice An exact input the curve prices at nothing settles at zero rather than reverting:
+    /// the pool keeps the input, pays nothing, and its reserves rise by exactly that input.
+    /// @dev The core and the pools protect the protocol; the swapper's floor is its router's
+    /// `amountOutMinimum` (#101). A millionth of the fiat leg's smallest unit is the cliff.
+    function test_swap_exactInputThatPricesToNothingSettlesAtZero() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        ssAMMSwapRouter router = _router();
+        ft.mint(address(router), FT_LEG);
+        (uint256 r0, uint256 r1) = hook.reserves();
+
+        uint256 out = _swapExactIn(router, key, ftIsCurrency0, 1);
+
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(out, 0, "the curve prices one wei of FT at nothing");
+        assertEq(ftIsCurrency0 ? a0 : a1, (ftIsCurrency0 ? r0 : r1) + 1, "the pool keeps the input");
+        assertEq(ftIsCurrency0 ? a1 : a0, ftIsCurrency0 ? r1 : r0, "and pays out nothing");
+    }
+
+    /// @dev The trades the curve will not price, each named rather than left to a panic.
+    /// `ssAMMMath` already distinguishes "did not converge" from "out of domain"; the hook's
+    /// job is to keep an unpriceable trade from ever reaching them as arithmetic.
     function test_swap_revertsOnATradeThePoolCannotPrice() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
         ssAMMSwapRouter router = _router();
         ft.mint(address(router), FT_LEG);
-
-        // A millionth of the fiat leg's smallest unit: the curve prices it at nothing, and
-        // the hook refuses to take payment for nothing rather than floor it away.
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.SwapAmountTooSmall.selector)));
-        _swapExactIn(router, key, ftIsCurrency0, 1);
 
         // v4 settles in int128, so an amount past that cannot be paid whatever the curve
         // says.
