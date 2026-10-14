@@ -50,3 +50,13 @@ phases:
       # with pr.yml.
       - forge lint --only-lint=unsafe-typecast src
       - forge test --isolate -vvv
+
+# Forge caches fork state per chain and block under ~/.foundry/cache/rpc, and
+# the fork suites pin Addresses.FORK_BLOCK, so every run reads the same
+# immutable state. Carrying the cache between builds turns those reads into
+# disk hits instead of archive-node calls that the RPC rate-limits. Takes
+# effect only while the project's cache is set to S3 in CodeBuild; with
+# NO_CACHE this block is ignored.
+cache:
+  paths:
+    - "/root/.foundry/cache/rpc/**/*"
