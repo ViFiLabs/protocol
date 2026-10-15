@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -257,7 +257,7 @@ contract AycTest is AycFixture {
     /// @dev Delisting is the Curator's door too, and an empty venue leaves through it.
     function test_delistAdapter_removesAnEmptyVenue() public {
         vm.expectEmit(true, false, false, false, address(meta));
-        emit IMetaVifi.AdapterDelisted(address(adapter));
+        emit IAYCRegistry.AdapterDelisted(address(adapter));
         meta.delistAdapter(address(adapter));
         assertEq(meta.adapterCount(), 0);
         assertEq(aycValueOf(meta), 0);

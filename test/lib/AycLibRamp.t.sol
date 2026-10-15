@@ -5,7 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -191,7 +191,7 @@ contract AycLibRampTest is Test {
         uint256 idle = asset.balanceOf(address(core));
 
         vm.expectEmit(true, false, false, true, address(core));
-        emit IMetaVifi.AdapterCapStepped(address(venue), 10e6);
+        emit IAYCRegistry.AdapterCapStepped(address(venue), 10e6);
         core.stepAdapterCap(address(venue), 10e6);
 
         assertEq(core.aycMarked(address(venue)), marked, "aycMarked");

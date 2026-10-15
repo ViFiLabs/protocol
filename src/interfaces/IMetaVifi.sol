@@ -8,48 +8,11 @@ import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 
 /// @notice Interface for the core, assembled from the slices in src/interfaces/core/
 /// @dev Events not yet moved to a slice are still declared here
-interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer {
-    /**
-     * @notice Records a venue's admission and fixed risk row.
-     * @param  adapter The admitted synchronous USDC adapter.
-     * @param  params  The principal cap [USDC 6d], gain ceiling [bps], fixed maximum price age
-     *                 [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
-     */
-    event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
-
-    /**
-     * @notice Records the removal of a fully unwound venue from the registry.
-     * @param  adapter The delisted adapter.
-     */
-    event AdapterDelisted(address indexed adapter);
-
-    /**
-     * @notice Records one step of a venue's exposure cap.
-     * @param  adapter The listed adapter.
-     * @param  newCap  The new principal cap [USDC 6d].
-     */
-    event AdapterCapStepped(address indexed adapter, uint256 newCap);
-
-    /**
-     * @notice Reports an unreadable or stale venue during marking, or an unreadable venue during funding.
-     * @param  adapter The unreadable or stale venue.
-     * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
-     */
-    event AdapterUnreadable(address indexed adapter, uint256 heldValue);
-
-    /**
-     * @notice Reports that a trusted venue's price is old.
-     * @dev Emitted by every mark while `age` is at least 70% of `maxAge` and no greater than
-     *      `maxAge`. Past `maxAge`, the venue is silent and `AdapterUnreadable` is emitted instead.
-     * @param  adapter The trusted venue.
-     * @param  age The price age in seconds.
-     * @param  maxAge The venue's maximum trusted price age in seconds.
-     */
-    event AdapterPriceAging(address indexed adapter, uint256 age, uint256 maxAge);
-
+interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer, IAYCRegistry {
     /**
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
      * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
