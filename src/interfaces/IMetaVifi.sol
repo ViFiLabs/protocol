@@ -9,10 +9,11 @@ import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 
 /// @notice Interface for the core, assembled from the slices in src/interfaces/core/
 /// @dev Events not yet moved to a slice are still declared here
-interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer, IAYCRegistry {
+interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer, IAYCRegistry, ICustodian {
     /**
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
      * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
