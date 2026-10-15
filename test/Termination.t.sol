@@ -664,7 +664,9 @@ contract TerminationTest is ForkFixture {
         _cosign(id);
         address curator = _appointCurator();
         MetaVifi.Currency memory c = meta.currency(id);
-        meta.exposed_leakFiat(id, makeAddr("sink"), c.ft.balanceOf(address(meta)) - c.zF + 1);
+        uint256 leak = c.ft.balanceOf(address(meta)) - c.zF + 1;
+        vm.prank(address(meta));
+        c.ft.transfer(makeAddr("sink"), leak);
 
         vm.prank(curator);
         vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
