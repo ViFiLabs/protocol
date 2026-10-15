@@ -4,9 +4,8 @@
 #
 # The heavy fuzz/invariant profile runs on merge instead — see merge.yml.
 #
-# Scope decision (protocol#5): build tests only. No coverage gate, no GitHub
-# write-back, and public RPC endpoints as plain env — no fork tests exist yet,
-# so keyed RPC secrets are not needed. Revisit when fork tests land.
+# Scope decision (protocol#5): build tests only. No coverage gate and no
+# GitHub write-back. The Base fork RPC comes from Secrets Manager (below).
 
 version: 0.2
 
@@ -67,3 +66,13 @@ phases:
       # --isolate runs each top-level call as its own transaction: required
       # for the gas accounting behind the snapshots to be accurate.
       - forge test --isolate -vvv
+
+# Forge caches fork state per chain and block under ~/.foundry/cache/rpc, and
+# the fork suites pin Addresses.FORK_BLOCK, so every run reads the same
+# immutable state. Carrying the cache between builds turns those reads into
+# disk hits instead of archive-node calls that the RPC rate-limits. Takes
+# effect only while the project's cache is set to S3 in CodeBuild; with
+# NO_CACHE this block is ignored.
+cache:
+  paths:
+    - "/root/.foundry/cache/rpc/**/*"
