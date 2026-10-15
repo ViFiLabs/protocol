@@ -1,6 +1,6 @@
 # ViFi Protocol: Audit Readiness
 
-**Status**: Facts checked against `main` at commit `6b954ae` on 2026-10-13. Section 15 lists the open items.
+**Status**: Not ready for an audit. Facts checked against `main` at commit `6b954ae` on 2026-10-13. The protocol is ready when every High item in section 15 is closed, and every Medium and Low item is closed or waived in writing to the auditors.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -37,7 +37,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Item | State |
 |------|-------|
-| Toolchain | Foundry `v1.8.1` (the CI pin), git submodules, Python 3 with `mpmath==1.3.0` (differential tests), `RPC_BASE` (archive Base mainnet URL for fork tests). Commands: [README.md](./README.md) (build, test) and [script/README.md](./script/README.md) (deploy). |
+| Toolchain | Foundry `v1.8.1` (the CI pin), git submodules, Python 3 with `mpmath==1.3.0` (differential tests), `RPC_BASE` (archive Base mainnet URL for fork tests) and `RPC_BASE_SEPOLIA` (Base Sepolia URL, CI uses `https://sepolia.base.org`). The `DeployGenesis`, `CurrencyAdmission` and `Sepolia` suites read `RPC_BASE_SEPOLIA` in `setUp`, so they fail without it. They fork the chain head with no block pin, so they need no archive node and their results can change with the chain. Commands: [README.md](./README.md) (build, test) and [script/README.md](./script/README.md) (deploy). |
 | Tests | 1,132 `test*` functions, 41 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 100,000 on merge, fixed seed. 8 invariant tests in 3 suites. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
 | Last full run | 2026-10-13, `6b954ae`: 1,149 tests in 78 suites. All passed, none skipped. |
 | Coverage | **99.1% lines** (2617 of 2640), 97.8% statements, **87.7% branches** (465 of 530), 98.7% functions (`make coverage` recipe, `src/` without mocks). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 40%, `TerminationLib` 50%. The Makefile floor is 95% and excludes `src/mocks/`. `buildspecs/coverage.yml` enforces 90% and drops only `test/` and `script/`, so CI also counts `src/mocks/`. |
@@ -56,7 +56,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 |-----------|-------|
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | None today: no proxy. The team may add upgradeability to the hooks. Seven libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib` (`Deploy.checkLibraryLinks`). |
-| Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core holds Uniswap v4 position NFTs. Core maths uses 18 decimals and rounds in favour of the protocol. |
+| Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core owns its vpAMM position in the PoolManager directly (salt 0, `AirlockLib`), not as an NFT. The ssAMM has no v4 position: its hook keeps an internal reserve ledger and a `shares` row for each Guarantor. Core maths uses 18 decimals and rounds in favour of the protocol. |
 | Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,099 B of 24,576 B: 477 B spare, so a fix that adds code can break deployability. |
 
 ## 6. Actors & Roles
@@ -113,20 +113,22 @@ The code uses no invariant numbers. This list comes from [core-maths section 2](
 The spec asks for one close-assert on all ten. `MetaVifi` has none. It runs per-call checks (issue #81, closed).
 A search of `src/` finds no runtime check for I1, I2, I5 and I7.
 
-| ID | Invariant | On main |
-|----|-----------|---------|
-| I1 | Escrow: `E_U = S_U + Q_U + B_U + H_U` | Computed as this sum (`ViFiLens`). Summed in `test/BackingBound.sol`. |
-| I2 | Fiat: `S_F = W_F + Y_F + Z_F` | `W_F` is derived from `ft.totalSupply()`. |
-| I3 | R location: `S_R = X_R + Z_R`, no user-held R | `CoreLib.assertLocations` reverts `RLocationInvariantViolated`. `test/RLocationInvariant.t.sol`. |
-| I4 | Headroom: `S_U >= S_R` | `CoreLib` reverts `HeadroomNegative` when it computes `C_U`. |
-| I5 | Coverage identity (theorem, Prop 1) | Follows from I2 and I3. No runtime check. |
-| I6 | Removal bound: `X_R >= Delta^max_R(W_F)` | `AirlockLib` reverts `RemovalExceedsResidual`. |
-| I7 | Backing: `M_U <= value(USDC) + value(AYC)` | Tests only (`Ayc.t.sol`, `Impairment.t.sol`). Runtime ruling: issue #184. |
-| I8 | ssAMM reserves are owned by the Guarantor shares | By construction at the hook. `test/ssAMMInvariant.t.sol`. |
-| I9, I10 | Wrapper sum, proxy mirror | Retired (FT is a real ERC-20). |
+The formulas are in core-maths. This table says what each invariant protects.
 
-Also in core-maths section 2: the vpAMM product `X_R * Y_F = k` (Uniswap v4 pool math; `test/vpAMMHookInvariant.t.sol`) and the escrow balance (theorem, Prop 8).
-The code adds three checks. `FLocationInvariantViolated`: the core holds at least `Z_F` of FT. `OtcFiatLocationInvariantViolated`: OTC fills keep the FT supply. `UnderPaid`: the payer's token arrives in full.
+| ID | What it protects | On main |
+|----|------------------|---------|
+| I1 | Escrow: every dollar the VFE answers for sits in exactly one bucket. | Computed as the sum of the buckets (`ViFiLens`). Summed in `test/BackingBound.sol`. |
+| I2 | Fiat supply: no currency circulates unaccounted. | The circulating supply is derived from `ft.totalSupply()`. |
+| I3 | R location: all redemption tokens (R) sit in the pool or the parked book. Users hold none. | `CoreLib.assertLocations` reverts `RLocationInvariantViolated`. `test/RLocationInvariant.t.sol`. |
+| I4 | Headroom: the USD supply never falls below the R supply. | `CoreLib` reverts `HeadroomNegative` when it computes the headroom. |
+| I5 | Coverage: the R supply equals the value of everything that backs it (theorem, Prop 1). | Follows from I2 and I3. No runtime check. |
+| I6 | Removal bound: the pool keeps enough R to serve an exit of the whole circulating supply. | `AirlockLib` reverts `RemovalExceedsResidual`. |
+| I7 | Backing: the USD that the vault answers for never exceeds the value of its USDC and AYC. | Tests only (`Ayc.t.sol`, `Impairment.t.sol`). Runtime ruling: issue #184. |
+| I8 | ssAMM reserves are owned by the Guarantor shares. | By construction at the hook. `test/ssAMMInvariant.t.sol`. |
+| I9, I10 | Wrapper sum, proxy mirror. | Retired (FT is a real ERC-20). |
+
+Also in core-maths section 2: the vpAMM keeps its constant product (Uniswap v4 pool math; `test/vpAMMHookInvariant.t.sol`) and the escrow balance (theorem, Prop 8).
+The code adds three checks. `FLocationInvariantViolated`: the core holds at least the parked fiat, `Z_F`, in FT. `OtcFiatLocationInvariantViolated`: OTC fills keep the FT supply. `UnderPaid`: the payer's token arrives in full.
 
 The design docs (`mechanism-mechanics/`) name more structural invariants. This document does not check how `main` enforces each. Ledger: no user-held R, no rwaFiat term in `M_U`, the oracle cannot move the ledger, seniority is Vault then Beta then Fiat. Pricing: contraction never reprices (Prop 5), no naked burn of `Z_R`. Vault: share operations are price-invariant (Prop 10), NAV is never cached, vifiUSDC redeems from `A_U` only. Governance: zero-delta closure, bounded discretion, the pause expires by itself.
 
