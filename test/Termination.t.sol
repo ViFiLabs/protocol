@@ -2049,7 +2049,10 @@ contract TerminationTest is ForkFixture {
     /// @dev THE MARKER CUTS BOTH WAYS. A sale lifts theta and a buy lowers it, so a straddle the
     /// other way round could start a clock on a sound venue. Canon's griefing note prices forcing a
     /// termination at withdrawing real TVL through a public tau-long queue; a round trip inside one
-    /// transaction is not that, so a moved read cannot open a record either.
+    /// transaction is not that, so a moved read cannot open a record either. This test starts from
+    /// a book already thinned to half the floor, not from a healthy currency that a swap pushes
+    /// under it (issue #276). It pins the marker on the `Checkpointed` arm and does not model that
+    /// straddle.
     function test_enforceTermination_aSwapInAnEarlierLockCannotStartTheClock() public {
         bytes32 id = _terminable();
         _expansion(id, 1_000e6, makeAddr("holder"));

@@ -188,9 +188,11 @@ calls the door in a transaction of its own and reads `Deferred` as "retry", sinc
 transaction (a 4337 bundle, a third-party multicall) can carry someone else's swap. **The marker
 stops at the transaction, not the block**: the same skew, read and unwind sent as three
 transactions in one block (an ordered bundle, or consecutive nonces) is still open. It needs the
-notional in real FT rather than a flash loan, and pays the round trip's spread each time;
-closing it needs a persistent per-block marker or a cure that must hold across two reads, which
-is a ruling, not part of #234. With the vpAMM door, outsiders cannot swap the vpAMM directly, but
+notional in real FT rather than a flash loan, about the size of the ssAMM book. The ssAMM charges
+no fee (`f^ss = 0`), so the round trip costs rounding dust and no spread. What stops it is that
+capital and the order of the adjacent transactions. Closing it needs a persistent per-block marker
+or a cure that must hold across two reads, which is a ruling, not part of #234. With the vpAMM
+door, outsiders cannot swap the vpAMM directly, but
 a VARQ swap still moves it (the core swaps it on the swapper's behalf); the fresh keeper lock is
 what keeps a θ read from following that swap in the same lock.
 `realizeForLoss` and `markYield` take the same route: they can run the raise, which unwinds depth
