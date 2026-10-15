@@ -19,12 +19,12 @@ contract AdapterAssetMock is ERC20 {
 
 /// @notice Cash venue that exposes the shared adapter accounting without fork dependencies.
 contract BaseAYCAdapterHarness is BaseAYCAdapter {
-    constructor(address _core, address _usdc, uint256 _maxGainBps) BaseAYCAdapter(_core, _usdc, _maxGainBps) {}
+    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
 
     function _deploy(uint256) internal override {}
 
     function _withdraw(uint256 amount, address to) internal override {
-        usdc.transfer(to, amount);
+        i_usdc.transfer(to, amount);
     }
 
     function isSynchronous() external pure override returns (bool) {
@@ -32,6 +32,10 @@ contract BaseAYCAdapterHarness is BaseAYCAdapter {
     }
 
     function _grossValueUSD() internal view override returns (uint256) {
-        return usdc.balanceOf(address(this));
+        return i_usdc.balanceOf(address(this));
+    }
+
+    function withdrawableNow() external view override returns (uint256) {
+        return i_usdc.balanceOf(address(this));
     }
 }

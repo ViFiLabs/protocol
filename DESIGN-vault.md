@@ -204,7 +204,8 @@ Term for term:
 | `V_F(Z_F) + V_R(Z_R)` | `parked` | `MetaVifi._marks` |
 
 It is canon's `N`, exactly, and `B_U` is correctly excluded (the docblock argues it: "`c.qU` and
-NOT `c.bU`"). Two gaps remain, neither of them composition:
+NOT `c.bU`"). A terminated entry is skipped (D127): its `NAV_LP` collapsed to `A_U` at the touch,
+and what its escrow still holds is the user claim and the rent. Two gaps remain, neither of them composition:
 
 1. **Decimal domain.** `navL()` returns USDC-6; vifiUSDC needs 18d WAD (vifiusdc §2.2; vificore
    §6.6 "Named views do not scale… `nav()` returns 18d WAD").
@@ -510,6 +511,7 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 | Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stood until 2026-09-27 |
 | Fulfilment's read | settled or live at `fulfillEpoch`? | **moot** — one ratio again; everything reads live `nav()` |
 | Observation gates (§11) | gate the deposit or the fulfilment on a clean mark? | **RULED 2026-09-27** — no, on either. Deposit prices at live `N` with no request fallback; fulfilment strikes `p_E` at live `N` when called. `gamma` on both legs and the entry and exit fees price a bracket (docs#156) |
+| Callback reads and stale marks (audit, 2026-10-08) | does `gamma` also cover a read from inside a swap callback, and may a price be struck on an unmarked venue? | **RULED 2026-10-08** — no, and no. The vault seams refuse inside any core door, and every deposit and strike marks first (see *Audit corrections* below). The 2026-09-27 no-gate ruling stands for completed trades |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
@@ -631,3 +633,49 @@ Public `ViFiLens.bufferFloor()` remains as a deprecated alias for
 core binding, asset, and contract code before approval or deposit. A record of the
 old float strategy is refused. `STRATEGY` and `check-strategy` remain deprecated
 aliases. No new deployment is performed by these review fixes.
+
+## Audit corrections (8 October 2026)
+
+A security review of the merged vault (#204, #231) and #241, with a fizz fuzz campaign against
+the real core, found two ways a share price could be struck on a state the 2026-09-27 ruling did
+not price. Both are ruled and built here.
+
+- **The vault seams refuse from inside a core door.** A contraction books `S_U` down before its
+  `varqCallback` and burns the R behind it after. A read from that callback sees `C_U`, and so
+  `nav()`, short by the whole exit, up to `C_U` itself. That state never survives a transaction,
+  so `gamma` does not price it: a redeemer could strike `p_E` there for nothing (fizz reproduced
+  a 0.9% transfer from redeemers to stayers at a 30 bps fee). `nav()` and `vaultLiquidity()` are
+  `nonReentrantView` on the core's shared guard, and `reserveFloat`, `releaseFloat` and
+  `accrueManagerFee` are `nonReentrant` with the other float doors. This is not a price gate: a
+  completed trade's mark is still read live, as ruled on 2026-09-27.
+- **Every deposit and strike marks first.** `deposit`, `mint` and `fulfillEpoch` refuse while the
+  core reports an unbooked loss (the strike's 2026-10-06 rule, now the deposit's too), and
+  otherwise run `VifiKeeper.markYield` before fees and price. A depositor can no longer buy in
+  below a known loss or below an unbooked gain and then mark it, and a strike no longer leaves the
+  batch's share of an unbooked gain with the stayers. The max views return zero while a loss is
+  unbooked. The previews count the venue's whole unmarked gain, an upper bound on what the call's
+  own mark books, so `previewDeposit` stays at most and `previewMint` at least what the call does.
+  Because the mark opens a v4 lock, neither call can run inside another lock.
+
+- **A deposit never pays someone else's claim.** With no shares outstanding, `liveNav()` saturates
+  at zero and cannot tell an empty vault from one whose struck obligations and pending fees exceed
+  `nav()`. A deposit into the second would make up the old redeemers' shortfall (fizz reproduced
+  284.59 USDC paid for 2.85 USDC of value), so it refuses with `PriceUndefined`, and the max views
+  are zero.
+- **Fresh float funds a struck epoch first, fee or no fee.** `_settleFees` used to return before
+  funding when no fee was pending, so with fees off a deposit left a waiting epoch unfunded until
+  someone called `fund()`, and the float stayed open to deployment meanwhile.
+- **The time fees.** The performance check runs on every accrual, not once per block, so a strike
+  in the block of an earlier touch still charges the gain its own mark booked. Its base is the
+  share price after the management fee comes off: canon charges the share-price gain and taxes no
+  dollar twice (core-maths Remark 9). The sub-unit residue of the time fees carries to the next
+  accrual in an appended `feeDustWad` slot, so a vault touched every few seconds still pays its
+  management fee.
+
+The bracket arithmetic behind keeping the no-gate ruling for completed trades, at canon's `gamma`
+range: the parked fiat `Z_F` moves against the position mark, which caps the NAV drop from any
+single expansion at about $3k per launch-sized currency, so a deposit bracket is unprofitable from
+about 2 bps of `gamma` with the 25/25 vault fees, and a strike bracket from about `h * r * 1.1%`
+(stayer share times batch share). The launch configs set `gamma = 0`, where the vault fees alone
+carry the deposit case.
+

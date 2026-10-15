@@ -8,13 +8,15 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment, in one broadcast: the six delegatecalled libraries,
+/// @notice Genesis of a ViFi deployment, in one broadcast: the seven delegatecalled libraries,
 /// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
-/// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, the `VifiUSDC` share
-/// vault bound by `setVault`, the AYC venue bound by `setAdapter`, and the chain's `OracleGate`
-/// with its Curator doors mapped. Its last calls sweep every role to `[governance.<chainId>]`.
-/// After it, admitting a currency is the Curator Safe's (`ProposeCurrencyAdmission` writes the
-/// batch). There is no router step: swaps go through each currency's VARQ pool (D107).
+/// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, and the `VifiUSDC`
+/// share vault bound by `setVault`, and the chain's `OracleGate` with its Curator doors mapped.
+/// Its last calls sweep every role to `[governance.<chainId>]`. No AYC venue is listed here --
+/// that is the Curator Safe's own delayed call, afterward (issue #195, `ProposeListAdapter`
+/// writes the batch). After it, admitting a currency is also the Curator Safe's
+/// (`ProposeCurrencyAdmission` writes the batch). There is no router step: swaps go through
+/// each currency's VARQ pool (D107).
 /// @dev Thin, untested shell: configuration resolution and the whole wiring live in
 /// `Deploy.genesis`, which `test/DeployGenesis.t.sol` drives on a fork. This contract adds only
 /// what cannot run under test: broadcast, logging, and the disposable run report.
@@ -29,98 +31,36 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// `Deploy.networkConfig`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager
 /// holds no code, which includes a chain with no network config at all.
 ///
-/// The escrow asset and the AYC vault go through `Deploy.resolve`, the rule every chain-varying
-/// address follows: where the network maps one (Base mainnet) its argument must be zero, and where
-/// it does not (Base Sepolia, over `PrepareSepoliaMocks`'s `MockUSDC` and `MockERC4626`) it must be
-/// passed. Neither side falls back to the other.
+/// The escrow asset goes through `Deploy.resolve`, the rule every chain-varying address follows:
+/// where the network maps one (Base mainnet) its argument must be zero, and where it does not
+/// (Base Sepolia, over `PrepareSepoliaMocks`'s `MockUSDC`) it must be passed. Neither side falls
+/// back to the other.
 ///
 /// ---
 ///
-/// # LINKED LIBRARIES: THE MECHANISM, AND WHY IT IS THIS ONE
+/// # Linked libraries
 ///
-/// Since M10 `MetaVifi` is not self-contained. Its impairment waterfall, canon's airlock and
-/// its terminal edge are `external` functions on three separate libraries, which is what
-/// makes them `DELEGATECALL`s into separately deployed code instead of inlined copies — the
-/// lever that bought 4,806 B of EIP-170 headroom (`docs/extraction-spike.md`). The price is
-/// a link-time address baked into `MetaVifi`'s creation code, in ELEVEN places:
+/// MetaVifi uses external library calls to keep its runtime within EIP-170. Forge links
+/// AycLib, AirlockLib, WaterfallLib, TerminationLib, OtcLib, GuarantorLib, and VARQLib.
+/// WaterfallLib also links AycLib; TerminationLib links AirlockLib.
 ///
-///   `AirlockLib`      7 placeholders
-///   `WaterfallLib`    3
-///   `TerminationLib`  1
+/// Forge script places unpinned libraries through CREATE2 in dependency order before run().
+/// It reuses a library when code already exists at that address. No --libraries flag or
+/// libraries config entry is required. Deploy.checkLibraryLinks checks every supplied link
+/// for code before broadcast. An incorrect manual link can otherwise deploy a core that
+/// calls an address with no code.
 ///
-/// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullvpAMM`. So the
-/// dependency graph has DEPTH, not just breadth:
-///
-///   AirlockLib ──┬──────────────────────────► MetaVifi
-///   WaterfallLib ┼──────────────────────────► MetaVifi
-///                └─► TerminationLib ────────► MetaVifi
-///
-/// A contract with unresolved placeholders cannot be `new`ed — the placeholder is `__$...$__`
-/// ASCII sitting where an address belongs — so `new MetaVifi(...)` below only compiles at all
-/// because something resolves those eleven slots first.
-///
-/// **The mechanism is `forge script`'s automatic library predeployment, and it needs no
-/// operator flag.** Before running `run()`, forge links every contract in the script's build:
-/// for each library not pinned in config it computes a **CREATE2** address — salt zero,
-/// through the deterministic-deployment proxy at `Addresses.CREATE2_PROXY` — patches that
-/// address into the dependents, and prepends the library deployments to the broadcast as
-/// their own transactions. It resolves the graph in dependency order, so `AirlockLib` is
-/// placed before `TerminationLib` is patched, and `TerminationLib` before `MetaVifi` is
-/// patched.
-///
-/// MEASURED, forge 1.5.1, against anvil forked from Base mainnet, `--broadcast`. First run:
-/// EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2` `WaterfallLib`, `CREATE2`
-/// `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`, `CALL setFactory`,
-/// `CREATE` `VifiUSDC`, `CALL setVault`. All eleven placeholders in
-/// `MetaVifi`'s deployed runtime hold the three real addresses at exactly the offsets its
-/// artifact's `linkReferences` name, `TerminationLib`'s own runtime holds `AirlockLib`'s
-/// address at its one offset, and no `__$` placeholder survives anywhere in either.
-///
-/// **Because it is CREATE2, a library address is a pure function of its bytecode** — the same
-/// on every chain, and unchanged by the sender or its nonce. The second run of this script
-/// against the same chain broadcast FIVE transactions, not eight: forge saw code already at
-/// all three addresses and reused them. So there is no first-deploy/second-deploy split to
-/// manage and no flag to remember on a redeploy. The one prerequisite is that the CREATE2
-/// proxy exist on the target chain; it is live and byte-identical on Base
-/// (`docs/sepolia-recon.md` row 11), and forge deploys it if it is absent.
-///
-/// ## Why the alternatives were not used
-///
-/// - **`libraries = [...]` in `foundry.toml`** — that key pins ALREADY-DEPLOYED addresses.
-///   They do not exist before the first deploy, so there is nothing truthful to write there
-///   on a fresh chain, and a wrong value would not fail: it would link, deploy, and leave
-///   `MetaVifi` `DELEGATECALL`ing an address with no code — which succeeds with empty
-///   returndata rather than reverting. `foundry.toml` says this at the top of the file and
-///   there is deliberately no such key in it.
-/// - **`--libraries` on the script invocation** — identical objection, one layer out, and the
-///   CREATE2 determinism above removes the one case for it (reusing libraries on a redeploy,
-///   which now happens by itself). It is measurably a hazard: pinning
-///   `AirlockLib:0x...dEaD` makes this script revert `airlocklib` from
-///   `Deploy.checkLibraryLinks`, which is the failure mode that guard exists for.
-/// - **`forge create`, four invocations, addresses pasted between them** — this works, and
-///   it is the sequence recorded in `foundry.toml` as having been run against anvil when the
-///   libraries landed. It is not what a deploy should use: it writes no `broadcast/` artifact
-///   (so there is no committed record of what was deployed, AGENTS section 7), it runs none
-///   of the pre-broadcast guards below, and it makes an operator hand-copy four addresses in
-///   an order where getting it wrong links silently.
-/// - **A two-phase script** — unnecessary. There is nothing to sequence: forge resolves the
-///   whole graph before `run()` executes.
-///
-/// ## The one thing that breaks it
-///
-/// Automatic library deployment is incompatible with multi-chain execution, and forge treats
-/// an in-script `createSelectFork` as exactly that. This script therefore never forks (AGENTS
-/// section 7 states the rule; this is the contract it protects). If a future revision needs a
-/// fork, it needs `--libraries` and already-deployed libraries with it.
+/// This script must not call createSelectFork. Foundry treats that as multi-chain execution,
+/// which is incompatible with automatic library placement. The invocation selects the RPC.
 ///
 /// ## What an operator types
 ///
-///   make deploy-vifi-simulate CHAIN_ID=84532 USDC=0x... VAULT=0x...  # dry run, nothing sent
-///   make deploy-vifi          CHAIN_ID=84532 USDC=0x... VAULT=0x...  # broadcast
+///   make deploy-vifi-simulate CHAIN_ID=84532 USDC=0x...  # dry run, nothing sent
+///   make deploy-vifi          CHAIN_ID=84532 USDC=0x...  # broadcast
 ///
 /// which expands to a plain `forge script` with no library flag of any kind:
 ///
-///   forge script script/deploy/DeployVifi.s.sol:DeployVifi --sig "run(address,address)" 0x... 0x... \
+///   forge script script/deploy/DeployVifi.s.sol:DeployVifi --sig "run(address)" 0x... \
 ///     --account vifi --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
 ///     --rpc-url $RPC_BASE_SEPOLIA --chain-id 84532 --broadcast
 ///
@@ -140,8 +80,8 @@ contract DeployVifi is Script {
     /// bytecode-size snapshots are the real gate (AGENTS section 11).
     uint256 internal constant EIP170_LIMIT = 24_576;
 
-    function run(address usdc_, address vault_) public returns (Deploy.Genesis memory g) {
-        Deploy.GenesisParams memory p = _resolve(usdc_, vault_);
+    function run(address usdc_) public returns (Deploy.Genesis memory g) {
+        Deploy.GenesisParams memory p = _resolve(usdc_);
 
         // Every guard runs BEFORE the broadcast, and each guards an input that is free at the
         // invocation layer rather than one a constructor rejects.
@@ -154,7 +94,6 @@ contract DeployVifi is Script {
         console.log("deployer:         %s", msg.sender);
         console.log("RR^max (WAD):     %s", p.rrMax);
         console.log("USDC:             %s", p.usdc);
-        console.log("AYC vault:        %s", p.aycVault);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
@@ -166,11 +105,10 @@ contract DeployVifi is Script {
         _writeRunReport(g);
     }
 
-    function _resolve(address usdc_, address vault_) internal view returns (Deploy.GenesisParams memory p) {
+    function _resolve(address usdc_) internal view returns (Deploy.GenesisParams memory p) {
         string memory config = vm.readFile(CONFIG_PATH);
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
         p.usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
-        p.aycVault = Deploy.resolve(network.aycVault, vault_, "vault");
         p.rrMax = Deploy.resolveRrMax(config);
         p.appointment = Deploy.resolveGovernance(config, block.chainid);
         p.delays = Deploy.resolveDelays(config, block.chainid);
@@ -180,7 +118,6 @@ contract DeployVifi is Script {
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
-        p.maxGainBps = Deploy.resolveMaxGainBps(config);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
@@ -194,8 +131,6 @@ contract DeployVifi is Script {
         console.log("ViFiFactory:      %s", address(g.factory));
         console.log("VifiKeeper:       %s", address(g.keeper));
         _logVault(g.vault);
-        console.log("ERC4626Adapter:   %s", address(g.adapter));
-        console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
         console.log("OracleGate:       %s", address(g.oracleGate));
         console.log("OracleZk:         %s", g.oracleGate.zk());
         console.log("--- every role swept to [governance.%s] ---", block.chainid);
@@ -215,6 +150,7 @@ contract DeployVifi is Script {
     /// finds them by itself.
     function _logLibraries() internal pure {
         console.log("--- linked libraries (deployed by forge, ahead of this script) ---");
+        console.log("AycLib:           %s", Deploy.aycLib());
         console.log("AirlockLib:       %s", Deploy.airlockLib());
         console.log("WaterfallLib:     %s", Deploy.waterfallLib());
         console.log("TerminationLib:   %s", Deploy.terminationLib());
@@ -270,9 +206,9 @@ contract DeployVifi is Script {
         vm.serializeAddress("report", "vpamm_door", g.door);
         vm.serializeAddress("report", "vifi_factory", address(g.factory));
         vm.serializeAddress("report", "vifi_keeper", address(g.keeper));
-        vm.serializeAddress("report", "ayc_adapter", address(g.adapter));
         vm.serializeAddress("report", "oracle_gate", address(g.oracleGate));
         vm.serializeAddress("report", "oracle_zk", g.oracleGate.zk());
+        vm.serializeAddress("report", "ayc_lib", Deploy.aycLib());
         vm.serializeAddress("report", "airlock_lib", Deploy.airlockLib());
         vm.serializeAddress("report", "waterfall_lib", Deploy.waterfallLib());
         vm.serializeAddress("report", "termination_lib", Deploy.terminationLib());

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Errors} from "src/utils/Errors.sol";
+import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -34,7 +36,8 @@ contract ERC4626AdapterTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        adapter = new ERC4626Adapter(metaVifi, Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
+        metaVifi = address(new AdapterRegistryMock(MAX_GAIN_BPS));
+        adapter = new ERC4626Adapter(metaVifi, Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
     }
 
     function _deposit(uint256 amount) internal {
@@ -83,13 +86,13 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_deposit_refusesANonCoreCaller() public {
         fundUSDC(address(this), 1_000e6);
         IERC20(Addresses.USDC).approve(address(adapter), 1_000e6);
-        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
         adapter.deposit(1_000e6);
     }
 
     function test_withdrawExact_refusesANonCoreCaller() public {
         _deposit(1_000e6);
-        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
         adapter.withdrawExact(1e6, address(this));
     }
 
@@ -104,14 +107,15 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_constructor_refusesAVaultThatIsNotUsdcDenominated() public {
         address wrong = address(new AssetStub(Addresses.CNGN));
         vm.expectRevert(abi.encodeWithSelector(ERC4626Adapter.AssetMismatch.selector, Addresses.USDC, Addresses.CNGN));
-        new ERC4626Adapter(metaVifi, Addresses.USDC, MAX_GAIN_BPS, wrong);
+        new ERC4626Adapter(metaVifi, Addresses.USDC, wrong);
     }
 
     /// @dev The plausibility ceiling `BaseAYCAdapter` applies over the tracked cost basis. The
     /// mark is balance-fed and must be, so anyone may donate shares to inflate it; the ceiling
     /// is what bounds that. Driven with a real donation rather than a mocked valuation.
     function test_valuation_clampsAtTheCeiling() public {
-        ERC4626Adapter tight = new ERC4626Adapter(metaVifi, Addresses.USDC, 100, Addresses.MORPHO_PRIME_USDC); // 1%
+        ERC4626Adapter tight = new ERC4626Adapter(metaVifi, Addresses.USDC, Addresses.MORPHO_PRIME_USDC); // 1%
+        AdapterRegistryMock(metaVifi).setGain(address(tight), 100);
         uint256 principal = 100_000e6;
         fundUSDC(metaVifi, principal);
         vm.startPrank(metaVifi);

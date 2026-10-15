@@ -464,6 +464,7 @@ contract MintTest is ForkFixture {
 
         _assertParkedBooksAreCovered(id, when);
         assertEq(c.rt.totalSupply(), pooled + c.zR, string.concat("S_R = X_R + Z_R ", when));
+        assertEq(c.xR, pooled, string.concat("the X_R ledger is the pool's real holding ", when));
         // The parked book is where the core's own R is, not merely equal in total: a zR
         // that matched the sum while the R sat somewhere else would pass the line above.
         assertEq(c.rt.balanceOf(address(meta)), c.zR, string.concat("the core holds exactly Z_R ", when));

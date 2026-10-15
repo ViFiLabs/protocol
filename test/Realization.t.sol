@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
+import {ControlledRateSource} from "./Factory.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -157,8 +160,8 @@ contract RealizationTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -216,7 +219,27 @@ contract RealizationTest is ForkFixture {
     /// derivation in the file header is taken at.
     function _funded() internal returns (bytes32 id) {
         id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
+    }
+
+    /// @dev A fresh strengthening rate and a funded P7 leave more parked R than parked fiat
+    /// can exercise, with P_R below rho. All books are reached through the protocol's doors;
+    /// the controlled source supplies the accepted rate, as in `Lambda.t.sol`.
+    function _fiatLimitedCurrency() internal returns (bytes32 id) {
+        ControlledRateSource source = new ControlledRateSource("NGN", NGN_GENESIS_RATE);
+        rateSource = address(source);
+        id = _funded();
+        _fillFloat(1_400_000e6);
+        meta.pushToHub(id, 1_300_000e6);
+        meta.deployHubToHeadroom(id, 1_250_000e6);
+        source.setRate(50e18);
+        keeper.addDepth(id, 50_000e6);
+        meta.deployIdle(meta.adapters(0), _idle());
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 rate = _pR(meta, id);
+        assertLt(rate, _rho(meta, id), "the pool supplies more fiat per R than exercise needs");
+        assertGt(c.zR, Math.mulDiv(c.zF, 1e18, rate), "parked fiat limits the parked exercise");
     }
 
     function _idle() internal view returns (uint256) {
@@ -246,11 +269,13 @@ contract RealizationTest is ForkFixture {
 
     /// @dev Everything canon's stage 2 can reach, `A_U + Sum (H_U + Q_U + C_U)` (`:429`) --
     /// `Termination.t.sol`'s `_vaultClaim`, and the number `terminate`'s first guard half weighs
-    /// the residual against.
+    /// the residual against. A closed entry contributes nothing, as in `_vaultClaimTotal`: its
+    /// escrow is the user claim, which the purse identity would misread as headroom (D127).
     function _vaultClaim(bytes32[] memory ids) internal view returns (uint256 total) {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
+            if (c.terminated) continue;
             total += c.hU + c.qU + _cU(meta, ids[i]);
         }
     }
@@ -285,7 +310,7 @@ contract RealizationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
         // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
         // large enough to open it for `dead` closes its siblings in the same call -- and this
@@ -374,6 +399,68 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(rExercised, gauge * 1e12, 1e6, "the exercise burned the whole request");
     }
 
+    /// @dev Finding 13: P7 can make the parked leg fiat-limited while P_R <= rho. The
+    /// quoted capacity then needs a pool pull even when the request is less than Z_R.
+    /// Killed by: using min(rOut, Z_R), which skips that pull and reverts ParkedFiatShortfall.
+    function test_removeDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
+        bytes32 id = _fiatLimitedCurrency();
+        MetaVifi.Currency memory before = meta.currency(id);
+        uint256 gauge = meta.liquidCapacity(id);
+        uint256 parkedLimit = Math.mulDiv(before.zF, 1e18, _pR(meta, id));
+        uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
+        assertGt(gauge * USDC_TO_WAD_T, parkedLimit, "the quote needs the pool's fiat");
+        assertLt(gauge * USDC_TO_WAD_T, before.zR, "the old split would skip the pool");
+
+        vm.expectPartialRevert(MetaVifi.RemovalExceedsResidual.selector);
+        keeper.removeDepth(id, (gauge + 1) * USDC_TO_WAD_T);
+
+        (uint256 exercised, uint256 raised) = keeper.removeDepth(id, gauge * USDC_TO_WAD_T);
+        MetaVifi.Currency memory after_ = meta.currency(id);
+        assertLe(raised, gauge, "the withdrawal does not exceed the quote");
+        assertApproxEqAbs(raised, gauge, 1, "the quoted dollars reach the hub, less pool rounding");
+        assertEq(after_.hU, before.hU + raised, "the hub receives the realized dollars");
+        assertEq(after_.zR, before.zR - parkedLimit, "only fiat-backed parked R is exercised");
+        assertLt(after_.rt.balanceOf(Addresses.POOL_MANAGER), pooledBefore, "the pool leg was used");
+        assertApproxEqAbs(exercised, gauge * USDC_TO_WAD_T, 1e6, "the request is exercised");
+    }
+
+    function test_removeDepth_keepsThePoolWhenParkedFiatCoversTheRequest() public {
+        bytes32 id = _fiatLimitedCurrency();
+        MetaVifi.Currency memory before = meta.currency(id);
+        uint256 request = Math.mulDiv(before.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
+        uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
+
+        (uint256 exercised, uint256 raised) = keeper.removeDepth(id, request * USDC_TO_WAD_T);
+        MetaVifi.Currency memory after_ = meta.currency(id);
+        assertEq(raised, request, "the parked books cover the request exactly");
+        assertEq(exercised, request * USDC_TO_WAD_T, "the parked leg has no pool rounding");
+        assertEq(after_.zR, before.zR - exercised, "the parked book supplies the whole request");
+        assertEq(after_.rt.balanceOf(Addresses.POOL_MANAGER), pooledBefore, "no pool withdrawal is needed");
+    }
+
+    /// @dev The same state must work through the loss driver, where a refused P8 would
+    /// revert the whole mark before the stage-3 watermark correction can run.
+    function test_markYield_raisesThroughFiatLimitedParkedDepth() public {
+        bytes32 id = _fiatLimitedCurrency();
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = id;
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 parkedUsd = Math.mulDiv(c.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
+        uint256 need = (parkedUsd + meta.liquidCapacity(id)) / 2;
+        assertGt(need, parkedUsd, "the raise needs fiat from the pool");
+        assertLt(need * USDC_TO_WAD_T, c.zR, "the old split would revert before booking the loss");
+        _impairTo(_vaultClaim(ids) + need, ids);
+
+        keeper.markYield();
+
+        assertFalse(meta.currency(id).terminated, "the available depth covers the loss");
+        assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "the mark restores backing");
+        assertEq(
+            _idle() + meta.aycMarked(address(adapter)), BackingBound.mU(meta, ids), "the watermark follows the loss"
+        );
+        assertEq(keeper.markYield(), 0, "a repeated mark has nothing left to book");
+    }
+
     /// @dev THE OTHER SIDE OF THE SAME BOUNDARY. The superseded capacity is not merely larger, it is
     /// INFEASIBLE: asked for, `removeDepth` refuses, because the exercise leg's fiat comes out of
     /// `Z_F` and `Z_F` is what `r*` is measured against. This is the test that says why the
@@ -421,18 +508,18 @@ contract RealizationTest is ForkFixture {
     /// @dev RECORDED HONESTLY: the `terminated` early return is not the only thing holding this at
     /// zero. `terminate` unwinds the whole position, so `residualDepth` is zero afterwards, and it
     /// exercises `Z_F` to the wei, so `z*`'s fiat arm is zero too -- removing the early return
-    /// alone leaves the answer unchanged. What this test kills is the GAUGE FORM: under the superseded
-    /// `residualDepth + Z_R` a closed venue advertises the 10,500 R senior reserve it is holding
-    /// against uncollected user claims as though it were liquid, and stage 3a would apportion
-    /// against it.
+    /// alone leaves the answer unchanged -- and since the touch cancels the parked R (D127) the old
+    /// 10,500 R senior reserve is gone too, so even the superseded `residualDepth + Z_R` form reads
+    /// zero here. What stands in the closed entry is the user claim in DOLLARS, and that is what
+    /// this pins is not capacity: stage 3a must never apportion against a holder's escrow.
     function test_liquidCapacity_isZeroForATerminatedVfe() public {
         (bytes32 dead,,) = _terminatedAmongTwoLive();
         MetaVifi.Currency memory c = meta.currency(dead);
 
         assertTrue(c.terminated, "the fixture really closed it");
-        assertGt(c.zR, 10_000e18, "not vacuous: over 10,000 R of parked reserve is standing there");
+        assertGt(c.sU, 10_000e6, "not vacuous: over 10,000 dollars of user claim is standing there");
+        assertEq(c.zR, 0, "behind no parked R: the touch cancelled it");
         assertEq(meta.liquidCapacity(dead), 0, "and none of it is capacity");
-        assertGt(_supersededGauge(dead), 10_000e6, "which is what the superseded form would have called it");
     }
 
     /// @dev The denominator canon's `:429` apportions across, and the two properties the driver needs
@@ -456,7 +543,7 @@ contract RealizationTest is ForkFixture {
         assertGt(a, 0, "not vacuous: the first live VFE carries real capacity");
         assertGt(b, 0, "and so does the second");
         assertTrue(a != b, "and they are distinguishable, so a total cannot agree by symmetry");
-        assertGt(meta.currency(dead).zR, 0, "not vacuous: the closed entry has books a wrong sum would pick up");
+        assertGt(meta.currency(dead).sU, 0, "not vacuous: the closed entry has an escrow a wrong sum would pick up");
 
         assertEq(meta.liquidCapacityTotal(), a + b, "the live set, summed as floored per-VFE figures");
     }
@@ -641,7 +728,7 @@ contract RealizationTest is ForkFixture {
     function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         ids = new bytes32[](2);
         ids[0] = a;
         ids[1] = b;
@@ -654,7 +741,7 @@ contract RealizationTest is ForkFixture {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         c = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         ids = _ids(a, b, c);
     }
 
@@ -722,6 +809,7 @@ contract RealizationTest is ForkFixture {
             c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR,
             string.concat(at, ": S_R = X_R + Z_R after the driver")
         );
+        assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), string.concat(at, ": '+L+'"));
     }
 
     /// @dev OVER-REALIZING IS THE FAILURE MODE THIS STAGE EXISTS TO AVOID, so the test measures
@@ -874,6 +962,61 @@ contract RealizationTest is ForkFixture {
         vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
         keeper.realizeForLoss();
         assertEq(keeper.markYield(), 0, "and the mark finds the books square");
+    }
+
+    /// @dev THE RAISE MOVES THE WATERMARK BY WHAT IT WROTE DOWN (2026-10-08 audit finding 7). Stage 3a
+    /// writes `H_U` down by `realized` while custody stands still, so `idle + aycMarked == M_U`
+    /// (`WaterfallLib`'s identity) holds only if the watermark falls by the same amount. And the
+    /// reason it matters is the recovery: once the venue returns to its old value, canon's mark
+    /// books the whole loss back (`:429`), which it can only do against a watermark that fell with it.
+    /// @dev Killed by: leaving `aycMarked` alone in `_raise`, which leaves the identity off by
+    /// `realized` and the recovery short by the same.
+    function test_markYield_raiseLowersTheWatermarkByWhatItRealized() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        uint256 mBefore = BackingBound.mU(meta, ids);
+        assertEq(_idle() + meta.aycMarked(address(adapter)), mBefore, "fixture: the identity holds going in");
+
+        uint256 claim = _vaultClaim(ids);
+        uint256 shortfall = meta.liquidCapacityTotal() / 2;
+        uint256 residual = claim + shortfall;
+        _impairTo(residual, ids);
+        keeper.markYield();
+        assertLt(BackingBound.mU(meta, ids), mBefore - claim, "not vacuous: the raise wrote down past the Vault claim");
+        assertEq(
+            _idle() + meta.aycMarked(address(adapter)), BackingBound.mU(meta, ids), "the identity holds after the raise"
+        );
+
+        vm.clearMockedCalls(); // the venue recovers to its old value
+        uint256 y = keeper.markYield();
+        assertApproxEqAbs(y, residual, ids.length, "the mark books the whole loss back, raise included");
+        assertApproxEqAbs(BackingBound.mU(meta, ids), mBefore, ids.length, "and the books are where they started");
+    }
+
+    function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(healthy), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        _fillFloat(10_000e6);
+        meta.deployIdle(address(healthy), 10_000e6);
+
+        uint256 healthyMark = meta.aycMarked(address(healthy));
+        uint256 impairedMark = meta.aycMarked(address(adapter));
+        uint256 mBefore = BackingBound.mU(meta, ids);
+        uint256 residual = _vaultClaim(ids) + meta.liquidCapacityTotal() / 2;
+        _repriceVenue(mBefore - _idle() - healthyMark - residual);
+
+        keeper.markYield();
+        assertEq(meta.aycMarked(address(healthy)), healthyMark, "the healthy venue keeps its mark");
+        assertLt(meta.aycMarked(address(adapter)), impairedMark, "stage 3 lowers the impaired venue mark");
+        assertEq(
+            _idle() + meta.aycMarked(address(adapter)) + meta.aycMarked(address(healthy)),
+            BackingBound.mU(meta, ids),
+            "the aggregate watermark follows the booked loss"
+        );
+
+        vm.clearMockedCalls();
+        assertApproxEqAbs(keeper.markYield(), residual, ids.length, "recovery books the whole loss");
+        assertEq(meta.aycMarked(address(healthy)), healthyMark, "recovery leaves the healthy venue unchanged");
     }
 
     /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
@@ -1052,7 +1195,7 @@ contract RealizationTest is ForkFixture {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         MetaVifi.Currency memory before = meta.currency(dead);
-        assertGt(before.zR, 10_000e18, "not vacuous: the closed entry still holds a 10,000 R reserve");
+        assertGt(before.sU, 10_000e6, "not vacuous: the closed entry still holds a 10,000-dollar user claim");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
         assertEq(meta.realizationShare(dead), 0, "and stage 3a asks it for none of it");
@@ -1062,7 +1205,7 @@ contract RealizationTest is ForkFixture {
 
         assertEq(realized, UNMET, "the live pair carried the whole residual");
         assertEq(_sR(dead), sDead, "and the closed entry's redemption supply did not move");
-        assertEq(meta.currency(dead).zR, before.zR, "nor its parked reserve");
+        assertEq(meta.currency(dead).sU, before.sU, "nor its escrow");
     }
 
     /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS, AND THIS IS WHAT SAYS SO FROM OUTSIDE.
@@ -1095,7 +1238,7 @@ contract RealizationTest is ForkFixture {
     function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = b;
         ids[1] = a;

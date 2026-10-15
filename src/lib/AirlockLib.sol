@@ -151,6 +151,7 @@ library AirlockLib {
 
         (uint256 paid0, uint256 paid1) = _add(poolManager, key, liq);
         (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+        c.xR += rPaid; // the X_R ledger moves by the R the pool's delta charged
     }
 
     /// @dev The external door onto the balanced pull, for `MetaVifi.terminate`. `_removeDepth`
@@ -200,6 +201,7 @@ library AirlockLib {
         _take(poolManager, key.currency1, got1);
 
         (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
+        c.xR -= rGot; // the X_R ledger moves by the R the pool's delta credited
     }
 
     /// @dev Adds `liq` to the core's position and pays the pool exactly what it charged.
@@ -385,7 +387,9 @@ library AirlockLib {
         // balanced pull below is supply-neutral, so it is the same number afterwards.
         uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
 
-        uint256 fromParked = Math.min(rOut, c.zR);
+        // Match liquidCapacity's fiat-backed parked leg. A strengthening P7 can leave
+        // Z_F/P_R below Z_R, so the remainder needs the pool's fiat even below Z_R.
+        uint256 fromParked = Math.min(rOut, Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)));
         rExercised = fromParked;
 
         // === LEG 1: the balanced pull, and only for what the parked book could not cover.
@@ -415,6 +419,6 @@ library AirlockLib {
         CoreLib.burn(c, requiredF, rExercised);
 
         // FRE-PI's P step, as in `addDepth`.
-        CoreLib.assertRLocation(poolManager, c);
+        CoreLib.assertLocations(c);
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -31,11 +33,13 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
-/// `D`, unwinds the WHOLE vpAMM position balanced, exercises the protocol's own parked fiat, and
-/// partitions the escrow into its three claims -- the Vault's share collapsing through the hub
-/// to the float, `B_U` and the user claim held static (`:848`).
+/// `D`, unwinds the WHOLE vpAMM position balanced, exercises the protocol's own parked fiat,
+/// cancels what is left of the parked books, and partitions the escrow into its three claims --
+/// the Vault's share collapsing through the hub to the float, `B_U` and the user claim held static
+/// (`:848`). The user claim is `ceil(W_F / lockedD)`; the parked mark `V_R(Z_R)` leaves with the
+/// Vault's share at the touch (ruling 2026-10-08), and a claim moves nothing of the vault's.
 /// @dev THE REAL GATE IS THE CONSERVATION IDENTITY, and it holds EXACTLY here rather
-/// than modulo flooring: `E_U` before equals `Delta A_U + B_U + S_R` after, to the raw unit. That
+/// than modulo flooring: `E_U` before equals `Delta A_U + B_U + S_U` after, to the raw unit. That
 /// is Theorem 2's Step 1 (`:860`) -- "the buckets sum to exactly the claims" -- and the algebra
 /// behind the exactness is that every 6-dp floor the exercise takes lands inside the headroom the
 /// partition then sweeps, so nothing is discarded on the way.
@@ -56,7 +60,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// `test_terminate_sweepsTheWholePurseIntoTheVaultsTake` is that assertion, and it can only fail
 /// against an implementation that leaves the purse behind.
 /// @dev `zeta = 0` IS KEPT AS A SECOND CASE RATHER THAN AS THE MAIN ONE. The partition is
-/// headroom-agnostic -- it takes exactly `_headroom(c)` and leaves `sU == S_R` -- so both ends of
+/// headroom-agnostic -- the escrow keeps the user claim and the Vault takes the rest -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
 /// @notice The #189 attack harness: one v4 lock, a large fiat sale through the VARQ pool, the rule door
@@ -336,6 +340,15 @@ contract TerminationTest is ForkFixture {
     /// would agree with it however wrong it was.
     bytes32 internal constant TERMINATED_TOPIC = keccak256("Terminated(bytes32,uint256,uint256,uint256)");
 
+    /// @dev The `Claimed` topic, hashed from the signature for `TERMINATED_TOPIC`'s reason.
+    bytes32 internal constant CLAIMED_TOPIC = keccak256("Claimed(bytes32,address,uint256,uint256,uint256)");
+
+    /// @dev What a full collection leaves in a closed escrow, raw USDC units: the one unit the
+    /// touch's ceiling on the user claim can add, plus one floor per claim (two claimants collect
+    /// in every fixture that drives a currency to the end). The protocol's own fiat dust -- the
+    /// wei the unwind stranded, the ssAMM's dead-share slice -- is worth far under one unit.
+    uint256 internal constant CLAIM_DUST = 3;
+
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
@@ -348,8 +361,8 @@ contract TerminationTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -372,7 +385,7 @@ contract TerminationTest is ForkFixture {
     /// establishes the same posture for the same reason.
     function _genesis(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         id = _fundedCurrency(buffer, currencyName, MINT_IN);
-        meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertGt(c.qU, 0, "not vacuous: Q_U is a real bucket for the partition to collapse");
@@ -569,11 +582,14 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev The same claim over a registry of several, which is what `terminate`'s guard and
-    /// `markYield`'s refusal both actually read: `_vaultClaimTotal` enumerates every entry.
+    /// `markYield`'s refusal both actually read: `_vaultClaimTotal` enumerates every LIVE entry. A
+    /// closed one contributes nothing: its Vault share left for the float at the touch, and what its
+    /// escrow holds is the user claim, which the purse identity would misread as headroom.
     function _vaultClaim(bytes32[] memory ids) internal view returns (uint256 total) {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
+            if (c.terminated) continue;
             total += c.hU + c.qU + _cU(meta, ids[i]);
         }
     }
@@ -637,6 +653,24 @@ contract TerminationTest is ForkFixture {
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
     }
 
+    /// @notice The fiat-location P step (#81) at the termination door: the unwind credits the
+    /// pulled fiat to `zF` and burns the exercise out of it, so it refuses to close the currency
+    /// while the core holds less fiat than `Z_F` books.
+    /// @dev Production change this catches: `terminate` writing `zF` without the shared P step.
+    /// @dev Driven through `declareTermination`, which reaches the unwind with no depth removal
+    /// ahead of it; `realizeForLoss` would trip `_removeDepth`'s copy of the check first.
+    function test_terminate_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _terminable();
+        _cosign(id);
+        address curator = _appointCurator();
+        MetaVifi.Currency memory c = meta.currency(id);
+        meta.exposed_leakFiat(id, makeAddr("sink"), c.ft.balanceOf(address(meta)) - c.zF + 1);
+
+        vm.prank(curator);
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.declareTermination(id);
+    }
+
     /// @dev The state everything below starts from: a REAL termination, driven
     /// through `terminate` at the same one-unit-past-the-boundary door every test above uses.
     /// There is deliberately no second way to set the flag -- `terminate` is its only writer, and
@@ -653,7 +687,7 @@ contract TerminationTest is ForkFixture {
     function _terminatedAndOneLive() internal returns (bytes32 dead, bytes32 live) {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
         // here would close the siblings this fixture exists to keep live. Declaring first, on a
@@ -672,7 +706,7 @@ contract TerminationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
         // here would close the siblings this fixture exists to keep live. Declaring first, on a
@@ -806,43 +840,42 @@ contract TerminationTest is ForkFixture {
     /// V_F(Z_F) + V_R(Z_R)` (`:853`) -- and `:848` collapses that claim "through the hub to the
     /// float". An implementation that left the purse standing would strand 50,000 dollars of
     /// vault equity inside a closed venue, and the second assertion is what refuses it.
-    /// @dev THE IDENTITY IS EXACT AND THE `usdcToHub` FLOOR CANCELS OUT OF IT. The take is
-    /// `Q_U + H_U' + C_U'` where `H_U'` carries what the exercise raised and `C_U'` is the purse
-    /// after it; substituting `S_U = C_U + S_R` on both sides of the exercise leaves
-    /// `take = Q_U + H_U + C_U + (S_R before - S_R after)` with the floored dollar leg gone from
-    /// the statement entirely. So this is asserted to the raw unit, not to a tolerance.
+    /// @dev THE IDENTITY IS EXACT AND THE `usdcToHub` FLOOR CANCELS OUT OF IT. The exercise moves
+    /// its dollars from `S_U` to `H_U`, and the take sweeps both, so whatever that floor did lands
+    /// inside the take: `take = Q_U + H_U + (S_U before - S_U after)` to the raw unit, where the
+    /// escrow left standing is the ceiled user claim (ruling 2026-10-08).
     function test_terminate_sweepsTheWholePurseIntoTheVaultsTake() public {
         bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 purse = _cU(meta, id);
-        uint256 sRBefore = before.rt.totalSupply() / 1e12;
+        uint256 lockedD = _dMark(meta, id);
         assertEq(purse, PROVISION / 2, "not vacuous: there is a real purse for the partition to sweep");
 
-        uint256 take = _declare(id);
+        (uint256 take, uint256 wF) = _declareReadingWF(id);
 
-        uint256 exercised = sRBefore - meta.currency(id).rt.totalSupply() / 1e12;
-        assertGt(take, purse, "the take carries the exercise as well as the purse");
-        assertEq(take, before.qU + before.hU + purse + exercised, "and it is exactly Q_U + H_U + C_U + the exercise");
-        assertEq(_cU(meta, id), 0, "the purse is spent, and cU(id) reads rather than reverting");
-        assertEq(meta.currency(id).sU, meta.currency(id).rt.totalSupply() / 1e12, "because S_U was left holding S_R");
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertGt(take, before.qU + before.hU + purse, "the take carries the exercise and the parked mark as well");
+        assertEq(
+            take, before.qU + before.hU + before.sU - c.sU, "and it is exactly Q_U + H_U + all of S_U above the claim"
+        );
+        assertEq(c.sU, _userClaim(wF, lockedD), "because S_U was left holding the user claim and nothing else");
     }
 
-    /// @dev The other end of the same range: a currency born with no buffer at all. The partition
-    /// takes exactly `_headroom(c)`, which is zero here, so the take is the exercise alone and
-    /// `C_U` lands on zero rather than below it. Together with the test above this is what makes
-    /// "headroom-agnostic" a measured claim rather than a comment.
+    /// @dev The other end of the same range: a currency born with no buffer at all. With no purse
+    /// the take is the exercise and the parked mark alone, and the escrow still lands on exactly
+    /// the user claim. Together with the test above this is what makes "headroom-agnostic" a
+    /// measured claim rather than a comment.
     function test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty() public {
         bytes32 id = _genesis(ZETA_NONE, "KES");
         assertEq(_cU(meta, id), 0, "a zeta = 0 genesis opens at RR = 1, so there is no purse");
         MetaVifi.Currency memory before = meta.currency(id);
-        uint256 sRBefore = before.rt.totalSupply() / 1e12;
+        uint256 lockedD = _dMark(meta, id);
 
-        uint256 take = _declare(id);
+        (uint256 take, uint256 wF) = _declareReadingWF(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 exercised = sRBefore - c.rt.totalSupply() / 1e12;
-        assertEq(take, before.qU + before.hU + exercised, "with no purse the take is the exercise alone");
-        assertEq(_cU(meta, id), 0, "and the headroom lands on zero, not below it");
+        assertEq(take, before.qU + before.hU + before.sU - c.sU, "with no purse the take is the escrow above the claim");
+        assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow lands on the user claim, not below it");
         assertEq(
             take + c.bU + c.sU,
             before.sU + before.qU + before.bU + before.hU,
@@ -933,7 +966,7 @@ contract TerminationTest is ForkFixture {
     function test_forceTermination_skipsTheEntryThatIsNotDueRatherThanReverting() public {
         bytes32 dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(dead, live);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -951,6 +984,15 @@ contract TerminationTest is ForkFixture {
     /// raises, the close marks ahead of the lock, and the junior float absorbs the rest.
     /// @dev THE FOLLOW-UP MARK IS ASSERTED TO BE A NO-OP, which is the other half of the claim: if
     /// anything were left unbooked, the next mark would find it.
+    /// @dev THE FLOAT AND `navL` NOW AGREE, AND THE 500.00 BETWEEN THEIR OLD FIGURES IS THE RULING.
+    /// Before 2026-10-08 the float stood at 552.63 while `navL` read 1,052.63: the difference was
+    /// the closed entry's parked mark `V_R(Z_R)`, left in its escrow for claims to release and
+    /// counted by `navL` as vault equity the float could not draw. Release at the touch moves it to
+    /// the float, so both read 1,052.63 -- one raw unit under the old `navL`, which is what the
+    /// user claim's ceiling costs the Vault.
+    uint256 internal constant AU_AFTER_FORCED_CLOSE = 1_052_631_578;
+    uint256 internal constant NAVL_AFTER_FORCED_CLOSE = 1_052_631_578;
+
     function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
         bytes32 id = _atTheDoor();
         assertEq(_mU(id) - _valueAum(), 100935368421, "the gap the fixture opens");
@@ -959,16 +1001,18 @@ contract TerminationTest is ForkFixture {
 
         assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
         assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 100,935.37 to a single raw unit");
-        assertEq(meta.aU(), 552631580, "the float absorbed the rest, junior-first");
-        assertEq(meta.navL(), 1052631579, "and the vault's share price fell to what the junior claim is worth");
-        assertEq(meta.maxDraw(), 552631579, "the custody bound withholds the unbooked unit");
+        assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE, "the float absorbed the rest, junior-first");
+        assertEq(
+            meta.navL(), NAVL_AFTER_FORCED_CLOSE, "and the vault's share price fell to what the junior claim is worth"
+        );
+        assertEq(meta.maxDraw(), AU_AFTER_FORCED_CLOSE - 1, "the custody bound withholds the unbooked unit");
 
         // THE LAST UNIT IS THE EXERCISE'S OWN 6-dp RESIDUE, not an unbooked loss: the touch floors
         // a WAD exercise into 6-dp dollars and `C_U` carries the documented upward bias of under one
         // raw unit. The next mark books it, and finds nothing else.
         assertEq(keeper.markYield(), 0, "and a follow-up mark finds no gain to recognize");
         assertEq(_mU(id), _valueAum(), "the books are square to the unit");
-        assertEq(meta.aU(), 552631579, "the float paid that unit too");
+        assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE - 1, "the float paid that unit too");
         assertEq(meta.maxDraw(), meta.aU(), "so the bound is slack: nothing is unbooked");
     }
 
@@ -999,7 +1043,7 @@ contract TerminationTest is ForkFixture {
     function test_realizeForLoss_closesAVfeImpairedAfterTheGaugesWereDrainedFlat() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(a, b);
 
         // Exactly the registry's whole capacity past the claim: the sweep drains every gauge and
@@ -1020,7 +1064,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev CASE B, PINNED AS A LIMITATION #184 INVERTS: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM
     /// STAYS UNBOOKED, and no ordering of the mark and the raise changes that. This test asserts
-    /// today's floor, not a right answer -- when canon's stage 4 and stage 5 land, the 3,894.74
+    /// today's floor, not a right answer -- when canon's stage 4 and stage 5 land, the 2,894.74
     /// below becomes zero and every assertion here flips. It is #184's entry point: start by
     /// inverting this, and the figures are the state that motivated the issue. The Vault claim is the
     /// float plus every escrow stage; past it canon hands the residual to stage 4 (Beta, `B_U`) and
@@ -1030,10 +1074,19 @@ contract TerminationTest is ForkFixture {
     /// what the escalation changes here. The books stay open by exactly what nothing can absorb, the
     /// custody bound refuses the float outright, and the venues are closed -- which is the honest
     /// shape of insolvency past the junior claim, rather than a mark that cannot be called.
+    /// @dev THE FIGURES MOVED WITH THE 2026-10-08 RULING, AND IN THE DIRECTION CANON WANTS. Before
+    /// it the closed entries' parked marks `V_R(Z_R)` stayed in their escrows, counted in `M_U` but
+    /// unreachable by every Vault stage, so they sat in the gap as if they were Beta's or Fiat's
+    /// problem: 4,447.37 after the escalation and 3,894.74 at the floor. Release at the touch moves
+    /// them to the float, where the junior claim absorbs them first, and the residual handed to
+    /// stages 4 and 5 shrinks by exactly that -- 500.00 per closed currency, 1,000.00 here.
+    uint256 internal constant GAP_AFTER_ESCALATION = 3_947_368_422;
+    uint256 internal constant GAP_PAST_THE_VAULT_CLAIM = 2_894_736_844;
+
     function test_markYield_reportsWhatNothingCanAbsorbRatherThanReverting() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -1042,7 +1095,7 @@ contract TerminationTest is ForkFixture {
 
         assertTrue(meta.currency(a).terminated, "the escalation closed what it could not cover");
         assertTrue(meta.currency(b).terminated, "on both entries");
-        assertEq(_mU(ids) - _valueAum(), 4447368420, "and it booked everything it could reach");
+        assertEq(_mU(ids) - _valueAum(), GAP_AFTER_ESCALATION, "and it booked everything it could reach");
         assertEq(meta.maxDraw(), 0, "the custody bound refuses the float outright while that stands");
 
         // A second mark takes the float itself, and then the floor is reached: what is left is past
@@ -1051,20 +1104,20 @@ contract TerminationTest is ForkFixture {
         // the solvency.
         keeper.markYield();
         assertEq(meta.aU(), 0, "the float is spent to the unit");
-        assertEq(_mU(ids) - _valueAum(), 3894736840, "and 3,894.74 stands, for stage 4 and stage 5 (#184)");
+        assertEq(_mU(ids) - _valueAum(), GAP_PAST_THE_VAULT_CLAIM, "and what stands is for stage 4 and stage 5 (#184)");
 
         // And it stays there: a third mark is a no-op, not a revert.
         keeper.markYield();
-        assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
+        assertEq(_mU(ids) - _valueAum(), GAP_PAST_THE_VAULT_CLAIM, "nothing in this build can absorb it");
     }
 
-    /// @dev #190, THE REGRESSION. `_absorbStage`'s debit loop drained every registered currency
-    /// with no `terminated` skip, safe only while a closed entry's three stage buckets were
-    /// provably empty. `claimFiat` broke that: it is a fourth `_burn` site, behind
-    /// `whenTerminated` rather than `notTerminated`, and surfaces fresh headroom on a closed
-    /// entry by design (`WaterfallLib.sol` docblock on `_absorbStage`). So a closed entry with a
-    /// part-claimed holder sits in the registry with real, positive headroom while `markYield`
-    /// runs stage 2 -- exactly the state the old no-skip loop could reach into.
+    /// @dev #190, THE REGRESSION, AND SINCE THE 2026-10-08 RULING A SENIORITY GUARD. `_absorbStage`'s
+    /// debit loop drained every registered currency with no `terminated` skip, safe only while a
+    /// closed entry's stage buckets were provably empty. They are not: the touch cancels the parked
+    /// R and leaves the escrow at the user claim over a dust `S_R`, so the bare identity
+    /// `S_U - S_R` -- the Purse stage's `have` -- reads the WHOLE user claim as headroom, and a
+    /// part-claimed holder's remaining claim sits in the registry while `markYield` runs stage 2.
+    /// Without the skip the vault's loss would be paid out of that claim.
     /// @dev SIZED INSIDE THE LIVE SIBLING'S OWN CAPACITY, DELIBERATELY. A residual past what
     /// `live` alone can cover escalates past this function entirely (`keeper.markYield`'s own
     /// forced-realization path, unrelated to #190), which would make the shortfall this test
@@ -1074,15 +1127,15 @@ contract TerminationTest is ForkFixture {
     /// @dev Killed by: dropping `_absorbStage`'s `if (c.terminated) continue;`. Without it,
     /// `dead`'s escrow still enters the Purse stage's numerator while `_escrowTotal({liveOnly:
     /// true})` excludes it from the denominator, and the sweep takes `min(want, have)` from its
-    /// headroom instead of leaving it exactly where it started.
-    function test_markYield_stepsOverATerminatedEntryWithSurfacedHeadroom() public {
+    /// user claim instead of leaving it exactly where it started.
+    function test_markYield_stepsOverATerminatedEntrysUserClaim() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
 
         vm.prank(holder);
         meta.claimFiat(dead, fiat / 2);
-        assertGt(_cU(meta, dead), 0, "not vacuous: the claim really did surface headroom on the closed entry");
+        assertGt(_cU(meta, dead), 0, "not vacuous: the closed escrow reads as headroom to the bare identity");
 
         MetaVifi.Currency memory deadBefore = meta.currency(dead);
         MetaVifi.Currency memory liveBefore = meta.currency(live);
@@ -1116,7 +1169,8 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev #190, THE RIPPLE. `_vaultClaimTotal`'s own skip is independently load-bearing: without
-    /// it, a terminated entry's surfaced headroom inflates `vaultClaim`, and `_raise`'s shared
+    /// it, a terminated entry's user claim -- which the bare identity reads as headroom over a dust
+    /// `S_R` -- inflates `vaultClaim`, and `_raise`'s shared
     /// guard (`residual <= vaultClaim`) can then read "covered" when it is not -- answering
     /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach, which
     /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door, `:429`)
@@ -1126,15 +1180,15 @@ contract TerminationTest is ForkFixture {
     /// (`_absorbStage`'s own skip left intact). MEASURED: with only that skip reverted,
     /// `realizeForLoss` on this exact state reverts `ForcedRealizationNotRequired` instead of
     /// proceeding.
-    function test_realizeForLoss_isNotBlockedByATerminatedEntrysSurfacedHeadroom() public {
+    function test_realizeForLoss_isNotBlockedByATerminatedEntrysUserClaim() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(address(adapter), _idle());
 
         vm.prank(holder);
         meta.claimFiat(dead, fiat / 2);
         uint256 headroomDead = _cU(meta, dead);
-        assertGt(headroomDead, 0, "not vacuous: the claim really did surface headroom on the closed entry");
+        assertGt(headroomDead, 0, "not vacuous: the closed escrow reads as headroom to the bare identity");
 
         bytes32[] memory liveIds = _ids(live);
         uint256 vaultClaimReal = _vaultClaim(liveIds);
@@ -1403,66 +1457,6 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.currency(id).ft.balanceOf(holder), 0, "the fiat burnt");
     }
 
-    /// @dev THE PROPERTY THE WHOLE BURN RULE EXISTS TO PROTECT. The claim cancels `d_F / P_R` of the
-    /// protocol's parked R against the holder's fiat, which is exactly rate-neutral: `P_R` does not
-    /// move, so `dMark` stays equal to the lock and the hundredth claimant is priced in the same
-    /// frame as the first. And what it surfaces as fresh headroom, `V_R(d_R)`, is exactly what the
-    /// parked mark loses, so `navL` is flat across the call.
-    /// @dev Killed by: burning at `lockedD` instead of `P_R`, which leaves headroom pinned at zero
-    /// and leaks `navL` on every claim; by not burning R at all, which drops `sU` under `S_R` and
-    /// makes `CoreLib.headroom` revert -- taking `navL`, `cU(id)` and the loss ladder with it.
-    function test_claimFiat_conservesNavLAndDoesNotMoveTheRate() public {
-        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
-        uint256 navBefore = meta.navL();
-        uint256 rateBefore = _pR(meta, id);
-        uint256 lockedD = meta.currency(id).lockedD;
-        assertEq(_dMark(meta, id), lockedD, "not vacuous: the mark starts on the lock");
-
-        vm.prank(holder);
-        meta.claimFiat(id, fiat / 2);
-
-        assertApproxEqAbs(meta.navL(), navBefore, 1, "navL leaked on a claim");
-        // TO THE FLOOR'S OWN RESOLUTION, NOT TO THE WEI, AND THE DIRECTION IS THE SAFE ONE. The R
-        // burn is `mulDiv(d_F, 1e18, P_R)` FLOORED, so a claim cancels a hair less R than exact and
-        // `P_R` drifts UP by up to one wei per claim -- 7e-19 relative here. Rounding the other way
-        // would cancel more R than the holder's fiat covers and walk `Z_R` toward an underflow at
-        // the last claim, which is why the floor stays and the assertion carries the wei instead.
-        assertApproxEqAbs(_pR(meta, id), rateBefore, 1, "the burn moved P_R, so arrival order now prices");
-        assertApproxEqAbs(_dMark(meta, id), lockedD, 1, "dMark walked away from the lock");
-
-        // THE ROUNDING DIRECTION, PINNED, AND IT IS NOT A LOCAL PROPERTY. An inexact burn that left
-        // `sU < S_R` makes `CoreLib.headroom` throw `HeadroomNegative`, and `_vaultClaimTotal` calls
-        // it on EVERY entry -- so `impairmentResidual`, `markYield`, `realizeForLoss`, the
-        // termination guards and `navL()` would all revert protocol-wide off this one currency.
-        // Both floors here favour the protocol: the payout floors DOWN to 6 dp, so `sU` falls by
-        // less than the claim's exact value, and the R burn floors down too, by at most a wei
-        // against a structural surplus of `d_F * rho / (P_R * D)`.
-        MetaVifi.Currency memory c = meta.currency(id);
-        assertGe(c.sU, c.rt.totalSupply() / 1e12, "a claim left sU under S_R: headroom is now negative");
-        assertGt(_cU(meta, id), 0, "and the surfaced headroom is what the claim was supposed to release");
-    }
-
-    /// @dev AND THE R REALLY IS CANCELLED, which is the half an assertion on `navL` alone would let
-    /// through. The parked book falls by `d_F / P_R` and the supply with it, so the coverage the
-    /// partition left -- `Z_R = W_F / P_R` -- still holds after the claim as it did before.
-    function test_claimFiat_cancelsTheParkedRAgainstTheFiat() public {
-        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
-        uint256 parkedBefore = meta.currency(id).zR;
-        // The supply is snapshotted as a NUMBER, not read off a `Currency memory` afterwards: that
-        // struct holds the token's ADDRESS, so `before.rt.totalSupply()` is a live call and would
-        // report the post-claim figure on both sides of the subtraction.
-        uint256 supplyBefore = meta.currency(id).rt.totalSupply();
-        uint256 rExpected = Math.mulDiv(fiat / 2, 1e18, _pR(meta, id));
-        assertGt(rExpected, 0, "not vacuous: there is R to cancel");
-
-        vm.prank(holder);
-        meta.claimFiat(id, fiat / 2);
-
-        MetaVifi.Currency memory c = meta.currency(id);
-        assertEq(parkedBefore - c.zR, rExpected, "the parked book did not fall by the R the rule names");
-        assertEq(supplyBefore - c.rt.totalSupply(), rExpected, "and the supply fell with it");
-    }
-
     /// @dev A live currency has no lock to settle against, so the claim is refused by name. Its
     /// holder's door is `contraction`, at the live price and through the pool.
     function test_claimFiat_refusesWhileActive() public {
@@ -1500,18 +1494,16 @@ contract TerminationTest is ForkFixture {
 
     /// @notice Differential oracle for the senior claim's arithmetic
     /// (`test/differential/termination_claim.py`): an independent Python replica of
-    /// `TerminationLib.claimFiat`'s R-burn and USDC-payout formulas, on exact integer
-    /// arithmetic. Drives the holder's claim (well inside the unclamped branch), then the
-    /// Issuer's claim of everything left claimable -- `TerminationLib.sol`'s own documented
-    /// rounding cliff, "the R implied by the final claim can exceed the parked book by a few
-    /// units" -- and checks each claim's `(usdcOut, the R burnt)` against the reference.
-    /// @dev ONE HOLDER CLAIMING THEIR OWN WHOLE BOOK IS NOT THE SAME EDGE: `Z_R` is the parked
-    /// R for the WHOLE currency, not for one holder's slice of it, so a single holder's biggest
-    /// possible claim is still far short of exhausting it. Reaching the clamp needs the same
-    /// setup `test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected` uses: the Issuer
-    /// takes its own book first (D117's `claimBook`, no `tau`), so the holder and the Issuer
-    /// between them hold everything claimable, and the Issuer's claim -- going last -- is the
-    /// one that actually meets the boundary.
+    /// `TerminationLib.claimFiat`'s payout, on exact integer arithmetic. Drives the holder's
+    /// claim, then the Issuer's claim of everything left claimable, and checks each claim's
+    /// `usdcOut` against the reference -- and that no R moved, because the touch already
+    /// cancelled it all (ruling of 2026-10-08).
+    /// @dev THE LAST CLAIM IS STILL THE EDGE WORTH DRIVING, FOR A NEW REASON. It used to be where
+    /// the R burn met the end of the parked book; now it is where the escrow meets the end of the
+    /// claims. The escrow is `ceil(W_F / lockedD)` and each claim floors, so the claims between
+    /// them can never ask for more than it holds -- and this is the claim that would find out if
+    /// they could. Reaching it needs the Issuer to take its own book first (D117's `claimBook`, no
+    /// `tau`), so the holder and the Issuer between them hold everything claimable.
     function test_differential_claimFiatMatchesTheReferenceThroughTheLastClaim() public {
         bytes32 id = _openCurrency(ZETA_HALF, "NGN");
         address holder = makeAddr("differentialHolder");
@@ -1526,44 +1518,37 @@ contract TerminationTest is ForkFixture {
         _assertClaimFiatMatchesReference(id, holder, fiat);
         _assertClaimFiatMatchesReference(id, issuer, issuerFiat);
 
-        assertEq(meta.currency(id).zR, 0, "the last claim cleared the parked R book to the unit");
+        assertLe(meta.currency(id).sU, CLAIM_DUST, "the last claim left only the rounding dust in the escrow");
     }
 
     /// @dev One claim: reads the CURRENT state, asks the reference what it expects, drives the
-    /// real claim, and checks `usdcOut` and the R burnt (read off `Z_F`'s delta) against it.
+    /// real claim, and checks `usdcOut`, and that neither the R supply nor the parked book moved.
     function _assertClaimFiatMatchesReference(bytes32 id, address holder, uint256 fiatAmount) internal {
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256[3] memory want =
-            _referenceClaimFiat(c.ft.totalSupply(), c.rt.totalSupply(), c.zR, c.lockedD, c.sU, fiatAmount);
+        uint256[3] memory want = _referenceClaimFiat(c.lockedD, c.sU, fiatAmount);
         assertEq(want[2], 0, "not vacuous: the reference admits this claim");
 
-        uint256 zRBefore = c.zR;
+        uint256 supplyBefore = c.rt.totalSupply();
         vm.prank(holder);
         uint256 usdcOut = meta.claimFiat(id, fiatAmount);
 
         assertEq(usdcOut, want[0], "usdcOut matches the reference");
         MetaVifi.Currency memory c2 = meta.currency(id);
-        assertEq(zRBefore - c2.zR, want[1], "the R burnt matches the reference, through the clamp");
+        assertEq(c2.rt.totalSupply(), supplyBefore - want[1], "the R supply moved by exactly what the reference burns");
+        assertEq(c2.zR, 0, "and the parked R book stays empty, as the touch left it");
     }
 
     /// @dev The reference over FFI, ABI-decoded as the three words it prints.
-    function _referenceClaimFiat(
-        uint256 ftSupply,
-        uint256 rtSupply,
-        uint256 zR,
-        uint256 lockedD,
-        uint256 sU,
-        uint256 fiatAmount
-    ) internal returns (uint256[3] memory out) {
-        string[] memory inputs = new string[](8);
+    function _referenceClaimFiat(uint256 lockedD, uint256 sU, uint256 fiatAmount)
+        internal
+        returns (uint256[3] memory out)
+    {
+        string[] memory inputs = new string[](5);
         inputs[0] = "python3";
         inputs[1] = "test/differential/termination_claim.py";
-        inputs[2] = vm.toString(ftSupply);
-        inputs[3] = vm.toString(rtSupply);
-        inputs[4] = vm.toString(zR);
-        inputs[5] = vm.toString(lockedD);
-        inputs[6] = vm.toString(sU);
-        inputs[7] = vm.toString(fiatAmount);
+        inputs[2] = vm.toString(lockedD);
+        inputs[3] = vm.toString(sU);
+        inputs[4] = vm.toString(fiatAmount);
         return abi.decode(vm.ffi(inputs), (uint256[3]));
     }
 
@@ -1615,7 +1600,8 @@ contract TerminationTest is ForkFixture {
                 sU: c.sU,
                 hU: c.hU,
                 qU: c.qU,
-                aU: meta.aU()
+                aU: meta.aU(),
+                lockedD: _dMark(meta, id)
             })
         );
 
@@ -1670,11 +1656,12 @@ contract TerminationTest is ForkFixture {
         uint256 hU;
         uint256 qU;
         uint256 aU;
+        uint256 lockedD;
     }
 
     /// @dev The reference over FFI, ABI-decoded as the eleven words it prints.
     function _referenceTerminate(TerminateReferenceParams memory p) internal returns (uint256[11] memory out) {
-        string[] memory inputs = new string[](15);
+        string[] memory inputs = new string[](16);
         inputs[0] = "python3";
         inputs[1] = "test/differential/termination_terminate.py";
         inputs[2] = vm.toString(uint256(p.sqrtLower));
@@ -1690,14 +1677,16 @@ contract TerminationTest is ForkFixture {
         inputs[12] = vm.toString(p.hU);
         inputs[13] = vm.toString(p.qU);
         inputs[14] = vm.toString(p.aU);
+        inputs[15] = vm.toString(p.lockedD);
         return abi.decode(vm.ffi(inputs), (uint256[11]));
     }
 
     /// @notice Differential oracle for the registry-wide NAV read
     /// (`test/differential/waterfall_navl.py`): an independent Python replica of
     /// `WaterfallLib.navL`/`_marks`'s whole effect over a registry with both a terminated and
-    /// a live entry -- `_marks`'s skip-on-zero-supply branch (#187) and its ordinary one,
-    /// summed by the same loop `navL` runs. This gap was filed next to `terminate` as
+    /// a live entry -- `navWad`'s skip of the closed entry, whose `NAV_LP` collapsed to the float at
+    /// the touch, and `_marks`'s ordinary branch on the live one, summed by the same loop `navL`
+    /// runs. This gap was filed next to `terminate` as
     /// "depends on live AMM reserves"; reading it closely (section 7.24's sibling finding)
     /// shows it needs no ssAMM/Newton solver at all -- `rho` is a live price read, `pR` a
     /// plain ratio, and the position maths are the SAME closed-form vpAMM formulas
@@ -1731,21 +1720,22 @@ contract TerminationTest is ForkFixture {
             sU: c.sU,
             hU: c.hU,
             qU: c.qU,
-            aU: 0
+            aU: 0,
+            lockedD: c.lockedD
         });
     }
 
     /// @dev The reference over FFI, ABI-decoded as the one word it prints: `aU`, the registry
-    /// size, then each currency's twelve fields in turn.
+    /// size, then each currency's thirteen fields in turn, the last its `terminated` flag.
     function _referenceNavL(bytes32[] memory ids) internal returns (uint256) {
-        string[] memory inputs = new string[](4 + ids.length * 12);
+        string[] memory inputs = new string[](4 + ids.length * 13);
         inputs[0] = "python3";
         inputs[1] = "test/differential/waterfall_navl.py";
         inputs[2] = vm.toString(meta.aU());
         inputs[3] = vm.toString(ids.length);
         for (uint256 i = 0; i < ids.length; i++) {
             TerminateReferenceParams memory p = _currencyMarkParams(ids[i]);
-            uint256 base = 4 + i * 12;
+            uint256 base = 4 + i * 13;
             inputs[base] = vm.toString(uint256(p.sqrtLower));
             inputs[base + 1] = vm.toString(uint256(p.sqrtUpper));
             inputs[base + 2] = vm.toString(uint256(p.sqrtPriceX96));
@@ -1758,20 +1748,19 @@ contract TerminationTest is ForkFixture {
             inputs[base + 9] = vm.toString(p.sU);
             inputs[base + 10] = vm.toString(p.hU);
             inputs[base + 11] = vm.toString(p.qU);
+            inputs[base + 12] = meta.currency(ids[i]).terminated ? "true" : "false";
         }
         return abi.decode(vm.ffi(inputs), (uint256));
     }
 
-    /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
-    /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
-    /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a
-    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is the sum
-    /// vifiUSDC prices every share against, so the panic would have been vifiUSDC's share price,
-    /// permanently, for every currency at once.
-    /// @dev THE EMPTIED ENTRY CONTRIBUTES ITS SURFACED HEADROOM AND NOTHING ELSE. Each claim turns
-    /// `V_R` of the R it cancelled into fresh headroom, so what stands at the end is the Vault's own
-    /// residual in dollars -- real equity, which is why the entry is skipped in the MARKS and not
-    /// dropped from `navL` altogether.
+    /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`, and the
+    /// registry around it still marks. `pR` divides by `S_R`, which the touch now cancels to the
+    /// pool's stranded wei (ruling 2026-10-08), so this is a closed entry's NORMAL state from the
+    /// moment it closes rather than the end of a collection -- and `navL()` is the sum vifiUSDC
+    /// prices every share against, for every currency at once.
+    /// @dev THE EMPTIED ENTRY CONTRIBUTES NOTHING, AND THAT IS NOW CANON RATHER THAN A FALLBACK. Its
+    /// Vault share left for the float at the touch, so after the last claim its escrow is only the
+    /// rounding (`CLAIM_DUST`), and `navWad` steps over it either way.
     /// @dev A LIVE SIBLING IS IN THE REGISTRY THROUGHOUT, which is what makes this a statement about
     /// the registry rather than about one entry: an implementation that answered by returning zero
     /// for everything would pass a single-currency version of this test.
@@ -1788,14 +1777,15 @@ contract TerminationTest is ForkFixture {
         keeper.claimBook(id);
 
         bytes32 live = _openCurrency(ZETA_HALF, "GHS");
-        assertGt(meta.navL(), 0, "not vacuous: there is a share price before the collection");
+        uint256 navBefore = meta.navL();
+        assertGt(navBefore, 0, "not vacuous: there is a share price before the collection");
 
         MetaVifi.Currency memory entry = meta.currency(id);
         uint256 issuerFiat = entry.ft.balanceOf(issuer);
         // What the two of them hold is everything CLAIMABLE. The remainder is the protocol's own
-        // dust: the parked `Z_F` the touch's exercise floored, the wei the unwind left in the
-        // core's own balance, and the ssAMM slice owned by the hook's `SSAMM_MINIMUM_LIQUIDITY` row at
-        // `address(0)`. Nobody has a door onto any of it, so the collection ends there.
+        // dust: the wei the unwind left in the pool and in the core's own balance, and the ssAMM
+        // slice owned by the hook's `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)`. Nobody has a
+        // door onto any of it, so the collection ends there.
         assertGt(entry.ft.totalSupply(), fiat + issuerFiat, "not vacuous: the protocol holds dust of its own");
         assertLt(entry.ft.totalSupply() - (fiat + issuerFiat), 1e3, "and it really is dust, not a holder");
 
@@ -1807,22 +1797,11 @@ contract TerminationTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.ft.balanceOf(holder), 0, "the holder collected all of it");
         assertEq(c.ft.balanceOf(issuer), 0, "and so did the issuer");
-        assertEq(c.zR, 0, "the parked R book is cleared to the unit, which is what the final clamp does");
+        assertEq(c.zR, 0, "the parked R book has been empty since the touch");
+        assertLt(c.rt.totalSupply(), 1e12, "and S_R is the pool's wei, under one raw unit");
+        assertLe(c.sU, CLAIM_DUST, "the escrow ran out with the claims, to the rounding");
 
-        // MEASURED, AND IT IS THE HONEST ANSWER TO #187's PREMISE: the supplies do NOT land on zero.
-        // 219 wei of fiat and 2 of R survive as protocol-held dust, so `pR` still has a denominator
-        // and `navL()` would answer even without the guard in `_marks`. The guard stands as the
-        // liveness bound `navL()` needs -- it is the vifiUSDC strategy's reported share price -- but
-        // this measurement is what says the panic is not reachable down this path today.
-        assertGt(c.rt.totalSupply(), 0, "R dust survives the last claim");
-        assertLt(c.rt.totalSupply(), 1e3, "and it is dust");
-        assertGt(c.sU, 0, "the Vault's residual surfaced as dollars and stands in the escrow");
-
-        // The same protocol-wide bound at the other end of the collection: `cU(id)` reads rather
-        // than reverting, so `headroom` is non-negative on a currency that has been claimed flat.
-        assertGe(c.sU, c.rt.totalSupply() / 1e12, "the last claim left sU under S_R");
-        assertGt(_cU(meta, id), 0, "the Vault's residual is what stands at the end");
-        assertGt(meta.navL(), 0, "navL still answers for the registry");
+        assertEq(meta.navL(), navBefore, "navL still answers for the registry, unmoved by the claims");
         assertGt(meta.navLP(live), 0, "and the live sibling still marks");
     }
 
@@ -2231,17 +2210,14 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.currency(id).lockedD, d, "the lock is D, snapshotted before anything moved");
     }
 
-    /// @dev THE LOCK IS EXACT BECAUSE THE CALL ITSELF IS RATE-PRESERVING, AND THAT IS MEASURED
-    /// HERE RATHER THAN ASSUMED IN EITHER DIRECTION. Both legs preserve `D = P_R + rho`: the
-    /// balanced pull does not touch `slot0`, so `rho` comes out bit-identical, and the exercise
-    /// burns `r` R against exactly `r * P_R` F, so `(S_F - r P_R)/(S_R - r) = P_R` (Proposition
-    /// 5). A live `dMark(id)` therefore still answers correctly the instant after termination.
-    /// @dev WHICH IS WHY THE FIELD EXISTS FOR THE CLAIMS AND NOT FOR THE UNWIND. `pR(id)` divides
-    /// by `rt.totalSupply()` and `V_F` divides by `D`; the payout rows that follow burn both
-    /// supplies toward zero as holders collect, and the LAST claim would have no rate to settle
-    /// at. Canon locks it for the stronger version of the same reason -- "the locked `V_F(W_F)`
-    /// protects users even under total wrapper failure" (`:848`) -- so the rate a holder is paid
-    /// at is fixed at termination and cannot be walked by anything that happens afterwards.
+    /// @dev THE LOCK IS THE `D` THAT STOOD BEFORE ANYTHING MOVED, AND THE FIELD IS NOW THE ONLY `D`
+    /// LEFT. The balanced pull does not touch `slot0`, so `rho` comes out bit-identical; but the
+    /// cancellation that follows burns the whole parked R book (ruling 2026-10-08), so `S_R` falls to
+    /// the pool's stranded wei and the live `P_R = S_F/S_R`, and with it a live `D`, stops meaning
+    /// anything the instant the touch returns. That is why the field exists: every claim settles at
+    /// it, and canon wants exactly that -- "the locked `V_F(W_F)` protects users even under total
+    /// wrapper failure" (`:848`) -- so the rate a holder is paid at is fixed at termination and
+    /// cannot be walked by anything that happens afterwards.
     function test_terminate_locksARateThatSurvivesTheCallUnchanged() public {
         bytes32 id = _terminable();
         uint256 rhoBefore = _rho(meta, id);
@@ -2250,8 +2226,7 @@ contract TerminationTest is ForkFixture {
         _declare(id);
 
         assertEq(_rho(meta, id), rhoBefore, "the balanced pull preserved the price bit-identically");
-        assertEq(_dMark(meta, id), dBefore, "and the exercise preserved P_R, so D is unmoved");
-        assertEq(meta.currency(id).lockedD, dBefore, "the lock is that same D, now fixed against every later burn");
+        assertEq(meta.currency(id).lockedD, dBefore, "the lock is the D that stood before the touch");
     }
 
     /*  the unwind  */
@@ -2275,59 +2250,29 @@ contract TerminationTest is ForkFixture {
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(meta.navLP(id), 0, "the position mark is gone");
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R still, which the P step also asserts");
+        assertEq(c.xR, pooled, "the pull: the X_R ledger is the pool's real holding, dust included");
         assertLt(pooled, 1e12, "and what the pool kept is below one raw USDC unit of R");
         assertEq(meta.residualDepth(id), 0, "there is no removable depth left to take");
     }
 
-    /// @dev The exercise leg, and the one quantity the arithmetic pins rather than chooses. After
-    /// the pull `S_R = Z_R` and `Z_F = S_F - W_F` (`:148`), so a full exercise would need
-    /// `Z_R * P_R = S_F` fiat against `Z_F = S_F - W_F` -- short by `W_F`. The exercisable R is
-    /// `Z_F/P_R`, `requiredF` is `Z_F` to the wei, and the `W_F/P_R` of R left standing is the
-    /// reserve against the senior claim.
-    function test_terminate_exercisesOnlyTheProtocolsOwnParkedFiat() public {
+    /// @dev The exercise and the cancellation burn ONLY THE PROTOCOL'S OWN FIAT. After the pull the
+    /// core's fiat is `Z_F`, the parked book plus the pool's leg; the exercise spends what `P_R`
+    /// prices and the cancellation burns the floored residue, and neither reaches a holder. So the
+    /// fiat supply left standing is the circulating claim `W_F` the touch snapshotted, plus only the
+    /// wei the pool's rounding stranded -- and the R supply is that pool wei alone. The exercise's
+    /// own intermediates (`rExercised`, `requiredF`, `usdcToHub`) are pinned to the wei by the
+    /// differential reference, `test_differential_terminateMatchesTheReference`.
+    function test_terminate_burnsOnlyTheProtocolsOwnFiat() public {
         bytes32 id = _terminable();
-        MetaVifi.Currency memory before = meta.currency(id);
-        uint256 pRBefore = _pR(meta, id);
-        uint256 sRBefore = before.rt.totalSupply();
-        uint256 hubBefore = before.hU;
-        uint256 sUBefore = before.sU;
-        uint256 purseBefore = _cU(meta, id);
+        uint256 sFBefore = meta.currency(id).ft.totalSupply();
 
-        _declare(id);
+        (, uint256 wF) = _declareReadingWF(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
-        assertLt(c.zF, 1e12, "Z_F is spent to under one raw unit: the fiat leg is what bound the exercise");
-        // `W_F` is what the pool no longer holds and the protocol never parked -- the whole fiat
-        // supply, post-exercise, less the dust.
-        uint256 reserved = Math.mulDiv(c.ft.totalSupply(), 1e18, pRBefore);
-        assertApproxEqAbs(c.zR, reserved, 1e6, "exactly W_F/P_R of R is reserved against the senior claim");
-        assertLt(c.rt.totalSupply() - c.zR, 1e12, "and all of it is parked but the wei the pool could not pay out");
-        assertLt(sRBefore - c.rt.totalSupply(), sRBefore, "not vacuous: R really was burned");
-        // `S_U` is read as ONE movement, because the hub took the exercise and the partition
-        // then swept both it and the purse. The identity is exact by `_headroom`'s own
-        // definition: `S_U = C_U + S_R` before, `S_U = S_R` after, so the fall is the purse plus
-        // the redemption supply that was exercised away. Both floors are taken separately --
-        // floored together they read a unit lower, and that unit is `_headroom`'s documented
-        // upward bias.
-        assertEq(hubBefore, HUB_PUSH, "not vacuous: the hub already held the float leg before the exercise");
-        assertEq(
-            sUBefore - c.sU,
-            purseBefore + sRBefore / 1e12 - c.rt.totalSupply() / 1e12,
-            "S_U fell by the purse plus exactly the redemption supply that was exercised away"
-        );
-    }
-
-    /// @dev Canon's no-naked-burn guard (`:407`): `Z_R` leaves only "by exercise-with-fiat
-    /// (neutral) or termination cancellation". The exercise burns `r` R against exactly `r * P_R`
-    /// F, so `(S_F - r P_R)/(S_R - r) = P_R` -- Proposition 5, and the reason a departing holder
-    /// is not repriced on the way out.
-    function test_terminate_doesNotRepriceTheRemainingHolders() public {
-        bytes32 id = _terminable();
-        uint256 pRBefore = _pR(meta, id);
-
-        _declare(id);
-
-        assertApproxEqRel(_pR(meta, id), pRBefore, 1e6, "P_R survives the exercise: the burn was not naked");
+        assertLt(c.ft.totalSupply(), sFBefore, "not vacuous: fiat really was burned");
+        assertGe(c.ft.totalSupply(), wF, "no holder's fiat was: the circulating claim stands whole");
+        assertLt(c.ft.totalSupply() - wF, 1e6, "and what stands beside it is the pool's stranded wei");
+        assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER), "the R left is the pool's wei alone");
     }
 
     /*  the partition  */
@@ -2335,26 +2280,25 @@ contract TerminationTest is ForkFixture {
     /// @dev THE GATE. Theorem 2's Step 1 (`:860`): "the buckets sum to exactly the
     /// claims". `E_U = S_U + Q_U + B_U + H_U` (`:147`) before the call equals what the three
     /// claims hold after it -- the Vault's share now in `A_U`, the rent still in `B_U`, and the
-    /// escrow left standing at `S_R` against the user claim. Asserted EXACTLY: every 6-dp floor
-    /// the exercise takes lands inside the headroom the partition then sweeps, so nothing is lost
-    /// on the way.
-    /// @dev THE SECOND ASSERTION IS WHAT MAKES THE FIRST A GATE RATHER THAN A TAUTOLOGY. Written
-    /// with `S_R` read off `rt.totalSupply()` alone, the identity closes even against an
-    /// implementation that wrote some OTHER number into `sU` -- the mutation
-    /// `sU = V_F(W_F)` passes it, because the take is computed before the write. Reading the
-    /// escrow the contract actually holds and THEN pinning it to `S_R` is what refuses that.
+    /// escrow left standing at the user claim. Asserted EXACTLY: every 6-dp floor the exercise
+    /// takes lands inside the escrow the partition then splits, so nothing is lost on the way.
+    /// @dev THE THIRD ASSERTION IS WHAT MAKES THE SECOND A GATE RATHER THAN A TAUTOLOGY. The
+    /// identity closes against an implementation that wrote any number into `sU` and took the
+    /// rest, because the take is computed from the same escrow. Pinning the escrow to
+    /// `ceil(W_F / lockedD)` is what refuses a partition that kept too much or too little.
     function test_terminate_conservesTheEscrowIntoTheThreeClaims() public {
         bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 eBefore = before.sU + before.qU + before.bU + before.hU;
         uint256 floatBefore = meta.aU();
+        uint256 lockedD = _dMark(meta, id);
 
-        uint256 take = _declare(id);
+        (uint256 take, uint256 wF) = _declareReadingWF(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(meta.aU() - floatBefore, take, "the vault's take is what reached the float");
         assertEq(take + c.bU + c.sU, eBefore, "E_U = Delta A_U + B_U + S_U, exactly");
-        assertEq(c.sU, c.rt.totalSupply() / 1e12, "and the escrow left standing IS S_R, which closes the identity");
+        assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow left standing IS the user claim");
     }
 
     /// @dev The partition's shape, term by term (`:848`): the Vault's share collapses through the
@@ -2377,34 +2321,227 @@ contract TerminationTest is ForkFixture {
         assertEq(c.qU, 0, "Q_U collapsed");
         assertEq(c.hU, 0, "H_U collapsed: the hub is the corridor, not a resting place");
         assertEq(c.bU, betaBefore, "B_U held static -- the rent awaits collection");
-        assertEq(_cU(meta, id), 0, "and the purse is empty, which is what S_U keeping S_R means");
+        assertEq(c.zR, 0, "Z_R cancelled: its mark went with the Vault's share");
+        assertLt(c.sU, before.sU, "and the escrow kept only the user claim, the purse gone to the float");
     }
 
-    /// @dev `sU` KEEPS `S_R` AND IS NOT SET TO `V_F(W_F)`, which is the quantity canon corrected
-    /// in review (`:429`, "the senior `V_F(W_F)` and the spent `C_U` are never part of the
-    /// absorbing quantity"). After the unwind Proposition 1's coverage gives `S_R = W_F/P_R`
-    /// while `V_F(W_F) = W_F/D` with `D = P_R + rho > P_R` -- strictly smaller -- so writing it
-    /// would leave `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit.
-    /// @dev THE SURPLUS IS NOT A LEAK, AND THIS IS WHERE THAT IS SHOWN RATHER THAN CLAIMED. The
-    /// difference `S_R - V_F(W_F)` is exactly `V_R(Z_R)`, the mark canon says "cancels in the
-    /// final partition" (`:862`) -- it releases as the user claims burn the R behind them. The
-    /// last assertion is that identity, read off two independent computations.
-    function test_terminate_leavesTheSurplusStandingAsTheParkedMark() public {
+    /*  the cancellation: the Vault's share is released at the touch (ruling 2026-10-08)  */
+
+    /// @dev `_declare`, reading `W_F` back off the `Terminated` event: it is the snapshot the user
+    /// claim is sized from, and no view exposes `Y_F` to rebuild it from outside.
+    function _declareReadingWF(bytes32 id) internal returns (uint256 take, uint256 wF) {
+        vm.recordLogs();
+        take = _declare(id);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != TERMINATED_TOPIC) continue;
+            if (logs[i].topics[1] != id) continue;
+            (, wF,) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+        }
+        assertGt(wF, 0, "not vacuous: there is a circulating claim to escrow");
+    }
+
+    /// @dev Canon's user claim `V_F(W_F) = W_F / lockedD` in raw USDC units, CEILED -- the one
+    /// rounding in the partition that does not favour the protocol, because it is the senior claim
+    /// and its holders must never be a unit short. Restated here rather than read off the contract.
+    function _userClaim(uint256 wF, uint256 lockedD) internal pure returns (uint256) {
+        return Math.mulDiv(wF, 1e6, lockedD, Math.Rounding.Ceil);
+    }
+
+    /// @dev Canon's "termination cancellation" (`core-maths.md:407`) and Step 2's "the parked `Z_R`
+    /// is protocol-held and cancels in the final partition" (`:862`), measured. After the pull every
+    /// R the core owns is parked, so cancelling the parked book leaves `S_R` as only the wei the
+    /// pool's rounding stranded -- the R-location invariant still closes, `0 + X_R^dust`.
+    function test_terminate_cancelsBothParkedBooks() public {
         bytes32 id = _terminable();
+        assertGt(meta.currency(id).zR, 0, "not vacuous: there is parked R to cancel");
 
         _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 sR = c.rt.totalSupply() / 1e12;
-        assertEq(c.sU, sR, "S_U keeps exactly S_R, so C_U is zero and _headroom cannot revert");
+        assertEq(c.zR, 0, "Z_R is cancelled");
+        assertEq(c.zF, 0, "and so is the parked fiat dust the exercise floored");
+        uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
+        assertEq(c.rt.totalSupply(), pooled, "S_R = X_R + Z_R with Z_R = 0: nothing is left but the pool's own wei");
+        assertLt(c.rt.totalSupply(), 1e12, "and that is under one raw unit, so S_R reads zero in dollars");
+    }
 
-        uint256 userClaim = Math.mulDiv(c.ft.totalSupply(), 1e18, c.lockedD) / 1e12; // V_F(W_F) at the lock
-        assertLt(userClaim, sR, "V_F(W_F) < S_R because D > P_R: the obvious write would have gone negative");
+    /// @dev THE ESCROW KEEPS THE USER CLAIM AND NOTHING ELSE. `:848` partitions the escrow into the
+    /// Vault's share, the rent, and the user claim; with the parked R cancelled the Vault's share
+    /// is everything above `V_F(W_F)`, and it is gone to the float.
+    /// @dev Killed by: the old partition, which left `S_U` at `S_R = W_F / P_R`, strictly above
+    /// the claim by `V_R(Z_R)` -- the second assertion is that gap, so it cannot pass against it.
+    function test_terminate_leavesTheEscrowHoldingExactlyTheUserClaim() public {
+        bytes32 id = _terminable();
+        uint256 lockedD = _dMark(meta, id);
+        uint256 rhoAtTouch = _rho(meta, id);
 
-        // V_R(Z_R) + V_F(Z_F), the parked mark, computed the way `_marks` computes it.
-        uint256 d = _dMark(meta, id);
-        uint256 parked = (Math.mulDiv(c.zR, _rho(meta, id), d) + Math.mulDiv(c.zF, 1e18, d)) / 1e12;
-        assertApproxEqAbs(sR - userClaim, parked, 1, "the surplus IS V_R(Z_R), held for the claims to release");
+        (, uint256 wF) = _declareReadingWF(id);
+
+        uint256 claim = _userClaim(wF, lockedD);
+        assertEq(meta.currency(id).sU, claim, "S_U is exactly ceil(W_F / lockedD)");
+        uint256 oldEscrow = Math.mulDiv(wF, 1e18, lockedD - rhoAtTouch) / 1e12; // W_F / P_R, the old S_R
+        assertLt(meta.currency(id).sU, oldEscrow, "strictly below W_F / P_R: the parked mark did not stay behind");
+    }
+
+    /// @dev THE RELEASE IS `V_R(Z_R)`, AND IT LANDS IN THE FLOAT AT THE TOUCH. What the old partition
+    /// left standing above the claim was `W_F/P_R - W_F/D = V_R(W_F/P_R)`, the parked mark; this is
+    /// that same quantity, now in `A_U`, read off two independent computations. Conservation is still
+    /// exact to the unit -- `E_U` before is the take plus what the rent and the claim keep -- and the
+    /// backing bound does not move, because a relocation of buckets moves no dollars.
+    function test_terminate_releasesTheParkedMarkToTheFloat() public {
+        bytes32 id = _terminable();
+        MetaVifi.Currency memory before = meta.currency(id);
+        uint256 eBefore = before.sU + before.qU + before.bU + before.hU;
+        uint256 floatBefore = meta.aU();
+        uint256 mBefore = _mU(id);
+        uint256 lockedD = _dMark(meta, id);
+        uint256 rhoAtTouch = _rho(meta, id);
+
+        (uint256 take, uint256 wF) = _declareReadingWF(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(meta.aU() - floatBefore, take, "the take reached the float");
+        assertEq(take + c.bU + c.sU, eBefore, "E_U = Delta A_U + B_U + S_U, exactly");
+
+        uint256 zRAtTouch = Math.mulDiv(wF, 1e18, lockedD - rhoAtTouch); // W_F / P_R, the parked reserve
+        uint256 parkedMark = Math.mulDiv(zRAtTouch, rhoAtTouch, lockedD) / 1e12; // V_R(Z_R)
+        uint256 oldEscrow = zRAtTouch / 1e12;
+        assertGt(parkedMark, 0, "not vacuous: the parked mark is real money");
+        assertApproxEqAbs(oldEscrow - c.sU, parkedMark, 2, "the escrow released exactly V_R(Z_R)");
+
+        assertEq(_mU(id), mBefore, "M_U is unmoved: the float gained what the escrow released");
+        assertLe(_mU(id), _valueAum(), "and canon's singleton bound holds across the touch");
+    }
+
+    /// @dev Definition 11 across the touch: `N = A_U + Sum NAV_LP(i)`, and the closed entry's
+    /// `NAV_LP` moves into `A_U` whole. Conserved to the rounding, and with one currency in the
+    /// registry `N` is then the float and nothing else -- the closed entry contributes zero.
+    /// @dev Killed by: leaving the parked mark behind (`nav()` would still count `V_R(Z_R)` off the
+    /// closed entry, so `N != A_U`), or by `navWad` counting the closed escrow as headroom (which
+    /// would put the user claim, a liability, into the vault's share price).
+    function test_terminate_conservesNavAndLeavesTheClosedEntryOutOfIt() public {
+        bytes32 id = _terminable();
+        uint256 navBefore = meta.nav();
+        assertGt(navBefore, 0, "not vacuous: there is a share price to preserve");
+
+        _declare(id);
+
+        assertApproxEqAbs(meta.nav(), navBefore, 2e12, "nav moved by more than the touch's rounding");
+        assertEq(meta.nav(), meta.aU() * 1e12, "the closed entry contributes nothing: its NAV_LP is in the float");
+        assertEq(meta.navLP(id), 0, "and its position mark reads zero");
+    }
+
+    /// @dev A CLAIM IS A LIABILITY SETTLING, NOT A VAULT EVENT. The escrow and the claim fall
+    /// together and neither is the vault's, so `nav()` and the float do not move.
+    /// @dev Killed by: anything that books a claim against the Vault -- the old rule surfaced
+    /// `V_R(d_R)` as headroom on each claim and `nav()` moved by its rounding.
+    function test_claimFiat_movesNeitherNavNorTheFloat() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 navBefore = meta.nav();
+        uint256 floatBefore = meta.aU();
+        uint256 escrowBefore = meta.currency(id).sU;
+
+        vm.prank(holder);
+        uint256 out = meta.claimFiat(id, fiat / 2);
+
+        assertGt(out, 0, "not vacuous: the claim paid");
+        assertEq(meta.currency(id).sU, escrowBefore - out, "the escrow fell by exactly the payout");
+        assertEq(meta.nav(), navBefore, "nav() did not move");
+        assertEq(meta.aU(), floatBefore, "and neither did the float");
+    }
+
+    /// @dev NO R MOVES ON A CLAIM, because none is left to move: the touch cancelled it. The event
+    /// keeps its R field for the ABI, and it reads zero.
+    /// @dev Killed by: the old rule, which cancelled `d_F / P_R` of parked R on every claim.
+    function test_claimFiat_burnsNoR() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 supplyBefore = c.rt.totalSupply();
+
+        vm.recordLogs();
+        vm.prank(holder);
+        uint256 out = meta.claimFiat(id, fiat / 2);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(c.rt.totalSupply(), supplyBefore, "the R supply did not move");
+        assertEq(meta.currency(id).zR, 0, "and the parked book stays empty");
+        bool seen;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != CLAIMED_TOPIC) continue;
+            seen = true;
+            (uint256 fiatBurnt, uint256 rBurnt, uint256 usdcOut) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+            assertEq(fiatBurnt, fiat / 2, "the event carries the fiat burnt");
+            assertEq(rBurnt, 0, "and an R leg of zero");
+            assertEq(usdcOut, out, "and the payout");
+        }
+        assertTrue(seen, "the claim was announced");
+    }
+
+    /// @dev THE COLLECTION RUNS TO THE END AND THE ESCROW RUNS OUT WITH IT. Every holder collects in
+    /// full at the lock, and what stands in the escrow afterwards is the rounding and nothing else:
+    /// the Vault's share left at the touch, so there is no residual to surface at the end.
+    /// @dev Killed by: the old rule, where the last claim left the whole Vault residual standing in
+    /// the closed `S_U` -- `V_R` of every R the claims had cancelled.
+    function test_claimFiat_theLastHolderLeavesOnlyRoundingInTheEscrow() public {
+        bytes32 id = _openCurrency(ZETA_HALF, "NGN");
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _declare(id);
+        vm.prank(issuer);
+        keeper.claimBook(id);
+        uint256 issuerFiat = meta.currency(id).ft.balanceOf(issuer);
+        uint256 lockedD = meta.currency(id).lockedD;
+        uint256 floatBefore = meta.aU();
+
+        vm.prank(holder);
+        uint256 outHolder = meta.claimFiat(id, fiat);
+        vm.prank(issuer);
+        uint256 outIssuer = meta.claimFiat(id, issuerFiat);
+
+        assertEq(outHolder, Math.mulDiv(fiat, 1e18, lockedD) / 1e12, "the holder collected in full, at the lock");
+        assertEq(outIssuer, Math.mulDiv(issuerFiat, 1e18, lockedD) / 1e12, "and so did the last one");
+        assertLe(meta.currency(id).sU, CLAIM_DUST, "the escrow holds only the rounding");
+        assertEq(meta.aU(), floatBefore, "and the float did not move on either claim");
+    }
+
+    /// @dev THE REGRESSION THE RULING EXISTS FOR (audit finding 8): fiat nobody ever claims must not
+    /// strand the Vault's share. Here the holder never comes back. Under the old rule `V_R` of the R
+    /// standing behind their fiat sat in the closed `S_U` forever -- no door moved it to `A_U` and
+    /// `navWad` counted it as if the vault could draw it. Now the escrow is exactly the claims still
+    /// outstanding, and the Vault's share has been in the float since the touch.
+    function test_claimFiat_aNeverClaimedSliceStrandsNothing() public {
+        bytes32 id = _openCurrency(ZETA_HALF, "NGN");
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _declare(id);
+        vm.prank(issuer);
+        keeper.claimBook(id);
+        uint256 issuerFiat = meta.currency(id).ft.balanceOf(issuer);
+        uint256 floatBefore = meta.aU();
+
+        vm.prank(issuer);
+        meta.claimFiat(id, issuerFiat);
+
+        uint256 owedToHolder = Math.mulDiv(fiat, 1e18, meta.currency(id).lockedD) / 1e12;
+        assertGt(owedToHolder, 0, "not vacuous: the holder is owed real money");
+        assertGe(meta.currency(id).sU, owedToHolder, "the escrow still covers the holder in full");
+        assertLe(meta.currency(id).sU - owedToHolder, CLAIM_DUST, "and holds nothing for anyone else");
+        assertEq(meta.aU(), floatBefore, "the Vault's share was already in the float");
+    }
+
+    /// @dev EVERY PUBLIC VIEW ON THE CORE ANSWERS FOR A CLOSED CURRENCY, and the Vault-side ones
+    /// answer zero. `S_R` is the pool's stranded wei after the cancellation -- zero or nearly -- so
+    /// any view that divided by it would panic or report a ratio of dust.
+    function test_terminate_leavesEveryCoreViewAnsweringOnAClosedCurrency() public {
+        bytes32 id = _terminable();
+        _declare(id);
+
+        assertEq(meta.navLP(id), 0, "navLP: the position collapsed to the float");
+        assertEq(meta.residualDepth(id), 0, "residualDepth: no pool depth is left to remove");
+        assertEq(meta.liquidCapacity(id), 0, "liquidCapacity: a closed venue raises nothing");
+        assertGt(meta.theta(id), 0, "theta still reads off the G-book against the circulating claim");
+        assertEq(meta.navL(), meta.aU(), "navL answers, the closed entry contributing nothing");
     }
 
     /*  the shared entry  */
@@ -2479,10 +2616,12 @@ contract TerminationTest is ForkFixture {
         assertLe(_mU(id), _valueAum(), "so canon's singleton bound still holds across the touch");
     }
 
-    /// @dev `_marks` and `navL()` read `rho(id)` and `dMark(id)` on EVERY registered currency, so
-    /// a terminated VFE whose views reverted would brick the vault's share price protocol-wide.
-    /// v4 keeps `sqrtPriceX96` in `slot0` after liquidity leaves -- `modifyLiquidity` does not
-    /// touch it -- so the price survives the pool emptying. Pinned rather than assumed.
+    /// @dev A terminated VFE whose views reverted would brick the vault's share price
+    /// protocol-wide, so the closed entry must answer through every read `navL()` and `navLP(id)`
+    /// take. v4 keeps `sqrtPriceX96` in `slot0` after liquidity leaves -- `modifyLiquidity` does
+    /// not touch it -- so `rho` survives the pool emptying. `P_R` does not survive the
+    /// cancellation, and nothing asks it to: `_marks` answers zero for a closed entry before it
+    /// divides, and `navWad` skips the entry outright. Pinned rather than assumed.
     function test_terminate_leavesEveryMarkReadableOnAnEmptiedPool() public {
         bytes32 id = _terminable();
         uint256 rhoBefore = _rho(meta, id);
@@ -2490,9 +2629,7 @@ contract TerminationTest is ForkFixture {
         _declare(id);
 
         assertEq(_rho(meta, id), rhoBefore, "rho still reads, off slot0, unchanged by the removal");
-        assertGt(_pR(meta, id), 0, "P_R still reads: S_R did not go to zero");
-        assertEq(_dMark(meta, id), _pR(meta, id) + _rho(meta, id), "D still reads");
-        assertEq(_cU(meta, id), 0, "cU(id) does not revert: the headroom landed at zero, not below it");
+        assertEq(meta.navLP(id), 0, "navLP answers zero rather than dividing by a cancelled S_R");
         assertGt(meta.navL(), 0, "and navL() enumerates the terminated entry without reverting");
     }
 
@@ -2567,20 +2704,26 @@ contract TerminationTest is ForkFixture {
         // The second VFE is what lets `unmet` outgrow a drained currency's whole capacity.
         bytes32 healthy = _openCurrency(ZETA_HALF, "NGN");
         _mintWithFee(healthy, MINT_IN);
-        meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0); // the venue is a total loss, so backing is nothing at all
 
         _close(drained);
 
         MetaVifi.Currency memory c = meta.currency(drained);
-        assertGt(c.zR, 0, "the fiat leg still binds -- the min branch is NOT reached even here");
-        assertLt(c.zR, 1e6, "but the senior reserve is now wei, not the 1e22 it stood at before the exit");
-        assertLt(c.zF, 1e6, "and the parked fiat is spent to wei, which is the fiat leg binding");
-        assertGt(c.rt.totalSupply(), 0, "S_R is not zero, so pR(id) still reads rather than dividing by it");
-        assertEq(c.sU, c.rt.totalSupply() / 1e12, "S_U keeps S_R, so cU(id) reads rather than reverting");
-        assertEq(_cU(meta, drained), 0, "and the purse landed on zero");
-        assertGt(meta.navL(), 0, "navL() still enumerates the terminated entry");
-        assertGt(_dMark(meta, drained), 0, "and D still reads on both supplies");
+        assertEq(c.zR, 0, "the parked R is cancelled, whichever leg bound the exercise");
+        assertEq(c.zF, 0, "and so is the parked fiat");
+        assertLt(c.rt.totalSupply(), 1e12, "S_R is the pool's wei, under one raw unit");
+        // THE ONE CORNER WHERE THE CEILED CLAIM PASSES THE ESCROW, REACHED THROUGH THE PUBLIC
+        // SURFACE: the mark ahead of the lock spent the purse on the impairment, the exercise
+        // floored the rest to nothing, and the ceiling turns a claim worth a fraction of a unit
+        // into one whole unit. The partition releases nothing and keeps what it has, and no
+        // holder is short: the claim itself floors to zero.
+        assertEq(_userClaim(wF, c.lockedD), 1, "the dust claim ceils to one raw unit");
+        assertEq(c.sU, 0, "against an escrow the impairment already emptied, so nothing was released");
+        vm.prank(issuer);
+        assertEq(meta.claimFiat(drained, wF), 0, "and the holder's claim is worth zero units, so it still clears");
+        assertGe(meta.navL(), meta.aU(), "navL() still answers, stepping over the closed entry");
+        assertEq(meta.navLP(drained), 0, "and the closed entry's mark reads zero rather than dividing");
     }
 
     /// @dev The one-currency half of the measurement above, asserted rather than asserted-about:
@@ -2594,7 +2737,7 @@ contract TerminationTest is ForkFixture {
         _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
-        meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0);
 
         uint256 capacity = _capacity(drained);
@@ -2627,7 +2770,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesEvenTheEntryStage3aAsksNothingOf() public {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         keeper.removeDepth(drained, _capacity(drained) * 1e12);
         bytes32[] memory ids = _ids(drained, funded);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
@@ -2674,7 +2817,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesTheVfesStage3aDrainedFlat() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -2888,14 +3031,13 @@ contract TerminationTest is ForkFixture {
         MetaVifi.Currency memory deadBefore = meta.currency(dead);
         uint256 liveBefore = meta.currency(live).sU;
         assertGt(_escrowOf(dead), 0, "not vacuous: the closed entry carries escrow a split could credit");
-        assertEq(_cU(meta, dead), 0, "and its purse is exactly zero, which is what terminate left");
+        assertEq(deadBefore.zR, 0, "and its parked R is cancelled: what it holds is the user claim and the rent");
 
         uint256 y = keeper.markYield();
 
         assertEq(y, gain, "the mark ran at all: one live VFE takes the whole recognition");
         assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry took none of it -- held static (`:848`)");
         assertEq(meta.currency(live).sU - liveBefore, gain, "and the live one took all of it, not a fraction");
-        assertEq(_cU(meta, dead), 0, "so the closed purse is still zero and no door is needed to drain it");
     }
 
     /// @dev THE IMPAIRMENT SPREAD READS THE LIVE SET ALONE (`:429` spreads the per-VFE stages
@@ -2948,12 +3090,13 @@ contract TerminationTest is ForkFixture {
     /// above stops at the `H_U` stage, so its "the closed entry paid nothing" assertions were
     /// about stages that never executed. This one sizes the residual to drain the float, BOTH
     /// live hubs and BOTH live fee buckets to zero and then take a real bite out of the live
-    /// purses -- so `_absorbStage(need, VaultStage.Purse)` genuinely iterates over the terminated
-    /// entry with money left to spend, and finds `_headroom(c) == 0`.
-    /// @dev WHAT KILLS IT, NAMED. `dead.sU` unmoved dies to the Purse stage capping at `c.sU`
-    /// instead of `_headroom(c)`: that mutation takes `S_R` itself -- the user claim's backing --
-    /// at stage 2, which is the Vault -> Beta -> Fiat inversion Step 3 (`:864`) exists to forbid,
-    /// and it is the worst bug termination could hide. The live `B_U` assertions die to the
+    /// purses -- so `_absorbStage(need, VaultStage.Purse)` genuinely runs with a terminated entry
+    /// in the registry whose escrow is real money.
+    /// @dev WHAT KILLS IT, NAMED. `dead.sU` unmoved dies to `_absorbStage`'s terminated skip being
+    /// dropped: the touch leaves the closed escrow at the user claim over a dust `S_R`, so
+    /// `_headroom(c)` there reads the WHOLE senior claim as purse, and the stage would take the
+    /// user claim's backing at stage 2 -- the Vault -> Beta -> Fiat inversion Step 3 (`:864`)
+    /// exists to forbid, and the worst bug termination could hide. The live `B_U` assertions die to the
     /// Purse arm debiting `c.bU` instead of `c.sU`, a wiring slip that would pay the vault's
     /// stage out of the Guarantor's rent. Both are checked against a bucket that is NON-EMPTY
     /// before the call, which the first three assertions establish.
@@ -2974,7 +3117,9 @@ contract TerminationTest is ForkFixture {
         assertGt(betaA + betaB, 0, "not vacuous: there is live rent a mis-wired Purse arm could take");
         assertGt(purseA, 0, "not vacuous: the live purses can actually pay the stage");
         assertGt(purseB, 0, "and both of them, so the C_U stage has a real spread to make");
-        assertEq(_cU(meta, dead), 0, "while the closed entry's own purse is zero, as terminate left it");
+        assertGt(
+            _cU(meta, dead), 0, "and the closed escrow reads as purse to the bare identity, so the skip is what holds"
+        );
 
         // Everything ahead of the `C_U` stage, drained to the unit, plus a bite of the purses.
         uint256 fromPurse = (purseA < purseB ? purseA : purseB) / 4;
@@ -2986,8 +3131,7 @@ contract TerminationTest is ForkFixture {
 
         // Asserted FIRST so a Purse-cap regression reports itself by name rather than surfacing
         // as a shortfall in the live-side arithmetic three lines further down.
-        assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry paid nothing: its C_U is zero, not its S_U");
-        assertEq(_cU(meta, dead), 0, "so its purse is still exactly zero and _headroom cannot revert");
+        assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry paid nothing: its S_U is the user claim");
         assertEq(meta.currency(liveA).hU, 0, "the H_U stage drained the first live hub");
         assertEq(meta.currency(liveB).hU, 0, "and the second, so the C_U stage is genuinely reached");
         assertEq(meta.currency(liveA).qU, 0, "the Q_U stage drained the first live fee bucket");
@@ -3052,6 +3196,66 @@ contract TerminationTest is ForkFixture {
         assertLe(share, _capacity(liveA), "the share the helper's total produces is one liveA covers");
         keeper.realizeForLoss();
         assertFalse(meta.currency(liveA).terminated, "so the raise left it open");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          The X_R ledger: RT the core did not move          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev v4's ceiling on a protocol fee, 1000 pips (0.1%), in both directions: the low 12 bits
+    /// price zeroForOne and the high 12 bits oneForZero.
+    uint24 internal constant MAX_PROTOCOL_FEE = 1000 | (1000 << 12);
+
+    /// @dev #179's brick, through the one door the vpAMM door cannot shut (#285). The PoolManager's
+    /// fee controller turns a protocol fee on for the vpAMM key, an expansion's R->F leg pays it in
+    /// RT, and `collectProtocolFees` moves that RT out of the PoolManager with no hook in the path.
+    /// Against `rt.balanceOf(poolManager)` every R-moving body reverted
+    /// `RLocationInvariantViolated` from then on, `terminate` included; against the ledger all five
+    /// still run. The fee is switched off again before the five, so this measures the R check and
+    /// not the exit maths' fee-0 assumption, which is #285's.
+    function test_rLocation_survivesAProtocolFeeCollectedOutOfThePoolManager() public {
+        bytes32 id = _terminable();
+        MetaVifi.Currency memory c = meta.currency(id);
+        V4Currency rt = V4Currency.wrap(address(c.rt));
+
+        _setvpAMMProtocolFee(c.vpammKey, MAX_PROTOCOL_FEE);
+        _expansion(id, MINT_IN, makeAddr("feePayer"));
+        _setvpAMMProtocolFee(c.vpammKey, 0);
+
+        uint256 accrued = IPoolManager(Addresses.POOL_MANAGER).protocolFeesAccrued(rt);
+        assertGt(accrued, 0, "not vacuous: the R->F leg paid its protocol fee in RT");
+        uint256 pooledBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
+        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
+        IPoolManager(Addresses.POOL_MANAGER).collectProtocolFees(makeAddr("feeRecipient"), rt, 0);
+        assertEq(
+            c.rt.balanceOf(Addresses.POOL_MANAGER),
+            pooledBefore - accrued,
+            "the collection moved RT out of the PoolManager past the core"
+        );
+
+        _allFiveRMovingBodiesRun(id);
+    }
+
+    /// @dev Drives every body that ends on the R-location P step -- `expansion`, `contraction`,
+    /// `addDepth`, `removeDepth`, `terminate` -- and asserts the equality from outside after them.
+    function _allFiveRMovingBodiesRun(bytes32 id) internal {
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _contraction(id, holder, fiat / 2, holder);
+        keeper.addDepth(id, HUB_PUSH / 2);
+        keeper.removeDepth(id, (HUB_PUSH / 4) * 1e12);
+        _declare(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertTrue(c.terminated, "terminate completed");
+        assertEq(c.rt.totalSupply(), c.xR + c.zR, "S_R = X_R + Z_R over the core's own ledgers");
+    }
+
+    /// @dev Sets a protocol fee on the vpAMM key as the PoolManager's own fee controller, the only
+    /// address v4 lets do it, at the pinned block.
+    function _setvpAMMProtocolFee(PoolKey memory key, uint24 fee) internal {
+        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
+        IPoolManager(Addresses.POOL_MANAGER).setProtocolFee(key, fee);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -3346,7 +3550,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Real vault shares enter through a donor deposit. No protocol storage is changed.
     function _donateUnmarkedYield(uint256 yieldBps) internal returns (uint256 before) {
-        if (_idle() != 0) meta.deployIdle(_idle());
+        if (_idle() != 0) meta.deployIdle(meta.adapters(0), _idle());
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 donation = adapter.principal() * yieldBps / 10_000;
         fundUSDC(address(this), donation);
@@ -3422,5 +3626,17 @@ contract TerminationTest is ForkFixture {
         uint256 payout = _contraction(id, holder, fiat * fractionBps / 10_000, holder);
         assertEq(IERC20(Addresses.USDC).balanceOf(holder) - balanceBefore, payout);
         _assertYieldAfterPayout(id, before, payout);
+    }
+
+    function test_terminate_unreadableSiblingDoesNotBlockTheRaise() public {
+        bytes32 id = _atTheDoor();
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS));
+        sibling.setUnreadable(true);
+        _close(id);
+        assertTrue(meta.currency(id).terminated);
+        (, address[] memory failed) = meta.aycStatus();
+        assertEq(failed.length, 1);
+        assertEq(failed[0], address(sibling));
     }
 }

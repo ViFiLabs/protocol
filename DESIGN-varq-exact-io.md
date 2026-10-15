@@ -23,8 +23,9 @@ All amounts are the code's integers. USDC is 6 dp; FT, RT, prices and rates are 
 | `P` | `S_F*1e18/S_R` floored | `P_R` |
 | `gamma` | `c.gamma` | fee rate, WAD |
 
-`fee(G) = floor(G*gamma/1e18)` and `net(G) = G - fee(G)` everywhere, as `_mint`, `_exit` and
-`OtcLib` already compute it.
+`fee(G) = ceil(G*gamma/1e18)` and `net(G) = G - fee(G)` everywhere, as `_mint`, `_exit` and
+`OtcLib` compute it. The fee rounds up, favour-the-protocol, so any nonzero gross at `gamma > 0`
+pays at least one raw unit (#101; it floored until then).
 
 ## D120 - Exact-out is exact on the output, rounds the input up, and books the rounding
 
@@ -37,16 +38,15 @@ convention: `SwapMath` sizes an exact-out step by directed rounding (`getNextSqr
 `getAmount{0,1}Delta` rounding up) and does not promise the least input either.
 
 The overcharge against the least integer input is bounded. An expansion's input is at most 2 raw
-USDC units over the least at `gamma = 0`, and at most 4 at any `gamma <= MAX_GAMMA` (5%): the
-sizing lands at most two net units over the least net (D122), and the ceiling gross-up of a net
-`n + 2` is at most 4 grosses over the least gross of `n` (D121). A contraction's gross `Delta_U`
-is at most 2 raw units over the least (D121), which the fee books. What the rounding
+USDC units over the least at `gamma = 0`, and at most 3 at any `gamma <= MAX_GAMMA` (5%): the
+sizing lands at most two net units over the least net (D122), and the gross-up of a net `n + 2`
+is at most `ceil(2/(1 - gamma))` grosses over the gross-up of `n`, which is the least gross of `n`
+(D121). A contraction's gross `Delta_U` is the least (D121). What the rounding
 over-produces never reaches the swapper and never leaves the books:
 
 - FT over-produced by an expansion sweeps to `Z_F` (D111's rule, applied to entry).
-- USDC over-produced by a contraction's VARQ leg is fee: the leg books `fee = redeemed - U*`,
-  which is at least `floor(redeemed*gamma)` and at most one raw unit over it, so the extra goes
-  to `Q_U`/`B_U` through `_splitFee` like the rest of the fee.
+- A contraction's VARQ leg over-produces no USDC: the leg books `fee = redeemed - U*`, which is
+  exactly `ceil(redeemed*gamma)`, the fee an exact-in exit of the same `Delta_U` books.
 - The exercise leg charges `ceil(optR*S_F/S_R)` of FT and burns `floor(optR*P)` with `P`
   floored (the burn exact-in already performs); the difference sweeps to `Z_F`. Charging off the
   floored `P` instead would undercharge by up to a wei per R exercised, which a round trip of
@@ -57,17 +57,15 @@ A zero `amountSpecified` still reverts `ZeroAmount`.
 
 ## D121 - Gross-up by gamma
 
-Both directions need a gross `G` with `net(G) >= n`, and take the single ceiling:
+Both directions need the least gross `G` with `net(G) >= n`, and take the single ceiling:
 
 ```
 G = ceil(n*1e18 / (1e18 - gamma))
 ```
 
-`net(G) = G - floor(G*gamma) >= G(1 - gamma) >= n` because `fee` floors, so the ceiling always
-suffices. It is not always the least such gross: where the fee's floor steps, the net stays flat
-for one gross, and the least gross can sit one or two below the ceiling. So
-`G - least <= 2` at `gamma <= 5%` (`G - least < 1/(1 - gamma) + 1`, and brute force over nets
-and fees reaches 2), and the fee `G - n` is at most `floor(G*gamma) + 1`. At `gamma = 0`,
+For an integer `G`, `net(G) = G - ceil(G*gamma) = floor(G(1 - gamma))` because `fee` rounds
+up, so `net(G) >= n` exactly when `G(1 - gamma) >= n`, and the ceiling is the least such gross.
+Its net is `n` to the unit, so the fee `G - n` is exactly `ceil(G*gamma)`. At `gamma = 0`,
 `G = n`. This is canon Remark 4's `Delta^opt_R = Delta^out_U/(1 - gamma)` in integers.
 
 ## Expansion, exact-in (unchanged)
@@ -75,7 +73,7 @@ and fees reaches 2), and the fee `G - n` is at most `floor(G*gamma) + 1`. At `ga
 The existing path, documented so exact-out can be checked against it:
 
 ```
-fee = floor(G*gamma/1e18);  n = G - fee;  u = n*1e12
+fee = ceil(G*gamma/1e18);   n = G - fee;  u = n*1e12
 Delta_F = floor(u*O/1e18)
 issued  = floor(u*lambda/1e18)
 Delta_R = issued                     if lambda <= 1e18
@@ -163,7 +161,7 @@ rounding is not in that budget: it moves `u` up, never down.
 **Overcharge.** The least net that clears, `n_min`, is at least `ceil(u_real/1e12)`, and the closed
 form's `u` is over `u_real` by rounding far under one raw unit. So `n <= n_min + 2`, and
 `n <= n_min + 1` unless `u_real` sits within that rounding of a raw-unit boundary. With D121 the
-gross is at most 2 over the least at `gamma = 0` and 4 at `gamma <= 5%` (D120).
+gross is at most 2 over the least at `gamma = 0` and 3 at `gamma <= 5%` (D120).
 
 **Execution.** `G` runs the unchanged exact-in mint and swap. The executed output
 `Delta_F + swapF` is asserted `>= F*` (`ExactOutShortfall` otherwise; the lemma makes it a guard,
@@ -173,7 +171,7 @@ not a path), the swapper receives exactly `F*`, and `Delta_F + swapF - F*` sweep
 
 ```
 optR     = ExitMath.optimalR(exitF, X_R, Y_F, P)     (Definition 7, floored)
-redeemed = floor(optR/1e12);  fee = floor(redeemed*gamma/1e18);  U out = redeemed - fee
+redeemed = floor(optR/1e12);  fee = ceil(redeemed*gamma/1e18);  U out = redeemed - fee
 fIn      = vpAMM exact-out input for optR R          (Pool.swap, rounds up)
 required = floor(optR*P/1e18);  burn(required, optR);  Z_F += exitF - fIn - required
 ```
@@ -186,8 +184,8 @@ line of it.
 Given the USDC target `U*` for the VARQ leg (after OTC, D124), canon Remark 4:
 
 ```
-redeemed = G(U*)                         (D121: ceil(U*/(1-gamma)), so net(redeemed) >= U*)
-fee      = redeemed - U*                 (floor(redeemed*gamma) to one over it; D120)
+redeemed = G(U*)                         (D121: ceil(U*/(1-gamma)), so net(redeemed) = U*)
+fee      = redeemed - U*                 (exactly ceil(redeemed*gamma); D120)
 optR     = redeemed * 1e12               (Delta_U = Delta^opt_R, 1 R is par 1 USD)
 fIn      = vpAMM exact-out input for optR R, as Pool.swap computes it
 FT in    = fIn + ceil(optR*S_F/S_R)

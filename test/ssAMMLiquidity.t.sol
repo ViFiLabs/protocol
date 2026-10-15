@@ -140,6 +140,8 @@ contract ssAMMLiquidityTest is ForkFixture {
         hook.removeLiquidity(_removeParams(issuer));
         vm.expectRevert(ssAMMHook.NotCore.selector);
         hook.claimBook(issuer);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
+        hook.sweep(bob, bob);
     }
 
     /// @dev The core's four doors admit only the bound keeper (D112, D115): the test contract holds
@@ -153,6 +155,8 @@ contract ssAMMLiquidityTest is ForkFixture {
         core.removeLiquidity(id, issuer, 0, 0);
         vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.claimBook(id, issuer);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.sweepssAMM(id);
     }
 
     function test_hookNeverUnlocks() public {
@@ -452,6 +456,120 @@ contract ssAMMLiquidityTest is ForkFixture {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Helpers                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The unowned residue (#81)                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Tokens sent straight to the hook never enter the reserve ledger, so no share owns
+    /// them. The sweep sends the FT into the core's parked book and the rwaFiat to the Issuer, and
+    /// leaves the reserves and every share row where they were.
+    /// @dev Production change this catches: a sweep that pays out of the reserves while a share is
+    /// live, or books the FT anywhere but `zF`.
+    function test_sweep_paysOutTokensSentStraightToTheHook() public {
+        ssAMMHook hook = _ssamm(id);
+        MetaVifi.Currency memory c = core.currency(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalShares();
+        uint256 issuerFiat = IERC20(Addresses.CNGN).balanceOf(issuer);
+        deal(address(c.ft), address(hook), 7e18);
+        fundCNGN(address(hook), 3e6);
+
+        (uint256 ftToZF, uint256 fiatToIssuer) = keeper.sweepssAMM(id);
+
+        assertEq(ftToZF, 7e18, "the donated FT");
+        assertEq(fiatToIssuer, 3e6, "the donated rwaFiat");
+        assertEq(core.currency(id).zF, c.zF + 7e18, "booked into the parked fiat book");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(issuer), issuerFiat + 3e6, "paid to the Issuer");
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(a0, r0, "the reserves are untouched");
+        assertEq(a1, r1, "on both legs");
+        assertEq(hook.totalShares(), supply, "and so is every share");
+    }
+
+    /// @notice While any Guarantor holds a share, the reserves are theirs, so a sweep with nothing
+    /// donated moves nothing.
+    function test_sweep_movesNothingWhileAShareIsLive() public {
+        ssAMMHook hook = _ssamm(id);
+        uint256 zF = core.currency(id).zF;
+
+        (uint256 ftToZF, uint256 fiatToIssuer) = keeper.sweepssAMM(id);
+
+        assertEq(ftToZF + fiatToIssuer, 0, "nothing to sweep");
+        assertEq(core.currency(id).zF, zF, "the parked book did not move");
+        assertEq(hook.shares(address(0)), SSAMM_MINIMUM_LIQUIDITY, "the locked row stands");
+    }
+
+    /// @notice Once the last Guarantor has left, the locked `address(0)` row is the only owner of
+    /// what remains. The sweep takes the whole pool and resets the row, so the pool reopens from
+    /// empty reserves the way genesis opened it.
+    /// @dev Production change this catches: a sweep that empties the reserves but leaves the
+    /// locked row, which bricks the next deposit on `dBefore == 0`.
+    function test_sweep_afterTheLastExitTakesThePoolAndReopensIt() public {
+        ssAMMHook hook = _ssamm(id);
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 issued = hook.shares(issuer);
+        vm.prank(issuer);
+        uint256 unlocksAt = keeper.requestRemoveLiquidity(id, issued);
+        vm.warp(unlocksAt);
+        _remove(issuer);
+        assertEq(hook.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "only the locked row is left");
+
+        (uint256 r0, uint256 r1) = hook.reserves();
+        (uint256 rFt, uint256 rFiat) = _ftIs0() ? (r0, r1) : (r1, r0);
+        uint256 issuerFiat = IERC20(Addresses.CNGN).balanceOf(issuer);
+        uint256 zF = core.currency(id).zF;
+
+        (uint256 ftToZF, uint256 fiatToIssuer) = keeper.sweepssAMM(id);
+
+        assertEq(ftToZF, rFt, "the whole FT reserve");
+        assertEq(fiatToIssuer, rFiat, "the whole rwaFiat reserve");
+        assertEq(core.currency(id).zF, zF + rFt, "into the parked fiat book");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(issuer), issuerFiat + rFiat, "and to the Issuer");
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(a0 + a1, 0, "the reserves are empty");
+        assertEq(hook.totalShares(), 0, "the locked row is reset");
+        assertEq(hook.shares(address(0)), 0, "to zero");
+        assertEq(c.ft.balanceOf(address(core)) >= core.currency(id).zF, true, "the parked book is backed");
+
+        uint256 shares = _join(bob, JOIN);
+        assertEq(hook.totalShares(), shares + SSAMM_MINIMUM_LIQUIDITY, "the next deposit opens it as genesis did");
+    }
+
+    /// @notice The usual road to an ownerless pool: the currency terminates and its last Guarantor
+    /// takes their book in kind. The sweep then books the leftover FT into the closed currency's
+    /// parked fiat.
+    function test_sweep_afterTheLastClaimBookOnATerminatedCurrency() public {
+        ssAMMHook hook = _ssamm(id);
+        _terminate(id);
+        vm.prank(issuer);
+        keeper.claimBook(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 rFt = _ftIs0() ? r0 : r1;
+        uint256 zF = core.currency(id).zF;
+
+        (uint256 ftToZF,) = keeper.sweepssAMM(id);
+
+        assertEq(ftToZF, rFt, "the locked row's FT slice");
+        assertEq(core.currency(id).zF, zF + rFt, "booked into the closed currency's parked fiat");
+        assertEq(hook.totalShares(), 0, "and the row is reset");
+    }
+
+    /// @notice A pending share still owns its slice (D118), so the reset waits for it.
+    function test_sweep_leavesThePoolWhileAShareIsPending() public {
+        ssAMMHook hook = _ssamm(id);
+        uint256 issued = hook.shares(issuer);
+        vm.prank(issuer);
+        keeper.requestRemoveLiquidity(id, issued);
+        (uint256 r0, uint256 r1) = hook.reserves();
+
+        (uint256 ftToZF, uint256 fiatToIssuer) = keeper.sweepssAMM(id);
+
+        assertEq(ftToZF + fiatToIssuer, 0, "nothing to sweep");
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(a0, r0, "the pending owner's reserves stay");
+        assertEq(a1, r1, "on both legs");
+    }
 
     function _params(string memory currencyName, ssAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {
         return ViFiFactory.CurrencyParams({

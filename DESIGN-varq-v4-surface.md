@@ -121,7 +121,9 @@ genesis does. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is 
 shrink it. With the door and the core as sole owner, no other position can take RT out of the
 vpAMM, so RT needs no transfer restriction. That is not a guarantee that RT only ever rests in the
 PoolManager or the core: Uniswap's protocol-fee controller can set a protocol fee on the vpAMM key
-and collect RT, after which `assertRLocation` fails for good. #179's `X_R` ledger addresses that.
+and collect RT out of the PoolManager. Since D131 the R-location check reads the core's `X_R`
+ledger rather than a balance, so that collection no longer bricks the entry; what the fee means
+for the maths is #285.
 
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
@@ -250,3 +252,48 @@ contraction's payout and P step (the payout needs `_fund` and `aU`). The vpAMM l
 check, the OTC branch of `expansion` and the whole exit body are external functions on `VARQLib`,
 delegatecalled so they do not count against EIP-170; `VARQLib` links `OtcLib`. Exact-out lives
 there too; the full D126 is in [`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md).
+
+**D128 — The parked fiat book is backed (#81).** The shared P step `CoreLib.assertLocations`
+(renamed from `assertRLocation`) now also requires `ft.balanceOf(core) >= zF`, and it runs at the
+end of every call that writes `zF`: `expansion`, `contraction`, `addDepth`, `removeDepth`,
+`terminate`, the sweep (D129) and, newly, `registerCurrency`. The R clause stays an equality; the
+fiat clause is a floor, because canon's fiat partition `S_F = W_F + Y_F + Z_F` has a holder-owned
+leaf, so fiat has no closed set of places to sum, and a donation to the core is unowned surplus,
+not a fault. `W_F` is derived as the remainder, so the floor is the only clause of the partition a
+ledger write can break. It replaces the whole-swap balance-delta check dropped for EIP-170 (about
+800 B): it needs no before-image, and it measured 165 B.
+
+**D129 — The ssAMM's unowned value is swept (#81).** Value in the pool that no live or pending
+share owns leaves through `VifiKeeper.sweepssAMM`, which is permissionless and is the eleventh
+keeper door (`MetaVifi.sweepssAMM`, body `GuarantorLib.sweep`, hook `ssAMMHook.sweep`). Two
+sources are swept. First, tokens and ERC-6909 claims sent straight to the hook, which sit above
+the reserve ledger and are swept whenever they exist. Second, the reserves themselves, but only
+once the locked `address(0)` row is their sole owner, after the last Guarantor has left (usually a
+post-termination `claimBook`). That second sweep also zeroes the row and `totalShares`, so the next
+deposit takes the genesis branch: emptying the reserves under a standing row would brick the pool
+on `dBefore = 0`. The FT leg books into `Z_F` and the rwaFiat leg goes to the currency's Issuer;
+the core keeps no rwaFiat book, and the Issuer seeded the G-book. The sweep is not pause-gated,
+since the FT leg is an inflow to custody and the rwaFiat leg was never the protocol's.
+**D130 — The protocol's vpAMM legs keep the extreme price limit (#178).** `VARQLib._limit` passes
+`MIN_SQRT_PRICE + 1` or `MAX_SQRT_PRICE - 1`, and that stays. #178 asked for a bound because, with
+no hook on the vpAMM, an outsider could move `slot0` (including by a swap taken as ERC-6909
+claims) before a protocol leg ran, and the leg would execute at that price. D108 removed the
+premise: `vpAMMHook` admits swaps and liquidity adds from the core alone and refuses every
+donation, so the only price movement a protocol leg can meet is another protocol leg, priced and
+paid for. A reference-price bound (`P_R`, `O_R` or a TWAP) would add a revert surface on large
+legitimate trades and, against the oracle, tie swap liveness to oracle freshness, to defend
+against a move that cannot happen. What does bound each leg: `IncompleteFill` refuses a fill the
+pool cuts short, the contraction's `maxFIn` bounds its exact-out leg, and a composed route's own
+minimum on its final output is the caller's slippage control. The `navL()`-level proof that no
+outsider operation moves the mark is in `vpAMMHook.t.sol` and `vpAMMHookInvariant.t.sol`. The
+paid live-mark brackets stay accepted under the 2026-09-27 no-gate ruling (#270).
+**D131 — `X_R` is a ledger, not a balance (#179).** `Currency.xR` books the RT the core has
+settled into the vpAMM net of what it took back, written from the PoolManager's own delta at the
+four primitives that move R across the pool boundary (`AirlockLib.pushvpAMM` and `_pullvpAMM`,
+`VARQLib.swapRForF` and `_settleR`) and first at genesis. `CoreLib.assertRLocation` checks
+`rt.totalSupply() == xR + zR`, so both sides are the core's own writes. Canon's `S_R = X_R + Z_R`
+is unchanged: with no protocol fee the ledger equals the pool's RT to the wei, which
+`RLocationInvariant.t.sol` asserts across any sequence of the R-moving bodies. Marks still read
+`X_R` off the position's liquidity (`CoreLib.reserves`). No reconcile door: with both sides
+protocol-written only a missed write in the core can break the equality, and a door that rewrites
+the books would hide that rather than fix it.

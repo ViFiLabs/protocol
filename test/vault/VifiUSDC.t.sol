@@ -425,4 +425,147 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         _deposit(bob, 100e6);
         assertEq(vault.pendingManagerFees(), 0, "booked once the float can cover it");
     }
+
+    /*·································· mark before pricing ································*/
+
+    /// @dev 2026-10-08 audit finding 2/4: a deposit refuses while a loss is unbooked, as the strike
+    /// does, and the max views say so rather than inviting a call that reverts.
+    function test_deposit_refusesUnbookedLoss() public {
+        _deposit(alice, 100e6);
+        metaVifi.setUnbookedLoss(20e6);
+        assertEq(vault.maxDeposit(bob), 0, "maxDeposit is zero while a loss is unbooked");
+        assertEq(vault.maxMint(bob), 0, "maxMint is zero while a loss is unbooked");
+        vm.prank(bob);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.deposit(10e6, bob);
+        vm.prank(bob);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.mint(10e18, bob);
+        metaVifi.markLoss();
+        assertEq(vault.maxDeposit(bob), type(uint256).max, "open again once the loss is booked");
+        _deposit(bob, 10e6);
+    }
+
+    /// @dev Audit finding 19 (fizz SP-16): a deposit books the venue's unmarked gain before it
+    /// prices, so the depositor buys in at the post-gain price and cannot take a slice of yield
+    /// the existing holders earned.
+    function test_deposit_booksTheUnmarkedGainBeforePricing() public {
+        _deposit(alice, 100e6);
+        metaVifi.setUnmarkedGain(10e6);
+        uint256 preview = vault.previewDeposit(110e6);
+        uint256 shares = _deposit(bob, 110e6);
+        assertEq(metaVifi.marks(), 2, "each deposit ran the mark");
+        assertEq(metaVifi.unmarkedGain(), 0, "the gain is booked");
+        assertApproxEqRel(shares, 100e18, 1e9, "bob buys at 1.10, not 1.00");
+        assertEq(shares, preview, "the preview counted the gain");
+        assertApproxEqAbs(vault.convertToAssets(vault.balanceOf(alice)), 110e6, 1, "alice keeps her yield");
+    }
+
+    /// @dev Audit finding 14: the strike books the unmarked gain before it prices, so the batch is
+    /// paid its share of it rather than leaving it with the stayers.
+    function test_fulfillEpoch_booksTheUnmarkedGainBeforeTheStrike() public {
+        _deposit(alice, 100e6);
+        _request(alice, 50e18);
+        metaVifi.setUnmarkedGain(20e6);
+        _fulfilNext();
+        (,,, uint256 price, uint256 obligation,) = vault.epochAt(1);
+        assertApproxEqAbs(price, 1.2e18, 2e9, "struck on the marked NAV");
+        assertApproxEqAbs(obligation, 60e6, 1);
+    }
+
+    /// @dev ERC-4626: `previewDeposit` is no more than what `deposit` mints, and `previewMint` no
+    /// less than what `mint` charges, with a gain the call's own mark books in between.
+    function test_fuzz_previews_boundTheMarkedCall(uint256 gain, uint256 assets, uint256 shares) public {
+        _deposit(alice, 100e6);
+        gain = bound(gain, 0, 1_000e6);
+        assets = bound(assets, 1e6, 1_000_000e6);
+        shares = bound(shares, 1e18, 1_000_000e18);
+        metaVifi.setUnmarkedGain(gain);
+        uint256 snap = vm.snapshotState();
+        uint256 previewShares = vault.previewDeposit(assets);
+        _fund(bob, assets);
+        assertLe(previewShares, _deposit(bob, assets), "previewDeposit <= deposit");
+        vm.revertToState(snap);
+        uint256 previewAssets = vault.previewMint(shares);
+        _fund(bob, previewAssets);
+        vm.prank(bob);
+        assertGe(previewAssets, vault.mint(shares, bob), "previewMint >= mint");
+    }
+
+    /*······························ deficit, funding and fee fixes ····························*/
+
+    /// @dev Audit findings 10/11 (fizz SP-03): with every share redeemed and the struck obligation
+    /// above the NAV, a new deposit would pay the old redeemers. It refuses, and the max views say so.
+    function test_deposit_refusesWhileObligationsExceedNavAtZeroSupply() public {
+        _deposit(alice, 100e6);
+        _request(alice, vault.balanceOf(alice));
+        metaVifi.setDeliverableCap(0, true); // struck, not yet funded
+        _fulfilNext();
+        assertEq(vault.totalSupply(), 0);
+        metaVifi.pushToBook(50e6);
+        metaVifi.markNav(-int256(10e6)); // NAV 90 against an obligation of 100
+        assertEq(vault.maxDeposit(bob), 0, "maxDeposit is zero in a deficit");
+        assertEq(vault.maxMint(bob), 0, "maxMint is zero in a deficit");
+        vm.prank(bob);
+        vm.expectRevert(VifiUSDC.PriceUndefined.selector);
+        vault.deposit(10e6, bob);
+        metaVifi.markNav(int256(10e6)); // NAV back to the obligation: no deficit, zero equity
+        assertEq(vault.maxDeposit(bob), type(uint256).max);
+        _deposit(bob, 10e6);
+    }
+
+    /// @dev Lead "a deposit funds a waiting epoch only when a fee is pending": with every fee zero, a
+    /// deposit still funds the struck epoch it brings float for.
+    function test_deposit_fundsAWaitingEpochWithFeesOff() public {
+        _deposit(alice, 100e6);
+        _request(alice, 40e18);
+        metaVifi.setDeliverableCap(0, true);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(paid, 0, "struck unfunded");
+        metaVifi.setDeliverableCap(0, false);
+        _deposit(bob, 10e6);
+        (,,,,, paid) = vault.epochAt(1);
+        assertEq(paid, obligation, "the deposit funded the waiting epoch");
+    }
+
+    /// @dev Audit finding 18: a strike in the block of an earlier touch still charges the
+    /// performance fee on the gain its own mark books.
+    function test_performanceFee_chargedOnASameBlockStrike() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 0, 2_000);
+        _request(alice, 500e18);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        _deposit(bob, 1e6); // the touch: lastFeeAccrual is now this block
+        metaVifi.setUnmarkedGain(100e6);
+        vault.fulfillEpoch();
+        assertApproxEqRel(metaVifi.purse() + vault.pendingManagerFees(), 20e6, 0.01e18, "20% of the gain");
+    }
+
+    /// @dev Lead "frequent deposits floor the management fee to zero": the sub-unit residue carries
+    /// forward instead of being dropped on every touch.
+    function test_managementFee_survivesTouchesEverySecond() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 200, 0);
+        uint256 start = block.timestamp; // via_ir caches `block.timestamp`, so step from a local
+        for (uint256 i = 0; i < 600; i++) {
+            vm.warp(start + i + 1);
+            _deposit(bob, 1e6);
+        }
+        // 2% a year on at least $1,000 for 600 s is at least 380 raw units.
+        assertGe(metaVifi.purse() + vault.pendingManagerFees(), 380);
+    }
+
+    /// @dev Lead "the performance fee is charged on the management fee": the gain base is the share
+    /// price after the management fee comes off, so no dollar is taxed twice (core-maths Remark 9).
+    function test_performanceFee_netsTheManagementFee() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 200, 2_000);
+        vm.warp(block.timestamp + 365 days);
+        metaVifi.setUnmarkedGain(100e6);
+        _deposit(bob, 1e6);
+        // mgmt 2% of 1,100 = 22; perf 20% of (1,100 - 22 - 1,000) = 15.6; together 37.6.
+        assertApproxEqAbs(metaVifi.purse() + vault.pendingManagerFees(), 37.6e6, 0.01e6);
+    }
 }

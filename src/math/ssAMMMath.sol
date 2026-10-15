@@ -60,7 +60,10 @@ library ssAMMMath {
         uint256 yy = dInvariant;
         for (uint256 i = 0; i < MAX_ITERATIONS; i++) {
             uint256 yPrev = yy;
-            yy = (_mulDiv(yy, yy, 1) + c) / (2 * yy + b - dInvariant);
+            // `yy * yy` fits 256 bits exactly when `yy` fits 128, so this is the same domain
+            // `_mulDiv(yy, yy, 1)` refused, at a plain multiply's cost.
+            if (yy > type(uint128).max) revert OutOfDomain();
+            yy = (yy * yy + c) / (2 * yy + b - dInvariant);
 
             if (_within1(yy, yPrev)) return yy;
         }

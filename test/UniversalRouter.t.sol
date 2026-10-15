@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -92,8 +93,9 @@ contract UniversalRouterTest is ForkFixture {
         address rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
-        core.setAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
+        core.listAdapter(
+            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
         );
         factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -221,7 +223,7 @@ contract UniversalRouterTest is ForkFixture {
     /// quotes it to the wei, exact-in and exact-out.
     function test_quoterMatchesExecutionWhenTheVenuePays() public {
         uint256 cngnIn = _buyCngn();
-        core.deployIdle(IERC20(Addresses.USDC).balanceOf(address(core)));
+        core.deployIdle(core.adapters(0), IERC20(Addresses.USDC).balanceOf(address(core)));
         assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 0, "not vacuous: nothing idle");
         uint256 venueBefore = core.aycValue();
 

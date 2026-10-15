@@ -18,10 +18,13 @@ env:
     # Pinned in lockstep with pr.yml/merge.yml.
     FOUNDRY_VERSION: v1.8.1
     COVERAGE_FLOOR: "90"
-    # Public endpoints (protocol#5 decision): read by the script layer via
-    # vm.envString; nothing forks in tests today.
-    RPC_BASE: https://mainnet.base.org
+    # Sepolia stays on the public endpoint: only the script layer reads it.
     RPC_BASE_SEPOLIA: https://sepolia.base.org
+  secrets-manager:
+    # The fork suites pin a historical Base block, so they need an archive
+    # node. The public endpoint answers 429 at 25 requests a second, which
+    # failed parallel invariant setups. The role reads `protocol/ci/*`.
+    RPC_BASE: protocol/ci/rpc-base
 
 phases:
   install:
@@ -66,3 +69,13 @@ phases:
         print(f"filtered line coverage (src/ only): {pct:.2f}% ({lh}/{lf}), floor {floor}%")
         sys.exit(0 if pct >= floor else 1)
         PYEOF
+
+# Forge caches fork state per chain and block under ~/.foundry/cache/rpc, and
+# the fork suites pin Addresses.FORK_BLOCK, so every run reads the same
+# immutable state. Carrying the cache between builds turns those reads into
+# disk hits instead of archive-node calls that the RPC rate-limits. Takes
+# effect only while the project's cache is set to S3 in CodeBuild; with
+# NO_CACHE this block is ignored.
+cache:
+  paths:
+    - "/root/.foundry/cache/rpc/**/*"

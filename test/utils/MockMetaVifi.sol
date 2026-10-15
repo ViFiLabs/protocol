@@ -135,7 +135,44 @@ contract MockMetaVifi {
         unbookedLoss = loss - fromBook;
     }
 
+    /// @notice Venue yield earned but not yet marked, USDC-6. `markYield` books it into the book.
+    uint256 public unmarkedGain;
+
+    /// @notice How many marks the vault ran, so a test can see it marked before pricing.
+    uint256 public marks;
+
+    /// @dev The mock is its own keeper and its own venue: `keeper()` and `adapter()` answer with
+    /// this contract, and the venue's value over its watermark is `unmarkedGain`.
+    function keeper() external view returns (address) {
+        return address(this);
+    }
+
+    function adapter() external view returns (address) {
+        return address(this);
+    }
+
+    function aycValue() external view returns (uint256) {
+        return unmarkedGain;
+    }
+
+    function aycMarked(address) external pure returns (uint256) {
+        return 0;
+    }
+
+    /// @dev `VifiKeeper.markYield`, collapsed: the gain books into the marked book, as the real
+    /// mark books it into the escrow.
+    function markYield() external returns (uint256 y) {
+        y = unmarkedGain;
+        bookValue += y;
+        unmarkedGain = 0;
+        marks += 1;
+    }
+
     /*····································· test hooks ··································*/
+
+    function setUnmarkedGain(uint256 amount) external {
+        unmarkedGain = amount;
+    }
 
     /// @dev A pause with no end, or none, which is all the vault's gate distinguishes.
     function setPaused(bool value) external {

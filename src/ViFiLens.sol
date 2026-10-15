@@ -93,6 +93,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// layer owns the ratio now, and `test/ViFiLens.t.sol` pins it against the fixture's own copy.
     function pR(bytes32 id) external view returns (uint256) {
         MetaVifi.Currency memory c = i_core.currency(id);
+        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
@@ -108,6 +109,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     function dMark(bytes32 id) external view returns (uint256) {
         MetaVifi.Currency memory c = i_core.currency(id);
+        if (c.terminated) return c.lockedD;
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + _rho(c);
     }
 
@@ -124,6 +126,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// pause at `C_U <= epsilon * S_R` when `FR > 1`, and `1` on a stale rate (Definition 9).
     function lambda(bytes32 id) external view returns (uint256) {
         MetaVifi.Currency memory c = i_core.currency(id);
+        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         uint256 rate = c.rateSource.rate(id);
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
         if (c.rateSource.isStale(id)) return 1e18;
@@ -133,8 +136,10 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return fr;
     }
 
-    /// @dev `C_U = S_U - S_R`, 6 dp, refusing a negative purse by the core's own name.
+    /// @dev `C_U = S_U - S_R`, 6 dp, refusing a negative purse by the core's own name. Zero on a
+    /// closed currency, whose escrow is the user claim and not a purse (`IViFiLens.cU`).
     function _cU(MetaVifi.Currency memory c) private view returns (uint256) {
+        if (c.terminated) return 0;
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;
