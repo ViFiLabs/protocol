@@ -39,7 +39,7 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -106,7 +106,7 @@ uint256 constant BUFFER_FLOOR_DIVISOR = 100;
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented. Minting is `expansion`'s VARQ leg (`_mint`); burning is
 /// `contraction`'s VARQ redeem leg (`CoreLib.burn`).
-contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
+contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -1240,9 +1240,6 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    /// @dev Canon lists an adapter as a Curator admission (`listAdapter`, `vificore:1595`).
-    /// A listed venue may custody real dollars the core must be able to pay back out, so only
-    /// `delistAdapter` removes it, and only when it holds none.
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
         AycLib.listAdapter(ayc, usdc, venue, params);
     }
@@ -1801,34 +1798,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    /// @dev Allocator-gated and repeatable — an OPERATION, not a pointer, so it carries no
-    /// once-only clause, the same shape as `pushToHub` and `addDepth`.
-    /// @dev NOT bounded by `aU`. Canon `core-maths.md:89` makes the asset side a POOLED mix
-    /// every bucket holds a pro-rata claim on, so the dollars standing behind `sU` are as
-    /// deployable as the float's — bounding this at the float would leave every currency's
-    /// escrow permanently idle for no accounting reason. The real bound is the idle balance,
-    /// and USDC's own `transferFrom` enforces it. The admission row also bounds remaining
-    /// principal by the venue's exposure cap; a zero cap disables deposits.
-    /// @dev NO BUCKET IS RECLASSIFIED. `aU` is not credited, no `sU` is debited, and nothing
-    /// is earmarked to the venue. The only ledger this touches is the friction below.
-    /// @dev THE VENUE'S ROUNDING IS A REAL COST AND THE FLOAT PAYS IT. PSM3 floors twice on
-    /// the way in — once converting USDC to sUSDS, once again when `valuationInUSDC` prices
-    /// the position back — so the realizable value that lands is a raw USDC unit or two under
-    /// what left. Measured on the pinned fork: exactly 1 unit on a 25,000e6 deposit into a
-    /// fresh venue, and 0 on a later deposit whose two floors happened to cancel. Left
-    /// unbooked those units are a genuine shortfall of backing against the buckets, and
-    /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly
-    /// them the instant anything deploys. `A_U` absorbs it because `A_U` is the first stage
-    /// of canon's own impairment waterfall (section 5.5) and because putting the float to work is
-    /// the float's decision; the alternative, splitting a one-unit residue pro-rata across
-    /// every `sU`, costs a loop to book dust nobody can withdraw.
-    /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
-    /// ledger is corrected to whatever the venue actually realized. It cannot be computed
-    /// first — `realized` is what PSM3 did, not what it was asked to do.
-    /// @dev IT DOES NOT STOP SWAP EXITS. `contraction` and the OTC reverse leg withdraw what idle
-    /// cannot cover from listed venues through `_fund` (D110, amended 2026-09-27), so deploying idle
-    /// moves an exit's cost onto the venue's gas and rounding, not its availability.
     function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
+        // The venue rounds a unit or two off the deposit; the float absorbs it, as the first stage
+        // of the impairment waterfall.
         _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount));
     }
 

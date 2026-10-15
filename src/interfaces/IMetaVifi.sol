@@ -8,30 +8,11 @@ import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 
 /// @notice Interface for the core, assembled from the slices in src/interfaces/core/
 /// @dev Events not yet moved to a slice are still declared here
-interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer {
-    /**
-     * @notice Records a venue's admission and fixed risk row.
-     * @param  adapter The admitted synchronous USDC adapter.
-     * @param  params  The principal cap [USDC 6d] and gain ceiling [bps].
-     */
-    event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
-
-    /**
-     * @notice Records the removal of a fully unwound venue from the registry.
-     * @param  adapter The delisted adapter.
-     */
-    event AdapterDelisted(address indexed adapter);
-
-    /**
-     * @notice Reports a failed valuation read during marking or ordered funding.
-     * @param  adapter The unreadable venue; its withdrawal is skipped.
-     * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
-     */
-    event AdapterUnreadable(address indexed adapter, uint256 heldValue);
-
+interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer, IAYCRegistry {
     /**
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
      * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against

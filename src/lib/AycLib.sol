@@ -7,7 +7,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
@@ -40,7 +40,7 @@ library AycLib {
         registry.listed[venue] = true;
         registry.params[venue] = params;
         registry.venues.push(venue);
-        emit IMetaVifi.AdapterListed(venue, params);
+        emit IAYCRegistry.AdapterListed(venue, params);
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
@@ -69,7 +69,7 @@ library AycLib {
             registry.venues[i] = registry.venues[i + 1];
         }
         registry.venues.pop();
-        emit IMetaVifi.AdapterDelisted(venue);
+        emit IAYCRegistry.AdapterDelisted(venue);
     }
 
     function deployIdle(
@@ -116,7 +116,7 @@ library AycLib {
             address venue = registry.venues[i];
             (uint256 live, bool readable) = read(venue, marked[venue]);
             if (!readable) {
-                emit IMetaVifi.AdapterUnreadable(venue, marked[venue]);
+                emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
                 continue;
             }
             uint256 pull = Math.min(amount - idle, live);

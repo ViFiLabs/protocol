@@ -5,7 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
@@ -63,7 +63,7 @@ contract AycLibTest is Test {
     function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {
         DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500);
         vm.expectEmit(true, false, false, true, address(core));
-        emit IMetaVifi.AdapterListed(address(first), params);
+        emit IAYCRegistry.AdapterListed(address(first), params);
         core.listAdapter(address(first), params);
         _list(second, 0);
         assertEq(core.adapterCount(), 2);
@@ -136,7 +136,7 @@ contract AycLibTest is Test {
         _list(second, CAP);
         _list(third, CAP);
         vm.expectEmit(true, false, false, false, address(core));
-        emit IMetaVifi.AdapterDelisted(address(second));
+        emit IAYCRegistry.AdapterDelisted(address(second));
         core.delistAdapter(address(second));
         assertEq(core.adapterCount(), 2);
         assertEq(core.adapters(0), address(first), "earlier venue keeps its place");
@@ -304,7 +304,7 @@ contract AycLibTest is Test {
         _fundBoth();
         first.setUnreadable(true);
         vm.expectEmit(true, false, false, true, address(core));
-        emit IMetaVifi.AdapterUnreadable(address(first), CAP);
+        emit IAYCRegistry.AdapterUnreadable(address(first), CAP);
         core.fund(80e6);
         assertEq(first.principal(), CAP);
         assertEq(second.principal(), 20e6);
