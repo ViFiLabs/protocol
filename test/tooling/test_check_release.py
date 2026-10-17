@@ -209,6 +209,16 @@ class ReleaseCheckTest(unittest.TestCase):
         (self.root / "lib" / "dep" / "lib" / "solmate").rmdir()
         self.assertRefused(self.check(), "submodule lib/dep/lib/solmate is not checked out")
 
+    def test_a_remapping_into_a_folder_the_submodule_does_not_pin_is_ignored(self):
+        self.add_dep_with_nested()
+        (self.root / "foundry.toml").write_text(
+            '[profile.default]\nremappings = ["solmate/=lib/dep/lib/solmate/", "ds-test/=lib/dep/lib/ds-test/src/"]\n',
+            encoding="utf-8",
+        )
+        run(self.root, "commit", "-q", "-am", "dead remapping")
+        self.release_here()
+        self.assertEqual(self.check(), [])
+
     def add_dep_with_nested(self, init_nested=True):
         nested = Path(self._tmp.name) / "nested"
         nested.mkdir()
@@ -250,6 +260,17 @@ class ReleaseCheckTest(unittest.TestCase):
         (self.root / "broadcast" / "run-latest.json").write_text('{"recorded": 1}', encoding="utf-8")
         run(self.root, "commit", "-q", "-am", "record the deployment")
         self.assertEqual(self.check(chain_id=8453, expect=head), [])
+
+
+class RepoRemappingTest(unittest.TestCase):
+    """The tests above use fixture repos. This one reads the repo's own foundry.toml, where the dead ds-test
+    remapping once made check-release refuse every clean checkout."""
+
+    @unittest.skipUnless((ROOT / "lib" / "forge-std" / "src").is_dir(), "submodules are not checked out")
+    def test_every_folder_the_release_check_requires_exists(self):
+        pairs = check_release.build_repos(ROOT)
+        missing = [check_release.label(ROOT, parent, path) for parent, path in pairs if not (parent / path).is_dir()]
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

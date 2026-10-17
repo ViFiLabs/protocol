@@ -64,7 +64,9 @@ def build_repos(root):
     pairs = [(root, path) for path in submodule_paths(root)]
     for nested in sorted(set(NESTED_REMAPPING.findall((root / "foundry.toml").read_text(encoding="utf-8")))):
         top, _, rest = nested.partition("/lib/")
-        pairs.append((root / top, f"lib/{rest}"))
+        # Only a submodule of its parent puts code in the build; forge-std's ds-test remapping names none.
+        if f"lib/{rest}" in submodule_paths(root / top):
+            pairs.append((root / top, f"lib/{rest}"))
     return pairs
 
 
