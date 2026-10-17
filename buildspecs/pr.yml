@@ -15,6 +15,8 @@ env:
     # drifts underneath them. Bump deliberately, in its own PR, in lockstep
     # with merge.yml.
     FOUNDRY_VERSION: v1.8.1
+    # sha256 of foundry_<FOUNDRY_VERSION>_linux_amd64.tar.gz from the GitHub release. Change it with the version.
+    FOUNDRY_SHA256: 37b45855232e57624d90113b049ca54f0c92055bb5c1997fcbdc3076c7b89c10
     FOUNDRY_PROFILE: pr
     # Enforces the committed snapshots/*.json — any gas or bytecode-size drift
     # fails here, so a regression is a review artifact rather than a
@@ -31,9 +33,11 @@ env:
 phases:
   install:
     commands:
-      - curl -fsSL https://foundry.paradigm.xyz | bash
+      # The release tarball, checked against FOUNDRY_SHA256, instead of an unpinned installer script.
+      - curl -fsSL -o /tmp/foundry.tar.gz "https://github.com/foundry-rs/foundry/releases/download/$FOUNDRY_VERSION/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+      - echo "$FOUNDRY_SHA256  /tmp/foundry.tar.gz" | sha256sum -c -
+      - mkdir -p "$HOME/.foundry/bin" && tar -xzf /tmp/foundry.tar.gz -C "$HOME/.foundry/bin"
       - export PATH="$HOME/.foundry/bin:$PATH"
-      - foundryup --install "$FOUNDRY_VERSION"
       - git submodule update --init --recursive
       # Pinned like the toolchain: the VARQ differential suite shells out to
       # mpmath over FFI (test/differential/optimal_r.py).
