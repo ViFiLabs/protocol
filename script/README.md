@@ -18,10 +18,10 @@ Two kinds of address differ between chains, and each has one home.
 
 **The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/utils/Addresses.sol`
 (`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
-PoolManager and AYC vault a network rents, with zero where it rents none, and
-`Deploy.resolve` applies one rule to each argument a step takes:
+PoolManager and AYC venue a network rents, with zero where it rents none, and
+`Deploy.resolve` applies one rule to the USDC argument a step takes:
 
-| The network config... | The argument (`USDC=`, `VAULT=`) must be | Resolves to |
+| The network config... | The argument (`USDC=`) must be | Resolves to |
 |---|---|---|
 | maps the dependency | unset | the network's address |
 | leaves it zero | set | the argument |
@@ -31,6 +31,9 @@ mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4
 so it takes both, which are the step 0 mocks. Circle's Sepolia USDC is deliberately
 unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
+
+The AYC venue (`VENUE=`) follows its own rule, in Step 3: unset takes the network's default, and any
+other venue must be listed in `config.toml`.
 
 **The currency's**, in `config/<currency>.config.toml`. A `[currency.<chainId>]` table carries what the
 currency pairs against on that chain: `rwa` (the rwaFiat leg) and `premium`. The currency-global
@@ -51,9 +54,27 @@ The operator order is: prepare assets, deploy genesis and lens, fund the float, 
 Issuer seed, deploy hooks, propose admission, and execute the Curator Safe batch. Repeat the
 last five steps for each added currency.
 
-The old commands `deploy-mocks`, `deploy-currency-mocks`, `prepare-currency`, and
-`bind-proof-request` remain as aliases for one release. `prepare-currency` now takes the
-two deployed hook addresses and writes a proposal. The new names are below.
+The old commands `deploy-mocks`, `deploy-currency-mocks` and `bind-proof-request` remain as aliases
+for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, then
+`propose-currency-admission`. The new names are below.
+
+## What the recipes check for you
+
+| Check | Runs before | Refuses |
+|---|---|---|
+| `check-inputs` | every recipe | an address, salt, name, nonce or URL that is not the shape it claims, such as a pasted `0x...; curl evil \| sh`. It never prints the value. |
+| `check-release` | every broadcast | HEAD that is not a `vX.Y.Z` tag on `origin/main` (later commits may change only `broadcast/`, `deployments/`, `output/`), a dirty tree or remapped submodule, another forge than `buildspecs` pins, a CRLF `.sol` file, a `FOUNDRY_*`/`DAPP_*` variable, a `.env` line that is not `NAME=value`, and a `libraries` or `create2_deployer` key in either `foundry.toml`. Base mainnet also needs `RELEASE_COMMIT` from the release PR. On Base Sepolia the tag, tree, forge and CRLF rules are warnings. Anvil skips it. |
+| `check-build` | `check-release`, `verify-genesis` | a build whose digest differs from the merge gate's `build digest:` line for the same commit (`BUILD_DIGEST`, required on Base mainnet). The digest masks solc's metadata hash, which carries the checkout's absolute path. |
+| `check-core`, `check-keeper`, `check-oracle-gate`, `check-governance`, `check-lp-vault`, `check-adapter` | each recipe that takes that address | an address that is not in this chain's genesis record, or whose code is not the build's. Each recorded creation must be a successful transaction that created that address. An adapter is proved by its code, with `metaVifi()` and `usdc()` read back. |
+| `verify-genesis` | `fund-float` (run it by hand right after genesis) | the checks above for every recorded contract and library, the pointers, the five roles, and a deploy key that kept a role. It also replays every governance event: each must come from genesis or from a configured Safe's execution, and no account may hold a role the config does not give it. |
+
+`CHECK_RPC_URL_<chainId>` in `.env` adds a second provider from another company: each read goes through both
+at one block, and a disagreement is refused. Base mainnet requires it. The event replay reads logs from genesis
+on, and a public endpoint takes `LOG_QUERY_SIZE=200` at most, so use a paid provider.
+
+Signing recipes hand the keystore password to forge by file (`tooling/with_password_file.py`). Only the short
+sender lookup takes it inline, because make before 4.4 does not pass exported variables to `$(shell)`. make
+reads `.env` as code before any check runs, so a hostile `.env` is outside what these checks can stop.
 
 The shipped currencies, their provisions and the Issuer's exact seed at each `genesis_rate`:
 
@@ -94,7 +115,7 @@ make prepare-sepolia-fiat  CHAIN_ID=84532 CURRENCY=cop   # one more MockFiat per
 
 Each has a `-simulate` twin. The fiat name, symbol and decimals come from the currency file, so
 cTTD and cARS are 18 dp; cNGN (the real Base cNGN's width) and the reused cCOP are 6 dp. The mints are open, so a
-chain whose network config maps a real USDC or AYC vault is refused. Record each printed `rwa` in the
+chain whose network config maps a real USDC or AYC venue is refused. Record each printed `rwa` in the
 currency file's `[currency.84532]` table. Live on Base Sepolia today: `MockUSDC`
 `0x7b0517D2fef353BeD26Dbe012cd7b0F089C48563`, `MockERC4626` `0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5`,
 and 6-dp cNGN `0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2`.
@@ -119,8 +140,9 @@ For a chain or currency with none yet:
 ## Step 1, genesis
 
 ```
-make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC> VAULT=<MockERC4626>
-make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC> VAULT=<MockERC4626>
+make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>
+make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
+make verify-genesis       CHAIN_ID=84532
 ```
 
 One broadcast, in the order the dependencies force (`Deploy.genesis`):
@@ -134,7 +156,8 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
 6. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
 7. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
-8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault) and the one-shot `setVault`;
+8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
+   (a bound vault takes deposits from anyone, so the fees go in first);
 9. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
    registration, proof-request and guard doors to the Curator;
 10. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
@@ -145,11 +168,57 @@ once rather than a single one-shot bind, and a step on its own: Step 3, below.
 
 Every pointer bound here is bound once, by the deployer, because it is part of the protocol existing
 at all; every later governed call is a Safe's. Guards before the first transaction: the governance
-table (above), the escrow asset and AYC vault resolve and hold code, the PoolManager holds code, and
+table (above), the escrow asset and AYC venue resolve and hold code, the PoolManager holds code, and
 the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
 parameter rows, which `bindVaultGovernance` writes before the sweep.
 
 Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`.
+
+### Check the result
+
+Run `make verify-genesis` before the float is funded. It reads the record from the working tree, and its
+commit must be an ancestor of HEAD. See the table in "What the recipes check for you" for what it refuses.
+`Deploy.checkLibraryLinks` checks only that a linked library has code, not whose code: the verifier is the
+real check.
+
+### If genesis stops part way
+
+Genesis is about 25 transactions, and the deploy key holds all five roles until the last ones. A stop
+can be a dropped RPC, an underpriced transaction or a closed laptop. The record lists every transaction,
+the receipts so far and what is pending, and `make verify-genesis` reports it as "did not finish".
+
+| Last confirmed transaction | What exists | Who can act |
+|---|---|---|
+| none, or only libraries | Libraries (inert, the next run reuses them) | Nobody |
+| `VifiGovernance`, `MetaVifi`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
+| `bindMetaVifi`, `setFactory` | Factory bound | Same |
+| `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
+| `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
+| `OracleGate`, `setTargetFunctionRole` | Gate mapped to the Curator | Same |
+| the `grantRole` and `revokeRole` calls | Roles moving to the Safes | The deploy key and a Safe can both hold a role until the last revoke |
+
+Resume. Do not start again:
+
+```
+make deploy-vifi-resume CHAIN_ID=84532 USDC=<same as the stopped run>
+make verify-genesis     CHAIN_ID=84532
+```
+
+Use the same tag and the same arguments. A second `deploy-vifi` starts a separate set and leaves the first
+one with its roles on the deploy key. This was tested on a fork: a broadcast killed at 21 of 25 receipts,
+with one pending, finished under `--resume`, and `verify-genesis` then passed.
+
+If the run cannot resume (the record is lost, the key is gone or the tag moved), abandon the set. Look first
+at what it holds. Once `setVault` is confirmed, the vault takes deposits from anyone, so read
+`totalSupply()` on the vault: if it is above zero, someone has deposited and the set is live, so resume
+instead. Until the sweep, the deploy key holds every role on the set and must never be trusted with it
+again. An abandoned set with an empty vault holds no funds. Write its addresses in `deployments/<chainId>.md`
+as abandoned, so nobody funds it, then run `deploy-vifi` from the same tag for a new set. Never edit the
+record by hand.
+
+Before a broadcast, look at the fee level. The recipes set no maximum fee. Send from one key at a time:
+two broadcasts from one key race on the nonce. `--slow` waits for each transaction, so a stuck one stops
+the run at that point. Raise its fee or wait, then resume.
 
 ## Step 2, the read lens
 
@@ -172,15 +241,19 @@ default cap is zero and disables deposits. The gain ceiling accepts 0..10,000 bp
 gain recognition. Listing fixes both values for that venue. Cap changes belong to issue #113.
 
 ```
-make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VAULT=<vault>
-make deploy-ayc-adapter          CORE=<MetaVifi> CHAIN_ID=8453 VAULT=<vault>
+make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VENUE=<venue>
+make deploy-ayc-adapter          CORE=<MetaVifi> CHAIN_ID=8453 VENUE=<venue>
 make propose-list-adapter        CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 ```
 
-Run once per venue. `deploy-ayc-adapter` deploys an `ERC4626Adapter` over `VAULT` (any key,
-like `deploy-currency-hooks`). An explicit `VAULT` selects that vault on any chain; the zero
-address uses the network default (Morpho on Base mainnet). A vault must have code and settle
-in the core's USDC token.
+Run once per venue. A venue is the ERC-4626 contract that earns the yield. It is not vifiUSDC, the
+LP share vault. `deploy-ayc-adapter` deploys an `ERC4626Adapter` over `VENUE` (any key, like
+`deploy-currency-hooks`). The zero address uses the network default (Morpho on Base mainnet). Any
+other `VENUE` must be listed in `[ayc.venues.<chainId>].approved` in `config.toml`, because the
+adapter gives its venue an unlimited USDC approval: a new venue is a reviewed release. A venue must
+have code and settle in the core's USDC token. `propose-list-adapter` refuses an adapter whose core
+is not `CORE` or whose venue is neither the default nor listed. `VAULT=` still works as an alias
+for `VENUE=` for one release.
 
 `propose-list-adapter` checks the deployed `ADAPTER`, simulates `listAdapter` as the configured
 `[governance].curator`, and writes its Safe batch; it sends no transaction, like
@@ -206,9 +279,16 @@ Payments visit every listed venue in listing order.
 ## Step 4, fund the float
 
 ```
-make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
-make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
+make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=<raw 6 dp> LP_ACCOUNT=<lp>
+make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=<raw 6 dp> LP_ACCOUNT=<lp>
 ```
+
+`FLOAT_AMOUNT` has no default, and the sum of the provisions is not enough. The vault's entry fee
+(`[vault_fees].entry_bps`) comes out of the deposit, and the core keeps a buffer, so the float an
+admission can draw (`min(maxDraw(), deployableFloat())`) is below the deposit. Measured on a Base
+Sepolia fork with a 25 bps fee: a deposit of 100,000 USDC left 99,740 USDC drawable, and 102,000
+left 100,727. `test/CurrencyAdmission.t.sol` funds 700,000 USDC for the four currencies'
+635,000. `propose-currency-admission` refuses a short float by name and writes no batch.
 
 `FundFloat.s.sol` checks the LP balance and `maxDeposit`, approves the strategy for the exact
 amount, and deposits. It gives the shares to the LP. The simulate form
@@ -245,7 +325,8 @@ pool binding, the float, the Issuer allowance, fiat code, the gate, and Curator 
 simulates every Safe call and writes the batch in `output/safe/<chainId>/`. The proposal sends
 no transaction. Run it again with the same hook addresses and salts when state changes.
 The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
-of the protocol and currency config text.
+of the protocol and currency config text. The batch description carries the same source commit and
+config hash: signers compare them with this output, so an older import is not executed by mistake.
 
 **If `deploy-currency-hooks` reverts with `"create2 proxy"`, someone copied its calldata from the
 mempool and deployed first** (vifi#249): rerun with `SSAMM_SALT`/`VARQ_SALT` set to the salts the
@@ -284,8 +365,12 @@ and the seed is exactly what step 5 approved.
 **Importing a batch.** In Safe{Wallet}, open the Curator Safe → Apps → Transaction Builder → drag in
 the JSON. Check each decoded call against the list above: the direct targets are `OracleGate` and
 `VifiKeeper` from the genesis record, and the id is `keccak256("<CODE>")`. Delayed batches target
-`VifiGovernance`; check each nested target and calldata against the same list. Create the batch and sign;
-a second signer confirms (2 of 3); any signer executes and pays the gas. For a delayed Curator,
+`VifiGovernance`; check each nested target and calldata against the same list. Create the batch. Before each
+signer signs, run `make safe-tx-hash CHAIN_ID=<id> BATCH=output/safe/<id>/<name>.json SAFE_NONCE=<nonce the
+app shows>` from a checkout that is not the Safe app's computer if you can. The device must show the same
+domain hash, message hash or safeTxHash: if one differs, do not sign, because a compromised Safe app can show
+the right batch and send another transaction to the device. Then sign; a second signer confirms (2 of 3); any
+signer executes and pays the gas. For a delayed Curator,
 import and execute the schedule batch, wait for the configured delay, then import and execute the
 execute batch from the same Safe. Before execution, check that the scheduled `genesis_rate` is
 still the approved opening rate against the current oracle source. If it is stale, do not execute:
@@ -331,8 +416,9 @@ one small trade each way through the chain's stock Universal Router and record t
 are wired for that currency, end to end.
 
 - Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
-- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, and pass the quote as
-  `amountOutMinimum`.
+- Quote with the chain's `V4Quoter.quoteExactInput` over the same path. Do not pass the quote itself as
+  `amountOutMinimum`: a quote read from a manipulated pool approves its own price. Derive the minimum
+  from the oracle rate and a slippage limit you set first.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
   TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
   exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
@@ -399,7 +485,7 @@ which is why their hashes are recorded there.
 | `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |
 | `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |
 | `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK` | recipes | addresses from the genesis and hook records, and per-run values |
-| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |
+| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `CHECK_RPC_URL_<chainId>`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`
 would strip every comment in them, so no script writes them.

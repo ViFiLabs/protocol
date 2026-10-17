@@ -443,5 +443,17 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertRefused(self.run_verify(adapter=adapter)[0], "adapter.usdc()")
 
 
+class FundFloatRecipeTest(unittest.TestCase):
+    def test_the_record_check_runs_before_the_deposit_is_sent(self):
+        result = subprocess.run([
+            "make", "-n", "fund-float", "LP_PASSWORD=x", f"LP_SENDER={addr(2)}", f"LP_VAULT={addr(4)}",
+            "CHAIN_ID=31337", "RPC_URL_31337=http://127.0.0.1:1",
+        ], cwd=ROOT, capture_output=True, text=True)
+        lines = result.stdout.splitlines()
+        check = next(i for i, line in enumerate(lines) if "verify_deployment.py" in line and "--lp-vault" in line)
+        send = next(i for i, line in enumerate(lines) if "FundFloat.s.sol" in line)
+        self.assertLess(check, send)
+
+
 if __name__ == "__main__":
     unittest.main()
