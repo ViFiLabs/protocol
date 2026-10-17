@@ -12,19 +12,20 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// no privilege by itself. The privileged step is listing it (`propose-list-adapter`), the
 /// Curator's own door, which this script does not call.
 contract DeployAycAdapter is ScriptUtils {
-    /// @dev `suppliedVault` overrides the network default (Morpho on Base mainnet; Sky has no
-    /// Base Sepolia deployment, so a testnet run must pass one, e.g. a mock ERC-4626).
-    function run(address core, address suppliedVault) external returns (ERC4626Adapter adapter) {
+    /// @dev Zero `suppliedVenue` takes the network default (Morpho on Base mainnet; Sky has no
+    /// Base Sepolia deployment, so a testnet run must pass one, e.g. a mock ERC-4626). Any other venue
+    /// must be listed in `[ayc.venues.<chainId>]` of `config.toml`: the adapter gives it an unlimited
+    /// USDC approval.
+    function run(address core, address suppliedVenue) external returns (ERC4626Adapter adapter) {
         _requireCode(core, "core");
-        address vault = suppliedVault == address(0) ? Deploy.networkConfig(block.chainid).aycVault : suppliedVault;
-        _requireCode(vault, "vault");
+        address venue = Deploy.resolveAycVenue(_config(), block.chainid, suppliedVenue);
 
         vm.startBroadcast(msg.sender);
-        adapter = Deploy.aycAdapter(MetaVifi(core), vault);
+        adapter = Deploy.aycAdapter(MetaVifi(core), venue);
         vm.stopBroadcast();
 
         console.log("MetaVifi:       %s", core);
-        console.log("venue:          %s", vault);
+        console.log("venue:          %s", venue);
         console.log("ERC4626Adapter: %s", address(adapter));
         console.log("pass this adapter to propose-list-adapter (ADAPTER=) to admit it.");
     }

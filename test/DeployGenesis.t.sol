@@ -2,9 +2,12 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {VmSafe} from "@forge-std/Vm.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Phase 1 as `DeployVifi` broadcasts it: `Deploy.genesis` on a Base Sepolia fork, signed by
@@ -79,6 +82,31 @@ contract DeployGenesisTest is Test {
         // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound vault.
         // No AYC venue is listed here: listing moved out of genesis (issue #195).
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");
+    }
+
+    /// @dev Once the vault is bound anyone can deposit. If the fees were set after the bind, a deposit
+    /// in the gap between the two transactions would pay no entry fee.
+    function test_genesis_setsTheVaultFeesBeforeBindingIt() public {
+        Deploy.GenesisParams memory p = _params();
+        assertGt(p.entryBps, 0, "config sets an entry fee");
+        address key = makeAddr("fee order deploy key");
+        vm.startStateDiffRecording();
+        vm.startPrank(key);
+        Deploy.Genesis memory fresh = Deploy.genesis(p, key);
+        vm.stopPrank();
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+
+        uint256 feesAt = type(uint256).max;
+        uint256 bindAt = type(uint256).max;
+        for (uint256 i = 0; i < accesses.length; i++) {
+            if (accesses[i].kind != VmSafe.AccountAccessKind.Call || accesses[i].data.length < 4) continue;
+            bytes4 selector = bytes4(accesses[i].data);
+            if (accesses[i].account == address(fresh.vault) && selector == VifiUSDC.setFees.selector) feesAt = i;
+            if (accesses[i].account == address(fresh.metaVifi) && selector == MetaVifi.setVault.selector) bindAt = i;
+        }
+        assertLt(feesAt, type(uint256).max, "setFees was called");
+        assertLt(bindAt, type(uint256).max, "setVault was called");
+        assertLt(feesAt, bindAt, "fees are set before the vault is bound");
     }
 
     function test_genesis_mapsTheGateToTheCurator() public view {

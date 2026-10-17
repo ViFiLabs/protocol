@@ -238,6 +238,24 @@ exposure_cap = "0"
 max_gain_bps = 2_000
 susds_max_premium_bps = 2_000
 
+# AYC venues that `make deploy-ayc-adapter VENUE=<address>` may wrap, per chain id. A venue is the
+# ERC-4626 contract that earns the yield. It is not vifiUSDC, the LP share vault.
+#
+# Why: an adapter approves its venue for the maximum USDC, and the only check it makes on the venue
+# is that its asset is USDC. A fake venue passes that check and could take the adapter's USDC.
+#
+# How: leave VENUE unset to use the built-in default (Morpho on Base mainnet, in
+# src/utils/Addresses.sol). Any other venue must be listed here for its chain, or the script
+# refuses. config.toml is part of the release tag, so adding a venue is a reviewed release.
+#
+# Base mainnet: empty, so only the built-in default is allowed.
+# Base Sepolia: the test venue that `make prepare-sepolia-mocks` deploys.
+[ayc.venues.8453]
+approved = []
+
+[ayc.venues.84532]
+approved = ["0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5"]
+
 # Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key
 # shapes for backward compat.
 # [treasury_adapter.84532]
