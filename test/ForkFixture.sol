@@ -234,7 +234,7 @@ abstract contract ForkFixture is Test {
         _approvePermit2(issuer, Addresses.CNGN);
     }
 
-    /// @dev Records each actor's key, so `_seedPermit` and `_depositPermit` can sign as anyone
+    /// @dev Records each actor's key, so `_seedPermit` can sign as anyone
     /// `makeAddr` made.
     function makeAddrAndKey(string memory name) internal override returns (address addr, uint256 key) {
         (addr, key) = super.makeAddrAndKey(name);
@@ -282,47 +282,6 @@ abstract contract ForkFixture is Test {
     /// @notice The same admission, through a keeper other than the most recent.
     function _admit(VifiKeeper k, ViFiFactory.CurrencyParams memory p) internal returns (bytes32) {
         return k.createCurrency(p, _seedPermit(k, p, type(uint256).max));
-    }
-
-    /// @notice `who`'s signed permit for a deposit of exactly `ftAmount` FT and `fiatAmount`
-    /// rwaFiat into `id` through the current keeper, valid for an hour.
-    function _depositPermit(address who, bytes32 id, uint256 ftAmount, uint256 fiatAmount)
-        internal
-        returns (VifiKeeper.DepositPermit memory permit)
-    {
-        MetaVifi.Currency memory c = keeper.metaVifi().currency(id);
-        permit = VifiKeeper.DepositPermit({nonce: permitNonce++, deadline: block.timestamp + 1 hours, signature: ""});
-        permit.signature = _sign(
-            keyOf[who],
-            Permit2Digest.depositDigest(
-                block.chainid,
-                Addresses.PERMIT2,
-                address(keeper),
-                address(c.ft),
-                ftAmount,
-                c.rwaFiat,
-                fiatAmount,
-                permit.nonce,
-                permit.deadline
-            )
-        );
-    }
-
-    /// @notice A Guarantor deposit by `who`, who holds both legs: approves Permit2 for each,
-    /// signs, and deposits through the keeper.
-    /// @dev The permit is signed before the prank. A test expecting a revert builds the permit
-    /// with `_depositPermit` and calls the keeper itself, so the expectation is not spent on
-    /// the currency read here.
-    function _deposit(address who, bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
-        internal
-        returns (uint256 shares)
-    {
-        MetaVifi.Currency memory c = keeper.metaVifi().currency(id);
-        _approvePermit2(who, address(c.ft));
-        _approvePermit2(who, c.rwaFiat);
-        VifiKeeper.DepositPermit memory permit = _depositPermit(who, id, ftAmount, fiatAmount);
-        vm.prank(who);
-        shares = keeper.addLiquidity(id, ftAmount, fiatAmount, minShares, permit);
     }
 
     /// @dev REFUSES A SIGNER WITH CODE ON THE FORK. A `makeAddr` label's key is public, and some

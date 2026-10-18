@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
@@ -26,12 +28,13 @@ __      ___  __ _ _  __
 /// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the swapper's own router.
 /// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
 /// lock this contract opens, so nothing passes through here but calldata and return values. The
-/// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core
-/// through Permit2, never through this contract's own balance.
-/// @dev IT SPENDS NO ALLOWANCE, ONLY SIGNATURES (#235). Every pull is a Permit2 signature transfer
-/// the owner signed for this one movement: the Issuer's names the whole `CurrencyParams` it seeds,
-/// and a Guarantor's is redeemed only from the Guarantor's own call. No standing approval to this
-/// contract can be spent, so naming an address as the Issuer moves nothing it did not sign for.
+/// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core,
+/// never through this contract's own balance.
+/// @dev THE ISSUER CONSENTS BY SIGNATURE, A GUARANTOR BY ITS OWN CALL (#235). The Issuer's seed is
+/// a Permit2 signature transfer whose witness is the whole `CurrencyParams` it seeds, so naming an
+/// address as the Issuer moves nothing it did not sign for. The one allowance this contract spends
+/// is a Guarantor's, and only from that Guarantor's own `addLiquidity`, so a standing approval to
+/// this contract can never be spent for anyone else.
 /// @dev THE GUARANTOR DOORS NAME THEIR CALLER AS THE OWNER (D115). `addLiquidity`,
 /// `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` are ungated here and pass
 /// `msg.sender` as the owner to the core, which admits only this contract, so an account can move
@@ -43,6 +46,8 @@ __      ___  __ _ _  __
 /// gated entries to the roles the core used before: `createCurrency` the Curator's,
 /// `addDepth`/`removeDepth` the Allocator's.
 contract VifiKeeper is IUnlockCallback {
+    using SafeERC20 for IERC20;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Structs Definitions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -76,14 +81,6 @@ contract VifiKeeper is IUnlockCallback {
         bytes signature;
     }
 
-    /// @notice A Guarantor's signed permit for one deposit: a Permit2 `PermitBatchTransferFrom` of
-    /// exactly the FT and rwaFiat legs, redeemable only from the signer's own `addLiquidity`.
-    struct DepositPermit {
-        uint256 nonce;
-        uint256 deadline;
-        bytes signature;
-    }
-
     /// @notice `unlockCallback` was called by something other than the PoolManager.
     error NotPoolManager();
     /// @notice `VifiGovernance` does not admit `caller` at `selector` right now.
@@ -112,7 +109,7 @@ contract VifiKeeper is IUnlockCallback {
     IPoolManager public immutable poolManager;
     MetaVifi public immutable metaVifi;
     ViFiFactory public immutable factory;
-    /// @notice Uniswap's canonical Permit2, through which every pull is made.
+    /// @notice Uniswap's canonical Permit2, through which the Issuer's seed is pulled.
     ISignatureTransfer public immutable permit2;
     address internal immutable i_governance;
 
@@ -219,45 +216,18 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller (D115). Pulls
-    /// both legs from the caller onto the core through Permit2, then makes the deposit inside one
-    /// lock. Permissionless.
-    /// @dev THE CALLER SIGNS, IT DOES NOT APPROVE THIS CONTRACT. `permit` is a Permit2
-    /// `PermitBatchTransferFrom` of exactly `ftAmount` FT and `fiatAmount` rwaFiat to this
-    /// contract, and the caller is its owner: a permit submitted by anyone but its signer asks
-    /// Permit2 to pull from the submitter and is refused. The caller approves Permit2, once per
-    /// token, beforehand.
-    /// @dev A CALLER WITH CODE MUST ANSWER EIP-1271. Permit2 checks any address with code through
-    /// `isValidSignature`, never `ecrecover`, and that includes an EIP-7702 EOA, whose delegate must
-    /// implement it or its own good signature is refused. A contract Guarantor signs its own
-    /// deposit by recording the permit's digest in transient storage before this call and
-    /// answering `isValidSignature` for that digest alone. One that answers for any digest lets
-    /// anyone redeem an old permit of its own against it.
+    /// both legs from the caller onto the core, then makes the deposit inside one lock. The caller
+    /// approves this contract for `ftAmount` FT and `fiatAmount` rwaFiat beforehand. Permissionless.
     /// @dev THE LEGS GO STRAIGHT TO THE CORE, before the lock opens, so this contract never holds
     /// them. The core approves the hook for exactly these amounts and the hook takes both in full.
     /// @return shares The shares minted to the caller.
-    function addLiquidity(
-        bytes32 id,
-        uint256 ftAmount,
-        uint256 fiatAmount,
-        uint256 minShares,
-        DepositPermit calldata permit
-    ) external returns (uint256 shares) {
+    function addLiquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
+        external
+        returns (uint256 shares)
+    {
         MetaVifi.Currency memory c = metaVifi.currency(id);
-        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
-        permitted[0] = ISignatureTransfer.TokenPermissions({token: address(c.ft), amount: ftAmount});
-        permitted[1] = ISignatureTransfer.TokenPermissions({token: c.rwaFiat, amount: fiatAmount});
-        ISignatureTransfer.SignatureTransferDetails[] memory details =
-            new ISignatureTransfer.SignatureTransferDetails[](2);
-        details[0] = ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: ftAmount});
-        details[1] = ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: fiatAmount});
-        permit2.permitTransferFrom(
-            ISignatureTransfer.PermitBatchTransferFrom({
-                permitted: permitted, nonce: permit.nonce, deadline: permit.deadline
-            }),
-            details,
-            msg.sender,
-            permit.signature
-        );
+        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(metaVifi), ftAmount);
+        IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(metaVifi), fiatAmount);
         shares =
             abi.decode(_run(Op.AddLiquidity, abi.encode(id, msg.sender, ftAmount, fiatAmount, minShares)), (uint256));
     }

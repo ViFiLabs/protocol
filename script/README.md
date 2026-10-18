@@ -370,12 +370,6 @@ are wired for that currency, end to end.
 Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: the output
 is exact and the input is rounded up, at most a few raw units over the least (D120).
 
-**Guarantor deposits go through Permit2 too** (#235). `VifiKeeper.addLiquidity` takes a Permit2
-`PermitBatchTransferFrom` of exactly the FT and rwaFiat legs, signed by the depositor and redeemed
-only from the depositor's own call; nothing is approved to the keeper. Approve Permit2 once per
-token (the same approval the Universal Router uses), then sign each deposit. A depositor with code,
-including an EIP-7702 EOA, must answer EIP-1271 for Permit2 to accept its signature.
-
 ## Integrator notes
 
 - Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the

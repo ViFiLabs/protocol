@@ -28,10 +28,8 @@ contract ssAMMLiquidityTest is ForkFixture {
     address internal rateSource;
     bytes32 internal id;
 
-    // Not "bob" and "alice": those labels' keys are public, and both addresses are EIP-7702
-    // delegated on Base, so Permit2 would ask their delegates for EIP-1271 and be refused.
-    address internal bob = makeAddr("bob the guarantor");
-    address internal alice = makeAddr("alice the guarantor");
+    address internal bob = makeAddr("bob");
+    address internal alice = makeAddr("alice");
 
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 100_000e6;
@@ -114,12 +112,12 @@ contract ssAMMLiquidityTest is ForkFixture {
         MetaVifi.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
         fundCNGN(bob, JOIN / 1e12);
-        _approvePermit2(bob, address(c.ft));
-        _approvePermit2(bob, Addresses.CNGN);
-        VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN, JOIN / 1e12);
-        vm.prank(bob);
+        vm.startPrank(bob);
+        c.ft.approve(address(keeper), JOIN);
+        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
         vm.expectPartialRevert(GuarantorLib.SharesBelowMinimum.selector);
-        keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max, permit);
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max);
+        vm.stopPrank();
     }
 
     /// @dev A closed currency takes no deposit: its book only pays out, through `claimBook`.
@@ -128,12 +126,12 @@ contract ssAMMLiquidityTest is ForkFixture {
         MetaVifi.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
         fundCNGN(bob, JOIN / 1e12);
-        _approvePermit2(bob, address(c.ft));
-        _approvePermit2(bob, Addresses.CNGN);
-        VifiKeeper.DepositPermit memory permit = _depositPermit(bob, id, JOIN, JOIN / 1e12);
-        vm.prank(bob);
+        vm.startPrank(bob);
+        c.ft.approve(address(keeper), JOIN);
+        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1, permit);
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1);
+        vm.stopPrank();
     }
 
     /// @dev A pause does not refuse a deposit, which adds depth and moves no custodied dollar out.
@@ -652,7 +650,11 @@ contract ssAMMLiquidityTest is ForkFixture {
         uint256 fiat = ftAmount / 1e12;
         deal(address(c.ft), who, ftAmount);
         fundCNGN(who, fiat);
-        shares = _deposit(who, id, ftAmount, fiat, 1);
+        vm.startPrank(who);
+        c.ft.approve(address(keeper), ftAmount);
+        IERC20(Addresses.CNGN).approve(address(keeper), fiat);
+        shares = keeper.addLiquidity(id, ftAmount, fiat, 1);
+        vm.stopPrank();
     }
 
     function _remove(address who) internal returns (uint256 ftOut, uint256 fiatOut) {

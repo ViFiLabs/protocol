@@ -457,13 +457,13 @@ contract TerminationTest is ForkFixture {
         fundCNGN(who, fiatAmount);
         uint256 held = ssAMMHook(address(c.ssammKey.hooks)).shares(who);
 
-        _approvePermit2(who, address(c.ft));
-        _approvePermit2(who, Addresses.CNGN);
-        VifiKeeper.DepositPermit memory permit = _depositPermit(who, id, ftAmount, fiatAmount);
-        vm.prank(who);
+        vm.startPrank(who);
+        IERC20(address(c.ft)).approve(address(keeper), ftAmount);
+        IERC20(Addresses.CNGN).approve(address(keeper), fiatAmount);
         uint256 gasBefore = gasleft();
-        keeper.addLiquidity(id, ftAmount, fiatAmount, 1, permit);
+        keeper.addLiquidity(id, ftAmount, fiatAmount, 1);
         lastAddGas = gasBefore - gasleft();
+        vm.stopPrank();
 
         minted = ssAMMHook(address(c.ssammKey.hooks)).shares(who) - held;
         assertGt(minted, 0, "the deposit minted no shares");

@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
-/// @notice The EIP-712 digests the Permit2 signatures `VifiKeeper` redeems: the Issuer's genesis
-/// seed (`createCurrency`) and a Guarantor's deposit (`addLiquidity`).
+/// @notice The EIP-712 digest of the Permit2 signature `VifiKeeper` redeems: the Issuer's genesis
+/// seed (`createCurrency`).
 /// @dev RESTATED FROM PERMIT2'S `PermitHash`, NOT READ FROM THE KEEPER, so a test that signs with
 /// these agrees with Permit2 rather than with the contract under test. The Issuer's signing script
 /// uses the same functions, so what a test proves is what an Issuer signs.
@@ -12,9 +12,6 @@ library Permit2Digest {
     bytes32 internal constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,uint256 chainId,address verifyingContract)");
     bytes32 internal constant TOKEN_PERMISSIONS_TYPEHASH = keccak256("TokenPermissions(address token,uint256 amount)");
-    bytes32 internal constant PERMIT_BATCH_TRANSFER_FROM_TYPEHASH = keccak256(
-        "PermitBatchTransferFrom(TokenPermissions[] permitted,address spender,uint256 nonce,uint256 deadline)TokenPermissions(address token,uint256 amount)"
-    );
 
     /// @dev The witness the Issuer signs: every field of `ViFiFactory.CurrencyParams`, in order.
     string internal constant CURRENCY_PARAMS_TYPE =
@@ -72,30 +69,6 @@ library Permit2Digest {
                 currencyParamsHash(p)
             )
         );
-        return keccak256(abi.encodePacked("\x19\x01", domainSeparator(chainId, permit2), structHash));
-    }
-
-    /// @notice The digest a Guarantor signs to deposit exactly `ftAmount` of `ft` and `fiatAmount`
-    /// of `rwaFiat`, redeemable once by `keeper` and only from the signer's own `addLiquidity`.
-    function depositDigest(
-        uint256 chainId,
-        address permit2,
-        address keeper,
-        address ft,
-        uint256 ftAmount,
-        address rwaFiat,
-        uint256 fiatAmount,
-        uint256 nonce,
-        uint256 deadline
-    ) internal pure returns (bytes32) {
-        bytes32 permitted = keccak256(
-            abi.encodePacked(
-                keccak256(abi.encode(TOKEN_PERMISSIONS_TYPEHASH, ft, ftAmount)),
-                keccak256(abi.encode(TOKEN_PERMISSIONS_TYPEHASH, rwaFiat, fiatAmount))
-            )
-        );
-        bytes32 structHash =
-            keccak256(abi.encode(PERMIT_BATCH_TRANSFER_FROM_TYPEHASH, permitted, keeper, nonce, deadline));
         return keccak256(abi.encodePacked("\x19\x01", domainSeparator(chainId, permit2), structHash));
     }
 }
