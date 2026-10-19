@@ -37,7 +37,7 @@ phases:
       - export PATH="$HOME/.foundry/bin:$PATH"
       # The toolchain comes back from the S3 cache below; download it only on a
       # cache miss or a FOUNDRY_VERSION bump.
-      - 'forge --version 2>/dev/null | grep -qF "Version: ${FOUNDRY_VERSION#v}-" || { curl -fsSL https://foundry.paradigm.xyz | bash && foundryup --install "$FOUNDRY_VERSION"; }'
+      - 'forge --version 2>/dev/null | head -n 1 | grep -qxF "forge Version: ${FOUNDRY_VERSION#v}" || { curl -fsSL https://foundry.paradigm.xyz | bash && foundryup --install "$FOUNDRY_VERSION"; }'
       - git submodule update --init --recursive
       # Pinned like the toolchain: the VARQ differential suite shells out to
       # mpmath over FFI (test/differential/optimal_r.py).
