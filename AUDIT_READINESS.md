@@ -91,7 +91,7 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 | EIP compliance | Yes | ERC-4626, ERC-7540 and ERC-2612 on vifiUSDC. |
 
 **rwaFiat tokens.** The Curator names the rwaFiat token of each currency in `createCurrency` (`ViFiFactory.CurrencyParams`). On Base mainnet the repo sets one: cNGN, 6 decimals (`Addresses.sol`, `config/ngn.config.toml`). The other currencies have Base Sepolia mocks only.
-`VifiKeeper` moves the token with `safeTransferFrom`, and the ssAMM books the amount it asks for (`ssAMMHook._getAmountIn`). No code compares balances before and after. `test/RwaFiat.t.sol` and two ssAMM ledger tests in `test/ssAMMLiquidity.t.sol` check cNGN against the rules below on the pinned Base fork. No test uses a fee-on-transfer or rebasing token. The code assumes that each admitted rwaFiat:
+`VifiKeeper` moves the token with `safeTransferFrom`, and the ssAMM books the amount it asks for (`ssAMMHook._getAmountIn`). No code compares balances before and after. `test/RwaFiat.t.sol` and two ssAMM ledger tests in `test/ssAMMLiquidity.t.sol` check cNGN against the rules below on the pinned Base fork. The same file runs a fee-on-transfer mock and a rebasing mock through the real keeper and PoolManager path. With a fee, the genesis seed and a later deposit revert, because the core receives less than it must pay. After a negative rebase, custody is under the ledger and the exit that needs the missing fiat reverts, and those exits stay blocked. In both cases the book pays out no fiat that it does not hold. The code assumes that each admitted rwaFiat:
 - delivers the full amount on every transfer (no fee, no burn)
 - does not rebase
 - reports a fixed `decimals()` of 18 or less (`UnsupportedDecimals` refuses more)
