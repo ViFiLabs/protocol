@@ -270,6 +270,7 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 
 **Determinism**
 - Fuzzing uses a **fixed seed** (section 10): `FOUNDRY_FUZZ_SEED` in `.env` plus a matching `seed` in the fuzz profile. Local and gate runs are reproducible by default; those profiles vary the run *count*, never the seed. The scheduled `nightly` profile is the one exception: it draws a new seed each run and logs it, so a failure reproduces from the logged seed.
+- A fork-backed invariant suite pins one `targetSender`. Foundry's default draws a fresh random sender per call, and on a fork each new sender is an uncached archive read, enough to draw rate limits. Handlers never read `msg.sender`; an actor a handler needs is chosen from a fuzzed seed instead.
 
 ---
 
