@@ -175,8 +175,8 @@ longer refuse every open lock, because VifiKeeper's own lock is open when it run
 it only from the bound keeper, and `VifiKeeper.enforceTermination` opens a fresh lock for that one
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
 read in the same lock. A swap in an earlier lock of the same transaction is closed by a
-per-transaction rule (#234): `expansion`, `contraction` and every write of the ssAMM book
-(swap, Guarantor deposit, withdrawal) set a transient marker for their currency (the core keys it by id; the hook, one per currency, keeps
+per-transaction rule (#234): `expansion`, `contraction` and every swap, Guarantor deposit
+and withdrawal on the ssAMM book set a transient marker for their currency (the core keys it by id; the hook, one per currency, keeps
 its own flag behind `movedThisTransaction()`), and `enforceTermination` in a transaction carrying the
 marker returns `Deferred` and changes nothing: it clears no record, starts no clock and closes
 nothing. The rule cuts both ways because a round trip can push theta down as easily as up, and
@@ -185,7 +185,10 @@ queue (`core-maths.md:540`). It returns rather than reverts, so polling stays sa
 next clean transaction reads normally. A Guarantor deposit marks even though it is real TVL
 behind the commitment lock: a later lock can sell FT into the book and take the rwa back out
 while the depositor keeps its shares. The depth doors (P7, P8, and the raise's P8) do not mark,
-because each leaves `W_F` unchanged: its moves of `S_F`, `Y_F` and `Z_F` net to zero. A keeper
+because each leaves `W_F` unchanged: its moves of `S_F`, `Y_F` and `Z_F` net to zero.
+`sweepssAMM` does not mark either: it empties the reserves only after every Guarantor has
+exited, and above the ledger it books a donation into `Z_F` that the donor cannot take back,
+so neither move is a round trip. A keeper
 calls the door in a transaction of its own and reads `Deferred` as "retry", since a shared
 transaction (a 4337 bundle, a third-party multicall) can carry someone else's swap. **The marker
 stops at the transaction, not the block**: the same skew, read and unwind sent as three

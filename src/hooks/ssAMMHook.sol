@@ -895,7 +895,9 @@ contract ssAMMHook is BaseCustomCurve {
         return TransientSlot.tload(TransientSlot.asBoolean(MOVED_SLOT));
     }
 
-    /// @dev Called at every write of the reserves, so no path that moves them can miss it.
+    /// @dev Called after every swap, deposit and withdrawal. `sweep` does not call it: it empties
+    /// the reserves only after every Guarantor has exited, and above the ledger it books a donation
+    /// into the core's `Z_F` that the donor cannot take back, so neither move is a round trip.
     function _markMoved() private {
         TransientSlot.tstore(TransientSlot.asBoolean(MOVED_SLOT), true);
     }

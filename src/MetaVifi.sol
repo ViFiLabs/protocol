@@ -1151,15 +1151,16 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @dev Marks `id`'s theta as moved for the rest of the transaction (#234). The two VARQ doors
-    /// call it; the ssAMM book keeps its own flag on the hook, set at every write of its reserves
-    /// and read by `_thetaMoved`. The depth doors (P7, P8, and the raise's P8) do not mark because
-    /// they leave `W_F` unchanged: each moves `S_F`, `Y_F` and `Z_F` by amounts that net to zero.
+    /// call it; the ssAMM book keeps its own flag on the hook, set at every swap, deposit and
+    /// withdrawal and read by `_thetaMoved` (`sweepssAMM` does not mark, see the hook's
+    /// `_markMoved`). The depth doors (P7, P8, and the raise's P8) do not mark because they leave
+    /// `W_F` unchanged: each moves `S_F`, `Y_F` and `Z_F` by amounts that net to zero.
     function _markThetaMoved(bytes32 id) internal {
         TransientSlot.tstore(TransientSlot.asBoolean(SlotDerivation.deriveMapping(THETA_MOVED_SLOT, id)), true);
     }
 
     /// @dev True once anything in this transaction moved a term of `id`'s theta: `W_F` through a
-    /// VARQ door, or the rwa leg through any write of the ssAMM book.
+    /// VARQ door, or the rwa leg through a swap, deposit or withdrawal on the ssAMM book.
     function _thetaMoved(bytes32 id) internal view returns (bool) {
         return TransientSlot.tload(TransientSlot.asBoolean(SlotDerivation.deriveMapping(THETA_MOVED_SLOT, id)))
             || IssAMMHook(address(_currency(id).ssammKey.hooks)).movedThisTransaction();
@@ -2500,7 +2501,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev NOR CAN A SWAP IN AN EARLIER LOCK OF THE SAME TRANSACTION (#234, D114). One transaction
     /// can open several locks in a row, so a sale in one, this door in the keeper's next, and a
     /// buy-back in a third would read theta skewed and restore it after. `expansion`, `contraction`
-    /// and every write of the ssAMM book (swap, deposit, withdrawal) mark their currency in
+    /// and every swap, deposit and withdrawal on the ssAMM book mark their currency in
     /// transient storage, and a marked transaction gets
     /// `Deferred`: nothing read, nothing cleared, no clock started, nothing closed. It cuts both
     /// ways because canon's griefing note prices a forced termination at withdrawing real TVL
@@ -2525,7 +2526,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         onlyKeeper
         returns (ThetaOutcome outcome, uint256 vaultTake)
     {
-        // ARM 0: theta was moved earlier in this transaction, so the read proves nothing (#234).
+        // ARM 0: theta was moved earlier in this transaction, so the read proves nothing.
         if (_thetaMoved(id)) return (ThetaOutcome.Deferred, 0);
 
         uint256 breachedAt = thetaBreachedAtOf[id];
