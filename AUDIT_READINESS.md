@@ -2,6 +2,8 @@
 
 **Status**: Not ready for an audit. Facts checked against `main` at commit `6b954ae` on 2026-10-13. The protocol is ready when every High item in section 15 is closed, and every Medium and Low item is closed or waived in writing to the auditors.
 
+**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The measured figures (sections 3 and 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
+
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
 ## 1. Basic Info
@@ -199,17 +201,19 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 
 ## 15. Open Items Before the Audit
 
-| Priority | Item |
-|----------|------|
-| High | Re-pin the audit commit at code freeze (section 5) |
-| High | Do the CEI and reentrancy review of the direct doors and commit its artifact (issue #56) |
-| High | Fix or accept the open high-priority issues (section 8) |
-| High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) |
-| High | Confirm the rwaFiat rules (section 7). Check each rwaFiat token against them before the Curator creates its currency, cNGN first. |
-| Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) |
-| Medium | Align the coverage floor and scope: 95% without mocks in the Makefile, 90% with mocks in CI. Fix the `foundry.toml` comment that lists four linked libraries instead of seven. |
-| Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` (issue #221) |
-| Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. |
-| Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. |
-| Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit |
-| Low | Run a spellchecker on `src/`, `docs/` and the READMEs |
+Each row links the issue that tracks it. The PR that closes the issue removes the row.
+
+| Priority | Item | Issue |
+|----------|------|-------|
+| High | Re-pin the audit commit at code freeze (section 5) | issue #305 |
+| High | Do the CEI and reentrancy review of the direct doors and commit its artifact | issue #56 |
+| High | Fix or accept the open high-priority issues (section 8) | issue #306 |
+| High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
+| High | Confirm the rwaFiat rules (section 7). Check each rwaFiat token against them before the Curator creates its currency, cNGN first. | issue #308 |
+| Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
+| Medium | Align the coverage floor and scope: 95% without mocks in the Makefile, 90% with mocks in CI. Fix the `foundry.toml` comment that lists four linked libraries instead of seven. | issue #310 |
+| Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
+| Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. | issue #312 |
+| Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. | issue #313 |
+| Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit | issue #314 |
+| Low | Run a spellchecker on `src/`, `docs/` and the READMEs | issue #315 |
