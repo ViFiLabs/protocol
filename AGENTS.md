@@ -338,6 +338,9 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 - `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: the same build, format, event-surface and inline-comment checks, plus the heavy `ci` fuzz/invariant profile.
 - `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 95% line floor over `src/` (`test/`, `script/` and `src/mocks/` filtered out, the same files as `make coverage`).
 - The three CodeBuild projects run on `aws/codebuild/standard:7.0` (Ubuntu 22.04). Foundry's `anvil` needs glibc 2.35, and `foundryup` fails the install when `anvil -V` cannot run, so the image must ship glibc 2.35 or newer; Amazon Linux 2023 ships 2.34. The image is set on each project in AWS, not in this repo.
+- Each project caches to S3 (`vifi-codebuild-cache-<account>-eu-west-1/<project>`): the toolchain, the fork RPC cache and forge's compile cache, per the `cache:` block in each buildspec. Persisted fuzz and invariant failures are never cached, so a run stays reproducible from the seed alone.
+- A PR build first stops its own project's older in-progress builds of the same PR (`tooling/ci/stop_superseded_builds.sh`), so only the latest push spends minutes. The `codebuild-protocol-ci` role holds `codebuild:ListBuildsForProject`, `BatchGetBuilds` and `StopBuild` on the three projects for it. Merge-gate runs are never stopped.
+- The `/aws/codebuild/protocol-*` log groups keep 30 days. Older failures are diagnosed by re-running the build, not from the log.
 - `checks` (`.github/workflows/checks.yml`) - every PR: the conventional PR-title check, same scopes as the commit-lint hook.
 - `release-please` (`.github/workflows/release-please.yml`) - push to `main`: opens or updates the release PR, and publishes the release when that PR merges (see **Releases** below).
 - Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment.
