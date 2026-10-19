@@ -42,7 +42,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Toolchain | Foundry `v1.8.1` (the CI pin), git submodules, Python 3 with `mpmath==1.3.0` (differential tests), `RPC_BASE` (archive Base mainnet URL for fork tests) and `RPC_BASE_SEPOLIA` (Base Sepolia URL, CI uses `https://sepolia.base.org`). The `DeployGenesis`, `CurrencyAdmission` and `Sepolia` suites read `RPC_BASE_SEPOLIA` in `setUp`, so they fail without it. They fork the chain head with no block pin, so they need no archive node and their results can change with the chain. Commands: [README.md](./README.md) (build, test) and [script/README.md](./script/README.md) (deploy). |
 | Tests | 1,132 `test*` functions, 41 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 100,000 on merge, fixed seed. 8 invariant tests in 3 suites. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
 | Last full run | 2026-10-13, `6b954ae`: 1,149 tests in 78 suites. All passed, none skipped. |
-| Coverage | **99.1% lines** (2617 of 2640), 97.8% statements, **87.7% branches** (465 of 530), 98.7% functions (`make coverage` recipe, `src/` without mocks). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 40%, `TerminationLib` 50%. The Makefile floor is 95% and excludes `src/mocks/`. `buildspecs/coverage.yml` enforces 90% and drops only `test/` and `script/`, so CI also counts `src/mocks/`. |
+| Coverage | **99.1% lines** (2617 of 2640), 97.8% statements, **87.7% branches** (465 of 530), 98.7% functions (`make coverage` recipe, `src/` without mocks). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 40%, `TerminationLib` 50%. The Makefile and `buildspecs/coverage.yml` both enforce a 95% line floor over `src/` without `src/mocks/`. |
 
 ## 5. Security Review Scope
 
@@ -211,7 +211,6 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | High | Confirm the rwaFiat rules (section 7). Check each rwaFiat token against them before the Curator creates its currency, cNGN first. | issue #308 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
-| Medium | Align the coverage floor and scope: 95% without mocks in the Makefile, 90% with mocks in CI. Fix the `foundry.toml` comment that lists four linked libraries instead of seven. | issue #310 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
 | Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. | issue #312 |
 | Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. | issue #313 |
