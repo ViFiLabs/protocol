@@ -438,13 +438,21 @@ library Deploy {
     /*                The Issuer's seed permit (#235)             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The Permit2 nonce an Issuer signs its seed for `currencyName` under on `chainId`.
+    /// @notice The Permit2 nonce an Issuer signs its seed for `currencyName` under, through
+    /// `keeper_` on `chainId`.
     /// @dev DETERMINISTIC, SO A RE-SIGN REPLACES RATHER THAN ADDS. Permit2's nonces are unordered
     /// bits; deriving this one from the currency means a second `sign-issuer-permit` run (a later
     /// deadline, re-mined hooks) produces a permit for the same bit, and whichever is redeemed
     /// first spends the other.
-    function issuerPermitNonce(string memory currencyName, uint256 chainId) internal pure returns (uint256) {
-        return uint256(keccak256(abi.encode("vifi.issuer-permit", currencyName, chainId)));
+    /// @dev PER KEEPER, BECAUSE PERMIT2 OUTLIVES A GENESIS. Every genesis deploys a new keeper but
+    /// reuses the chain's Permit2, where the bit an earlier keeper's admission spent stays spent;
+    /// without the keeper, the same Issuer could never re-sign that currency after a redeploy.
+    function issuerPermitNonce(VifiKeeper keeper_, string memory currencyName, uint256 chainId)
+        internal
+        pure
+        returns (uint256)
+    {
+        return uint256(keccak256(abi.encode("vifi.issuer-permit", address(keeper_), currencyName, chainId)));
     }
 
     /// @notice The digest the Issuer signs to consent to seeding exactly `p` through `keeper_`.
@@ -838,7 +846,7 @@ library Deploy {
     /// @dev NO `code.length` GUARD ON THE CORE, for `factory`'s reason: `meta.poolManager()` and
     /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
     /// @dev PERMIT2 IS GUARDED: the constructor only stores it, so on a chain without Permit2 the
-    /// keeper would deploy and every admission and deposit would fail later.
+    /// keeper would deploy and every admission would fail later.
     function keeper(MetaVifi meta, ViFiFactory f) internal returns (VifiKeeper) {
         require(Addresses.PERMIT2.code.length != 0, "permit2");
         return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f, ISignatureTransfer(Addresses.PERMIT2));

@@ -37,7 +37,7 @@ contract SignIssuerPermit is ScriptUtils {
 
         permit = VifiKeeper.IssuerPermit({
             amount: Deploy.seedAmountAtGenesis(toml, block.chainid),
-            nonce: Deploy.issuerPermitNonce(p.currencyName, block.chainid),
+            nonce: Deploy.issuerPermitNonce(VifiKeeper(keeper), p.currencyName, block.chainid),
             deadline: deadline,
             signature: ""
         });

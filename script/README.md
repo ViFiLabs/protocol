@@ -247,8 +247,9 @@ runs after `deploy-currency-hooks`. It sends no transaction and writes
 `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads.
 
 - **The amount** is a cap at the step 4 seed; genesis pulls exactly `ViFiFactory.seedAmounts`.
-- **The nonce** is derived from the currency and chain (`Deploy.issuerPermitNonce`), so re-signing
-  (a later deadline, re-mined hooks) replaces the earlier permit rather than adding a second one.
+- **The nonce** is derived from the keeper, currency and chain (`Deploy.issuerPermitNonce`), so
+  re-signing (a later deadline, re-mined hooks) replaces the earlier permit rather than adding a
+  second one, and a fresh genesis's keeper signs under a bit no earlier admission spent.
 - **`PERMIT_DEADLINE`** must outlast the Curator's delay: a delayed Curator redeems the permit only
   when the execute batch runs. The proposal refuses a deadline inside the delay.
 - **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script:

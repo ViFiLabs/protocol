@@ -6,6 +6,7 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
@@ -133,7 +134,7 @@ contract CurrencyAdmissionTest is Test {
     {
         permit = VifiKeeper.IssuerPermit({
             amount: amount,
-            nonce: Deploy.issuerPermitNonce(p.currencyName, block.chainid),
+            nonce: Deploy.issuerPermitNonce(g.keeper, p.currencyName, block.chainid),
             deadline: block.timestamp + delay + 1 days,
             signature: ""
         });
@@ -523,6 +524,17 @@ contract CurrencyAdmissionTest is Test {
         MockFiat(lastParams.rwaFiat).approve(Addresses.PERMIT2, approved);
         vm.expectRevert(bytes("issuer permit nonce spent: run sign-issuer-permit"));
         permitCheck.check(g.keeper, lastParams, lastPermit, approved, 0);
+    }
+
+    /// @dev Permit2 outlives a genesis: after a redeploy on the same chain, the new keeper's
+    /// permit for a currency the old keeper already seeded is not refused as spent.
+    function test_issuerPermitNonce_isFreshForANewKeeper() public {
+        _admit("config/ngn.config.toml");
+        VifiKeeper next = VifiKeeper(makeAddr("next keeper"));
+        uint256 nonce = Deploy.issuerPermitNonce(next, lastParams.currencyName, block.chainid);
+        assertNotEq(nonce, lastPermit.nonce, "a new keeper signs under another nonce");
+        uint256 bitmap = ISignatureTransfer(Addresses.PERMIT2).nonceBitmap(lastParams.issuer, nonce >> 8);
+        assertEq(bitmap & (1 << (nonce & 0xff)), 0, "and that nonce is unspent");
     }
 
     function test_issuerPermitFile_roundTrips() public {
