@@ -159,7 +159,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Check | State |
 |-------|-------|
 | Latest Solidity, libraries, tests, fuzz | Solc `0.8.30`. OpenZeppelin and Uniswap v4. Tests, fuzz and invariants: section 4. |
-| Static analysis (Slither) | Not run. The team finds that Slither gives many false positives. The checklist lists it as bare minimum (section 15). |
+| Static analysis (Slither) | Run once, on 2026-10-19 at `5707ca6`: 121 results over `src/` without mocks. Each is accepted, tracked by an issue, or a follow-up in issue #322. See [docs/slither-triage.md](./docs/slither-triage.md). It is not a CI gate. Re-run it on the audit commit. |
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan flags 20 of 249 external and public functions with no NatSpec. Eight need it: the six external `AycLib` functions and `SplitLeg.mint` and `burn`. |
 | Compiler warnings | 11: two in `src/`, four in `script/` (out of scope), five in vendored code (below). |
@@ -189,7 +189,7 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | 7 | Hardware security keys for production systems? | **No.** The testnet uses a multisig setup. The team will replicate it on mainnet. |
 | 8 | Key management needs multiple humans and physical steps? | **Partly.** The testnet roles are multisigs (Safes). No mainnet deployment exists yet. |
 | 9 | Key invariants defined and tested on every commit? | **Yes.** Section 9. The PR gate runs the `pr` profile. |
-| 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither does not run. |
+| 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither ran once and is not a CI gate. |
 | 11 | External audits and a bug bounty? | **No.** No audit and no bounty yet. |
 | 12 | Avenues for abusing users considered? | **Partly.** Section 8. |
 
@@ -213,6 +213,6 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
-| Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. | issue #312 |
 | Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. | issue #313 |
 | Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit | issue #314 |
+| Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |
