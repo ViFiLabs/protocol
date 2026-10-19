@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -137,6 +138,10 @@ contract ssAMMHook is BaseCustomCurve {
     /// `MetaVifi`'s accumulator is in WAD dollars per share. Declared rather than imported: the core
     /// imports this file, so this file cannot import it back.
     uint256 internal constant USDC_TO_WAD = 1e12;
+
+    /// @dev The transient slot of `movedThisTransaction` (#234). One flag, not a map: the hook
+    /// serves one currency, so the flag is already per currency.
+    bytes32 internal constant MOVED_SLOT = keccak256("vifi.ssAMMHook.moved");
 
     /// @notice `A^ss` for this pool, registration-fixed.
     uint256 public immutable amplification;
@@ -299,6 +304,7 @@ contract ssAMMHook is BaseCustomCurve {
 
         reserve0 = (r0 + amount0).toUint128();
         reserve1 = (r1 + amount1).toUint128();
+        _markMoved();
     }
 
     /// @dev The share half of the ledger, run after the base's external call. A leg whose
@@ -529,6 +535,7 @@ contract ssAMMHook is BaseCustomCurve {
         reserve0 = uint128(r0 - amount0);
         // forge-lint: disable-next-line(unsafe-typecast) , same bound as the line above
         reserve1 = uint128(r1 - amount1);
+        _markMoved();
     }
 
     /// @notice The Guarantor's in-kind claim on the G-book after termination: burns all of the
@@ -720,6 +727,7 @@ contract ssAMMHook is BaseCustomCurve {
         // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
         uint128 newOut = uint128(rOut - amountOut);
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
+        _markMoved();
 
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }
@@ -875,6 +883,23 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Both legs of the pool, in TOKEN units, in the key's own currency order.
     function reserves() external view returns (uint256 r0, uint256 r1) {
         return (reserve0, reserve1);
+    }
+
+    /// @notice True once anything has moved this book's reserves in the current transaction: a
+    /// swap, a deposit or a withdrawal.
+    /// @dev The book's rwa leg is theta's numerator, so `MetaVifi`'s rule door defers a read this
+    /// transaction has moved (#234). Liquidity moves set it as well as swaps: a deposit is real
+    /// TVL, but a sale of FT into the book in a later lock takes the rwa back out while the
+    /// depositor keeps its shares, so a deposit is half a round trip all the same.
+    function movedThisTransaction() external view returns (bool) {
+        return TransientSlot.tload(TransientSlot.asBoolean(MOVED_SLOT));
+    }
+
+    /// @dev Called after every swap, deposit and withdrawal. `sweep` does not call it: it empties
+    /// the reserves only after every Guarantor has exited, and above the ledger it books a donation
+    /// into the core's `Z_F` that the donor cannot take back, so neither move is a round trip.
+    function _markMoved() private {
+        TransientSlot.tstore(TransientSlot.asBoolean(MOVED_SLOT), true);
     }
 
     /// @notice One leg's scale factor, `10 ** (18 - decimals)`, derived live from the token.
