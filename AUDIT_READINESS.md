@@ -166,7 +166,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Not done (issue #56). The FREI-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5). The checklist lists them as bare minimum (section 15). The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | None recorded. The checklist lists both as bare minimum (section 15). |
+| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. No outside sanity check is recorded. The checklist lists it as bare minimum (section 15). |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
@@ -216,4 +216,3 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. | issue #312 |
 | Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. | issue #313 |
 | Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit | issue #314 |
-| Low | Run a spellchecker on `src/`, `docs/` and the READMEs | issue #315 |

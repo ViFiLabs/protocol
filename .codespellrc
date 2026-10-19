@@ -1,0 +1,6 @@
+; Spellcheck for the audit readiness list (issue #315). Run from the repository root:
+;   codespell src docs README.md script/README.md
+; The words below are identifiers or British spellings in the code and docs, not typos.
+[codespell]
+skip = lib,out,cache,broadcast,node_modules,.git
+ignore-words-list = bu,rin,amountin,fulfilment,re-use,re-declared
