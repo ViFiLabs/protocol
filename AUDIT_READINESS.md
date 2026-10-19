@@ -91,12 +91,14 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 | EIP compliance | Yes | ERC-4626, ERC-7540 and ERC-2612 on vifiUSDC. |
 
 **rwaFiat tokens.** The Curator names the rwaFiat token of each currency in `createCurrency` (`ViFiFactory.CurrencyParams`). On Base mainnet the repo sets one: cNGN, 6 decimals (`Addresses.sol`, `config/ngn.config.toml`). The other currencies have Base Sepolia mocks only.
-`VifiKeeper` moves the token with `safeTransferFrom`, and the ssAMM books the amount it asks for (`ssAMMHook._getAmountIn`). No code compares balances before and after. No test uses a fee-on-transfer or rebasing token. The code assumes that each admitted rwaFiat:
+`VifiKeeper` moves the token with `safeTransferFrom`, and the ssAMM books the amount it asks for (`ssAMMHook._getAmountIn`). No code compares balances before and after. `test/RwaFiat.t.sol` and two ssAMM ledger tests in `test/ssAMMLiquidity.t.sol` check cNGN against the rules below on the pinned Base fork. No test uses a fee-on-transfer or rebasing token. The code assumes that each admitted rwaFiat:
 - delivers the full amount on every transfer (no fee, no burn)
 - does not rebase
 - reports a fixed `decimals()` of 18 or less (`UnsupportedDecimals` refuses more)
 
 The code does not enforce these rules on-chain. A pause or blacklist by the rwaFiat issuer can block the deposits and payouts of that token.
+
+cNGN meets the three rules at Base block 50,753,601: a transfer and a `transferFrom` deliver the full amount and leave the supply unchanged, a year and a million blocks change no balance, and `decimals()` is 6. cNGN is an ERC-1967 proxy. Its implementation is `0x941360b66CcB94012e85225639476B43999C6cf3`, and its proxy admin `0x639e6756f129B3bb67961488E10daD3A3380aF83` can replace the logic, so the result holds for that implementation only. The implementation has a `pause()` function, and the token is not paused at that block. The Curator checks every later rwaFiat token before naming it: see "Adding a currency" in [script/README.md](./script/README.md).
 
 ## 8. Known Issues
 
@@ -209,7 +211,6 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | High | Do the CEI and reentrancy review of the direct doors and commit its artifact | issue #56 |
 | High | Fix or accept the open high-priority issues (section 8) | issue #306 |
 | High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
-| High | Confirm the rwaFiat rules (section 7). Check each rwaFiat token against them before the Curator creates its currency, cNGN first. | issue #308 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
 | Medium | Static analysis: the team did not run Slither (section 12). Run it and record the triage, or tell the auditors that this is an exception. | issue #312 |
