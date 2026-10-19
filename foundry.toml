@@ -89,6 +89,15 @@ dynamic_test_linking = false
 # EIP-1153 transient storage (flash accounting) requires cancun.
 evm_version = "cancun"
 
+# The hooks deploy by CREATE2 at a salt mined over their creation code, in the
+# deploy scripts and in every fork fixture, so that code must not depend on the
+# machine. The default ipfs metadata hash covers the remappings forge detects in
+# nested libs, which carry the absolute checkout path, and CodeBuild checks out
+# to a random path per build: each build mined different hook addresses, so gas
+# snapshots drifted by 12 and token-order-sensitive tests failed on some builds.
+# "none" drops the hash; the CBOR tail keeps only the solc version.
+bytecode_hash = "none"
+
 # solc is deliberately NOT pinned here. First-party code pins `0.8.30` while
 # v4-core's PoolManager.sol pins `0.8.26` exactly — one global version cannot
 # satisfy both. Let each file's pragma select its compiler.
