@@ -109,6 +109,7 @@ Separate every logical section with a decorative 3-line Unicode "cosmic" banner,
 - **`@inheritdoc` is the implementation's link back to its interface** (decision 2026-07-25). An external/public function implementing a documented interface member carries `/// @inheritdoc ISomething`, plus an implementation-only `@dev` where the contract does something the ABI should not describe (which ledger a write lands in, why a helper is split). It never restates the interface block, never substitutes for writing it, and is not used where the interface declares nothing - internals, overrides of a third-party base, and interface-less contracts keep the terse `///` note.
 - **Interface function NatSpec**: `/** ... */` blocks with a leading ` * ` per line and column-aligned tags. Tag order: `@notice` then `@dev` (optional) then `@param` (in signature order) then `@return`.
 - **Document all external/public functions densely on the interface.** `@dev` carries design rationale and math derivations (`E_U = S_U + Q_U`). For any function whose arguments or returns carry risk, the interface must state: **units/scale** (`[ray]`, `18d`, `bps`); the **sign convention** of signed quantities (e.g. `BalanceDelta` owed-to vs owed-by the caller); **manipulation surfaces** (inputs/returns that are attacker-influenced, oracle-derived, spot-price-based, or flash-loanable); and **explicit warnings on returns unsafe to act on directly** (e.g. a quote that must never be used as a settlement price). If a value can be gamed, say so at the ABI, not buried in the impl.
+- **Inline `//` comments state a fact in a few lines.** Explain an edge case in 2-4 lines: what the code does and what breaks if it changes. Never cite the spec: no `canon`, `.md` file, `file:line`, rule id, issue number, date, or test name. Say the fact in words and name a spec symbol by its code identifier. Start an unsettled design question with `Open:` and a deliberate departure from the spec with `Deviates:`, with no id or date. `make lint-comments` (`tooling/check_inline_comments.py`) enforces this on every file in `src/`.
 
 ---
 
@@ -316,7 +317,16 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 > How changes land. Commit messages are gated locally by pre-commit; pull requests follow the same grammar, so the change *type* lives in metadata rather than in a description checkbox.
 
 - **Commit messages** - Conventional Commits, enforced by the `commit-msg` hook (`.pre-commit-config.yaml`, wired by `make install`). That file is the source of truth for the allowed **types** (the conventional defaults: `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style`, `test`) and the allowed **scopes** (`core`, `vfe`, `vpamm`, `ssamm`, `guarantor`, `vault`, `oracle`, `ayc`, `governance`). Scope is optional; when present it MUST be one of those. Breaking changes take a `!` before the colon (`feat(vfe)!: ...`) or a `BREAKING CHANGE:` footer.
-- **Creating pull requests** - use the `create-pr` skill (`/create-pr`; agents load `.claude/skills/create-pr/SKILL.md`) whenever opening a pull request. It defines the title grammar (a valid Conventional Commit, same allowed types/scopes as commits, one primary type per PR), how to fill `.github/pull_request_template.md` (**Motivation**, **Changes**, **Invariants / protocol maths**, **Tests**), and the rule that code and its canonical docs never drift - a formula or invariant that changes gets its doc updated in the same PR. The title is checked on every PR by CI (`.github/workflows/checks.yml`), which runs the same tool against it that the `commit-msg` hook runs against commit messages.
+- **Creating pull requests** - use the `create-pr` skill (`/create-pr`; agents load `.claude/skills/create-pr/SKILL.md`) whenever opening a pull request. It defines the title grammar (a valid Conventional Commit, same allowed types/scopes as commits, one primary type per PR), how to fill `.github/pull_request_template.md` (**Motivation**, **Changes**, **Invariants / protocol maths**, **Audit readiness**, **Tests**), and the rule that code and its canonical docs never drift - a formula or invariant that changes gets its doc updated in the same PR. The title is checked on every PR by CI (`.github/workflows/checks.yml`), which runs the same tool against it that the `commit-msg` hook runs against commit messages.
+
+## Audit readiness
+
+> `AUDIT_READINESS.md` is the entry document for auditors. The PRs that change what it says keep it current, the same rule as code and canon docs.
+
+- **Update it in the same PR.** A PR that changes a claim in it updates that claim: the scope (section 5), a role, door or delay (section 6), a protocol risk or rwaFiat rule (section 7), a known caveat (section 8), how an invariant is enforced (section 9), an external dependency (section 10) or an open item (section 15). A PR that closes a section 15 item removes its row.
+- **Measurements are a snapshot.** nSLOC, test counts, coverage, bytecode size and tool results describe the commit pinned in the Status line. They are re-measured when the commit is re-pinned, not in every PR.
+- **Every code review checks it.** Before approving, the reviewer reads the diff against sections 5 to 10 and 15, and either confirms the doc still holds or asks for the update. A new caveat found in review is filed as an issue or added to section 8.
+- **Status changes only by PR.** The Status line says ready only in a PR that re-pins the commit, re-measures sections 3, 4 and 12, and closes every High item in section 15.
 
 ---
 
@@ -324,9 +334,9 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 
 > Heavy gates run on AWS CodeBuild (protocol#5 decision); minor scripts - not tests, not builds - run as GitHub Actions workflows, with Actions billing supported for them. CodeBuild gates are webhook-driven projects reading buildspecs from this repo; commit statuses post through the CodeConnections GitHub app, so no tokens are involved.
 
-- `protocol-pr-gate` (`buildspecs/pr.yml`) - every PR: pinned Foundry, `forge build --sizes`, `forge fmt --check`, the event-surface check, and `pr`-profile tests with `FORGE_SNAPSHOT_CHECK`.
-- `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: the same build, format and event-surface checks, plus the heavy `ci` fuzz/invariant profile.
-- `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 90% line floor over `src/` (`test/` and `script/` filtered out).
+- `protocol-pr-gate` (`buildspecs/pr.yml`) - every PR: pinned Foundry, `forge build --sizes`, `forge fmt --check`, the event-surface and inline-comment checks, and `pr`-profile tests with `FORGE_SNAPSHOT_CHECK`.
+- `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: the same build, format, event-surface and inline-comment checks, plus the heavy `ci` fuzz/invariant profile.
+- `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 95% line floor over `src/` (`test/`, `script/` and `src/mocks/` filtered out, the same files as `make coverage`).
 - The three CodeBuild projects run on `aws/codebuild/standard:7.0` (Ubuntu 22.04). Foundry's `anvil` needs glibc 2.35, and `foundryup` fails the install when `anvil -V` cannot run, so the image must ship glibc 2.35 or newer; Amazon Linux 2023 ships 2.34. The image is set on each project in AWS, not in this repo.
 - `checks` (`.github/workflows/checks.yml`) - every PR: the conventional PR-title check, same scopes as the commit-lint hook.
 - `release-please` (`.github/workflows/release-please.yml`) - push to `main`: opens or updates the release PR, and publishes the release when that PR merges (see **Releases** below).

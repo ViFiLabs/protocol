@@ -34,6 +34,12 @@ Resolves #
      P_R, R_th, NAV_LP, the α/β split). If nothing here is affected, write exactly:
      "No protocol invariants or domain-math quantities are affected." -->
 
+## Audit readiness
+
+<!-- Name each AUDIT_READINESS.md section this PR changes and the update made
+     (e.g. "section 9, I7: now checked at runtime in WaterfallLib"). If no claim
+     in it is affected, write exactly: "AUDIT_READINESS.md is unaffected." -->
+
 ## Tests
 
 <!-- Bullets or prose. Either the instructions / commands to run the relevant tests
