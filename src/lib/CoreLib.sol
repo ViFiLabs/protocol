@@ -114,13 +114,13 @@ library CoreLib {
     /// here so `VARQLib` sizes an exact-out mint with the one rule the mint executes.
     function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        // Definition 9: hold the fiat rate but stop both subsidy and throttle on stale data.
+        // On stale data, hold the fiat rate and stop both subsidy and throttle.
         if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
-        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
-        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
+        // Funding clamp: a strengthening with no purse behind it is not quoted a subsidy. It is
+        // one-sided in `RR`, so it cannot release below par.
         if (fr > 1e18 && headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
         return fr;
     }
