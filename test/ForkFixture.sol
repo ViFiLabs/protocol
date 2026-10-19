@@ -468,9 +468,10 @@ abstract contract ForkFixture is Test {
     }
 }
 
-/// @notice A stand-in core for hook fixtures that have no core at all. It answers the one question
+/// @notice A stand-in core for hook fixtures that have no core at all. It answers the question
 /// `ssAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no fee history has an
-/// accumulator of zero. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
+/// accumulator of zero. It takes the hook's theta sync after a swap and does nothing, because a
+/// hook with no core has no breach clock. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
 /// and calls the hook from inside it, as `MetaVifi` does inside VifiKeeper's lock, bubbling any
 /// revert unchanged.
 /// @dev It pays deposits out of its own balance, so a test moves the legs onto it and has it
@@ -485,6 +486,8 @@ contract HookCoreStub is IUnlockCallback {
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;
     }
+
+    function syncTheta(bytes32) external {}
 
     function approve(address token, address spender, uint256 amount) external {
         IERC20(token).approve(spender, amount);

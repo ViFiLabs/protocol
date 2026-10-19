@@ -8,6 +8,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {ThetaClock, ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
@@ -44,6 +45,7 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 /// type-checks, and silently strands the whole vault take.
 library TerminationLib {
     using SafeERC20 for IERC20;
+    using ThetaClockLib for ThetaClock;
 
     /// @dev CANON'S RENT CLAIM, THE BODY (D91, D95, D96): pays a Guarantor the beta-share fees their
     /// position has earned, out of `B_U`.
@@ -138,7 +140,60 @@ library TerminationLib {
         view
         returns (uint256)
     {
+        return _theta(CoreLib.currency(currencies, id), poolManager);
+    }
+
+    /// @notice Moves `id`'s breach clock to now, at the theta it reads now. Every write that can
+    /// move theta calls it, so the clock measures each stretch below the floor exactly.
+    /// @return The arm of the rule door this step reaches. Only `enforceTermination` acts on it.
+    function syncTheta(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => ThetaClock) storage clocks,
+        mapping(bytes32 => uint256) storage thetaMinOf,
+        mapping(bytes32 => uint256) storage pausedUntilOf,
+        IPoolManager poolManager,
+        bytes32 id,
+        uint256 grace
+    ) external returns (MetaVifi.ThetaOutcome) {
+        (ThetaClock memory k, bool opened) =
+            _syncTheta(currencies, clocks, thetaMinOf, pausedUntilOf, poolManager, id, grace);
+        if (k.breachedAt == 0) return MetaVifi.ThetaOutcome.Sound;
+        if (opened) return MetaVifi.ThetaOutcome.Checkpointed;
+        if (!k.due(block.timestamp, pausedUntilOf[id], grace)) return MetaVifi.ThetaOutcome.Curing;
+        return MetaVifi.ThetaOutcome.Closed;
+    }
+
+    /// @notice Settles the pause that `pause` replaces against `id`'s breach clock, and starts the
+    /// new one.
+    function repause(mapping(bytes32 => ThetaClock) storage clocks, bytes32 id, uint256 oldUntil, uint256 newUntil)
+        external
+    {
+        ThetaClock memory k = clocks[id];
+        k.repause(block.timestamp, oldUntil, newUntil);
+        clocks[id] = k;
+    }
+
+    function _syncTheta(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => ThetaClock) storage clocks,
+        mapping(bytes32 => uint256) storage thetaMinOf,
+        mapping(bytes32 => uint256) storage pausedUntilOf,
+        IPoolManager poolManager,
+        bytes32 id,
+        uint256 grace
+    ) private returns (ThetaClock memory k, bool opened) {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        k = clocks[id];
+        if (c.terminated) return (k, false);
+
+        bool below = _theta(c, poolManager) < thetaMinOf[id];
+        (uint40 breachedAt, uint40 since, bool wasBelow) = (k.breachedAt, k.since, k.below);
+        // The pause deadline matters only when a stretch below the floor starts or ends.
+        opened = k.step(below, block.timestamp, below != wasBelow ? pausedUntilOf[id] : 0, grace);
+        if (k.breachedAt != breachedAt || k.since != since || k.below != wasBelow) clocks[id] = k;
+    }
+
+    function _theta(MetaVifi.Currency storage c, IPoolManager poolManager) private view returns (uint256) {
         (, uint256 yF) = CoreLib.reserves(poolManager, c);
         uint256 wF = c.ft.totalSupply() - yF - c.zF;
         if (wF == 0) return type(uint256).max;
