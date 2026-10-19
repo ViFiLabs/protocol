@@ -317,7 +317,16 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 > How changes land. Commit messages are gated locally by pre-commit; pull requests follow the same grammar, so the change *type* lives in metadata rather than in a description checkbox.
 
 - **Commit messages** - Conventional Commits, enforced by the `commit-msg` hook (`.pre-commit-config.yaml`, wired by `make install`). That file is the source of truth for the allowed **types** (the conventional defaults: `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style`, `test`) and the allowed **scopes** (`core`, `vfe`, `vpamm`, `ssamm`, `guarantor`, `vault`, `oracle`, `ayc`, `governance`). Scope is optional; when present it MUST be one of those. Breaking changes take a `!` before the colon (`feat(vfe)!: ...`) or a `BREAKING CHANGE:` footer.
-- **Creating pull requests** - use the `create-pr` skill (`/create-pr`; agents load `.claude/skills/create-pr/SKILL.md`) whenever opening a pull request. It defines the title grammar (a valid Conventional Commit, same allowed types/scopes as commits, one primary type per PR), how to fill `.github/pull_request_template.md` (**Motivation**, **Changes**, **Invariants / protocol maths**, **Tests**), and the rule that code and its canonical docs never drift - a formula or invariant that changes gets its doc updated in the same PR. The title is checked on every PR by CI (`.github/workflows/checks.yml`), which runs the same tool against it that the `commit-msg` hook runs against commit messages.
+- **Creating pull requests** - use the `create-pr` skill (`/create-pr`; agents load `.claude/skills/create-pr/SKILL.md`) whenever opening a pull request. It defines the title grammar (a valid Conventional Commit, same allowed types/scopes as commits, one primary type per PR), how to fill `.github/pull_request_template.md` (**Motivation**, **Changes**, **Invariants / protocol maths**, **Audit readiness**, **Tests**), and the rule that code and its canonical docs never drift - a formula or invariant that changes gets its doc updated in the same PR. The title is checked on every PR by CI (`.github/workflows/checks.yml`), which runs the same tool against it that the `commit-msg` hook runs against commit messages.
+
+## Audit readiness
+
+> `AUDIT_READINESS.md` is the entry document for auditors. The PRs that change what it says keep it current, the same rule as code and canon docs.
+
+- **Update it in the same PR.** A PR that changes a claim in it updates that claim: the scope (section 5), a role, door or delay (section 6), a protocol risk or rwaFiat rule (section 7), a known caveat (section 8), how an invariant is enforced (section 9), an external dependency (section 10) or an open item (section 15). A PR that closes a section 15 item removes its row.
+- **Measurements are a snapshot.** nSLOC, test counts, coverage, bytecode size and tool results describe the commit pinned in the Status line. They are re-measured when the commit is re-pinned, not in every PR.
+- **Every code review checks it.** Before approving, the reviewer reads the diff against sections 5 to 10 and 15, and either confirms the doc still holds or asks for the update. A new caveat found in review is filed as an issue or added to section 8.
+- **Status changes only by PR.** The Status line says ready only in a PR that re-pins the commit, re-measures sections 3, 4 and 12, and closes every High item in section 15.
 
 ---
 
