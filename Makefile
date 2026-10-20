@@ -44,6 +44,9 @@ LP_ACCOUNT_FLAGS = --account $(LP_ACCOUNT) --password "$(LP_PASSWORD)"
 ISSUER_ACCOUNT_FLAGS = --account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)"
 LP_SENDER = $(if $(LP_PASSWORD),$(shell $(CAST) wallet address $(LP_ACCOUNT_FLAGS) 2>/dev/null),)
 ISSUER_SENDER = $(if $(ISSUER_PASSWORD),$(shell $(CAST) wallet address $(ISSUER_ACCOUNT_FLAGS) 2>/dev/null),)
+# A Safe Issuer leaves ISSUER_PASSWORD unset: the Issuer recipes then load no keystore, and the
+# scripts write a Safe batch or a digest for the Safe's owners instead of signing.
+ISSUER_SIGNER_FLAGS = $(if $(ISSUER_PASSWORD),$(ISSUER_ACCOUNT_FLAGS) --sender $(ISSUER_SENDER),)
 
 # The signer, under one name: the address that keystore resolves to. It is what `--sender` takes,
 # what each deploy guard compares against. The
@@ -124,7 +127,7 @@ COVERAGE_MIN ?= 95
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
-.PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
+.PHONY: check-lp-password check-lp-sender check-issuer-sender
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
@@ -280,11 +283,8 @@ check-lp-password:
 check-lp-sender:
 	@test -n "$(LP_SENDER)" || { echo "error: could not read LP_ACCOUNT"; exit 1; }
 
-check-issuer-password:
-	@test -n "$(ISSUER_PASSWORD)" || { echo "error: ISSUER_PASSWORD is unset"; exit 1; }
-
 check-issuer-sender:
-	@test -n "$(ISSUER_SENDER)" || { echo "error: could not read ISSUER_ACCOUNT"; exit 1; }
+	@test -z "$(ISSUER_PASSWORD)" || test -n "$(ISSUER_SENDER)" || { echo "error: could not read ISSUER_ACCOUNT"; exit 1; }
 
 # Step 0, BASE SEPOLIA ONLY. Deploy mock USDC, the fiat leg, and an AYC vault.
 # The fiat metadata comes from the CURRENCY file. The script prints USDC=, VAULT=,
@@ -465,29 +465,31 @@ prepare-sepolia-fiat: check-password check-sender check-rpc
 # genesis_rate. Signed by the file's `issuer`; on a mock chain (no USDC mapped) a short balance is
 # minted from the open-mint MockFiat first. The approval alone moves nothing: the keeper pulls the
 # seed only against the Issuer's signed permit (sign-issuer-permit, #235). It needs no hooks, so
-# it can run any time before admission.
+# it can run any time before admission. A Safe Issuer runs it with ISSUER_PASSWORD unset: it sends
+# nothing and writes output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.
 #   make approve-issuer CURRENCY=ttd CHAIN_ID=84532
-approve-issuer-simulate: check-issuer-password check-issuer-sender check-rpc
+approve-issuer-simulate: check-issuer-sender check-rpc
 	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
-		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
+		$(ISSUER_SIGNER_FLAGS) $(FORGE_SCRIPT_TX_FLAGS) \
 		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-approve-issuer: check-issuer-password check-issuer-sender check-rpc
+approve-issuer: check-issuer-sender check-rpc
 	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
-		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
+		$(ISSUER_SIGNER_FLAGS) $(FORGE_SCRIPT_TX_FLAGS) \
 		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # The Issuer's consent to seed exactly this currency (#235): a Permit2 signature over the full
 # CurrencyParams, hooks included, so it runs after deploy-currency-hooks. Sends no transaction,
-# so it has no -simulate twin. An EOA Issuer signs with its keystore; a contract (Safe) Issuer gets
-# the digest to sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's
-# delay, which propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.
+# so it has no -simulate twin. An EOA Issuer signs with its keystore; a contract (Safe) Issuer runs
+# it with ISSUER_PASSWORD unset and gets the digest to sign as a Safe message. PERMIT_DEADLINE (unix
+# seconds) must outlast the Curator's delay, which propose-currency-admission checks. Writes
+# output/permits/<chainId>/<currency>.json.
 #   make sign-issuer-permit KEEPER=0x... ORACLE_GATE=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
-sign-issuer-permit: check-issuer-password check-issuer-sender check-rpc check-keeper check-oracle-gate check-permit-deadline
+sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-oracle-gate check-permit-deadline
 	@$(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \
-		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) \
+		$(ISSUER_SIGNER_FLAGS) \
 		--sig "run(address,string,address,address,address,uint256)" \
 		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(PERMIT_DEADLINE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)

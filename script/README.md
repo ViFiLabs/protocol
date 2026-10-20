@@ -74,7 +74,8 @@ file); it must match what the zk feeder prints before ARS is admitted.
 1. Foundry at the pinned version, and `git submodule update --init --recursive`.
 2. A deploy keystore account (`vifi` by default). Set `LP_ACCOUNT` and `ISSUER_ACCOUNT` to
    their own keystore names. Set `LP_PASSWORD` and `ISSUER_PASSWORD` explicitly, even if they
-   equal `PASSWORD`. The Issuer account address must match the currency file.
+   equal `PASSWORD`. The Issuer account address must match the currency file. A Safe Issuer has
+   no keystore: leave `ISSUER_PASSWORD` unset (steps 5 and 6b).
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
    table, a zero holder, and an Admin or Owner with no code (they are expected to be multisigs).
 4. `[governance.<chainId>.delays]` sets the Curator and grant delays. An immediate Curator
@@ -228,6 +229,11 @@ creates the currency in one transaction. On a chain whose network config maps no
 mocks) a short balance is minted first; anywhere else it is refused. It needs no hooks, so it can
 run any time before admission.
 
+**A Safe Issuer** runs the same command with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The
+script sends nothing. It writes the same calls (the mock top-up when short, then the exact
+approval) to `output/safe/<chainId>/<currency>-approve-permit2.issuer.json`. The Safe's owners
+import that batch in the Transaction Builder and execute it before the proposal runs.
+
 **The approval alone moves nothing** (#235). `VifiKeeper.createCurrency` pulls the seed only
 through Permit2, against the Issuer's own signature over the exact currency (step 6b). A Curator
 who names an address that never signed, or changes any parameter after it did, is refused.
@@ -252,11 +258,11 @@ runs after `deploy-currency-hooks`. It sends no transaction and writes
   second one, and a fresh genesis's keeper signs under a bit no earlier admission spent.
 - **`PERMIT_DEADLINE`** must outlast the Curator's delay: a delayed Curator redeems the permit only
   when the execute batch runs. The proposal refuses a deadline inside the delay.
-- **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script:
-  it writes the file with an empty `signature` and prints the digest. The Safe's owners sign that
-  digest as a Safe message, and the operator pastes the Safe's signature into the file, or leaves it
-  empty if the Safe approved the digest on-chain (`SignMessageLib`). Permit2 checks either through
-  EIP-1271.
+- **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script,
+  so it runs with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The script writes the file with
+  an empty `signature` and prints the digest. The Safe's owners sign that digest as a Safe message,
+  and the operator pastes the Safe's signature into the file, or leaves it empty if the Safe
+  approved the digest on-chain (`SignMessageLib`). Permit2 checks either through EIP-1271.
 
 The signature then rides in the Curator batch's calldata. That is harmless: only the Curator-gated
 `createCurrency` can redeem it, for exactly these parameters, once.

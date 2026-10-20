@@ -12,10 +12,11 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @dev RUNS AFTER `deploy-currency-hooks`, because the params it signs name both hooks. It sends
 /// no transaction: an EOA Issuer signs with its keystore (`--account`, never a raw key), and the
 /// file goes to `output/permits/<chainId>/<currency>.json`.
-/// @dev A CONTRACT ISSUER (A SAFE) CANNOT SIGN HERE. The script writes the file with an empty
-/// signature and prints the digest; the Safe's owners sign that digest as a Safe message, and
-/// the operator pastes the Safe's signature into the file, or leaves it empty if the Safe
-/// approved the digest on-chain. Permit2 checks either through EIP-1271.
+/// @dev A CONTRACT ISSUER (A SAFE) CANNOT SIGN HERE, so it runs with no Issuer keystore. The
+/// script writes the file with an empty signature and prints the digest; the Safe's owners sign
+/// that digest as a Safe message, and the operator pastes the Safe's signature into the file, or
+/// leaves it empty if the Safe approved the digest on-chain. Permit2 checks either through
+/// EIP-1271.
 ///
 ///   make sign-issuer-permit KEEPER=0x... ORACLE_GATE=0x... CURRENCY=ttd SSAMM_HOOK=0x... \
 ///     VARQ_HOOK=0x... PERMIT_DEADLINE=<unix seconds> CHAIN_ID=84532

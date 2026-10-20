@@ -7,6 +7,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
 /// @notice The Issuer approves Permit2 for exactly its genesis seed, ahead of signing the seed
@@ -22,6 +23,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @dev MINTS ONLY ON A MOCK CHAIN. On a chain `Deploy.mockMintChain` allow-lists (Base Sepolia,
 /// whose rwaFiat legs are open-mint `MockFiat`s) a short balance is topped up; anywhere else a short
 /// balance is refused, since a real Issuer funds its own leg.
+/// @dev A CONTRACT ISSUER (A SAFE) GETS A BATCH, NOT A TRANSACTION. The script sends nothing and
+/// writes the same calls to `output/safe/<chainId>/<currency>-approve-permit2.issuer.json` for the
+/// Safe's owners to import and sign. Run it with no Issuer keystore.
 ///
 ///   make approve-issuer CURRENCY=ttd CHAIN_ID=84532
 contract ApproveIssuer is ScriptUtils {
@@ -29,7 +33,6 @@ contract ApproveIssuer is ScriptUtils {
         string memory toml = _currencyConfig(currencyConfigPath);
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveCurrency(toml, block.chainid, address(0), address(0), address(0));
-        _requireSigner(p.issuer, "issuer");
         _requireCode(p.rwaFiat, "rwa");
         uint256 amount = Deploy.seedAmountAtGenesis(toml, block.chainid);
         uint256 balance = IERC20(p.rwaFiat).balanceOf(p.issuer);
@@ -42,6 +45,11 @@ contract ApproveIssuer is ScriptUtils {
         console.log("seed (raw):       %s", amount);
         console.log("balance (raw):    %s", balance);
 
+        if (p.issuer.code.length != 0) {
+            _writeSafeApproval(p, amount, balance);
+            return;
+        }
+        _requireSigner(p.issuer, "issuer");
         vm.startBroadcast(p.issuer);
         if (balance < amount) MockFiat(p.rwaFiat).mint(p.issuer, amount - balance);
         IERC20(p.rwaFiat).approve(Addresses.PERMIT2, amount);
@@ -49,5 +57,24 @@ contract ApproveIssuer is ScriptUtils {
 
         console.log("approved Permit2: %s", Addresses.PERMIT2);
         console.log("  for exactly:    %s", amount);
+    }
+
+    /// @dev The Safe Issuer's batch: the mock top-up when short, then the exact Permit2 approval.
+    function _writeSafeApproval(ViFiFactory.CurrencyParams memory p, uint256 amount, uint256 balance) internal {
+        SafeBatch.Call[] memory calls = new SafeBatch.Call[](balance < amount ? 2 : 1);
+        if (balance < amount) {
+            calls[0] = SafeBatch.Call(p.rwaFiat, 0, abi.encodeCall(MockFiat.mint, (p.issuer, amount - balance)));
+        }
+        calls[calls.length - 1] =
+            SafeBatch.Call(p.rwaFiat, 0, abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, amount)));
+        string memory path = _writeSafeBatch(
+            p.issuer,
+            string.concat(vm.toLowercase(p.currencyName), "-approve-permit2.issuer"),
+            string.concat(p.currencyName, ": approve Permit2 for the seed"),
+            "The Issuer Safe approves Permit2 for exactly its genesis seed",
+            calls
+        );
+        console.log("the Issuer is a contract: nothing sent");
+        console.log("Issuer Safe batch: %s", path);
     }
 }
