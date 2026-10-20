@@ -18,6 +18,7 @@ library Errors {
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
     error AYC__DeprecatedSelector();
     error AYC__UnreadableVenue(address venue);
+    error AYC__StaleVenue(address venue, uint256 updatedAt, uint256 maxAge);
     error AYC__VenueFrozen(uint256 held);
     error AYC__VenueNotEmpty(address venue, uint256 principal, uint256 marked, uint256 value);
 

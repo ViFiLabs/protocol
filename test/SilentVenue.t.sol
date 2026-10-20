@@ -79,7 +79,11 @@ contract SilentVenueTest is AycFixture {
         _createNgn();
         _makeStale();
 
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(silent)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.AYC__StaleVenue.selector, address(silent), block.timestamp - 21 days - 1, 21 days
+            )
+        );
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
         assertEq(meta.aycMarked(address(silent)), 0);
         assertEq(meta.aycFrozenHeld(), 0);
@@ -142,6 +146,14 @@ contract SilentVenueTest is AycFixture {
         emit IMetaVifi.AdapterUnreadable(address(silent), 0);
         keeper.markYield();
         _assertNoAdapterPriceAging(vm.getRecordedLogs());
+    }
+
+    /// @dev The mark reads each venue's price time once, in `snapshot`, and the warning reuses it.
+    function test_markYield_readsThePriceTimeOncePerVenue() public {
+        silent.setPriceUpdatedAt(block.timestamp - AGE_WARN);
+
+        vm.expectCall(address(silent), abi.encodeWithSelector(silent.priceUpdatedAt.selector), 1);
+        keeper.markYield();
     }
 
     function test_freshVenuesDoNotEmitPriceAging() public {

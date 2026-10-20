@@ -63,7 +63,7 @@ contract AycLibHarness {
         return AycLib.status(registry, aycMarked);
     }
 
-    function snapshot() external view returns (uint256, uint256[] memory, bool[] memory) {
-        return AycLib.snapshot(registry, aycMarked);
+    function snapshot() external view returns (uint256 total, uint256[] memory values, bool[] memory readable) {
+        (total, values, readable,) = AycLib.snapshot(registry, aycMarked);
     }
 }

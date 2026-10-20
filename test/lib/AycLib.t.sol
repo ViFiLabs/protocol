@@ -328,6 +328,27 @@ contract AycLibTest is Test {
         assertEq(core.aycValue(), 40e6);
     }
 
+    /// @dev A venue that answers with an old or a future price time is stale, and the error
+    /// carries the time it reported. A venue whose time read fails is unreadable.
+    function test_deployIdle_namesTheCauseOfASilentVenue() public {
+        vm.warp(100 days);
+        _list(first, CAP);
+        uint256 old = block.timestamp - 21 days - 1;
+        first.setPriceUpdatedAt(old);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__StaleVenue.selector, address(first), old, 21 days));
+        core.deployIdle(address(first), CAP);
+
+        first.setPriceUpdatedAt(block.timestamp + 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.AYC__StaleVenue.selector, address(first), block.timestamp + 1, 21 days)
+        );
+        core.deployIdle(address(first), CAP);
+
+        first.setPriceUpdatedAtUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        core.deployIdle(address(first), CAP);
+    }
+
     /// @dev A loss nobody booked leaves the watermark above the value. A pull that empties the
     /// venue zeroes it, so the empty venue can leave and a later silence counts nothing.
     function test_fund_zeroesTheWatermarkOfAVenueItEmpties() public {

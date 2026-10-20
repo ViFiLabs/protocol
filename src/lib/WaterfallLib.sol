@@ -198,6 +198,7 @@ library WaterfallLib {
         uint256 backing;
         uint256[] values;
         bool[] readable;
+        uint256[] updatedAt;
     }
 
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
@@ -359,7 +360,7 @@ library WaterfallLib {
                 continue;
             }
             if (registry.silentSince[ctx.venue] != 0) delete registry.silentSince[ctx.venue];
-            AycLib.warnAging(registry, ctx.venue);
+            AycLib.warnAging(ctx.venue, snapshot.updatedAt[i], registry.params[ctx.venue].maxAge);
             ctx.marked = aycMarked[ctx.venue];
             ctx.live = snapshot.values[i];
             if (ctx.live < ctx.marked) {
@@ -388,7 +389,7 @@ library WaterfallLib {
         DataTypes.AycRegistry storage registry
     ) private returns (MarkContext memory ctx, MarkSnapshot memory snapshot) {
         uint256 total;
-        (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
+        (total, snapshot.values, snapshot.readable, snapshot.updatedAt) = AycLib.snapshot(registry, aycMarked);
         uint256 idle = usdc.balanceOf(address(this));
         snapshot.backing = idle + total;
         ctx.aU = aU;

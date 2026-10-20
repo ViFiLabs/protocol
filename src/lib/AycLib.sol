@@ -97,10 +97,16 @@ library AycLib {
         uint256 amount
     ) external returns (uint256 friction) {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        uint256 beforeValue;
         {
             // A deposit books the venue's own quote as realized, so a silent venue cannot take one.
-            (, bool trusted) = read(registry, marked, venue);
-            require(trusted, Errors.AYC__UnreadableVenue(venue));
+            DataTypes.VenueState state;
+            uint256 updatedAt;
+            (beforeValue, state, updatedAt) = readState(registry, marked, venue);
+            if (state == DataTypes.VenueState.Stale) {
+                revert Errors.AYC__StaleVenue(venue, updatedAt, registry.params[venue].maxAge);
+            }
+            require(state == DataTypes.VenueState.Trusted, Errors.AYC__UnreadableVenue(venue));
         }
         BaseAYCAdapter adapter = BaseAYCAdapter(venue);
         uint256 principal = adapter.principal();
@@ -109,7 +115,6 @@ library AycLib {
             cap != 0 && amount <= cap && principal <= cap - amount,
             Errors.AYC__ExposureCapExceeded(venue, principal, amount, cap)
         );
-        uint256 beforeValue = adapter.valuationInUSDC();
         usdc.forceApprove(venue, amount);
         adapter.deposit(amount);
         uint256 afterValue = adapter.valuationInUSDC();
@@ -166,14 +171,11 @@ library AycLib {
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
     }
 
-    function warnAging(DataTypes.AycRegistry storage registry, address venue) external {
-        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 updatedAt) {
-            uint256 age = updatedAt < block.timestamp ? block.timestamp - updatedAt : 0;
-            uint256 maxAge = registry.params[venue].maxAge;
-            if (age <= maxAge && age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) {
-                emit IMetaVifi.AdapterPriceAging(venue, age, maxAge);
-            }
-        } catch {}
+    /// @dev Warns while a trusted venue's price age is at least 70% of `maxAge`. The caller passes
+    /// the time `snapshot` already read, so this makes no venue call.
+    function warnAging(address venue, uint256 updatedAt, uint256 maxAge) internal {
+        uint256 age = block.timestamp - updatedAt;
+        if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IMetaVifi.AdapterPriceAging(venue, age, maxAge);
     }
 
     /// @dev Assign a stage-3 write-down to venues with losses that remain after stages 1 and 2.
@@ -203,14 +205,17 @@ library AycLib {
     function snapshot(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
-        returns (uint256 total, uint256[] memory values, bool[] memory readable)
+        returns (uint256 total, uint256[] memory values, bool[] memory readable, uint256[] memory updatedAt)
     {
         uint256 n = registry.venues.length;
         values = new uint256[](n);
         readable = new bool[](n);
+        updatedAt = new uint256[](n);
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (values[i], readable[i]) = read(registry, marked, venue);
+            DataTypes.VenueState state;
+            (values[i], state, updatedAt[i]) = readState(registry, marked, venue);
+            readable[i] = state == DataTypes.VenueState.Trusted;
             total += values[i];
         }
     }
@@ -273,15 +278,29 @@ library AycLib {
         view
         returns (uint256 venueValue, bool trusted)
     {
-        (uint256 live, bool answered) = _answer(venue);
-        if (!answered) return (marked[venue], false);
+        DataTypes.VenueState state;
+        (venueValue, state,) = readState(registry, marked, venue);
+        trusted = state == DataTypes.VenueState.Trusted;
+    }
 
-        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 updatedAt) {
-            if (updatedAt <= block.timestamp && block.timestamp - updatedAt <= registry.params[venue].maxAge) {
-                return (live, true);
+    /// @dev The silence rule, stated once. A future price time is stale. `updatedAt` is zero when
+    /// the venue does not answer.
+    function readState(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) internal view returns (uint256 venueValue, DataTypes.VenueState state, uint256 updatedAt) {
+        (uint256 live, bool answered) = _answer(venue);
+        if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
+
+        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 time) {
+            if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
+                return (live, DataTypes.VenueState.Trusted, time);
             }
-        } catch {}
-        return (marked[venue], false);
+            return (marked[venue], DataTypes.VenueState.Stale, time);
+        } catch {
+            return (marked[venue], DataTypes.VenueState.Unreadable, 0);
+        }
     }
 
     function _answer(address venue) private view returns (uint256 live, bool answered) {
