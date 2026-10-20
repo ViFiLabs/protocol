@@ -8,7 +8,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
 /// @notice The Issuer's consent to seed one currency (#235): a Permit2 signature over the exact
-/// `CurrencyParams` the Curator's admission will register, written for `propose-currency-admission`.
+/// `CurrencyParams` the Curator's admission will register and the file's `genesis_rate`, written
+/// for `propose-currency-admission`.
 /// @dev RUNS AFTER `deploy-currency-hooks`, because the params it signs name both hooks. It sends
 /// no transaction: an EOA Issuer signs with its keystore (`--account`, never a raw key), and the
 /// file goes to `output/permits/<chainId>/<currency>.json`.
@@ -42,7 +43,8 @@ contract SignIssuerPermit is ScriptUtils {
             deadline: deadline,
             signature: ""
         });
-        bytes32 digest = Deploy.issuerPermitDigest(VifiKeeper(keeper), p, permit);
+        uint256 genesisRate = Deploy.resolveZkOracle(toml).genesisRate;
+        bytes32 digest = Deploy.issuerPermitDigest(VifiKeeper(keeper), p, genesisRate, permit);
         bool contractIssuer = p.issuer.code.length != 0;
         if (!contractIssuer) {
             _requireSigner(p.issuer, "issuer");
@@ -53,6 +55,7 @@ contract SignIssuerPermit is ScriptUtils {
 
         console.log("currency:         %s", p.currencyName);
         console.log("issuer:           %s", p.issuer);
+        console.log("genesis O_R:      %s", genesisRate);
         console.log("seed cap (raw):   %s", permit.amount);
         console.log("nonce:            %s", permit.nonce);
         console.log("deadline:         %s", permit.deadline);

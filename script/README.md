@@ -248,11 +248,13 @@ make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<
 ```
 
 **6b, the Issuer's seed permit** (#235). The Issuer signs a Permit2 `PermitWitnessTransferFrom`
-whose witness is the whole `CurrencyParams` the admission registers, hook addresses included, so it
-runs after `deploy-currency-hooks`. It sends no transaction and writes
-`output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads.
+whose witness is the whole `CurrencyParams` the admission registers, hook addresses included, and
+the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no transaction and
+writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads.
 
 - **The amount** is a cap at the step 4 seed; genesis pulls exactly `ViFiFactory.seedAmounts`.
+- **The genesis rate** is signed because the batch, not the params, sets it on the gate. A batch
+  that registers another rate is refused, even when its seed fits the cap.
 - **The nonce** is derived from the keeper, currency and chain (`Deploy.issuerPermitNonce`), so
   re-signing (a later deadline, re-mined hooks) replaces the earlier permit rather than adding a
   second one, and a fresh genesis's keeper signs under a bit no earlier admission spent.
@@ -265,15 +267,15 @@ runs after `deploy-currency-hooks`. It sends no transaction and writes
   approved the digest on-chain (`SignMessageLib`). Permit2 checks either through EIP-1271.
 
 The signature then rides in the Curator batch's calldata. That is harmless: only the Curator-gated
-`createCurrency` can redeem it, for exactly these parameters, once.
+`createCurrency` can redeem it, for exactly these parameters and this rate, once.
 
 Record both hook addresses and both salts from the broadcast; the proposal recomputes each
 hook's CREATE2 address from its salt and refuses a mismatch (vifi#245), so the salt is as
 required as the address. The proposal also checks the hooks' code, permission bits and unused
-pool binding, the float, the Issuer's Permit2 approval and seed permit (signature, cap, unspent
-nonce, deadline past the Curator delay), fiat code, the gate, and Curator permission. It
-simulates every Safe call and writes the batch in `output/safe/<chainId>/`. The proposal sends
-no transaction. Run it again with the same hook addresses and salts when state changes.
+pool binding, the float, the Issuer's Permit2 approval and seed permit (signature over these params
+and `genesis_rate`, cap, unspent nonce, deadline past the Curator delay), fiat code, the gate, and
+Curator permission. It simulates every Safe call and writes the batch in `output/safe/<chainId>/`.
+The proposal sends no transaction. Run it again with the same hook addresses and salts when state changes.
 The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
 of the protocol and currency config text.
 

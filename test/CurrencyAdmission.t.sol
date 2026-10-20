@@ -34,11 +34,12 @@ contract IssuerPermitCheckWrapper {
     function check(
         VifiKeeper keeper,
         ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
         VifiKeeper.IssuerPermit memory permit,
         uint256 seed,
         uint32 delay
     ) external view {
-        Deploy.checkIssuerPermit(keeper, p, permit, seed, delay);
+        Deploy.checkIssuerPermit(keeper, p, genesisRate, permit, seed, delay);
     }
 }
 
@@ -126,8 +127,8 @@ contract CurrencyAdmissionTest is Test {
     }
 
     /// @dev What `sign-issuer-permit` produces for `p`: the Issuer's signature over exactly these
-    /// params, capped at `amount`, valid for `delay` plus a day.
-    function _signIssuerPermit(ViFiFactory.CurrencyParams memory p, uint256 amount, uint32 delay)
+    /// params at `genesisRate`, capped at `amount`, valid for `delay` plus a day.
+    function _signIssuerPermit(ViFiFactory.CurrencyParams memory p, uint256 genesisRate, uint256 amount, uint32 delay)
         internal
         view
         returns (VifiKeeper.IssuerPermit memory permit)
@@ -138,7 +139,8 @@ contract CurrencyAdmissionTest is Test {
             deadline: block.timestamp + delay + 1 days,
             signature: ""
         });
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(deployerKey, Deploy.issuerPermitDigest(g.keeper, p, permit));
+        (uint8 v, bytes32 r, bytes32 s) =
+            vm.sign(deployerKey, Deploy.issuerPermitDigest(g.keeper, p, genesisRate, permit));
         permit.signature = abi.encodePacked(r, s, v);
     }
 
@@ -158,10 +160,10 @@ contract CurrencyAdmissionTest is Test {
         delay = Deploy.curatorDelay(
             g.governance, curator, Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, lastPermit)
         );
-        lastPermit = _signIssuerPermit(p, approved, delay);
+        lastPermit = _signIssuerPermit(p, oracle.genesisRate, approved, delay);
         lastParams = p;
         calls = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, lastPermit);
-        Deploy.checkIssuerPermit(g.keeper, p, lastPermit, approved, delay);
+        Deploy.checkIssuerPermit(g.keeper, p, oracle.genesisRate, lastPermit, approved, delay);
     }
 
     /// @dev What `deploy-currency-hooks` does: mine and deploy both hooks through the CREATE2 proxy.
@@ -471,16 +473,29 @@ contract CurrencyAdmissionTest is Test {
         p.issuer = deployer;
         p.ssammHook = makeAddr("ssamm hook");
         p.varqHook = makeAddr("varq hook");
-        seed = Deploy.previewSeedRwaAmount(p, Deploy.resolveZkOracle(toml).genesisRate);
+        seed = Deploy.previewSeedRwaAmount(p, _ngnRate());
         fiat.mint(deployer, seed);
         vm.prank(deployer);
         fiat.approve(Addresses.PERMIT2, seed);
-        permit = _signIssuerPermit(p, seed, delay);
+        permit = _signIssuerPermit(p, _ngnRate(), seed, delay);
+    }
+
+    /// @dev The NGN file's `genesis_rate`, which the admission batch registers on the gate.
+    function _ngnRate() internal view returns (uint256) {
+        return Deploy.resolveZkOracle(vm.readFile("config/ngn.config.toml")).genesisRate;
     }
 
     function test_checkIssuerPermit_acceptsTheIssuersSignature() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
-        permitCheck.check(g.keeper, p, permit, seed, 0);
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
+    /// @dev The Issuer signs the genesis rate as well: a batch that registers the gate at a lower
+    /// rate fits the cap with a smaller seed, but opens the currency at a price the Issuer never saw.
+    function test_checkIssuerPermit_refusesASignatureOverAnotherRate() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.expectRevert(bytes("issuer permit signature: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, p, 100e18, permit, seed, 0);
     }
 
     function test_checkIssuerPermit_refusesWithoutThePermit2Approval() public {
@@ -488,14 +503,14 @@ contract CurrencyAdmissionTest is Test {
         vm.prank(deployer);
         MockFiat(p.rwaFiat).approve(Addresses.PERMIT2, seed - 1);
         vm.expectRevert(bytes("issuer approval: run approve-issuer"));
-        permitCheck.check(g.keeper, p, permit, seed, 0);
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
     function test_checkIssuerPermit_refusesACapBelowTheSeed() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
         permit.amount = seed - 1;
         vm.expectRevert(bytes("issuer permit below the seed: run sign-issuer-permit"));
-        permitCheck.check(g.keeper, p, permit, seed, 0);
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
     /// @dev A delayed Curator redeems the permit only after the delay: one signed for less is
@@ -503,7 +518,7 @@ contract CurrencyAdmissionTest is Test {
     function test_checkIssuerPermit_refusesADeadlineInsideTheCuratorDelay() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
         vm.expectRevert(bytes("issuer permit expires before admission: re-sign it later-dated"));
-        permitCheck.check(g.keeper, p, permit, seed, 2 days);
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 2 days);
     }
 
     /// @dev Any field changed after the Issuer signed, here the premium, voids the signature.
@@ -511,7 +526,7 @@ contract CurrencyAdmissionTest is Test {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
         p.premium += 1;
         vm.expectRevert(bytes("issuer permit signature: run sign-issuer-permit"));
-        permitCheck.check(g.keeper, p, permit, seed, 0);
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
     /// @dev Once admission has redeemed the permit, its nonce is spent: a proposal rerun on the
@@ -523,7 +538,7 @@ contract CurrencyAdmissionTest is Test {
         vm.prank(deployer);
         MockFiat(lastParams.rwaFiat).approve(Addresses.PERMIT2, approved);
         vm.expectRevert(bytes("issuer permit nonce spent: run sign-issuer-permit"));
-        permitCheck.check(g.keeper, lastParams, lastPermit, approved, 0);
+        permitCheck.check(g.keeper, lastParams, _ngnRate(), lastPermit, approved, 0);
     }
 
     /// @dev Permit2 outlives a genesis: after a redeploy on the same chain, the new keeper's

@@ -455,25 +455,36 @@ library Deploy {
         return uint256(keccak256(abi.encode("vifi.issuer-permit", address(keeper_), currencyName, chainId)));
     }
 
-    /// @notice The digest the Issuer signs to consent to seeding exactly `p` through `keeper_`.
+    /// @notice The digest the Issuer signs to consent to seeding exactly `p` at `genesisRate`
+    /// through `keeper_`.
     function issuerPermitDigest(
         VifiKeeper keeper_,
         ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
         VifiKeeper.IssuerPermit memory permit
     ) internal view returns (bytes32) {
         return Permit2Digest.seedDigest(
-            block.chainid, Addresses.PERMIT2, address(keeper_), p, permit.amount, permit.nonce, permit.deadline
+            block.chainid,
+            Addresses.PERMIT2,
+            address(keeper_),
+            p,
+            genesisRate,
+            permit.amount,
+            permit.nonce,
+            permit.deadline
         );
     }
 
     /// @notice Refuses an admission whose Issuer permit `createCurrency` would refuse, naming the
     /// step that fixes it, before a Curator batch is written.
-    /// @dev `delay` is the Curator's execution delay: a scheduled admission redeems the permit
-    /// only after it, so the deadline must fall later. The signature is checked as Permit2 checks
-    /// it, `ecrecover` for an EOA Issuer and EIP-1271 for one with code (a Safe).
+    /// @dev `genesisRate` is the rate the batch registers on the gate. `delay` is the Curator's
+    /// execution delay: a scheduled admission redeems the permit only after it, so the deadline
+    /// must fall later. The signature is checked as Permit2 checks it, `ecrecover` for an EOA
+    /// Issuer and EIP-1271 for one with code (a Safe).
     function checkIssuerPermit(
         VifiKeeper keeper_,
         ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
         VifiKeeper.IssuerPermit memory permit,
         uint256 seed,
         uint32 delay
@@ -486,7 +497,9 @@ library Deploy {
         uint256 bitmap = ISignatureTransfer(Addresses.PERMIT2).nonceBitmap(p.issuer, permit.nonce >> 8);
         require(bitmap & (1 << (permit.nonce & 0xff)) == 0, "issuer permit nonce spent: run sign-issuer-permit");
         require(
-            SignatureChecker.isValidSignatureNow(p.issuer, issuerPermitDigest(keeper_, p, permit), permit.signature),
+            SignatureChecker.isValidSignatureNow(
+                p.issuer, issuerPermitDigest(keeper_, p, genesisRate, permit), permit.signature
+            ),
             "issuer permit signature: run sign-issuer-permit"
         );
     }

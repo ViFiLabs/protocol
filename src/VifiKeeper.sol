@@ -9,6 +9,7 @@ import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.s
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
@@ -31,8 +32,8 @@ __      ___  __ _ _  __
 /// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core,
 /// never through this contract's own balance.
 /// @dev THE ISSUER CONSENTS BY SIGNATURE, A GUARANTOR BY ITS OWN CALL (#235). The Issuer's seed is
-/// a Permit2 signature transfer whose witness is the whole `CurrencyParams` it seeds, so naming an
-/// address as the Issuer moves nothing it did not sign for. The one allowance this contract spends
+/// a Permit2 signature transfer whose witness is the whole `CurrencyParams` it seeds and the genesis
+/// rate, so naming an address as the Issuer moves nothing it did not sign for. The one allowance this contract spends
 /// is a Guarantor's, and only from that Guarantor's own `addLiquidity`, so a standing approval to
 /// this contract can never be spent for anyone else.
 /// @dev THE GUARANTOR DOORS NAME THEIR CALLER AS THE OWNER (D115). `addLiquidity`,
@@ -70,7 +71,7 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice The Issuer's signed consent to seed one currency (#235): a Permit2
-    /// `PermitWitnessTransferFrom` whose witness is the whole `CurrencyParams`.
+    /// `PermitWitnessTransferFrom` whose witness is the whole `CurrencyParams` and the genesis rate.
     /// @dev `amount` is a cap: the seed pulls exactly `ViFiFactory.seedAmounts`, which must not
     /// exceed it. `signature` is the Issuer's ECDSA signature, or whatever its EIP-1271
     /// `isValidSignature` accepts (empty for a Safe that approved the digest on-chain).
@@ -97,10 +98,15 @@ contract VifiKeeper is IUnlockCallback {
     string internal constant CURRENCY_PARAMS_TYPE =
         "CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)";
     bytes32 internal constant CURRENCY_PARAMS_TYPEHASH = keccak256(bytes(CURRENCY_PARAMS_TYPE));
+    /// @dev The witness: the params, and the `O_R` the genesis is built at. The rate is not a
+    /// param, because the Curator's batch sets it on the gate, so the Issuer signs it here.
+    string internal constant SEED_CONSENT_TYPE = "SeedConsent(CurrencyParams params,uint256 genesisRate)";
+    bytes32 internal constant SEED_CONSENT_TYPEHASH =
+        keccak256(abi.encodePacked(SEED_CONSENT_TYPE, CURRENCY_PARAMS_TYPE));
     /// @dev Permit2's witness type string: the witness's type, then its nested types in EIP-712
     /// alphabetical order.
     string internal constant SEED_WITNESS_TYPESTRING =
-        "CurrencyParams witness)CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)TokenPermissions(address token,uint256 amount)";
+        "SeedConsent witness)CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)SeedConsent(CurrencyParams params,uint256 genesisRate)TokenPermissions(address token,uint256 amount)";
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
@@ -145,9 +151,10 @@ contract VifiKeeper is IUnlockCallback {
     /// (D116, `core-maths.md:534`). Curator-gated.
     /// @dev THE ISSUER CONSENTS BY SIGNATURE, NEVER BY ALLOWANCE (#235). `permit` is the Issuer's
     /// Permit2 `PermitWitnessTransferFrom` of `p.rwaFiat` to this contract, whose witness is the
-    /// EIP-712 hash of `p` itself: it seeds this currency, with these parameters, once, before its
-    /// deadline. A Curator who names an address that did not sign, or changes any field after it
-    /// did, is refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
+    /// EIP-712 hash of `p` itself and the genesis rate: it seeds this currency, with these
+    /// parameters, at this rate, once, before its deadline. A Curator who names an address that
+    /// did not sign, changes any field after it did, or registers the gate at another rate, is
+    /// refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
     /// Issuer signs the same typed data as an EOA.
     /// @dev The amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal scale, so
     /// it is known only once `createCurrency` has initialized the pool: the pull runs inside the
@@ -345,11 +352,17 @@ contract VifiKeeper is IUnlockCallback {
             }),
             ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: rwaAmount}),
             p.issuer,
-            _currencyParamsHash(p),
+            _seedConsentHash(p, id),
             SEED_WITNESS_TYPESTRING,
             permit.signature
         );
         metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1);
+    }
+
+    /// @dev The EIP-712 struct hash of the Issuer's witness for `p`. The rate is the gate's for
+    /// `id`, which `factory.createCurrency` read in this same call to build the genesis.
+    function _seedConsentHash(ViFiFactory.CurrencyParams memory p, bytes32 id) internal view returns (bytes32) {
+        return keccak256(abi.encode(SEED_CONSENT_TYPEHASH, _currencyParamsHash(p), IRateSource(p.rateSource).rate(id)));
     }
 
     /// @dev The EIP-712 struct hash of `p`. Encoded in two halves because sixteen fields and the

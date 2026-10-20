@@ -228,7 +228,7 @@ contract SepoliaDeploymentTest is Test {
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(
             issuerKey,
             Permit2Digest.seedDigest(
-                block.chainid, Addresses.PERMIT2, address(keeper), p, permit.amount, permit.nonce, permit.deadline
+                block.chainid, Addresses.PERMIT2, address(keeper), p, oR, permit.amount, permit.nonce, permit.deadline
             )
         );
         permit.signature = abi.encodePacked(r, s, v);

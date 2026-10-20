@@ -481,11 +481,11 @@ approve-issuer: check-issuer-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # The Issuer's consent to seed exactly this currency (#235): a Permit2 signature over the full
-# CurrencyParams, hooks included, so it runs after deploy-currency-hooks. Sends no transaction,
-# so it has no -simulate twin. An EOA Issuer signs with its keystore; a contract (Safe) Issuer runs
-# it with ISSUER_PASSWORD unset and gets the digest to sign as a Safe message. PERMIT_DEADLINE (unix
-# seconds) must outlast the Curator's delay, which propose-currency-admission checks. Writes
-# output/permits/<chainId>/<currency>.json.
+# CurrencyParams, hooks included, and the file's genesis_rate, so it runs after
+# deploy-currency-hooks. Sends no transaction, so it has no -simulate twin. An EOA Issuer signs with
+# its keystore; a contract (Safe) Issuer runs it with ISSUER_PASSWORD unset and gets the digest to
+# sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's delay, which
+# propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.
 #   make sign-issuer-permit KEEPER=0x... ORACLE_GATE=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
 sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-oracle-gate check-permit-deadline
 	@$(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \

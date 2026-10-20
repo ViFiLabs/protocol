@@ -326,6 +326,28 @@ contract VifiKeeperTest is ForkFixture {
         keeper.createCurrency(p, permit);
     }
 
+    /// @dev The witness carries the genesis rate, which is not a param: the Issuer signed for a
+    /// higher rate than the gate holds, so the smaller seed the gate's rate needs is refused.
+    function test_createCurrency_refusesARateTheIssuerDidNotSign() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
+        permit.signature = _sign(
+            keyOf[issuer],
+            Permit2Digest.seedDigest(
+                block.chainid,
+                Addresses.PERMIT2,
+                address(keeper),
+                p,
+                _genesisRate(p) * 2,
+                permit.amount,
+                permit.nonce,
+                permit.deadline
+            )
+        );
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, permit);
+    }
+
     /// @dev Permit2 spends the nonce on the first seed: a second currency signed under the same
     /// nonce is refused even though its own signature is good.
     function test_createCurrency_refusesAReplayedNonce() public {
@@ -352,7 +374,14 @@ contract VifiKeeperTest is ForkFixture {
         permit.signature = _sign(
             keyOf[issuer],
             Permit2Digest.seedDigest(
-                block.chainid, Addresses.PERMIT2, address(keeper), p, permit.amount, permit.nonce, permit.deadline
+                block.chainid,
+                Addresses.PERMIT2,
+                address(keeper),
+                p,
+                _genesisRate(p),
+                permit.amount,
+                permit.nonce,
+                permit.deadline
             )
         );
         vm.expectRevert(abi.encodeWithSelector(SIGNATURE_EXPIRED, permit.deadline));
@@ -379,7 +408,14 @@ contract VifiKeeperTest is ForkFixture {
             VifiKeeper.IssuerPermit({amount: type(uint256).max, nonce: 7, deadline: block.timestamp, signature: ""});
         safe.approveDigest(
             Permit2Digest.seedDigest(
-                block.chainid, Addresses.PERMIT2, address(keeper), p, permit.amount, permit.nonce, permit.deadline
+                block.chainid,
+                Addresses.PERMIT2,
+                address(keeper),
+                p,
+                _genesisRate(p),
+                permit.amount,
+                permit.nonce,
+                permit.deadline
             )
         );
 

@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {VmSafe} from "@forge-std/Vm.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -22,6 +23,7 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -267,14 +269,24 @@ abstract contract ForkFixture is Test {
         permit.signature = _sign(
             keyOf[p.issuer],
             Permit2Digest.seedDigest(
-                block.chainid, Addresses.PERMIT2, address(k), p, amount, permit.nonce, permit.deadline
+                block.chainid, Addresses.PERMIT2, address(k), p, _genesisRate(p), amount, permit.nonce, permit.deadline
             )
         );
     }
 
+    /// @notice The rate `p`'s gate holds for it, which the genesis is built at and the Issuer signs.
+    /// @dev Zero for a source with no code, which the factory refuses before the permit matters.
+    /// The read is a call, so it sets a pending one-time `vm.prank` again for the keeper's call.
+    function _genesisRate(ViFiFactory.CurrencyParams memory p) internal returns (uint256 rate) {
+        if (p.rateSource.code.length == 0) return 0;
+        (VmSafe.CallerMode mode, address sender, address origin) = vm.readCallers();
+        rate = IRateSource(p.rateSource).rate(keccak256(bytes(p.currencyName)));
+        if (mode == VmSafe.CallerMode.Prank) vm.prank(sender, origin);
+    }
+
     /// @notice Admits `p` through the current keeper, seeded by the Issuer's own signed permit.
-    /// @dev NO EXTERNAL CALL BEFORE THE KEEPER'S, so a test's `vm.prank` or `vm.expectRevert`
-    /// lands on `createCurrency` itself.
+    /// @dev A test's `vm.prank` or `vm.expectRevert` still lands on `createCurrency` itself. The
+    /// one call before it, `_genesisRate`'s view, sets the prank again and cannot revert.
     function _admit(ViFiFactory.CurrencyParams memory p) internal returns (bytes32) {
         return _admit(keeper, p);
     }

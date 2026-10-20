@@ -54,7 +54,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         c.permit = _readIssuerPermit(_issuerPermitPath(c.params.currencyName));
         calls = Deploy.admissionCalls(c.gate, c.keeper, c.oracle, c.request, c.params, c.permit);
         uint32 delay = Deploy.curatorDelay(c.governance, c.curator, calls);
-        Deploy.checkIssuerPermit(c.keeper, c.params, c.permit, c.seed, delay);
+        Deploy.checkIssuerPermit(c.keeper, c.params, c.oracle.genesisRate, c.permit, c.seed, delay);
         _simulateCuratorBatch(c.governance, c.curator, calls, delay);
         console.log("simulated as the Curator: all %s calls succeed", calls.length);
         bytes32 configHash = keccak256(abi.encode(_config(), c.toml));

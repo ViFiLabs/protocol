@@ -13,13 +13,16 @@ library Permit2Digest {
         keccak256("EIP712Domain(string name,uint256 chainId,address verifyingContract)");
     bytes32 internal constant TOKEN_PERMISSIONS_TYPEHASH = keccak256("TokenPermissions(address token,uint256 amount)");
 
-    /// @dev The witness the Issuer signs: every field of `ViFiFactory.CurrencyParams`, in order.
+    /// @dev Every field of `ViFiFactory.CurrencyParams`, in order.
     string internal constant CURRENCY_PARAMS_TYPE =
         "CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)";
+    /// @dev The witness the Issuer signs: the params, and the genesis `O_R` the gate is registered at.
+    string internal constant SEED_CONSENT_TYPE = "SeedConsent(CurrencyParams params,uint256 genesisRate)";
     bytes32 internal constant PERMIT_WITNESS_TRANSFER_FROM_TYPEHASH = keccak256(
         abi.encodePacked(
-            "PermitWitnessTransferFrom(TokenPermissions permitted,address spender,uint256 nonce,uint256 deadline,CurrencyParams witness)",
+            "PermitWitnessTransferFrom(TokenPermissions permitted,address spender,uint256 nonce,uint256 deadline,SeedConsent witness)",
             CURRENCY_PARAMS_TYPE,
+            SEED_CONSENT_TYPE,
             "TokenPermissions(address token,uint256 amount)"
         )
     );
@@ -29,7 +32,16 @@ library Permit2Digest {
         return keccak256(abi.encode(DOMAIN_TYPEHASH, keccak256("Permit2"), chainId, permit2));
     }
 
-    /// @notice The EIP-712 struct hash of `p`, the witness of the Issuer's seed permit.
+    /// @notice The EIP-712 struct hash of the Issuer's witness: `p` at `genesisRate`.
+    function seedConsentHash(ViFiFactory.CurrencyParams memory p, uint256 genesisRate) internal pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256(abi.encodePacked(SEED_CONSENT_TYPE, CURRENCY_PARAMS_TYPE)), currencyParamsHash(p), genesisRate
+            )
+        );
+    }
+
+    /// @notice The EIP-712 struct hash of `p`.
     function currencyParamsHash(ViFiFactory.CurrencyParams memory p) internal pure returns (bytes32) {
         bytes memory head = abi.encode(
             keccak256(bytes(CURRENCY_PARAMS_TYPE)),
@@ -48,13 +60,14 @@ library Permit2Digest {
         return keccak256(bytes.concat(head, tail));
     }
 
-    /// @notice The digest the Issuer signs to seed `p` with at most `amount` of `p.rwaFiat`,
-    /// redeemable once by `keeper`.
+    /// @notice The digest the Issuer signs to seed `p` at `genesisRate` with at most `amount` of
+    /// `p.rwaFiat`, redeemable once by `keeper`.
     function seedDigest(
         uint256 chainId,
         address permit2,
         address keeper,
         ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
         uint256 amount,
         uint256 nonce,
         uint256 deadline
@@ -66,7 +79,7 @@ library Permit2Digest {
                 keeper,
                 nonce,
                 deadline,
-                currencyParamsHash(p)
+                seedConsentHash(p, genesisRate)
             )
         );
         return keccak256(abi.encodePacked("\x19\x01", domainSeparator(chainId, permit2), structHash));
