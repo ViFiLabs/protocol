@@ -182,7 +182,7 @@ contract SepoliaDeploymentTest is Test {
         fiat = new MockFiat("cNGN", "cNGN", 6);
         vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
         adapter = Deploy.aycAdapter(meta, address(vault));
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
 
         // 4. The currency: admitted to the chain's oracle gate, per-currency hook mined and
         //    deployed, then the registration that draws the provision.

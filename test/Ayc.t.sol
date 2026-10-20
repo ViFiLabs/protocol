@@ -86,7 +86,7 @@ abstract contract AycFixture is ForkFixture {
         // `lp` stands in for the vault, as `Genesis.t.sol` binds it.
         meta.setVault(lp);
         adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -230,7 +230,7 @@ contract AycTest is AycFixture {
         MetaVifi fresh = _deployCore();
         SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
         assertEq(fresh.adapterCount(), 0, "unbound until set");
-        fresh.listAdapter(address(venue), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
+        fresh.listAdapter(address(venue), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         vm.snapshotGasLastCall("listAdapter");
         assertEq(fresh.adapters(0), address(venue), "bound");
     }
@@ -241,13 +241,13 @@ contract AycTest is AycFixture {
         SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
         vm.prank(lp);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
-        fresh.listAdapter(address(venue), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
+        fresh.listAdapter(address(venue), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
     }
 
     /// @dev A new listing keeps the first venue reachable and preserves listing order.
     function test_listAdapter_acceptsASecondVenue() public {
         SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
-        meta.listAdapter(address(second), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
+        meta.listAdapter(address(second), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         assertEq(meta.adapterCount(), 2);
         assertEq(meta.adapters(1), address(second));
     }
@@ -286,7 +286,7 @@ contract AycTest is AycFixture {
     function test_listAdapter_revertsForZeroAdapter() public {
         MetaVifi fresh = _deployCore();
         vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
-        fresh.listAdapter(address(0), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
+        fresh.listAdapter(address(0), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
     }
 
     /*  the valuation  */
@@ -545,7 +545,7 @@ contract AycTest is AycFixture {
         vm.prank(lp);
         meta.accrueManagerFee(1_000e6);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);

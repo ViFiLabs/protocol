@@ -10,10 +10,12 @@ interface IAYCRegistry {
      *         be listed twice while it is listed. No assets move at listing. A zero cap blocks
      *         deposits but does not remove the venue; use delistAdapter for that. A price older
      *         than maxAge makes the venue silent. A silent venue with a non-zero watermark closes
-     *         the doors that strike a vault price: VifiUSDC.deposit, mint, and fulfillEpoch.
+     *         the doors that strike a vault price: VifiUSDC.deposit, mint, and fulfillEpoch. The
+     *         freeze lasts freezeWindow from the first mark that sees the silence; zero means no
+     *         freeze.
      * @param  venue  The adapter bound to this core and its USDC token.
-     * @param  params The principal cap [USDC 6d], gain ceiling [bps, 0..10,000], and fixed maximum
-     *                price age [seconds, 1 day..30 days].
+     * @param  params The principal cap [USDC 6d], gain ceiling [bps, 0..10,000], fixed maximum
+     *                price age [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
      */
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
@@ -45,8 +47,8 @@ interface IAYCRegistry {
      * @notice Returns a venue's fixed admission row.
      * @dev    An unlisted address returns zeros. Use enumeration to distinguish a zero-cap listing.
      * @param  venue  The adapter address.
-     * @return params The principal cap [USDC 6d], gain ceiling [bps], and fixed maximum price age
-     *                [seconds, 1 day..30 days].
+     * @return params The principal cap [USDC 6d], gain ceiling [bps], fixed maximum price age
+     *                [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
      */
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
 

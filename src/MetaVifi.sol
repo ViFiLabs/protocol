@@ -1293,7 +1293,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// A listed venue may custody real dollars the core must be able to pay back out, so only
     /// `delistAdapter` removes it, and only when it holds none.
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
-        AycLib.listAdapter(ayc, usdc, venue, params);
+        AycLib.listAdapter(ayc, usdc, venue, params, i_pauseMax);
     }
 
     /// @inheritdoc IAYCRegistry

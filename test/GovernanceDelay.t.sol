@@ -77,7 +77,7 @@ contract GovernanceDelayTest is ForkFixture {
     function test_delayedCurator_cannotCallDirectly() public {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
+        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
     }
 
     /// @dev Executing before the delay has elapsed is refused by the QUEUE, not by the core --
@@ -272,7 +272,7 @@ contract GovernanceDelayTest is ForkFixture {
     function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
         return
             abi.encodeCall(
-                MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days))
+                MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days))
             );
     }
 
@@ -282,7 +282,7 @@ contract GovernanceDelayTest is ForkFixture {
 
     function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
         ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500, 21 days);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days);
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
 
         vm.startPrank(curator);

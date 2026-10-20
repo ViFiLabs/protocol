@@ -138,24 +138,37 @@ nothing.
 `fund` and `delistAdapter` still use a stale venue that answers. A stale venue can be unwound,
 and an empty one can be delisted. A venue that does not answer cannot.
 
-Declined: carrying a silent venue at zero (a deposit made while it is silent would take the whole
-recovery), a decaying discount (nobody can measure the decay yet), and halting mint (a mint at a
-held price only hurts the new depositor, and it adds backing).
+The freeze is per venue and ends on its own. The admission row fixes `freezeWindow`, from 0 to
+the pause ceiling `i_pauseMax`. The first `markYield` that sees the venue silent writes
+`silentSince`, and the venue counts in `aycFrozenHeld` until `silentSince + freezeWindow`. A
+later mark does not restart the clock, and the first trusted read clears it. Until a mark has
+seen the silence, the venue counts, unless its window is zero. Zero means no silent-venue freeze:
+the venue stays at its watermark and closes no door. A longer stop is a Guardian `pause`, which
+canon caps per call. The window is per venue because the risk is: a silent sUSDS can hide only a
+small gain, while a lending venue that reverts can hide bad debt.
 
-`maxAge` is fixed at listing, from 1 to 30 days. The sUSDS venue uses 21 days. Its rate provider
-refreshed about every 14 days in the 90 days before 2026-10-11. For that venue the check shows
-that the relay of Sky rate changes went dark. It does not show a wrong price, because the
-provider extrapolates the rate.
+Declined: carrying a silent venue at zero (a deposit made while it is silent would take the whole
+recovery), a decaying discount (nobody can measure the decay yet), halting mint alone (a
+deposit at a held price dilutes the holders when the venue hides a gain), and a Guardian early
+release (a sUSDS false alarm freezes nothing, see below).
+
+`maxAge` is fixed at listing, from 1 to 30 days. The sUSDS venue uses 30 days and a zero
+`freezeWindow`. The relay forwards mainnet `susds.rho()`, the last mainnet `drip`, and mainnet
+drips on every deposit and withdrawal. So the age is the time since the last relay, not the time
+since Sky changed the rate. The price is wrong only while the relay is dark and the SSR changes,
+by about SSR times age at most. The rate provider refreshed about every 14 days in the 90 days
+before 2026-10-11. That cadence is observed, not promised, and the mainnet
+`SSROracleForwarderOptimism.refresh(uint32)` is public, so anyone can relay.
 
 `AdapterPriceAging` warns when a trusted venue reaches 70% of `maxAge`. For sUSDS this is
-14.7 days, about one day past the measured 14 day refresh. Every mark emits it while the age
-stays in the warning window, and it keeps no storage. `markYield` is permissionless, so a bot
-can call it to get the signal. It only warns. The gate and the silent rule are unchanged.
+21 days. Every mark emits it while the age stays in the warning window, and it keeps no storage.
+`markYield` is permissionless, so a bot can call it to get the signal. When it fires for sUSDS,
+the keeper calls the mainnet `refresh`. Confirm the Base forwarder address on a fork before you
+rely on it. It only warns. The gate and the silent rule are unchanged.
 
-Known limit, left open on purpose: there is no exit from a permanent silence. A venue that
-reverts forever cannot be unwound or delisted, so value-out stays closed. The exposure cap limits
-how much is stuck, but the gate covers the whole protocol. A delayed Curator write-down through
-the waterfall is the likely fix. It needs a spec ruling and a timelock class first.
+Known limit, left open on purpose: after its window, a venue that never answers again is priced at
+its watermark, so its loss falls on the holders who stay, up to its exposure cap. It cannot be
+unwound or delisted. The exit is a delayed Curator write-down through the waterfall, issue #318.
 
 Also left open: the venue calls have no gas limit, and a venue that returns fewer than 32 bytes
 reverts its caller outside the `try`. PR #260 recorded the first. Both belong with the read

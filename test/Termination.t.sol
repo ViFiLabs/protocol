@@ -362,7 +362,7 @@ contract TerminationTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -3645,7 +3645,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_unreadableSiblingDoesNotBlockTheRaise() public {
         bytes32 id = _atTheDoor();
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days, 7 days));
         sibling.setUnreadable(true);
         _close(id);
         assertTrue(meta.currency(id).terminated);

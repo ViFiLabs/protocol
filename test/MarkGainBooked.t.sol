@@ -23,8 +23,8 @@ contract MarkGainBookedTest is AycFixture {
         super.setUp();
         first = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         second = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(first), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days));
-        meta.listAdapter(address(second), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(first), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(address(second), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         id = _createNgn();
         vm.prank(lp);
         assertEq(meta.reserveFloat(RESERVE), RESERVE);

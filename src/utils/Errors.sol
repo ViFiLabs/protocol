@@ -14,6 +14,7 @@ library Errors {
     error AYC__AsynchronousAdapter(address venue);
     error AYC__GainCeilingOutOfRange(uint256 bps);
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
+    error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
     error AYC__DeprecatedSelector();
     error AYC__UnreadableVenue(address venue);

@@ -167,10 +167,11 @@ goes out straight after genesis.
 
 ## Step 3, enroll each AYC venue
 
-Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps` and `[ayc].max_age` in seconds for this
-venue before the run. The default cap is zero and disables deposits. The gain ceiling accepts
-0..10,000 bps; zero disables gain recognition. The maximum age accepts 1..30 days. Listing fixes
-all three values for that venue. Cap changes belong to issue #113.
+Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
+`[ayc].freeze_window` in seconds for this venue before the run. The default cap is zero and
+disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
+maximum age accepts 1..30 days. The freeze window accepts 0..`pause_max`; zero means a silent venue
+closes no door. Listing fixes all four values for that venue. Cap changes belong to issue #113.
 
 ```
 make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VAULT=<vault>
@@ -399,7 +400,7 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age` | step 3 | fixed principal cap in USDC6, gain ceiling in bps and maximum price age in seconds for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | fixed principal cap in USDC6, gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |

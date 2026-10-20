@@ -15,7 +15,7 @@ contract AycLibHarness {
     }
 
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external {
-        AycLib.listAdapter(registry, i_usdc, venue, params);
+        AycLib.listAdapter(registry, i_usdc, venue, params, 7 days);
     }
 
     function delistAdapter(address venue) external {

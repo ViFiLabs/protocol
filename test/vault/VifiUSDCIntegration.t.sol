@@ -25,7 +25,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         lens = new ViFiLens(core);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days));
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);

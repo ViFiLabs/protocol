@@ -161,7 +161,7 @@ contract VARQTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);

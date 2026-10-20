@@ -33,7 +33,8 @@ library AycLib {
         DataTypes.AycRegistry storage registry,
         IERC20 usdc,
         address venue,
-        DataTypes.AdmissionParams calldata params
+        DataTypes.AdmissionParams calldata params,
+        uint256 pauseMax
     ) external {
         require(venue != address(0), Errors.AYC__ZeroAdapter());
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
@@ -43,6 +44,7 @@ library AycLib {
             params.maxAge >= AYC_MAX_AGE_MIN && params.maxAge <= AYC_MAX_AGE_MAX,
             Errors.AYC__MaxAgeOutOfRange(params.maxAge)
         );
+        require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
         BaseAYCAdapter candidate = BaseAYCAdapter(venue);
         address core = candidate.metaVifi();
         require(core == address(this), Errors.AYC__WrongCore(address(this), core));
@@ -75,6 +77,7 @@ library AycLib {
 
         delete registry.listed[venue];
         delete registry.params[venue];
+        delete registry.silentSince[venue];
         uint256 n = registry.venues.length;
         uint256 i = 0;
         while (registry.venues[i] != venue) i++;
@@ -220,7 +223,9 @@ library AycLib {
         }
     }
 
-    /// @dev Applies the silent-venue posture stated in the library header.
+    /// @dev Applies the silent-venue posture stated in the library header. A silent venue counts
+    /// until its `freezeWindow` ends after the first mark that saw it silent. Before a mark has
+    /// seen it, it counts unless its window is zero.
     function frozenHeld(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -229,8 +234,12 @@ library AycLib {
         uint256 n = registry.venues.length;
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
+            uint256 window = registry.params[venue].freezeWindow;
+            if (window == 0) continue;
             (, bool trusted) = read(registry, marked, venue);
-            if (!trusted) held += marked[venue];
+            if (trusted) continue;
+            uint256 since = registry.silentSince[venue];
+            if (since == 0 || block.timestamp < since + window) held += marked[venue];
         }
     }
 

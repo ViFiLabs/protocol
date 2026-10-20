@@ -353,9 +353,12 @@ library WaterfallLib {
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
             if (!snapshot.readable[i]) {
+                // The freeze window counts from the first mark that sees the silence.
+                if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
                 emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
                 continue;
             }
+            if (registry.silentSince[ctx.venue] != 0) delete registry.silentSince[ctx.venue];
             AycLib.warnAging(registry, ctx.venue);
             ctx.marked = aycMarked[ctx.venue];
             ctx.live = snapshot.values[i];

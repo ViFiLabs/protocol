@@ -34,7 +34,7 @@ contract SilentVenueTest is AycFixture {
     function setUp() public override {
         super.setUp();
         silent = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(silent), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days));
+        meta.listAdapter(address(silent), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
@@ -297,5 +297,68 @@ contract SilentVenueTest is AycFixture {
         _fillFloat(MANAGER_FEE);
         assertEq(meta.aU(), floatAfterDraw + MANAGER_FEE);
         assertEq(meta.aycFrozenHeld(), held);
+    }
+
+    /// @dev The freeze counts from the first mark that sees the silence, a later mark does not
+    /// restart it, and it ends on its own after `freezeWindow`. The venue is still silent after.
+    function test_freezeWindow_endsAfterTheWindowFromTheFirstSilentMark() public {
+        _createNgn();
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        uint256 held = meta.aycMarked(address(silent));
+        _makeStale();
+        assertEq(meta.aycFrozenHeld(), held, "no mark has seen the silence yet");
+
+        keeper.markYield();
+        uint256 start = block.timestamp;
+        vm.warp(start + 7 days - 1);
+        keeper.markYield();
+        assertEq(meta.aycFrozenHeld(), held);
+
+        vm.warp(start + 7 days);
+        _refreshSusdsRho();
+        assertEq(meta.aycFrozenHeld(), 0);
+        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 1);
+        assertEq(unreadable[0], address(silent));
+    }
+
+    function test_freshRead_clearsTheClockAndANewSilenceStartsAgain() public {
+        _createNgn();
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        uint256 held = meta.aycMarked(address(silent));
+        _makeStale();
+        keeper.markYield();
+        vm.warp(block.timestamp + 7 days);
+        assertEq(meta.aycFrozenHeld(), 0);
+
+        silent.setPriceUpdatedAt(block.timestamp);
+        keeper.markYield();
+        _makeStale();
+        assertEq(meta.aycFrozenHeld(), held, "a new silence freezes again");
+        keeper.markYield();
+        vm.warp(block.timestamp + 7 days - 1);
+        assertEq(meta.aycFrozenHeld(), held);
+    }
+
+    function test_freezeWindowZero_neverFreezes() public {
+        FaultyAYCAdapter open = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(open), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0));
+        _createNgn();
+        meta.deployIdle(address(open), VENUE_DEPOSIT);
+        open.setUnreadable(true);
+
+        assertEq(meta.aycFrozenHeld(), 0);
+        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(unreadable.length, 1);
+        assertEq(unreadable[0], address(open));
+    }
+
+    function test_listAdapter_refusesAFreezeWindowAboveThePauseCeiling() public {
+        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
+        meta.listAdapter(address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1));
+
+        meta.listAdapter(address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        assertEq(meta.admissionParams(address(venue)).freezeWindow, 7 days);
     }
 }

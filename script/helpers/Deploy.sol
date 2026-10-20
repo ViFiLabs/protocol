@@ -179,10 +179,15 @@ library Deploy {
         require(maxAge >= AYC_MAX_AGE_MIN && maxAge <= AYC_MAX_AGE_MAX, "max_age");
     }
 
-    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled.
+    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
+    /// freeze window is seconds, and zero means no silent-venue freeze. The core refuses a window
+    /// above `pause_max` at listing, by name (`AYC__FreezeWindowOutOfRange`), so it is not guarded here.
     function resolveAdmissionParams(string memory toml) internal pure returns (DataTypes.AdmissionParams memory) {
         return DataTypes.AdmissionParams(
-            _tolerantUint(toml, ".ayc.exposure_cap"), resolveMaxGainBps(toml), resolveMaxAge(toml)
+            _tolerantUint(toml, ".ayc.exposure_cap"),
+            resolveMaxGainBps(toml),
+            resolveMaxAge(toml),
+            _tolerantUint(toml, ".ayc.freeze_window")
         );
     }
 

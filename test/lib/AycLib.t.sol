@@ -27,7 +27,7 @@ contract AycLibTest is Test {
     }
 
     function _list(FaultyAYCAdapter venue, uint256 cap) internal {
-        core.listAdapter(address(venue), DataTypes.AdmissionParams(cap, 2_000, 21 days));
+        core.listAdapter(address(venue), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days));
     }
 
     function _fundBoth() internal {
@@ -61,7 +61,7 @@ contract AycLibTest is Test {
     }
 
     function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500, 21 days);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days);
         vm.expectEmit(true, false, false, true, address(core));
         emit IMetaVifi.AdapterListed(address(first), params);
         core.listAdapter(address(first), params);
@@ -77,10 +77,10 @@ contract AycLibTest is Test {
 
     function test_listAdapter_refusesZeroDuplicateAndCodelessAddresses() public {
         vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
-        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0, 21 days));
+        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0, 21 days, 7 days));
         address noCode = makeAddr("no code");
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AdapterHasNoCode.selector, noCode));
-        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0, 21 days));
+        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0, 21 days, 7 days));
         _list(first, CAP);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AlreadyListed.selector, address(first)));
         _list(first, CAP);
@@ -102,23 +102,23 @@ contract AycLibTest is Test {
 
     function test_listAdapter_refusesGainCeilingAboveRange() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GainCeilingOutOfRange.selector, 10_001));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 10_001, 21 days));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 10_001, 21 days, 7 days));
     }
 
     function test_listAdapter_acceptsMaxAgeBounds() public {
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days));
-        core.listAdapter(address(second), DataTypes.AdmissionParams(CAP, 500, 30 days));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days, 0));
+        core.listAdapter(address(second), DataTypes.AdmissionParams(CAP, 500, 30 days, 7 days));
         assertEq(core.admissionParams(address(first)).maxAge, 1 days);
         assertEq(core.admissionParams(address(second)).maxAge, 30 days);
     }
 
     function test_listAdapter_refusesMaxAgeOutsideRange() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 0));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0, 0));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 1 days - 1));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1, 0));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 30 days + 1));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1, 0));
     }
 
     function test_read_treatsTheAgeBoundaryAsFreshAndFutureTimestampAsStale() public {
@@ -319,7 +319,7 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), CAP);
         core.fund(2 * CAP);
         core.delistAdapter(address(first));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500, 21 days));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500, 21 days, 7 days));
         assertEq(core.aycMarked(address(first)), 0);
         assertEq(core.admissionParams(address(first)).exposureCap, 40e6, "new row, not the old one");
         assertEq(core.adapters(0), address(first));
