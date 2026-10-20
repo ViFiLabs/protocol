@@ -440,10 +440,11 @@ library Deploy {
 
     /// @notice The Permit2 nonce an Issuer signs its seed for `currencyName` under, through
     /// `keeper_` on `chainId`.
-    /// @dev DETERMINISTIC, SO A RE-SIGN REPLACES RATHER THAN ADDS. Permit2's nonces are unordered
-    /// bits; deriving this one from the currency means a second `sign-issuer-permit` run (a later
-    /// deadline, re-mined hooks) produces a permit for the same bit, and whichever is redeemed
-    /// first spends the other.
+    /// @dev DETERMINISTIC, SO AT MOST ONE VERSION SEEDS. Permit2's nonces are unordered bits, and
+    /// every `sign-issuer-permit` run for the currency (a later deadline, re-mined hooks) signs the
+    /// same bit. A re-sign does not revoke an earlier version: each stays redeemable until one is
+    /// redeemed, which spends the bit for all of them, or until its own deadline passes. Never
+    /// invalidate the bit by hand: that also refuses every later re-sign through this keeper.
     /// @dev PER KEEPER, BECAUSE PERMIT2 OUTLIVES A GENESIS. Every genesis deploys a new keeper but
     /// reuses the chain's Permit2, where the bit an earlier keeper's admission spent stays spent;
     /// without the keeper, the same Issuer could never re-sign that currency after a redeploy.

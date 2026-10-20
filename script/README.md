@@ -256,8 +256,12 @@ writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admis
 - **The genesis rate** is signed because the batch, not the params, sets it on the gate. A batch
   that registers another rate is refused, even when its seed fits the cap.
 - **The nonce** is derived from the keeper, currency and chain (`Deploy.issuerPermitNonce`), so
-  re-signing (a later deadline, re-mined hooks) replaces the earlier permit rather than adding a
-  second one, and a fresh genesis's keeper signs under a bit no earlier admission spent.
+  every version of the permit signs the same bit, and at most one version can seed the currency.
+  A fresh genesis's keeper signs under a bit no earlier admission spent.
+- **Re-signing does not revoke.** After a re-sign (a later deadline, re-mined hooks), the earlier
+  version stays valid until one version is redeemed or the earlier deadline passes. Keep
+  `PERMIT_DEADLINE` short. Do not invalidate the nonce in Permit2 by hand: that also blocks
+  every later re-sign through this keeper.
 - **`PERMIT_DEADLINE`** must outlast the Curator's delay: a delayed Curator redeems the permit only
   when the execute batch runs. The proposal refuses a deadline inside the delay.
 - **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script,
