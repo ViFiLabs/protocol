@@ -1,5 +1,5 @@
 {
-  "OracleGate bytecode size": "5997",
+  "OracleGate bytecode size": "5956",
   "OracleGate.bindProofRequest": "139012",
   "OracleGate.isBound": "11209",
   "OracleGate.isStale": "5014",
@@ -12,7 +12,7 @@
   "OracleGate.setTauM": "50294",
   "OracleGate.setTauO": "50162",
   "OracleGate.setTauStale": "50008",
-  "OracleZk bytecode size": "8143",
+  "OracleZk bytecode size": "8102",
   "OracleZk.latestPrint": "2508",
   "OracleZk.proofRequests": "7234"
 }

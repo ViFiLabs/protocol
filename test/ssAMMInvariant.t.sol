@@ -435,6 +435,11 @@ contract ssAMMInvariantTest is ForkFixture {
         // a real row to act on, rather than every run starting from an empty book.
         handler.deposit(1_000e18, 1_000e6, 0);
 
+        // ONE FIXED SENDER, NOT FOUNDRY'S DEFAULT OF A FRESH RANDOM ADDRESS PER CALL. On a
+        // fork every sender is an account read, and a random one is never in the RPC cache,
+        // so the default spent thousands of archive-node reads per run and drew HTTP 429s
+        // that failed the merge gate. No handler reads msg.sender, so one caller loses nothing.
+        targetSender(makeAddr("invariantSender"));
         targetContract(address(handler));
         // EXPLICIT, NOT FOUNDRY'S DEFAULT "every external non-view function" SCAN. Making
         // `assertLedgerTracksCustody` non-view (the ghost-state fix above needed it to be
