@@ -157,9 +157,10 @@ library AycLib {
             try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
                 // An emptied venue is worth zero, so what is left of its watermark is a loss the
                 // slack absorbed and nobody booked. Keeping it would block delisting and count as
-                // backing if the venue went silent.
-                marked[venue] =
-                    consumed >= marked[venue] || BaseAYCAdapter(venue).principal() == 0 ? 0 : marked[venue] - consumed;
+                // backing if the venue went silent. A pull of the whole `live` empties it:
+                // `withdrawExact` zeroes the principal when the payout reaches the value it reads,
+                // and that value is `live` in this transaction.
+                marked[venue] = consumed >= marked[venue] || pull == live ? 0 : marked[venue] - consumed;
                 if (consumed > pull) friction += consumed - pull;
             } catch (bytes memory reason) {
                 lastReason = reason;
