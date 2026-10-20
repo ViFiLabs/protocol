@@ -173,8 +173,14 @@ before 2026-10-11. That cadence is observed, not promised, and the mainnet
 `AdapterPriceAging` warns when a trusted venue reaches 70% of `maxAge`. For sUSDS this is
 21 days. Every mark emits it while the age stays in the warning window, and it keeps no storage.
 `markYield` is permissionless, so a bot can call it to get the signal. When it fires for sUSDS,
-the keeper calls the mainnet `refresh`. Confirm the Base forwarder address on a fork before you
-rely on it. It only warns. The gate and the silent rule are unchanged.
+the keeper calls the mainnet `refresh`. It only warns. The gate and the silent rule are unchanged.
+
+The relay path, checked on 2026-10-20: PSM3's rate provider on Base is `SSRAuthOracle`
+`0x65d946e533748A998B1f0E430803e39A6388f7a1`. Its only `DATA_PROVIDER_ROLE` holder is the receiver
+`0x212871A1C235892F86cAB30E937e18c94AEd8474`, whose `l1Authority` is the Ethereum forwarder
+`0xB2833392527f41262eB0E3C7b47AFbe030ef188E`. Spark's address registry lists it as
+`BASE_SSR_FORWARDER`, `SSROracleForwarderOptimism` at `dc9fc30`, where `refresh(uint32 gasLimit)`
+is `public` with no access check. On that day the relay was 12.85 days old.
 
 Known limit, left open on purpose: after its window, a venue that never answers again is priced at
 its watermark, so its loss falls on the holders who stay, up to its exposure cap. It cannot be
