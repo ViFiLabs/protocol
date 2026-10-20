@@ -446,7 +446,9 @@ library WaterfallLib {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
-        uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // `tU` carries the purse and the reserved float, so it counts here for `_markLoss`'s reason.
+        uint256 booked =
+            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         // `booked` still counts every venue, unreadable ones included (`ctx.aU` and the escrow
         // total do not know which venues read this pass), so while any venue is unreadable
         // `gainBacking <= backing <= booked` keeps this at zero -- no gain books until every
