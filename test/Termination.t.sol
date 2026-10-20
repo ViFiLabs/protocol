@@ -3629,6 +3629,12 @@ contract TerminationTest is ForkFixture {
         _claimFiatWithUnmarkedYield(10_000, MAX_GAIN_BPS);
     }
 
+    /// @dev RUN COUNT CAPPED PER PROFILE, WITH A MEASUREMENT. Each run rebuilds a terminated
+    /// currency on the fork inside the fuzz body, about 25M gas: 10,000 runs of the three
+    /// tests took the PR gate's Termination suite to 1,020s, and 100,000 took ~45 min on the
+    /// merge gate, past its budget. The nightly profile keeps the full 100,000.
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_claimFiat_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
         _claimFiatWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
     }
@@ -3647,6 +3653,9 @@ contract TerminationTest is ForkFixture {
         _claimRentWithUnmarkedYield(10_000, MAX_GAIN_BPS);
     }
 
+    /// @dev Run count capped per profile; see test_fuzz_claimFiat_preservesUnmarkedYield.
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_claimRent_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
         _claimRentWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
     }
@@ -3667,6 +3676,9 @@ contract TerminationTest is ForkFixture {
         _contractionWithUnmarkedYield(10_000, MAX_GAIN_BPS);
     }
 
+    /// @dev Run count capped per profile; see test_fuzz_claimFiat_preservesUnmarkedYield.
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_contraction_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
         _contractionWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
     }

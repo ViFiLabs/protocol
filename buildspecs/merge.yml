@@ -26,9 +26,10 @@ env:
 phases:
   install:
     commands:
-      - curl -fsSL https://foundry.paradigm.xyz | bash
       - export PATH="$HOME/.foundry/bin:$PATH"
-      - foundryup --install "$FOUNDRY_VERSION"
+      # The toolchain comes back from the S3 cache below; download it only on a
+      # cache miss or a FOUNDRY_VERSION bump.
+      - 'forge --version 2>/dev/null | head -n 1 | grep -qxF "forge Version: ${FOUNDRY_VERSION#v}" || { curl -fsSL https://foundry.paradigm.xyz | bash && foundryup --install "$FOUNDRY_VERSION"; }'
       - git submodule update --init --recursive
       # Pinned like the toolchain: the VARQ differential suite shells out to
       # mpmath over FFI (test/differential/optimal_r.py).
@@ -53,12 +54,24 @@ phases:
       - forge lint --only-lint=unsafe-typecast src
       - forge test --isolate -vvv
 
-# Forge caches fork state per chain and block under ~/.foundry/cache/rpc, and
-# the fork suites pin Addresses.FORK_BLOCK, so every run reads the same
-# immutable state. Carrying the cache between builds turns those reads into
-# disk hits instead of archive-node calls that the RPC rate-limits. Takes
-# effect only while the project's cache is set to S3 in CodeBuild; with
+# Carried between builds through the project's S3 cache:
+# - fork state: forge caches it per chain and block under ~/.foundry/cache/rpc,
+#   and the fork suites pin Addresses.FORK_BLOCK, so every run reads the same
+#   immutable state. The cache turns those reads into disk hits instead of
+#   archive-node calls that the RPC rate-limits.
+# - the toolchain (forge, solc, pip wheels), so install skips the downloads.
+# - the compile cache: forge rebuilds only sources whose content hash changed.
+#   cache/fuzz and cache/invariant stay out on purpose: forge replays persisted
+#   failures, so carrying them would let one branch's counterexamples run on
+#   another and break the fixed-seed reproducibility the profiles rely on.
+# Takes effect only while the project's cache is set to S3 in CodeBuild; with
 # NO_CACHE this block is ignored.
 cache:
   paths:
+    - "/root/.foundry/bin/**/*"
+    - "/root/.foundry/versions/**/*"
     - "/root/.foundry/cache/rpc/**/*"
+    - "/root/.svm/**/*"
+    - "/root/.cache/pip/**/*"
+    - "out/**/*"
+    - "cache/solidity-files-cache.json"
