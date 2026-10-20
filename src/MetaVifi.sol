@@ -669,7 +669,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @notice What each AYC position was worth at the last recognition, USDC 6 dp. The
     /// difference between its watermark and its live valuation is the unrecognized gain.
     /// @dev MOVED BY EVERY DEPOSIT AND WITHDRAWAL, not only by `markYield`. A deposit raises
-    /// `aycValue()` by roughly what it sent, and if this did not follow it the next mark
+    /// `AycLib.value` by roughly what it sent, and if this did not follow it the next mark
     /// would recognize the principal as income and credit the purses with money that was
     /// already booked. The two writers below adjust it by what the venue ACTUALLY
     /// realized and consumed, which are the same numbers they book friction from.
@@ -2200,7 +2200,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev ITS PRECONDITION IS WHAT KEEPS IT FROM BEING A STANDALONE ATTACK, AND THE PRECONDITION
     /// IS NOT INDUCIBLE -- `terminate`'s argument, unchanged. `_realizationNeed` needs
     /// `residual > vaultClaim`: an unbooked impairment past the WHOLE protocol-wide Vault claim,
-    /// driven by `aycValue()`, an ERC-4626 share price a donation only pushes UP and a withdrawal
+    /// driven by `AycLib.value`, an ERC-4626 share price a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFEs bearing it;
     /// it cannot manufacture one. The keeper gate and the vpAMM door (D108, D114) narrow it to
     /// swaps in an earlier lock: nothing can swap the vpAMM ahead of these reads in the same lock.
@@ -2664,7 +2664,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// the zero-capacity arm falls back on are one number, formed on whichever arm runs.
     /// @dev `_impairmentResidual` RUNS EXACTLY ONCE PER CALL, ON EITHER ARM. It used to run twice
     /// — once for this door's own first half and again inside the share — each pass costing an
-    /// external `aycValue()` and two registry sweeps. The first half now comes from
+    /// external `AycLib.value` and two registry sweeps. The first half now comes from
     /// `_realizationNeed` on the arm that reaches it, and the zero-capacity arm asks
     /// `_impairmentResidual` itself because it cannot reach the share at all.
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED, AND THE SWAP WIDENED IT.
@@ -2680,7 +2680,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev ITS PRECONDITION IS WHAT KEEPS IT FROM BEING A STANDALONE ATTACK, AND THE
     /// PRECONDITION IS NOT INDUCIBLE. The FIRST half needs `residual > vaultClaim`, i.e. an
     /// unbooked impairment past the WHOLE protocol-wide Vault claim; `residual` is driven by
-    /// `aycValue()`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
+    /// `AycLib.value`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFE being
     /// closed; it cannot manufacture one. The keeper gate and the vpAMM door (D108, D114) keep a
     /// swap out of the lock these reads run in; a swap in an earlier lock is #189's residual.
@@ -3227,7 +3227,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev THE TERMS, NAMED. `booked` is canon's `M_U = A_U + Sum_i E_U(i)` (`:154`) over the
     /// WHOLE registry, terminated entries included, because a closed VFE's claims are still
     /// owed. The LIVE value it is measured against is the core's own idle USDC balance plus
-    /// `aycValue()` -- and that second term is a realizable MARK, not a USDC balance: the AYC
+    /// `AycLib.value` -- and that second term is a realizable MARK, not a USDC balance: the AYC
     /// position is held in the venue's own asset and priced back through the venue that would
     /// pay it. `residual` is `booked - live` floored at zero, so it is exactly the amount by
     /// which canon's singleton bound `M_U <= value(USDC + AYC)` (`:154`) is violated, and zero
@@ -3425,21 +3425,10 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    /// @dev Body in `AycLib.value`, shared with `WaterfallLib`. This is the second term of
-    /// canon's backing bound (`core-maths.md:154`): realizable previews rounded DOWN, not
-    /// cost basis. With no listed venue it is zero. A failed preview contributes that
-    /// venue's watermark; `aycStatus` exposes which reads failed.
-    function aycValue() public view returns (uint256) {
-        return AycLib.value(ayc, aycMarked);
-    }
-
-    /// @inheritdoc IAYCRegistry
-    function aycFrozenHeld() external view returns (uint256) {
-        return AycLib.frozenHeld(ayc, aycMarked);
-    }
-
-    /// @inheritdoc IAYCRegistry
-    function aycStatus() external view returns (uint256 total, address[] memory unreadable) {
+    /// @dev Body in `AycLib.status`. `total` is the second term of canon's backing bound
+    /// (`core-maths.md:154`), the same sum `AycLib.value` gives `WaterfallLib`. One view serves
+    /// all three numbers because each wrapper of a library call costs the core about 108 bytes.
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
         return AycLib.status(ayc, aycMarked);
     }
 

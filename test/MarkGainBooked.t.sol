@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -36,7 +37,7 @@ contract MarkGainBookedTest is AycFixture {
     }
 
     function _backing() internal view returns (uint256) {
-        return IERC20(Addresses.USDC).balanceOf(address(meta)) + meta.aycValue();
+        return IERC20(Addresses.USDC).balanceOf(address(meta)) + aycValueOf(meta);
     }
 
     function _slack() internal view returns (uint256) {

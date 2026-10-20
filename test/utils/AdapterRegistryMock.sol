@@ -19,7 +19,8 @@ contract AdapterRegistryMock {
     }
 
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
-        return
-            DataTypes.AdmissionParams(type(uint256).max, configured[venue] ? gains[venue] : i_defaultGainBps, 21 days, 7 days);
+        return DataTypes.AdmissionParams(
+            type(uint256).max, configured[venue] ? gains[venue] : i_defaultGainBps, 21 days, 7 days
+        );
     }
 }

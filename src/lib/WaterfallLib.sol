@@ -177,7 +177,7 @@ library WaterfallLib {
     /// multi-venue form of this identity, below); every path here keeps the bound — genesis,
     /// `putFloat`/`drawFloat`, `deployIdle` and `_makeDeliverable` (which book their friction),
     /// the fee skims, and this mark, which advances the watermark by what it BOOKED. Subtract
-    /// it and `slack >= aycValue() - aycMarked[venue]`, which is negative exactly when this
+    /// it and `slack >= AycLib.value - aycMarked[venue]`, which is negative exactly when this
     /// branch is entered. So the only backing stage 1 can spend is backing the marked venue
     /// does not account for: a bare USDC donation today (`_makeDeliverable` says why a donation books
     /// nothing), and in the general shape a SECOND venue's unrecognized gain.
@@ -592,7 +592,7 @@ library WaterfallLib {
     /// about which side of the ladder the protocol is on.
     /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT. The mark already holds the
     /// venue's live valuation in hand -- it is what decided the branch -- so it forms `backing`
-    /// from that rather than paying `aycValue()` a second time, and it needs the residual before
+    /// from that rather than paying `AycLib.value` a second time, and it needs the residual before
     /// it has spent anything. The quantity is the same; the read is not free there.
     /// @dev `residual` CLAMPS AT ZERO RATHER THAN UNDERFLOWING, because the bound is an
     /// inequality and the slack side of it is the ordinary state: `value(AUM) >= M_U` is what

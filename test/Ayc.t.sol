@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
+import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -258,7 +259,7 @@ contract AycTest is AycFixture {
         emit IMetaVifi.AdapterDelisted(address(adapter));
         meta.delistAdapter(address(adapter));
         assertEq(meta.adapterCount(), 0);
-        assertEq(meta.aycValue(), 0);
+        assertEq(aycValueOf(meta), 0);
     }
 
     function test_delistAdapter_revertsForAnUnappointedCaller() public {
@@ -296,7 +297,7 @@ contract AycTest is AycFixture {
     /// term absent rather than a question that cannot be asked.
     function test_aycValue_isZeroWhenNoVenueIsBound() public {
         MetaVifi fresh = _deployCore();
-        assertEq(fresh.aycValue(), 0, "no venue, no AYC");
+        assertEq(aycValueOf(fresh), 0, "no venue, no AYC");
     }
 
     /// @dev The core reports the VENUE's own realizable number and does not recompute or
@@ -305,8 +306,8 @@ contract AycTest is AycFixture {
     function test_aycValue_isTheVenuesRealizableValuation() public {
         _createNgn();
         meta.deployIdle(address(adapter), 25_000e6);
-        assertGt(meta.aycValue(), 0, "not vacuous: dollars really are deployed");
-        assertEq(meta.aycValue(), adapter.valuationInUSDC(), "the core reports the venue's own valuation");
+        assertGt(aycValueOf(meta), 0, "not vacuous: dollars really are deployed");
+        assertEq(aycValueOf(meta), adapter.valuationInUSDC(), "the core reports the venue's own valuation");
     }
 
     /*  deploying idle dollars  */
@@ -323,7 +324,7 @@ contract AycTest is AycFixture {
 
         assertEq(idleBefore - _idle(), 25_000e6, "the dollars left the core");
         assertEq(IERC20(Addresses.SUSDS).balanceOf(address(meta)), 0, "and the core holds no sUSDS itself");
-        assertApproxEqAbs(meta.aycValue(), 25_000e6, 1, "the venue holds them, realizable to within its own rounding");
+        assertApproxEqAbs(aycValueOf(meta), 25_000e6, 1, "the venue holds them, realizable to within its own rounding");
     }
 
     function test_deployIdle_revertsForAnUnappointedCaller() public {
@@ -371,12 +372,12 @@ contract AycTest is AycFixture {
     function test_deployIdle_booksTheVenuesFrictionAgainstTheFloat() public {
         bytes32 id = _createNgn();
         uint256 floatBefore = meta.aU();
-        uint256 backingBefore = _idle() + meta.aycValue();
+        uint256 backingBefore = _idle() + aycValueOf(meta);
 
         meta.deployIdle(address(adapter), 25_000e6);
 
         uint256 charged = floatBefore - meta.aU();
-        uint256 lost = backingBefore - (_idle() + meta.aycValue());
+        uint256 lost = backingBefore - (_idle() + aycValueOf(meta));
         assertEq(charged, 1, "the measured friction: 1 raw USDC unit, charged to the float");
         assertEq(charged, lost, "the float is debited exactly what the backing lost, no more and no less");
         _assertBackingCoversBuckets(_ids(id), "after deployIdle");
@@ -387,11 +388,11 @@ contract AycTest is AycFixture {
         uint256 reserved = meta.aU() - 1;
         vm.prank(lp);
         assertEq(meta.reserveFloat(reserved), reserved);
-        uint256 backingBefore = _idle() + meta.aycValue();
+        uint256 backingBefore = _idle() + aycValueOf(meta);
 
         meta.deployIdle(address(adapter), 25_000e6);
 
-        assertEq(backingBefore - (_idle() + meta.aycValue()), 1, "the venue cost one raw USDC unit");
+        assertEq(backingBefore - (_idle() + aycValueOf(meta)), 1, "the venue cost one raw USDC unit");
         assertEq(meta.aU(), reserved, "the last free unit paid the cost");
         assertEq(meta.aResU(), reserved, "the nominal reserve did not change");
         assertEq(meta.maxDraw(), reserved, "every reservation is still backed");
@@ -411,7 +412,7 @@ contract AycTest is AycFixture {
         assertEq(meta.aU(), reserved);
         assertEq(meta.aResU(), reserved);
         assertEq(_idle(), idleBefore, "the refused deployment moved no USDC");
-        assertEq(meta.aycValue(), 0);
+        assertEq(aycValueOf(meta), 0);
     }
 
     function test_deployIdle_frictionDoesNotReadCurrencyTokens() public {
@@ -468,7 +469,7 @@ contract AycTest is AycFixture {
     function test_drawFloat_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
         meta.deployIdle(address(adapter), _idle());
-        uint256 aycBefore = meta.aycValue();
+        uint256 aycBefore = aycValueOf(meta);
         uint256 draw = 20_000e6;
 
         vm.prank(lp);
@@ -476,7 +477,7 @@ contract AycTest is AycFixture {
 
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received exactly what it asked for");
         assertEq(_idle(), 0, "the core kept none of it back");
-        assertApproxEqAbs(aycBefore - meta.aycValue(), draw, 1, "and the venue's position fell by it");
+        assertApproxEqAbs(aycBefore - aycValueOf(meta), draw, 1, "and the venue's position fell by it");
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
@@ -487,14 +488,14 @@ contract AycTest is AycFixture {
         vm.prank(lp);
         meta.accrueManagerFee(1_000e6);
         meta.deployIdle(address(adapter), _idle());
-        uint256 aycBefore = meta.aycValue();
+        uint256 aycBefore = aycValueOf(meta);
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
         meta.collectManagerFee(address(this), 1_000e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1_000e6, "the Owner was paid in full");
         assertEq(meta.tU(), 0, "the purse is empty");
-        assertApproxEqAbs(aycBefore - meta.aycValue(), 1_000e6, 1, "and the venue's position fell by it");
+        assertApproxEqAbs(aycBefore - aycValueOf(meta), 1_000e6, 1, "and the venue's position fell by it");
         _assertBackingCoversBuckets(_ids(id), "after a purse collection that reached into the venue");
     }
 
@@ -549,7 +550,7 @@ contract AycTest is AycFixture {
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycFrozenHeldOf(meta), held);
 
         meta.collectManagerFee(address(this), 1_000e6);
 
@@ -562,12 +563,12 @@ contract AycTest is AycFixture {
     function test_drawFloat_leavesTheVenueAloneWhenIdleCovers() public {
         _createNgn();
         meta.deployIdle(address(adapter), 25_000e6);
-        uint256 aycBefore = meta.aycValue();
+        uint256 aycBefore = aycValueOf(meta);
 
         vm.prank(lp);
         meta.drawFloat(10_000e6);
 
-        assertEq(meta.aycValue(), aycBefore, "the venue was not touched");
+        assertEq(aycValueOf(meta), aycBefore, "the venue was not touched");
         assertGt(_idle(), 0, "because the core still held idle dollars to pay from");
     }
 
@@ -612,8 +613,8 @@ contract AycTest is AycFixture {
         IERC20(Addresses.USDC).approve(Addresses.PSM3, donation);
         IPSM3(Addresses.PSM3).swapExactIn(Addresses.USDC, Addresses.SUSDS, donation, 0, address(adapter), 0);
         assertEq(meta.aycMarked(address(adapter)), marked, "a donation does not write the watermark");
-        assertGt(meta.aycValue(), marked, "the position has real unmarked yield");
-        uint256 before = meta.aycValue();
+        assertGt(aycValueOf(meta), marked, "the position has real unmarked yield");
+        uint256 before = aycValueOf(meta);
         uint256 draw = Math.min(basis * fractionBps / 10_000, meta.maxDraw() - 10);
 
         vm.prank(lp);
@@ -622,9 +623,9 @@ contract AycTest is AycFixture {
         uint256 gross = IPSM3(Addresses.PSM3)
             .previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, IERC20(Addresses.SUSDS).balanceOf(address(adapter)));
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received the exact payout");
-        assertApproxEqAbs(meta.aycValue(), gross, 4, "the remaining yield is visible after the withdrawal");
-        assertApproxEqAbs(before - meta.aycValue(), draw, 4, "only rounding is charged as friction");
-        assertLe(meta.aycMarked(address(adapter)), meta.aycValue());
+        assertApproxEqAbs(aycValueOf(meta), gross, 4, "the remaining yield is visible after the withdrawal");
+        assertApproxEqAbs(before - aycValueOf(meta), draw, 4, "only rounding is charged as friction");
+        assertLe(meta.aycMarked(address(adapter)), aycValueOf(meta));
         _assertBackingCoversBuckets(new bytes32[](0), "after a draw against unmarked yield");
     }
 
@@ -662,8 +663,8 @@ contract AycTest is AycFixture {
         // `M_U` by the same amount the backing dropped and leaves the inequality below true
         // for entirely the wrong reason. The bound is only a statement about backing while
         // there is an AYC term on the right-hand side to be wrong about.
-        assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
-        assertLe(mU, IERC20(Addresses.USDC).balanceOf(address(meta)) + meta.aycValue(), "M_U <= value(AUM)");
+        assertGt(aycValueOf(meta), 0, "not vacuous: the AYC term is real");
+        assertLe(mU, IERC20(Addresses.USDC).balanceOf(address(meta)) + aycValueOf(meta), "M_U <= value(AUM)");
     }
 
     /// @dev AND IT IS NOT VACUOUS. `assertLe` passes for free against a backing figure that
@@ -675,7 +676,7 @@ contract AycTest is AycFixture {
         bytes32 id = _createNgn();
         meta.deployIdle(address(adapter), _idle());
         MetaVifi.Currency memory c = meta.currency(id);
-        assertEq(meta.aU() + c.sU + c.hU + c.qU + c.bU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
+        assertEq(meta.aU() + c.sU + c.hU + c.qU + c.bU, _idle() + aycValueOf(meta), "M_U == value(USDC) + value(AYC)");
         assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
     }
 
@@ -709,7 +710,7 @@ contract AycTest is AycFixture {
         uint256 draw = meta.maxDraw() / 2;
         vm.prank(lp);
         meta.drawFloat(draw);
-        assertGt(meta.aycValue(), 0, "the venue paid and still holds a position");
+        assertGt(aycValueOf(meta), 0, "the venue paid and still holds a position");
         _assertBackingCoversBuckets(_ids(a, b), "after a drawFloat that reached into the venue");
 
         // The two escrows are unequal, so neither can stand in for the sum above.
@@ -738,7 +739,7 @@ contract AycTest is AycFixture {
         vm.warp(block.timestamp + 30 days);
         _refreshSusdsRho();
 
-        uint256 unrecognized = meta.aycValue() - meta.aycMarked(address(adapter));
+        uint256 unrecognized = aycValueOf(meta) - meta.aycMarked(address(adapter));
         assertGt(unrecognized, 0, "the venue earned something over 30 days");
         assertEq(meta.navL(), navBefore, "and navL cannot see it until it is marked");
 
@@ -775,11 +776,11 @@ contract AycTest is AycFixture {
         // Deploying a fixed amount and leaving idle behind makes `_fund` a no-op and the
         // test vacuous — it then passes whether or not the withdrawal is booked at all.
         meta.deployIdle(address(adapter), _idle());
-        uint256 aycBefore = meta.aycValue();
+        uint256 aycBefore = aycValueOf(meta);
 
         vm.prank(lp);
         meta.drawFloat(4_000e6);
-        assertLt(meta.aycValue(), aycBefore, "the draw really came out of the venue");
+        assertLt(aycValueOf(meta), aycBefore, "the draw really came out of the venue");
 
         uint256 y = keeper.markYield();
         assertEq(y, 0, "principal leaving is not a loss, and nothing is recognized");
@@ -926,7 +927,7 @@ contract AycTest is AycFixture {
         uint256 purseA = _cU(meta, a);
         uint256 purseB = _cU(meta, b);
         uint256 markedBefore = meta.aycMarked(address(adapter));
-        uint256 gain = meta.aycValue() - markedBefore;
+        uint256 gain = aycValueOf(meta) - markedBefore;
 
         uint256 y = keeper.markYield();
 
@@ -934,7 +935,7 @@ contract AycTest is AycFixture {
         assertEq(_cU(meta, b) - purseB, Math.mulDiv(gain, eB, eA + eB), "GHS took its own, not the same one");
         assertEq((_cU(meta, a) - purseA) + (_cU(meta, b) - purseB), y, "and the two shares are the whole recognition");
         assertEq(meta.aycMarked(address(adapter)), markedBefore + y, "the watermark advanced by what was booked");
-        assertEq(meta.aycValue() - meta.aycMarked(address(adapter)), gain - y, "the floored remainder is still slack");
+        assertEq(aycValueOf(meta) - meta.aycMarked(address(adapter)), gain - y, "the floored remainder is still slack");
         _assertBackingCoversBuckets(_ids(a, b), "after a split mark");
     }
 
@@ -973,7 +974,7 @@ contract AycTest is AycFixture {
         meta.deployIdle(address(adapter), _idle());
         vm.warp(block.timestamp + 30 days);
         _refreshSusdsRho();
-        uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
+        uint256 gain = aycValueOf(meta) - meta.aycMarked(address(adapter));
         uint256 purseA = _cU(meta, a);
 
         keeper.markYield();
@@ -992,7 +993,7 @@ contract AycTest is AycFixture {
 
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 floatBefore = meta.aU();
-        assertGt(meta.aycValue(), marked, "the venue earned something over 30 days");
+        assertGt(aycValueOf(meta), marked, "the venue earned something over 30 days");
 
         assertEq(keeper.markYield(), 0, "with no VFE to credit, nothing is recognized");
         assertEq(meta.aU(), floatBefore, "and nothing leaked into the float");

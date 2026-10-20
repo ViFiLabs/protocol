@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -340,7 +341,7 @@ contract ContractionTest is ContractionFixture {
         assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
         uint256 expected = _optR(id, exitF) / 1e12;
         expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18, Math.Rounding.Ceil);
-        uint256 venueBefore = meta.aycValue();
+        uint256 venueBefore = aycValueOf(meta);
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 aUBefore = meta.aU();
 
@@ -350,7 +351,7 @@ contract ContractionTest is ContractionFixture {
         assertEq(usdcOut, expected, "the exit pays what the quadratic priced");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
         assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
-        assertEq(venueBefore - meta.aycValue(), usdcOut + friction, "the venue fell by the payout plus friction");
+        assertEq(venueBefore - aycValueOf(meta), usdcOut + friction, "the venue fell by the payout plus friction");
         assertEq(markedBefore - meta.aycMarked(address(adapter)), usdcOut + friction, "the watermark followed it");
     }
 
@@ -534,7 +535,7 @@ contract ContractionTest is ContractionFixture {
         assertGt(paid, 0);
         assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
         assertEq(meta.aycMarked(address(adapter)), held);
-        (, address[] memory failed) = meta.aycStatus();
+        (, address[] memory failed,) = meta.aycStatus();
         assertEq(failed.length, 1);
         assertEq(failed[0], address(adapter));
     }
@@ -550,7 +551,7 @@ contract ContractionTest is ContractionFixture {
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycFrozenHeldOf(meta), held);
 
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
 

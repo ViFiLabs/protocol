@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -301,7 +302,7 @@ contract SepoliaDeploymentTest is Test {
         meta.deployIdle(meta.adapters(0), VENUE_DEPOSIT);
         assertEq(adapter.principal(), VENUE_DEPOSIT, "the basis is the dollars in");
         assertGt(vault.balanceOf(address(adapter)), 0, "the vault holds the position");
-        assertEq(meta.aycValue(), VENUE_DEPOSIT, "marked at basis");
+        assertEq(aycValueOf(meta), VENUE_DEPOSIT, "marked at basis");
 
         // 2. Yield arrives as a donation: the mock vault has no strategy.
         uint256 vaultBal = IERC20(address(usdc)).balanceOf(address(vault));

@@ -121,11 +121,12 @@ A venue is silent when its valuation or price-age read reverts, or its price is 
 A silent venue stays at its watermark. It books no gain and no loss. `aycStatus` lists it and
 `AdapterUnreadable` reports it. A watermark is stale and does not prove cash. It is a placeholder.
 
-While a silent venue holds a watermark, every door that strikes a price from `aycValue` closes:
-`VifiUSDC.deposit`, `mint` and `fulfillEpoch` revert, and `aycFrozenHeld` is the sum that decides
-it. A deposit closes for the same reason as a strike: a hidden gain dilutes the holders the same
-way a hidden loss does. `deployIdle` refuses a silent venue because it moves existing backing and
-adds none.
+While a silent venue holds a watermark, every door that strikes a price from the AYC total closes:
+`VifiUSDC.deposit`, `mint` and `fulfillEpoch` revert. The `frozenHeld` return of `aycStatus` is
+the sum that decides it. The core serves the total, the silent venues and this sum through one
+view, because each view that wraps a library call costs it about 108 bytes. A deposit closes for
+the same reason as a strike: a hidden gain dilutes the holders the same way a hidden loss does.
+`deployIdle` refuses a silent venue because it moves existing backing and adds none.
 
 The claims at a fixed price stay open, because none of them reads the AYC value: `contraction`
 (Fiat at `P_R`, CM Prop 5), `claimRent` (Beta), `claimFiat`, `drawFloat` for an epoch already
@@ -149,7 +150,7 @@ delisted, and a later silence would count the leftover as backing.
 
 The freeze is per venue and ends on its own. The admission row fixes `freezeWindow`, from 0 to
 the pause ceiling `i_pauseMax`. The first `markYield` that sees the venue silent writes
-`silentSince`, and the venue counts in `aycFrozenHeld` until `silentSince + freezeWindow`. A
+`silentSince`, and the venue counts in `frozenHeld` until `silentSince + freezeWindow`. A
 later mark does not restart the clock, and the first trusted read clears it. Until a mark has
 seen the silence, the venue counts, unless its window is zero. Zero means no silent-venue freeze:
 the venue stays at its watermark and closes no door. A longer stop is a Guardian `pause`, which

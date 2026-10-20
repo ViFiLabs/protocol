@@ -85,9 +85,9 @@ interface IMetaVifiFloat {
     /// @dev The bound AYC venue, its realizable value (USDC 6 dp) and its marked watermark. Read
     /// only by the previews, to bound the gain the next mark will book.
     function adapter() external view returns (address);
-    function aycValue() external view returns (uint256);
-    /// @dev The held silent-venue value that closes every door striking a vault price, USDC 6 dp.
-    function aycFrozenHeld() external view returns (uint256);
+    /// @dev The AYC value, the silent venues, and the held silent-venue value that closes every
+    /// door striking a vault price, USDC 6 dp.
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
     function aycMarked(address venue) external view returns (uint256);
 }
 
@@ -461,7 +461,7 @@ contract VifiUSDC is
     /// @dev Closes the doors that strike a price while a silent venue holds a watermark nothing
     /// confirms. Claims of a struck epoch keep their fixed price, so they stay open.
     function _requireNotFrozen() internal view {
-        uint256 held = IMetaVifiFloat(i_metaVifi).aycFrozenHeld();
+        (,, uint256 held) = IMetaVifiFloat(i_metaVifi).aycStatus();
         if (held != 0) revert Errors.AYC__VenueFrozen(held);
     }
 
@@ -593,7 +593,7 @@ contract VifiUSDC is
     /// a higher nav previews no more shares for a deposit and no fewer assets for a mint.
     function _previewNav() internal view returns (uint256) {
         IMetaVifiFloat core = IMetaVifiFloat(i_metaVifi);
-        uint256 live = core.aycValue();
+        (uint256 live,,) = core.aycStatus();
         uint256 marked = core.aycMarked(core.adapter());
         return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
     }
@@ -608,7 +608,9 @@ contract VifiUSDC is
     /// @dev Whether a deposit or mint can go through: not paused, no unbooked loss (the mark would
     /// refuse), and a defined price (`_priceDefined`).
     function _depositOpen() internal view returns (bool) {
-        if (_isPaused() || IMetaVifiFloat(i_metaVifi).aycFrozenHeld() != 0) return false;
+        if (_isPaused()) return false;
+        (,, uint256 frozenHeld) = IMetaVifiFloat(i_metaVifi).aycStatus();
+        if (frozenHeld != 0) return false;
         (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
         return lossMarked && _priceDefined();
     }

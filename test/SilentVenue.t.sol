@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -86,7 +87,7 @@ contract SilentVenueTest is AycFixture {
         );
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
         assertEq(meta.aycMarked(address(silent)), 0);
-        assertEq(meta.aycFrozenHeld(), 0);
+        assertEq(aycFrozenHeldOf(meta), 0);
 
         silent.setPriceUpdatedAt(block.timestamp);
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
@@ -99,15 +100,15 @@ contract SilentVenueTest is AycFixture {
         uint256 watermark = meta.aycMarked(address(silent));
 
         silent.setPriceUpdatedAt(block.timestamp + 1);
-        (, address[] memory unreadable) = meta.aycStatus();
+        (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(silent));
-        assertEq(meta.aycFrozenHeld(), watermark);
+        assertEq(aycFrozenHeldOf(meta), watermark);
 
         silent.setPriceUpdatedAt(block.timestamp);
-        (, unreadable) = meta.aycStatus();
+        (, unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 0);
-        assertEq(meta.aycFrozenHeld(), 0);
+        assertEq(aycFrozenHeldOf(meta), 0);
     }
 
     function test_priceAgeAtWarningBoundaryEmitsWhileTrusted() public {
@@ -117,8 +118,8 @@ contract SilentVenueTest is AycFixture {
         emit IMetaVifi.AdapterPriceAging(address(silent), AGE_WARN, 21 days);
         keeper.markYield();
 
-        assertEq(meta.aycFrozenHeld(), 0);
-        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(aycFrozenHeldOf(meta), 0);
+        (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 0);
     }
 
@@ -136,8 +137,8 @@ contract SilentVenueTest is AycFixture {
         vm.expectEmit(true, false, false, true, address(meta));
         emit IMetaVifi.AdapterPriceAging(address(silent), 21 days, 21 days);
         keeper.markYield();
-        assertEq(meta.aycFrozenHeld(), 0);
-        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(aycFrozenHeldOf(meta), 0);
+        (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 0);
 
         silent.setPriceUpdatedAt(block.timestamp - 21 days - 1);
@@ -176,9 +177,9 @@ contract SilentVenueTest is AycFixture {
         (beforeState.reserved, beforeState.backing, beforeState.lossMarked) = meta.vaultLiquidity();
         _makeStale();
 
-        assertEq(meta.aycValue(), beforeState.expectedValue);
+        assertEq(aycValueOf(meta), beforeState.expectedValue);
         {
-            (uint256 statusValue, address[] memory unreadable) = meta.aycStatus();
+            (uint256 statusValue, address[] memory unreadable,) = meta.aycStatus();
             assertEq(statusValue, beforeState.expectedValue);
             assertEq(unreadable.length, 1);
             assertEq(unreadable[0], address(silent));
@@ -197,7 +198,7 @@ contract SilentVenueTest is AycFixture {
         }
 
         // Contraction pays at a fixed price, so the held watermark does not close it.
-        assertEq(meta.aycFrozenHeld(), beforeState.held);
+        assertEq(aycFrozenHeldOf(meta), beforeState.held);
         (address holder, uint256 exitF) = _prepareContraction(id);
         _assertContractionPays(id, holder, exitF);
     }
@@ -213,7 +214,7 @@ contract SilentVenueTest is AycFixture {
         assertEq(keeper.markYield(), 0);
         assertEq(meta.aycMarked(address(silent)), 0);
         assertEq(meta.aU(), floatBefore - held);
-        assertEq(meta.aycFrozenHeld(), 0);
+        assertEq(aycFrozenHeldOf(meta), 0);
 
         (address holder, uint256 exitF) = _prepareContraction(id);
         _assertContractionPays(id, holder, exitF);
@@ -226,20 +227,20 @@ contract SilentVenueTest is AycFixture {
         silent.lose(VENUE_DEPOSIT);
         _makeStale();
 
-        uint256 valueBefore = meta.aycValue();
+        uint256 valueBefore = aycValueOf(meta);
         assertEq(valueBefore, adapter.valuationInUSDC() + held);
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycFrozenHeldOf(meta), held);
 
         uint256 donation = silent.principal() * 2;
         fundUSDC(address(silent), donation);
-        assertEq(meta.aycValue(), valueBefore);
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycValueOf(meta), valueBefore);
+        assertEq(aycFrozenHeldOf(meta), held);
 
         silent.setPriceUpdatedAt(block.timestamp);
         uint256 principal = silent.principal();
         uint256 ceiling = principal + principal * MAX_GAIN_BPS / 10_000;
-        assertEq(meta.aycValue(), adapter.valuationInUSDC() + ceiling);
-        assertEq(meta.aycFrozenHeld(), 0);
+        assertEq(aycValueOf(meta), adapter.valuationInUSDC() + ceiling);
+        assertEq(aycFrozenHeldOf(meta), 0);
     }
 
     /// @dev Covers a reverting valuation read and a stale price.
@@ -259,7 +260,7 @@ contract SilentVenueTest is AycFixture {
             if (cause == 0) silent.setUnreadable(true);
             else _makeStale();
 
-            assertEq(meta.aycValue(), expectedValue);
+            assertEq(aycValueOf(meta), expectedValue);
             vm.expectEmit(true, false, false, true, address(meta));
             emit IMetaVifi.AdapterUnreadable(address(silent), held);
             assertEq(keeper.markYield(), 0);
@@ -308,7 +309,7 @@ contract SilentVenueTest is AycFixture {
         uint256 floatAfterDraw = meta.aU();
         _fillFloat(MANAGER_FEE);
         assertEq(meta.aU(), floatAfterDraw + MANAGER_FEE);
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycFrozenHeldOf(meta), held);
     }
 
     /// @dev The freeze counts from the first mark that sees the silence, a later mark does not
@@ -318,18 +319,18 @@ contract SilentVenueTest is AycFixture {
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
         uint256 held = meta.aycMarked(address(silent));
         _makeStale();
-        assertEq(meta.aycFrozenHeld(), held, "no mark has seen the silence yet");
+        assertEq(aycFrozenHeldOf(meta), held, "no mark has seen the silence yet");
 
         keeper.markYield();
         uint256 start = block.timestamp;
         vm.warp(start + 7 days - 1);
         keeper.markYield();
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycFrozenHeldOf(meta), held);
 
         vm.warp(start + 7 days);
         _refreshSusdsRho();
-        assertEq(meta.aycFrozenHeld(), 0);
-        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(aycFrozenHeldOf(meta), 0);
+        (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(silent));
     }
@@ -341,15 +342,15 @@ contract SilentVenueTest is AycFixture {
         _makeStale();
         keeper.markYield();
         vm.warp(block.timestamp + 7 days);
-        assertEq(meta.aycFrozenHeld(), 0);
+        assertEq(aycFrozenHeldOf(meta), 0);
 
         silent.setPriceUpdatedAt(block.timestamp);
         keeper.markYield();
         _makeStale();
-        assertEq(meta.aycFrozenHeld(), held, "a new silence freezes again");
+        assertEq(aycFrozenHeldOf(meta), held, "a new silence freezes again");
         keeper.markYield();
         vm.warp(block.timestamp + 7 days - 1);
-        assertEq(meta.aycFrozenHeld(), held);
+        assertEq(aycFrozenHeldOf(meta), held);
     }
 
     function test_freezeWindowZero_neverFreezes() public {
@@ -359,8 +360,8 @@ contract SilentVenueTest is AycFixture {
         meta.deployIdle(address(open), VENUE_DEPOSIT);
         open.setUnreadable(true);
 
-        assertEq(meta.aycFrozenHeld(), 0);
-        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(aycFrozenHeldOf(meta), 0);
+        (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(open));
     }

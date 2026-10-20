@@ -153,8 +153,8 @@ contract MockMetaVifi {
         return address(this);
     }
 
-    function aycValue() external view returns (uint256) {
-        return unmarkedGain;
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
+        return (unmarkedGain, unreadable, aycFrozenHeld);
     }
 
     function aycMarked(address) external pure returns (uint256) {

@@ -270,10 +270,9 @@ contract GovernanceDelayTest is ForkFixture {
     /// effect is one readable pointer -- `meta.adapter()` -- so every test above can assert
     /// whether the scheduled call actually landed rather than only whether it reverted.
     function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
-        return
-            abi.encodeCall(
-                MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days))
-            );
+        return abi.encodeCall(
+            MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days))
+        );
     }
 
     function _testAdapter() internal returns (address) {

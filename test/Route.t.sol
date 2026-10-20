@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -147,7 +148,7 @@ contract RouteTest is ForkFixture {
 
         meta.deployIdle(meta.adapters(0), _idle());
         assertEq(_idle(), 0, "every idle dollar is in the venue before the exit is asked for");
-        uint256 venueBefore = meta.aycValue();
+        uint256 venueBefore = aycValueOf(meta);
         uint256 aUBefore = meta.aU();
 
         vm.startPrank(holder);
@@ -158,7 +159,7 @@ contract RouteTest is ForkFixture {
         assertGt(usdcOut, 0, "the route produced a real payment");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
         assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
-        assertEq(venueBefore - meta.aycValue(), usdcOut + (aUBefore - meta.aU()), "the venue paid it, friction on aU");
+        assertEq(venueBefore - aycValueOf(meta), usdcOut + (aUBefore - meta.aU()), "the venue paid it, friction on aU");
     }
 
     /// @dev The core's idle USDC, which a swap exit pays out of before it draws the venue (D110).

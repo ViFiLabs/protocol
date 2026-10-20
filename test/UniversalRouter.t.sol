@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -225,21 +226,21 @@ contract UniversalRouterTest is ForkFixture {
         uint256 cngnIn = _buyCngn();
         core.deployIdle(core.adapters(0), IERC20(Addresses.USDC).balanceOf(address(core)));
         assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 0, "not vacuous: nothing idle");
-        uint256 venueBefore = core.aycValue();
+        uint256 venueBefore = aycValueOf(core);
 
         (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _reverse();
         uint256 quotedIn = _quote(cIn, path, cngnIn / 2);
         uint256 usdcOut = _trade(cIn, path, cOut, cngnIn / 2, 0, false);
         assertGt(usdcOut, 0, "not vacuous");
         assertEq(usdcOut, quotedIn, "exact-in: quote == execution");
-        assertLt(core.aycValue(), venueBefore, "and the venue paid it");
+        assertLt(aycValueOf(core), venueBefore, "and the venue paid it");
 
-        venueBefore = core.aycValue();
+        venueBefore = aycValueOf(core);
         (path, cIn, cOut) = _reverseOut();
         uint256 quotedOut = _quoteOut(cOut, path, USDC_OUT);
         uint256 paid = _tradeOut(cIn, path, cOut, USDC_OUT, quotedOut);
         assertEq(paid, quotedOut, "exact-out: quote == execution");
-        assertLt(core.aycValue(), venueBefore, "and the venue paid it");
+        assertLt(aycValueOf(core), venueBefore, "and the venue paid it");
     }
 
     /// @notice One `SWAP_EXACT_OUT` from alice through the stock router, USDC to exactly `CNGN_OUT`

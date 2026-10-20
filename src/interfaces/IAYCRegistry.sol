@@ -66,28 +66,15 @@ interface IAYCRegistry {
     function adapters(uint256 index) external view returns (address venue);
 
     /**
-     * @notice Returns aggregate AYC value with silent venues held at their watermarks.
+     * @notice Returns aggregate AYC value, the silent venues, and the held value that closes the
+     *         vault's price doors.
      * @dev    Values depend on external vault previews and can change or be manipulated. A held
-     *         watermark is stale, not a promise of cash. Never use this return as a settlement
-     *         price or an assertion of available liquidity. Use aycStatus to inspect silent venues.
-     * @return total The sum of admitted values or silent-venue watermarks [USDC 6d].
-     */
-    function aycValue() external view returns (uint256 total);
-
-    /**
-     * @notice Returns the held silent-venue value that closes the vault's price doors.
-     * @dev    The immutable vault reverts deposit, mint, and fulfillEpoch while it is non-zero.
-     *         A held watermark is stale, not a promise of cash.
-     * @return held The sum of silent venues' recognition watermarks [USDC 6d].
-     */
-    function aycFrozenHeld() external view returns (uint256 held);
-
-    /**
-     * @notice Returns the same total as aycValue and the venues that are unreadable or stale.
-     * @dev    External previews can be manipulated and watermarks can be stale. This is a status
-     *         read, never a settlement price or a guarantee that any venue can pay.
-     * @return total      Aggregate AYC value, with watermark fallback [USDC 6d].
+     *         watermark is stale, not a promise of cash. Never use `total` as a settlement price or
+     *         an assertion of available liquidity. The immutable vault reverts deposit, mint, and
+     *         fulfillEpoch while `frozenHeld` is non-zero.
+     * @return total      The sum of admitted values or silent-venue watermarks [USDC 6d].
      * @return unreadable The unreadable or stale adapters, in listing order.
+     * @return frozenHeld The watermarks of silent venues still inside their freezeWindow [USDC 6d].
      */
-    function aycStatus() external view returns (uint256 total, address[] memory unreadable);
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 }

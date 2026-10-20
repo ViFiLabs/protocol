@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {AycFixture} from "test/Ayc.t.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -106,7 +107,7 @@ contract MultiVenueTest is AycFixture {
         assertEq(keeper.markYield(), 0, "a gain cannot be approved while any venue is unreadable");
         assertEq(meta.aycMarked(address(first)), 10_000e6);
         assertEq(meta.aycMarked(address(second)), 10_000e6, "second's gain stays deferred, not booked");
-        (uint256 total, address[] memory unreadable) = meta.aycStatus();
+        (uint256 total, address[] memory unreadable,) = meta.aycStatus();
         assertEq(total, 21_000e6, "the real total is still reported -- only booking is deferred");
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(first));
@@ -119,7 +120,7 @@ contract MultiVenueTest is AycFixture {
         meta.listAdapter(address(morpho), DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 30_000e6);
         meta.deployIdle(address(morpho), 30_000e6);
-        assertEq(meta.aycValue(), adapter.valuationInUSDC() + morpho.valuationInUSDC());
+        assertEq(aycValueOf(meta), adapter.valuationInUSDC() + morpho.valuationInUSDC());
         vm.prank(lp);
         meta.drawFloat(90_000e6);
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 90_000e6);
@@ -141,7 +142,7 @@ contract MultiVenueTest is AycFixture {
         assertEq(meta.aycMarked(address(first)), 11_000e6);
         assertEq(meta.aycMarked(address(second)), 11_000e6);
         assertEq(keeper.markYield(), 0);
-        (, address[] memory failed) = meta.aycStatus();
+        (, address[] memory failed,) = meta.aycStatus();
         assertEq(failed.length, 0);
     }
 
@@ -171,8 +172,8 @@ contract MultiVenueTest is AycFixture {
         third.setUnreadable(true);
         _gain(first, 1_000e6);
         _gain(second, 2_000e6);
-        assertEq(meta.aycValue(), adapter.valuationInUSDC() + 10_000e6 + 10_000e6 + 3_000e6, "no third venue term");
-        (, address[] memory unreadable) = meta.aycStatus();
+        assertEq(aycValueOf(meta), adapter.valuationInUSDC() + 10_000e6 + 10_000e6 + 3_000e6, "no third venue term");
+        (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 0, "an unreadable delisted venue is not reported");
         assertApproxEqAbs(keeper.markYield(), 3_000e6, 4, "only the listed venues' gains book");
         assertApproxEqAbs(meta.aycMarked(address(first)), 11_000e6, 2);

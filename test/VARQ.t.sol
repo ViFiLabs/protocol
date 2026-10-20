@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
@@ -340,7 +341,7 @@ contract VARQTest is ForkFixture {
         ids[0] = id;
         d = VenueDraw({
             idle: _usdc(address(core)),
-            venue: core.aycValue(),
+            venue: aycValueOf(core),
             marked: core.aycMarked(address(adapter)),
             aU: core.aU(),
             mU: BackingBound.mU(core, ids),

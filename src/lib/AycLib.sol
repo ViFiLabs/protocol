@@ -233,30 +233,13 @@ library AycLib {
         }
     }
 
-    /// @dev Applies the silent-venue posture stated in the library header. A silent venue counts
-    /// until its `freezeWindow` ends after the first mark that saw it silent. Before a mark has
-    /// seen it, it counts unless its window is zero.
-    function frozenHeld(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
-        external
-        view
-        returns (uint256 held)
-    {
-        uint256 n = registry.venues.length;
-        for (uint256 i = 0; i < n; i++) {
-            address venue = registry.venues[i];
-            uint256 window = registry.params[venue].freezeWindow;
-            if (window == 0) continue;
-            (, bool trusted) = read(registry, marked, venue);
-            if (trusted) continue;
-            uint256 since = registry.silentSince[venue];
-            if (since == 0 || block.timestamp < since + window) held += marked[venue];
-        }
-    }
-
+    /// @dev One sweep for the total, the silent venues, and the frozen sum. A silent venue is frozen
+    /// until its `freezeWindow` ends after the first mark that saw it silent. Before a mark has seen
+    /// it, it is frozen unless its window is zero.
     function status(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
-        returns (uint256 total, address[] memory unreadable)
+        returns (uint256 total, address[] memory unreadable, uint256 frozenHeld)
     {
         uint256 n = registry.venues.length;
         address[] memory failed = new address[](n);
@@ -265,7 +248,9 @@ library AycLib {
             address venue = registry.venues[i];
             (uint256 live, bool readable) = read(registry, marked, venue);
             total += live;
-            if (!readable) failed[count++] = venue;
+            if (readable) continue;
+            failed[count++] = venue;
+            if (_frozen(registry, venue)) frozenHeld += live;
         }
         unreadable = new address[](count);
         for (uint256 i = 0; i < count; i++) {
@@ -301,6 +286,13 @@ library AycLib {
         } catch {
             return (marked[venue], DataTypes.VenueState.Unreadable, 0);
         }
+    }
+
+    function _frozen(DataTypes.AycRegistry storage registry, address venue) private view returns (bool) {
+        uint256 window = registry.params[venue].freezeWindow;
+        if (window == 0) return false;
+        uint256 since = registry.silentSince[venue];
+        return since == 0 || block.timestamp < since + window;
     }
 
     function _answer(address venue) private view returns (uint256 live, bool answered) {
