@@ -916,8 +916,8 @@ library Deploy {
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
-    /// @dev No re-point: `exposureCap`, `maxGainBps` and `maxAge` are fixed at listing, and a venue
-    /// leaves only through `delistAdapterCall`. Cap changes belong to issue #113.
+    /// @dev No re-point: `exposureCap`, `maxGainBps`, `maxAge` and `freezeWindow` are fixed at
+    /// listing, and a venue leaves only through `delistAdapterCall`. Cap changes belong to issue #113.
     function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
         internal
         pure

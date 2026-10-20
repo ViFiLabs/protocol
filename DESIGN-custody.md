@@ -179,10 +179,17 @@ Known limit, left open on purpose: after its window, a venue that never answers 
 its watermark, so its loss falls on the holders who stay, up to its exposure cap. It cannot be
 unwound or delisted. The exit is a delayed Curator write-down through the waterfall, issue #318.
 
-Also left open: the venue calls have no gas limit, and a venue that returns fewer than 32 bytes
-reverts its caller outside the `try`. PR #260 recorded the first. Both belong with the read
-isolation of issue #195. A gas cap was measured (the Morpho valuation costs 138,938 gas when cold)
-and not built, because a cap makes every `nav()` read revert for a caller with little gas.
+`ERC4626Adapter` can never go stale: its price is the vault share price, which has no outside
+source, so `priceUpdatedAt` returns the block time. For that venue the silent posture covers only
+a valuation that reverts. A mark reads each venue's price time once, in `snapshot`, and the
+warning reuses it. `deployIdle` names the cause: `AYC__StaleVenue(venue, updatedAt, maxAge)` for an
+old or a future time, and `AYC__UnreadableVenue` when the venue does not answer.
+
+Also left open: the venue calls have no gas limit (issue #317), and a venue that returns fewer
+than 32 bytes reverts its caller outside the `try` (issue #316). PR #260 recorded the first. A
+gas cap on view reads was measured (the Morpho valuation costs 138,938 gas when cold) and not
+built, because a cap makes every `nav()` read revert for a caller with little gas. Issue #115
+rules a gas floor on the paths that write state from a read instead, built in issue #317.
 
 ## The shape
 

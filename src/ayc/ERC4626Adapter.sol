@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice Any ERC-4626 vault whose `asset()` is already USDC, reached as an AYC venue. The
 /// default venue is Morpho's Steakhouse Prime USDC (`Addresses.MORPHO_PRIME_USDC`), but nothing
@@ -41,6 +42,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
         return true;
     }
 
+    /// @inheritdoc IBaseAYCAdapter
     /// @dev Its price is the vault share price and has no outside source to become stale.
     function priceUpdatedAt() external view override returns (uint256) {
         return block.timestamp;

@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 
 // The deploy-time range for `SusdsAdapter.maxPremiumBps`, not the policy: the value inside it
@@ -94,6 +95,7 @@ contract SusdsAdapter is BaseAYCAdapter {
         return true;
     }
 
+    /// @inheritdoc IBaseAYCAdapter
     /// @dev `rho` shows when the relay of Sky rate changes last refreshed. An old value does
     /// not prove the price is wrong because the provider extrapolates it from chi, ssr and rho.
     function priceUpdatedAt() external view override returns (uint256) {
