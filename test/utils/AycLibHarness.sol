@@ -55,8 +55,8 @@ contract AycLibHarness {
         return AycLib.value(registry, aycMarked);
     }
 
-    function silentHeld() external view returns (uint256) {
-        return AycLib.silentHeld(registry, aycMarked);
+    function frozenHeld() external view returns (uint256) {
+        return AycLib.frozenHeld(registry, aycMarked);
     }
 
     function aycStatus() external view returns (uint256, address[] memory) {

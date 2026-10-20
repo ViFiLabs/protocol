@@ -10,7 +10,7 @@ interface IAYCRegistry {
      *         be listed twice while it is listed. No assets move at listing. A zero cap blocks
      *         deposits but does not remove the venue; use delistAdapter for that. A price older
      *         than maxAge makes the venue silent. A silent venue with a non-zero watermark closes
-     *         contraction, collectManagerFee, and VifiUSDC.fulfillEpoch for the whole protocol.
+     *         the doors that strike a vault price: VifiUSDC.deposit, mint, and fulfillEpoch.
      * @param  venue  The adapter bound to this core and its USDC token.
      * @param  params The principal cap [USDC 6d], gain ceiling [bps, 0..10,000], and fixed maximum
      *                price age [seconds, 1 day..30 days].
@@ -73,11 +73,12 @@ interface IAYCRegistry {
     function aycValue() external view returns (uint256 total);
 
     /**
-     * @notice Returns the held silent-venue value that gates value-out.
-     * @dev    A held watermark is stale, not a promise of cash.
+     * @notice Returns the held silent-venue value that closes the vault's price doors.
+     * @dev    The immutable vault reverts deposit, mint, and fulfillEpoch while it is non-zero.
+     *         A held watermark is stale, not a promise of cash.
      * @return held The sum of silent venues' recognition watermarks [USDC 6d].
      */
-    function aycSilentHeld() external view returns (uint256 held);
+    function aycFrozenHeld() external view returns (uint256 held);
 
     /**
      * @notice Returns the same total as aycValue and the venues that are unreadable or stale.

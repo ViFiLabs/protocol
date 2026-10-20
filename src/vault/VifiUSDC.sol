@@ -86,8 +86,8 @@ interface IMetaVifiFloat {
     /// only by the previews, to bound the gain the next mark will book.
     function adapter() external view returns (address);
     function aycValue() external view returns (uint256);
-    /// @dev The held silent-venue value that closes a fresh redemption-price strike, USDC 6 dp.
-    function aycSilentHeld() external view returns (uint256);
+    /// @dev The held silent-venue value that closes every door striking a vault price, USDC 6 dp.
+    function aycFrozenHeld() external view returns (uint256);
     function aycMarked(address venue) external view returns (uint256);
 }
 
@@ -171,8 +171,6 @@ contract VifiUSDC is
     error AlreadyFulfilled(uint64 epoch);
 
     error EpochNotEligible(uint64 epoch, uint64 eligibleTime);
-
-    error SilentVenueHeld(uint256 held);
 
     error ExceedsClaimable(uint256 requested, uint256 claimable);
 
@@ -336,8 +334,7 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function fulfillEpoch() external nonReentrant {
         _requireNotPaused();
-        uint256 held = IMetaVifiFloat(i_metaVifi).aycSilentHeld();
-        if (held != 0) revert SilentVenueHeld(held);
+        _requireNotFrozen();
         rollOpenEpoch();
 
         uint64 epoch = settlementEpoch;
@@ -459,6 +456,13 @@ contract VifiUSDC is
     /// Collection also stops during a global pause. The core sets the automatic expiry.
     function _requireNotPaused() internal view {
         if (block.timestamp < IMetaVifiFloat(i_metaVifi).pausedUntil()) revert ProtocolPaused();
+    }
+
+    /// @dev Closes the doors that strike a price while a silent venue holds a watermark nothing
+    /// confirms. Claims of a struck epoch keep their fixed price, so they stay open.
+    function _requireNotFrozen() internal view {
+        uint256 held = IMetaVifiFloat(i_metaVifi).aycFrozenHeld();
+        if (held != 0) revert Errors.AYC__VenueFrozen(held);
     }
 
     /// @dev The one authorization rule behind every request and every claim: you are the
@@ -604,7 +608,7 @@ contract VifiUSDC is
     /// @dev Whether a deposit or mint can go through: not paused, no unbooked loss (the mark would
     /// refuse), and a defined price (`_priceDefined`).
     function _depositOpen() internal view returns (bool) {
-        if (_isPaused()) return false;
+        if (_isPaused() || IMetaVifiFloat(i_metaVifi).aycFrozenHeld() != 0) return false;
         (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
         return lossMarked && _priceDefined();
     }
@@ -718,6 +722,7 @@ contract VifiUSDC is
 
     function _prepareDeposit() internal {
         _requireNotPaused();
+        _requireNotFrozen();
         rollOpenEpoch();
         _markBeforePricing();
         _accrueTimeFees();

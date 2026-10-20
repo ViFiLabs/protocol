@@ -221,7 +221,7 @@ library AycLib {
     }
 
     /// @dev Applies the silent-venue posture stated in the library header.
-    function silentHeld(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
+    function frozenHeld(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
         returns (uint256 held)

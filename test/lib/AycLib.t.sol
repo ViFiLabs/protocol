@@ -137,36 +137,36 @@ contract AycLibTest is Test {
         assertEq(core.aycValue(), CAP, "a future timestamp is stale");
     }
 
-    function test_silentHeld_countsAStaleVenueWatermark() public {
+    function test_frozenHeld_countsAStaleVenueWatermark() public {
         vm.warp(100 days);
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
         first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
 
-        assertEq(core.silentHeld(), CAP);
+        assertEq(core.frozenHeld(), CAP);
     }
 
-    function test_silentHeld_ignoresAnEmptyStaleVenue() public {
+    function test_frozenHeld_ignoresAnEmptyStaleVenue() public {
         vm.warp(100 days);
         _list(first, CAP);
         first.setPriceUpdatedAt(block.timestamp - 21 days - 1);
 
-        assertEq(core.silentHeld(), 0);
+        assertEq(core.frozenHeld(), 0);
     }
 
-    function test_silentHeld_ignoresAFreshVenue() public {
+    function test_frozenHeld_ignoresAFreshVenue() public {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
 
-        assertEq(core.silentHeld(), 0);
+        assertEq(core.frozenHeld(), 0);
     }
 
-    function test_silentHeld_countsAnUnreadableVenueWatermark() public {
+    function test_frozenHeld_countsAnUnreadableVenueWatermark() public {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
         first.setUnreadable(true);
 
-        assertEq(core.silentHeld(), CAP);
+        assertEq(core.frozenHeld(), CAP);
     }
 
     function test_deployIdle_capUsesPrincipalAndRefusesCapPlusOne() public {

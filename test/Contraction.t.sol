@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Errors} from "src/utils/Errors.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -518,7 +518,30 @@ contract ContractionTest is ContractionFixture {
         assertGt(sky.principal(), 0);
     }
 
-    function test_contraction_revertsWhileAStaleVenueHoldsValueAndRecoversAfterRefresh() public {
+    function test_contraction_unreadableVenueDoesNotBlockPaymentFromAnother() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
+        meta.deployIdle(address(adapter), 1_000e6);
+        meta.deployIdle(address(sibling), _idle());
+        uint256 held = meta.aycMarked(address(adapter));
+        vm.mockCallRevert(
+            address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), "unreadable vault"
+        );
+        uint256 paid = _contraction(id, holder, ftOut / 2, holder);
+        assertGt(paid, 0);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
+        assertEq(meta.aycMarked(address(adapter)), held);
+        (, address[] memory failed) = meta.aycStatus();
+        assertEq(failed.length, 1);
+        assertEq(failed[0], address(adapter));
+    }
+
+    /// @dev Contraction pays Fiat at `P_R` and never reads the AYC value, so a stale venue that
+    /// holds value does not close it (PR #297 review, A3).
+    function test_contraction_paysWhileAStaleVenueHoldsValue() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
@@ -527,33 +550,12 @@ contract ContractionTest is ContractionFixture {
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
-
-        keeper.markYield();
-        assertEq(meta.aycMarked(address(sibling)), held, "the silent venue booked nothing");
-
-        uint256 exitF = ftOut / 2;
-        _fundRouterWithFt(meta.currency(id), holder, exitF);
-        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, held)));
-        router.contraction(id, exitF, holder);
-
-        sibling.setPriceUpdatedAt(block.timestamp);
-        uint256 paid = router.contraction(id, exitF, holder);
-        assertGt(paid, 0);
-        assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
-    }
-
-    function test_contraction_worksWhileAnEmptyVenueIsStale() public {
-        bytes32 id = _createNgn();
-        address holder = makeAddr("holder");
-        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
-        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
-        sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+        assertEq(meta.aycFrozenHeld(), held);
 
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
 
         assertGt(paid, 0);
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
     }
 }
 

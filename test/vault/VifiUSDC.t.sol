@@ -213,19 +213,30 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertApproxEqAbs(obligation, 40e6, 1);
     }
 
-    function test_fulfillEpoch_refusesSilentHeldWhileDepositStaysOpen() public {
+    /// @dev Every door that strikes a price closes while a venue is frozen. A request strikes
+    /// nothing, so it stays open, and all three doors open again when the freeze ends.
+    function test_frozenVenue_closesFulfilDepositAndMint() public {
         _deposit(alice, 100e6);
         _request(alice, 50e18);
         (, uint64 eligible,,,,) = vault.epochAt(1);
         vm.warp(eligible);
         uint256 held = 20e6;
-        metaVifi.setAycSilentHeld(held);
+        metaVifi.setAycFrozenHeld(held);
 
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.SilentVenueHeld.selector, held));
+        bytes memory frozen = abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, held);
+        vm.expectRevert(frozen);
         vault.fulfillEpoch();
+        vm.expectRevert(frozen);
+        vault.deposit(10e6, bob);
+        vm.expectRevert(frozen);
+        vault.mint(10e18, bob);
+        assertEq(vault.maxDeposit(bob), 0);
+        assertEq(vault.maxMint(bob), 0);
+        _request(alice, 10e18);
 
-        assertGt(_deposit(bob, 10e6), 0, "value-in stays open");
-        assertEq(metaVifi.aycSilentHeld(), held);
+        metaVifi.setAycFrozenHeld(0);
+        vault.fulfillEpoch();
+        assertGt(_deposit(bob, 10e6), 0);
     }
 
     /// @dev Ruled 2026-10-06: a struck, funded, unclaimed obligation is the Vault's LAST stage. A

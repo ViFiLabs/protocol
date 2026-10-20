@@ -538,7 +538,9 @@ contract AycTest is AycFixture {
         meta.collectManagerFee(address(this), 2_500e6);
     }
 
-    function test_collectManagerFee_revertsWhileAStaleVenueHoldsValueAndRecoversAfterRefresh() public {
+    /// @dev `T_U` is a booked USD claim that does not ride vault risk, so a stale venue that holds
+    /// value does not close its collection (PR #297 review, A3).
+    function test_collectManagerFee_paysWhileAStaleVenueHoldsValue() public {
         _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(1_000e6);
@@ -547,27 +549,11 @@ contract AycTest is AycFixture {
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
-
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, held));
-        meta.collectManagerFee(address(this), 1_000e6);
-
-        sibling.setPriceUpdatedAt(block.timestamp);
-        meta.collectManagerFee(address(this), 1_000e6);
-        assertEq(meta.tU(), 0);
-    }
-
-    function test_collectManagerFee_worksWhileAnEmptyVenueIsStale() public {
-        _createNgn();
-        vm.prank(lp);
-        meta.accrueManagerFee(1_000e6);
-        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days));
-        sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+        assertEq(meta.aycFrozenHeld(), held);
 
         meta.collectManagerFee(address(this), 1_000e6);
 
         assertEq(meta.tU(), 0);
-        assertEq(meta.aycSilentHeld(), 0);
     }
 
     /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --

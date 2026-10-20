@@ -82,7 +82,7 @@ contract SilentVenueTest is AycFixture {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(silent)));
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
         assertEq(meta.aycMarked(address(silent)), 0);
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(meta.aycFrozenHeld(), 0);
 
         silent.setPriceUpdatedAt(block.timestamp);
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
@@ -98,12 +98,12 @@ contract SilentVenueTest is AycFixture {
         (, address[] memory unreadable) = meta.aycStatus();
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(silent));
-        assertEq(meta.aycSilentHeld(), watermark);
+        assertEq(meta.aycFrozenHeld(), watermark);
 
         silent.setPriceUpdatedAt(block.timestamp);
         (, unreadable) = meta.aycStatus();
         assertEq(unreadable.length, 0);
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(meta.aycFrozenHeld(), 0);
     }
 
     function test_priceAgeAtWarningBoundaryEmitsWhileTrusted() public {
@@ -113,7 +113,7 @@ contract SilentVenueTest is AycFixture {
         emit IMetaVifi.AdapterPriceAging(address(silent), AGE_WARN, 21 days);
         keeper.markYield();
 
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(meta.aycFrozenHeld(), 0);
         (, address[] memory unreadable) = meta.aycStatus();
         assertEq(unreadable.length, 0);
     }
@@ -132,7 +132,7 @@ contract SilentVenueTest is AycFixture {
         vm.expectEmit(true, false, false, true, address(meta));
         emit IMetaVifi.AdapterPriceAging(address(silent), 21 days, 21 days);
         keeper.markYield();
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(meta.aycFrozenHeld(), 0);
         (, address[] memory unreadable) = meta.aycStatus();
         assertEq(unreadable.length, 0);
 
@@ -184,17 +184,9 @@ contract SilentVenueTest is AycFixture {
             assertEq(lossMarkedAfter, beforeState.lossMarked);
         }
 
+        // Contraction pays at a fixed price, so the held watermark does not close it.
+        assertEq(meta.aycFrozenHeld(), beforeState.held);
         (address holder, uint256 exitF) = _prepareContraction(id);
-        vm.expectRevert(
-            _viaVARQ(meta, id, abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, beforeState.held))
-        );
-        swapper.contraction(id, exitF, holder);
-
-        silent.setPriceUpdatedAt(block.timestamp);
-        {
-            (, address[] memory unreadable) = meta.aycStatus();
-            assertEq(unreadable.length, 0);
-        }
         _assertContractionPays(id, holder, exitF);
     }
 
@@ -209,41 +201,33 @@ contract SilentVenueTest is AycFixture {
         assertEq(keeper.markYield(), 0);
         assertEq(meta.aycMarked(address(silent)), 0);
         assertEq(meta.aU(), floatBefore - held);
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(meta.aycFrozenHeld(), 0);
 
         (address holder, uint256 exitF) = _prepareContraction(id);
         _assertContractionPays(id, holder, exitF);
     }
 
     function test_collapsedAsset_frozenSource_cannotBeRevivedByADonation() public {
-        bytes32 id = _createNgn();
+        _createNgn();
         _deployBothVenues();
-        vm.prank(lp);
-        meta.accrueManagerFee(MANAGER_FEE);
         uint256 held = meta.aycMarked(address(silent));
         silent.lose(VENUE_DEPOSIT);
         _makeStale();
 
         uint256 valueBefore = meta.aycValue();
         assertEq(valueBefore, adapter.valuationInUSDC() + held);
-        assertEq(meta.aycSilentHeld(), held);
+        assertEq(meta.aycFrozenHeld(), held);
 
         uint256 donation = silent.principal() * 2;
         fundUSDC(address(silent), donation);
         assertEq(meta.aycValue(), valueBefore);
-        assertEq(meta.aycSilentHeld(), held);
-
-        (address holder, uint256 exitF) = _prepareContraction(id);
-        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, held)));
-        swapper.contraction(id, exitF, holder);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__SilentVenueHeld.selector, held));
-        meta.collectManagerFee(address(this), MANAGER_FEE);
+        assertEq(meta.aycFrozenHeld(), held);
 
         silent.setPriceUpdatedAt(block.timestamp);
         uint256 principal = silent.principal();
         uint256 ceiling = principal + principal * MAX_GAIN_BPS / 10_000;
         assertEq(meta.aycValue(), adapter.valuationInUSDC() + ceiling);
-        assertEq(meta.aycSilentHeld(), 0);
+        assertEq(meta.aycFrozenHeld(), 0);
     }
 
     /// @dev Covers a reverting valuation read and a stale price.
@@ -312,6 +296,6 @@ contract SilentVenueTest is AycFixture {
         uint256 floatAfterDraw = meta.aU();
         _fillFloat(MANAGER_FEE);
         assertEq(meta.aU(), floatAfterDraw + MANAGER_FEE);
-        assertEq(meta.aycSilentHeld(), held);
+        assertEq(meta.aycFrozenHeld(), held);
     }
 }
