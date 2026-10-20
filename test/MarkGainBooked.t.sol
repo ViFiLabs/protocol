@@ -10,10 +10,11 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice A gain books only from slack above every booked claim, including the manager purse
-/// and the reserved float (PR #297 review).
+/// (PR #297 review). The purse moves dollars from `A_U` to `T_U` and no USDC, so the backing still
+/// covers every booked claim and the slack these tests measure is the true slack.
 contract MarkGainBookedTest is AycFixture {
     uint256 internal constant VENUE_DEPOSIT = 10_000e6;
-    uint256 internal constant RESERVE = 5_000e6;
+    uint256 internal constant PURSE = 5_000e6;
     uint256 internal constant MOVE = 1_000e6;
 
     FaultyAYCAdapter internal first;
@@ -28,7 +29,14 @@ contract MarkGainBookedTest is AycFixture {
         meta.listAdapter(address(second), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         id = _createNgn();
         vm.prank(lp);
-        assertEq(meta.reserveFloat(RESERVE), RESERVE);
+        meta.accrueManagerFee(PURSE);
+        assertEq(meta.tU(), PURSE);
+    }
+
+    /// @dev Adds to the venue balance. `fundUSDC` sets it, which would make a gain a loss.
+    function _donate(address to, uint256 amount) internal {
+        fundUSDC(address(this), amount);
+        IERC20(Addresses.USDC).transfer(to, amount);
     }
 
     function _booked() internal view returns (uint256) {
@@ -43,7 +51,8 @@ contract MarkGainBookedTest is AycFixture {
     function _slack() internal view returns (uint256) {
         uint256 backing = _backing();
         uint256 booked = _booked();
-        return backing > booked ? backing - booked : 0;
+        assertGe(backing, booked, "the backing covers every booked claim");
+        return backing - booked;
     }
 
     /// @dev A loss inside the slack on one venue and an equal gain on another leave net backing
@@ -55,7 +64,7 @@ contract MarkGainBookedTest is AycFixture {
         assertLt(slackBefore, MOVE);
 
         first.lose(MOVE);
-        fundUSDC(address(second), MOVE);
+        _donate(address(second), MOVE);
         uint256 sUBefore = meta.currency(id).sU;
 
         uint256 y = keeper.markYield();
@@ -68,14 +77,14 @@ contract MarkGainBookedTest is AycFixture {
     /// @dev A silent venue's watermark is not confirmed backing, so a gain elsewhere cannot draw
     /// on it, even when the watermark is below the purse plus the reserved float.
     function test_markYield_silentWatermarkBelowProtectedClaimsHoldsTheGain() public {
-        uint256 watermark = RESERVE / 2;
+        uint256 watermark = PURSE / 2;
         meta.deployIdle(address(first), watermark);
         meta.deployIdle(address(second), VENUE_DEPOSIT);
         // The donation below is real slack, so it must stay under the held watermark.
         assertLt(_slack() + MOVE, watermark);
 
         first.setUnreadable(true);
-        fundUSDC(address(second), MOVE);
+        _donate(address(second), MOVE);
         uint256 sUBefore = meta.currency(id).sU;
 
         assertEq(keeper.markYield(), 0);
