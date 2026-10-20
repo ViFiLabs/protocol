@@ -335,21 +335,24 @@ contract SilentVenueTest is AycFixture {
         assertEq(unreadable[0], address(silent));
     }
 
+    /// @dev Times come from `vm.getBlockTimestamp()`: under `via_ir`, `block.timestamp` read after
+    /// `vm.warp` in the same test can return the time before the warp.
     function test_freshRead_clearsTheClockAndANewSilenceStartsAgain() public {
         _createNgn();
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
         uint256 held = meta.aycMarked(address(silent));
+        uint256 start = vm.getBlockTimestamp();
         _makeStale();
         keeper.markYield();
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(start + 7 days);
         assertEq(aycFrozenHeldOf(meta), 0);
 
-        silent.setPriceUpdatedAt(block.timestamp);
+        silent.setPriceUpdatedAt(start + 7 days);
         keeper.markYield();
-        _makeStale();
+        silent.setPriceUpdatedAt(start + 7 days - 21 days - 1);
         assertEq(aycFrozenHeldOf(meta), held, "a new silence freezes again");
         keeper.markYield();
-        vm.warp(block.timestamp + 7 days - 1);
+        vm.warp(start + 14 days - 1);
         assertEq(aycFrozenHeldOf(meta), held);
     }
 
