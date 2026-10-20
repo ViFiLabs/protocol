@@ -480,8 +480,7 @@ library Deploy {
     /// step that fixes it, before a Curator batch is written.
     /// @dev `genesisRate` is the rate the batch registers on the gate. `delay` is the Curator's
     /// execution delay: a scheduled admission redeems the permit only after it, so the deadline
-    /// must fall later. The signature is checked as Permit2 checks it, `ecrecover` for an EOA
-    /// Issuer and EIP-1271 for one with code (a Safe).
+    /// must fall later.
     function checkIssuerPermit(
         VifiKeeper keeper_,
         ViFiFactory.CurrencyParams memory p,
@@ -498,11 +497,33 @@ library Deploy {
         uint256 bitmap = ISignatureTransfer(Addresses.PERMIT2).nonceBitmap(p.issuer, permit.nonce >> 8);
         require(bitmap & (1 << (permit.nonce & 0xff)) == 0, "issuer permit nonce spent: run sign-issuer-permit");
         require(
-            SignatureChecker.isValidSignatureNow(
-                p.issuer, issuerPermitDigest(keeper_, p, genesisRate, permit), permit.signature
-            ),
+            permit2Accepts(p.issuer, issuerPermitDigest(keeper_, p, genesisRate, permit), permit.signature),
             "issuer permit signature: run sign-issuer-permit"
         );
+    }
+
+    /// @notice Whether Permit2 accepts `signature` from `signer` over `digest`.
+    /// @dev RESTATES PERMIT2'S `SignatureVerification.verify`, which OpenZeppelin's checker does
+    /// not match: a signer with code is asked through EIP-1271 only, and an ECDSA signature may be
+    /// 65 bytes or the 64-byte EIP-2098 form.
+    function permit2Accepts(address signer, bytes32 digest, bytes memory signature) internal view returns (bool) {
+        if (signer.code.length != 0) return SignatureChecker.isValidERC1271SignatureNow(signer, digest, signature);
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
+        if (signature.length == 65) {
+            (r, s) = abi.decode(signature, (bytes32, bytes32));
+            v = uint8(signature[64]);
+        } else if (signature.length == 64) {
+            bytes32 vs;
+            (r, vs) = abi.decode(signature, (bytes32, bytes32));
+            s = vs & bytes32(type(uint256).max >> 1);
+            v = uint8(uint256(vs >> 255)) + 27;
+        } else {
+            return false;
+        }
+        address recovered = ecrecover(digest, v, r, s);
+        return recovered != address(0) && recovered == signer;
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the

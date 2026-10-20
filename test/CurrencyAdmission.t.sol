@@ -490,6 +490,15 @@ contract CurrencyAdmissionTest is Test {
         permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
+    /// @dev Permit2 also takes an EOA's 64-byte EIP-2098 signature, so the proposal must too.
+    function test_checkIssuerPermit_acceptsACompactSignature() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        (bytes32 r, bytes32 vs) =
+            vm.signCompact(deployerKey, Deploy.issuerPermitDigest(g.keeper, p, _ngnRate(), permit));
+        permit.signature = abi.encodePacked(r, vs);
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
     /// @dev The Issuer signs the genesis rate as well: a batch that registers the gate at a lower
     /// rate fits the cap with a smaller seed, but opens the currency at a price the Issuer never saw.
     function test_checkIssuerPermit_refusesASignatureOverAnotherRate() public {
