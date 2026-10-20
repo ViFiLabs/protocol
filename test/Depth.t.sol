@@ -486,7 +486,8 @@ contract DepthTest is ForkFixture {
     function _leakOneUnitPastZF(bytes32 id) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
-        meta.exposed_leakFiat(id, makeAddr("sink"), surplus + 1);
+        vm.prank(address(meta));
+        c.ft.transfer(makeAddr("sink"), surplus + 1);
     }
 
     function test_removeDepth_revertsForAnUnappointedCaller() public {

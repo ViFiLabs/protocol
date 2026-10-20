@@ -25,24 +25,14 @@ library Addresses {
     address internal constant SUSDS = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
     // usdc()/usds()/susds() return the three above
     address internal constant PSM3 = 0x1601843c5E9bC251A3272907010AFa41Fa18347E;
-    // name()="Steakhouse Prime USDC", symbol()="steakUSDC", asset()==USDC. A Morpho Vaults V2
-    // vault on Base, holding 448,532,188 USDC at FORK_BLOCK.
-    // CHOSEN OVER SKY'S PSM3 ON DEPTH, measured rather than assumed. PSM3 is a peg module and
-    // not a curve, so its capacity is bare inventory: it can absorb 1,072,325 USDC (its sUSDS
-    // balance) and return 996,522 (its USDC balance). Deploying 1.8M into it reverts
-    // `SUsds/insufficient-balance`. This vault takes 1.8M and returns it for 1 raw unit.
-    // SKY-DIRECT WAS EVALUATED AND DOES NOT EXIST ON BASE: sUSDS here is a BRIDGED ERC-20 --
-    // `asset()`, `deposit()`, `mint()` and `convertToShares()` all revert -- so USDS cannot be
-    // staked into it locally, and every route to sUSDS on Base is bounded by somebody's
-    // existing inventory.
-    // CAVEAT, MEASURED: this is Vaults V2, and its `maxWithdraw`/`maxRedeem` return 0 while
-    // `withdraw` succeeds -- `previewRedeem` and `convertToAssets` are correct. So the venue's
-    // liquidity bound is UNOBSERVABLE here; see `ERC4626Adapter.withdrawableNow`.
+    // name()="Steakhouse Prime USDC", symbol()="steakUSDC", asset()==USDC. A Morpho Vaults V2 vault
+    // on Base, chosen over Sky's PSM3 on depth: PSM3 is bare inventory and 1.8M reverts. Sky
+    // direct does not exist on Base (sUSDS is a bridged ERC-20: `asset()`, `deposit()`, `mint()`
+    // and `convertToShares()` revert). `maxWithdraw` and `maxRedeem` read 0 though `withdraw` works.
     address internal constant MORPHO_PRIME_USDC = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
-    // 24,010 bytes; owner() answers
+    // A contract, not an EOA: owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
-    // Uniswap's stock Universal Router; poolManager() == POOL_MANAGER. Swaps open their lock
-    // here (D104): `test/UniversalRouter.t.sol` walks USDC to cNGN and back through it.
+    // Uniswap's stock Universal Router; poolManager() == POOL_MANAGER. Swaps open their lock here.
     // https://basescan.org/address/0x6fF5693b99212Da76ad316178A184AB56D299b43
     address internal constant UNIVERSAL_ROUTER = 0x6fF5693b99212Da76ad316178A184AB56D299b43;
     // Uniswap's stock V4Quoter; poolManager() == POOL_MANAGER.
@@ -52,11 +42,9 @@ library Addresses {
     // swapper's input through it.
     // https://basescan.org/address/0x000000000022D473030F116dDEE9F6B43aC78BA3
     address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
-    // The canonical deterministic-deployment proxy, byte-identical on every chain that has
-    // it: 69 bytes of runtime that CREATE2s `calldata[32:]` under `calldata[:32]` as the salt
-    // and returns the deployed address. What `forge script` uses for `new X{salt: ...}`, and
-    // therefore what `msg.sender` is inside a mined hook's constructor. Pinned by its
-    // exact runtime bytecode in `test/Addresses.t.sol`, not by name.
+    // The canonical deterministic-deployment proxy, byte-identical on every chain that has it.
+    // What `forge script` uses for `new X{salt: ...}`, so it is `msg.sender` inside a mined
+    // hook's constructor. Pinned by its exact runtime bytecode, not by name.
     address internal constant CREATE2_PROXY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     // Reclaim's official verifier, an ERC1967 proxy Reclaim can upgrade. `OracleZk` checks
     // proofs against it, so it is a trust anchor fixed per currency at registration.
@@ -68,7 +56,7 @@ library Addresses {
     // symbol()="USDC", decimals()=6. Balances come from Circle's faucet.
     // https://sepolia.basescan.org/address/0x036CbD53842c5426634e7929541eC2318f3dCF7e
     address internal constant USDC_BASE_SEPOLIA = 0x036CbD53842c5426634e7929541eC2318f3dCF7e;
-    // 24,009 bytes; owner() answers.
+    // A contract, not an EOA: owner() answers.
     // https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408
     address internal constant POOL_MANAGER_BASE_SEPOLIA = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
     // Reclaim's official verifier on Base Sepolia.

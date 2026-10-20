@@ -262,11 +262,9 @@ library AirlockLib {
         external
         returns (uint256 newAU)
     {
-        // THE DEPLOYABLE FLOAT, NOT THE FLOAT. This passage is the one both guards exist to stop:
-        // its own precondition is a net-inflow DIRECTION condition that knows nothing about the
-        // redemption queue or the redemption promise, so without this bound it would happily move
-        // dollars `vifiUSDC` has already published as claimable, or walk the float under the
-        // buffer floor that keeps the next epoch deliverable.
+        // The deployable float, not the float: this passage's own precondition knows nothing
+        // about the redemption queue, so without this bound it would move dollars `vifiUSDC` has
+        // already published as claimable, or walk the float under the buffer floor.
         uint256 max = deployable;
         if (amount > max) revert MetaVifi.DrawExceedsMax(amount, max);
 
@@ -358,7 +356,7 @@ library AirlockLib {
 
         uint256 rate = CoreLib.pR(c);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
-        uint256 sRes = CoreLib.residualDepth(currencies, poolManager, id); // S^res_R, Definition 8 (`:379`)
+        uint256 sRes = CoreLib.residualDepth(currencies, poolManager, id); // S^res_R
         uint256 poolRate = CoreLib.rho(poolManager, c);
 
         uint256 rStar;
@@ -387,7 +385,9 @@ library AirlockLib {
         // balanced pull below is supply-neutral, so it is the same number afterwards.
         uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
 
-        uint256 fromParked = Math.min(rOut, c.zR);
+        // Match liquidCapacity's fiat-backed parked leg. A strengthening can leave
+        // Z_F/P_R below Z_R, so the remainder needs the pool's fiat even below Z_R.
+        uint256 fromParked = Math.min(rOut, Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)));
         rExercised = fromParked;
 
         // === LEG 1: the balanced pull, and only for what the parked book could not cover.
@@ -402,7 +402,7 @@ library AirlockLib {
             rExercised = fromParked + rPulled;
         }
 
-        // === LEG 2: exercise from parked. Canon's row, and the only door `Z_R` leaves by.
+        // === LEG 2: exercise from parked. This is the only door `Z_R` leaves by.
         uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // r * P_R
         // Cannot be hoisted into the requirements block: the pull above is what tops `Z_F` up
         // to `r*P_R`, so the question is only answerable on the post-pull state. A revert

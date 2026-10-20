@@ -4,7 +4,10 @@
 Mirrors its exact integer arithmetic end to end: the full-range vpAMM
 position's current reserves, the balanced pull that unwinds the WHOLE
 position, the exercise of the protocol's own parked fiat against the parked
-R book, and the three-claim partition of the escrow.
+R book, the cancellation of both parked books, and the three-claim partition
+of the escrow: the escrow keeps exactly the user claim `ceil(W_F / lockedD)`
+and everything above it is the Vault's (ruling of 2026-10-08, release at the
+touch).
 
 The position maths (`LiquidityAmounts.getLiquidityForAmount0/1` and
 `getAmount0/1ForLiquidity`) are not re-derived here: `v4-core`'s own
@@ -17,16 +20,15 @@ pool's own removal delta. `sqrtLower`/`sqrtUpper`/`sqrtPriceX96` arrive as
 arguments, read on-chain by the caller, rather than re-deriving
 `TickMath.getSqrtPriceAtTick` here: renting a read beats re-deriving canon.
 
-`lockedD` is deliberately not a parameter: `terminate`'s body only STORES it
-(`c.lockedD = lockedD`) and never reads it back before returning, so it does
-not affect any of the eleven words this reference predicts.
+`lockedD` IS a parameter: the user claim the escrow keeps is `W_F / lockedD`,
+ceiled so the holders are never short, so it decides the release.
 
 Usage:
     termination_terminate.py <sqrtLower> <sqrtUpper> <sqrtPriceX96> <liquidity> \
-        <ftIsCurrency0> <ftSupply> <rtSupply> <zF> <zR> <sU> <hU> <qU> <aU>
+        <ftIsCurrency0> <ftSupply> <rtSupply> <zF> <zR> <sU> <hU> <qU> <aU> <lockedD>
 
 Prints ABI-encoded (uint256[11]): [vaultTake, newAU, rGot, fGot, rExercised,
-requiredF, usdcToHub, zRAfter, zFAfter, sUAfter, headroom].
+requiredF, usdcToHub, zRAfter, zFAfter, sUAfter, release].
 """
 import sys
 
@@ -90,10 +92,12 @@ def terminate(
     h_u,
     q_u,
     a_u,
+    locked_d,
 ):
     # CoreLib.reserves(): the position's current legs, sorted by which currency is FT.
     amt0, amt1 = _amounts_for_liquidity(sqrt_price, sqrt_lower, sqrt_upper, liquidity)
-    x_r, _y_f = (amt1, amt0) if ft_is_currency0 else (amt0, amt1)
+    x_r, y_f = (amt1, amt0) if ft_is_currency0 else (amt0, amt1)
+    w_f = ft_supply - y_f - z_f  # `:148`, S_F = W_F + Y_F + Z_F, snapshotted before the pull
 
     # LEG 1: AirlockLib.pullvpAMM(poolManager, c, xR), the whole position, balanced.
     r_wanted = x_r
@@ -128,12 +132,18 @@ def terminate(
     h_u += usdc_to_hub
     rt_supply -= r_exercised  # CoreLib.burn(c, requiredF, rExercised)
 
-    # THE PARTITION: the Vault's share (Q_U + H_U + headroom) collapses to the float; B_U
-    # (not named here) stays put; S_U is left holding exactly S_R.
-    s_r = rt_supply // USDC_TO_WAD
-    headroom = s_u - s_r
-    vault_take = q_u + h_u + headroom
-    s_u -= headroom
+    # THE CANCELLATION: every parked R and the parked fiat dust leave supply (`:862`).
+    rt_supply -= z_r
+    z_r = 0
+    z_f = 0
+
+    # THE PARTITION: the escrow keeps the user claim, ceiled; the rest is the Vault's share and
+    # collapses to the float with Q_U and H_U; B_U (not named here) stays put. A user claim over
+    # the escrow releases nothing and leaves S_U where it stood.
+    user_claim = -((-w_f * 10**6) // locked_d)  # ceil(W_F * 1e6 / lockedD)
+    release = s_u - user_claim if s_u > user_claim else 0
+    vault_take = q_u + h_u + release
+    s_u -= release
     new_a_u = a_u + vault_take
 
     return (
@@ -147,7 +157,7 @@ def terminate(
         z_r,
         z_f,
         s_u,
-        headroom,
+        release,
     )
 
 

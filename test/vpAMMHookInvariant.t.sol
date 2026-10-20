@@ -120,6 +120,9 @@ contract vpAMMHookInvariantTest is ForkFixture {
         handler = new vpAMMOutsiderHandler(outsider, c.vpammKey);
         navAtGenesis = core.navL();
 
+        // One fixed sender: a random one per call is an uncached archive read each time on
+        // the fork. See ssAMMInvariantTest.setUp.
+        targetSender(makeAddr("invariantSender"));
         targetContract(address(handler));
         bytes4[] memory selectors = new bytes4[](3);
         selectors[0] = vpAMMOutsiderHandler.swap.selector;

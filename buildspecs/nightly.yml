@@ -1,0 +1,51 @@
+# Deep fuzzing on a schedule: the `nightly` profile, at the depth the merge
+# gate ran before it was sized to finish inside its timeout (see the ci and
+# nightly sections of foundry.toml). Runs on CodeBuild project
+# `protocol-nightly-fuzz`, started each night against main by an EventBridge
+# schedule.
+#
+# tooling/ci/nightly_fuzz.sh skips the run when main has not moved since the
+# last green nightly, and seeds each run with the build's timestamp. No
+# snapshot check: gas and size are the PR and merge gates' job, and fuzz depth
+# does not change them.
+
+version: 0.2
+
+env:
+  variables:
+    # Pinned in lockstep with pr.yml/merge.yml/coverage.yml.
+    FOUNDRY_VERSION: v1.8.1
+    FOUNDRY_PROFILE: nightly
+    # Sepolia stays on the public endpoint: only the script layer reads it.
+    RPC_BASE_SEPOLIA: https://sepolia.base.org
+  secrets-manager:
+    # The fork suites pin a historical Base block, so they need an archive
+    # node. The role reads `protocol/ci/*`.
+    RPC_BASE: protocol/ci/rpc-base
+
+phases:
+  install:
+    commands:
+      - export PATH="$HOME/.foundry/bin:$PATH"
+      # The toolchain comes back from the S3 cache below; download it only on a
+      # cache miss or a FOUNDRY_VERSION bump.
+      - 'forge --version 2>/dev/null | head -n 1 | grep -qxF "forge Version: ${FOUNDRY_VERSION#v}" || { curl -fsSL https://foundry.paradigm.xyz | bash && foundryup --install "$FOUNDRY_VERSION"; }'
+      - git submodule update --init --recursive
+      # Pinned like the toolchain: the VARQ differential suite shells out to
+      # mpmath over FFI (test/differential/optimal_r.py).
+      - pip3 install mpmath==1.3.0
+
+  build:
+    commands:
+      - bash tooling/ci/nightly_fuzz.sh
+
+# Same cache scope as the gates; see pr.yml.
+cache:
+  paths:
+    - "/root/.foundry/bin/**/*"
+    - "/root/.foundry/versions/**/*"
+    - "/root/.foundry/cache/rpc/**/*"
+    - "/root/.svm/**/*"
+    - "/root/.cache/pip/**/*"
+    - "out/**/*"
+    - "cache/solidity-files-cache.json"

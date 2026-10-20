@@ -205,6 +205,9 @@ contract RLocationInvariantTest is ForkFixture {
         TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         handler = new RLocationHandler(meta, keeper, router, id, address(this), makeAddr("holder"));
 
+        // One fixed sender: a random one per call is an uncached archive read each time on
+        // the fork. See ssAMMInvariantTest.setUp.
+        targetSender(makeAddr("invariantSender"));
         targetContract(address(handler));
         bytes4[] memory selectors = new bytes4[](5);
         selectors[0] = RLocationHandler.expansion.selector;

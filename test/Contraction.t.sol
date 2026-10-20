@@ -307,7 +307,8 @@ contract ContractionTest is ContractionFixture {
     function _leakOneUnitPastZF(bytes32 id) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
-        meta.exposed_leakFiat(id, makeAddr("sink"), surplus + 1);
+        vm.prank(address(meta));
+        c.ft.transfer(makeAddr("sink"), surplus + 1);
     }
 
     /// @dev Both doors run inside the VARQ hook, so v4 wraps the refusal. Unwrapped, it must be

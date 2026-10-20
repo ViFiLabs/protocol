@@ -183,6 +183,43 @@ contract ViFiLensTest is ForkFixture {
         assertFalse(lens.isPaused(ccy), "and neither is the VFE");
     }
 
+    /// @dev A closed currency, through canon's governance door: a Guardian co-sign on record, then
+    /// the Curator's declaration through the keeper, which is the only route a test may take to
+    /// the terminal state (AGENTS.md section 11).
+    function _closeTheCurrency() internal {
+        address guardian = makeAddr("guardian");
+        address curator = makeAddr("curator");
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+        vm.prank(guardian);
+        metaVifi.cosignTermination(ccy);
+        vm.prank(curator);
+        keeper.declareTermination(ccy);
+        assertTrue(metaVifi.currency(ccy).terminated, "the currency is closed");
+    }
+
+    /// @dev THE LENS ANSWERS FOR A CLOSED CURRENCY BY NAME, NEVER BY PANIC. The touch cancels every
+    /// parked R (ruling 2026-10-08), so `S_R` is the pool's stranded wei: a ratio over it is either
+    /// a division by zero or a number about dust. Each getter takes the honest answer instead --
+    /// the purse is zero because the escrow is the user claim and not the Vault's, the mark is the
+    /// lock every claim settles at, `RR` keeps its documented no-supply sentinel, and the two rates
+    /// that only a live venue has refuse by the core's own `CurrencyTerminated`.
+    function test_derivedGetters_answerByNameOnAClosedCurrency() public {
+        _closeTheCurrency();
+        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        assertGt(c.sU, 0, "not vacuous: the escrow holds a real user claim the purse identity would misread");
+        assertLt(c.rt.totalSupply(), 1e12, "and S_R is under one raw unit");
+
+        assertEq(lens.cU(ccy), 0, "cU: the closed escrow is the user claim, not a purse");
+        assertEq(lens.dMark(ccy), c.lockedD, "dMark: the lock the claims settle at");
+        assertEq(lens.rr(ccy), type(uint256).max, "rr: escrow over no redemption supply");
+        assertEq(lens.eU(ccy), c.sU + c.qU + c.bU + c.hU, "eU is still the four-term escrow");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, ccy));
+        lens.pR(ccy);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, ccy));
+        lens.lambda(ccy);
+    }
+
     function test_lens_zeroCoreRefusesAtConstruction() public {
         vm.expectRevert(ViFiLensStorage.ZeroCore.selector);
         new ViFiLens(MetaVifi(address(0)));

@@ -139,13 +139,9 @@ library AycLib {
                 continue;
             }
             uint256 pull = Math.min(amount - idle, live);
-            // Cap by what the venue reports it can pay right now, so a position only partly
-            // liquid pays what it can instead of the whole pull reverting and skipping the
-            // venue entirely (the venue is tried again, for the rest, on a later call). A
-            // reported zero is read as "unknown" rather than "illiquid": some conformant
-            // venues misreport zero while a withdrawal would still succeed
-            // (`ERC4626Adapter.withdrawableNow`'s own docblock measures this on the default
-            // venue), and a failed read is the same "unknown".
+            // Cap by what the venue reports it can pay now, so a partly liquid position pays what
+            // it can instead of the whole pull reverting. A reported zero or a failed read is
+            // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
             uint256 withdrawable = _withdrawableNow(venue);
             if (withdrawable != 0) pull = Math.min(pull, withdrawable);
             if (pull == 0) continue;
@@ -170,6 +166,26 @@ library AycLib {
                 emit IMetaVifi.AdapterPriceAging(venue, age, maxAge);
             }
         } catch {}
+    }
+
+    /// @dev Assign a stage-3 write-down to venues with losses that remain after stages 1 and 2.
+    /// A venue with no trusted loss keeps its mark. Any amount caused by another asset stays
+    /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC.
+    function lowerWatermarksForRaise(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        uint256 realized
+    ) external {
+        uint256 remaining = realized;
+        for (uint256 i = 0; i < registry.venues.length && remaining != 0; i++) {
+            address venue = registry.venues[i];
+            uint256 prior = marked[venue];
+            (uint256 live, bool trusted) = read(registry, marked, venue);
+            if (!trusted || live >= prior) continue;
+            uint256 reduction = Math.min(remaining, prior - live);
+            marked[venue] = prior - reduction;
+            remaining -= reduction;
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

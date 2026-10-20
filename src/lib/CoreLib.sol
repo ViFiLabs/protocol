@@ -99,6 +99,10 @@ library CoreLib {
     /// `navL()` included, and `nav()` with it, which is the number `VifiUSDC` prices every
     /// deposit and every fulfilment against. The budget is enforced where the R is minted for exactly that reason: there
     /// is no un-minting it afterwards.
+    /// @dev IT IS NEVER ASKED OF A CLOSED ENTRY, AND MUST NOT BE. The touch cancels the parked R and
+    /// leaves `S_U` at the user claim (`TerminationLib.terminate`), so `S_U - S_R` there is the
+    /// senior claim, not a purse. Every caller skips terminated entries (`WaterfallLib`'s sums
+    /// and stages) or is gated `notTerminated` (the issuance paths through `lambda`/`fundedR`).
     function headroom(MetaVifi.Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
@@ -110,13 +114,13 @@ library CoreLib {
     /// here so `VARQLib` sizes an exact-out mint with the one rule the mint executes.
     function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        // Definition 9: hold the fiat rate but stop both subsidy and throttle on stale data.
+        // On stale data, hold the fiat rate and stop both subsidy and throttle.
         if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
-        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
-        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
+        // Funding clamp: a strengthening with no purse behind it is not quoted a subsidy. It is
+        // one-sided in `RR`, so it cannot release below par.
         if (fr > 1e18 && headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
         return fr;
     }
@@ -349,6 +353,11 @@ library CoreLib {
         bytes32 id
     ) internal view returns (uint256) {
         MetaVifi.Currency storage c = currency(currencies, id);
+        // A closed venue has no pool depth left to remove, and the touch cancelled its parked R,
+        // so `S_R` is the pool's stranded wei and the `P_R` below would divide by it. Every other
+        // caller is behind `notTerminated` or `liquidCapacity`'s own early return; this is the
+        // public view's answer.
+        if (c.terminated) return 0;
         (uint256 xR, uint256 yF) = reserves(poolManager, c);
         uint256 sF = c.ft.totalSupply();
         uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked

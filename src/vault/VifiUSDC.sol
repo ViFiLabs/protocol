@@ -264,13 +264,9 @@ contract VifiUSDC is
         // timestamp belongs to both.
         if (block.timestamp < cutoff) return index;
 
-        // ONE EPOCH, HOWEVER LONG THE VAULT SAT IDLE (ruled 2026-10-06). The next cutoff is the
-        // first grid point past now, found arithmetically rather than by walking every elapsed
-        // window, so no backlog can grow past a block's gas and no entry point ever has to wait for
-        // one to be worked off. The cadence stays FIXED -- every cutoff is the previous one plus a
-        // whole number of `epochLength`s, never measured from `block.timestamp` -- so windows are
-        // still drift-free; an idle stretch becomes one long window instead of a run of empty
-        // epochs, which held no requests either way.
+        // One epoch, however long the vault sat idle: the next cutoff is the first grid point past
+        // now, found arithmetically so no backlog can grow. Cutoffs stay a whole number of
+        // `epochLength`s apart, never measured from `block.timestamp`, so windows do not drift.
         uint64 length = epochLength;
         cutoff += ((uint64(block.timestamp) - cutoff) / length + 1) * length;
         uint64 eligible = cutoff + cooldown;
@@ -355,19 +351,10 @@ contract VifiUSDC is
         uint256 batch = current.sharesRequested;
         uint256 supply = totalSupply();
 
-        // PRICED BEFORE THE BURN, because canon's `p_E = N(t_f)/s(t_f)` counts the escrowed
-        // shares: they are still outstanding at the instant the price is struck, which is the
-        // arithmetic behind Proposition 10's invariance.
-        //
-        // AND AGAINST THE NETTED NAV, not the gross one. The spec's section 7.4 annotates this
-        // line "strict serialization means outstandingObligation is zero here, so gross nav is
-        // the right numerator", and that is not so: `settlementEpoch` advances when an epoch is
-        // fully FUNDED, while `outstandingObligation` clears only as claimants actually collect,
-        // so a prior epoch's undelivered cash is routinely still owed here. Section 5's rule --
-        // every share-ratio read uses `N_live` -- is the one that holds, and it is also what
-        // makes Proposition 10 come out: with `p = N_live/s`, burning `R` and netting `R*p`
-        // leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this batch by the
-        // unclaimed remainder of the last one.
+        // Priced before the burn, while the escrowed shares are still outstanding.
+        // Deviates: priced against the netted NAV, not the gross one. A prior epoch's undelivered
+        // cash is routinely still owed (`outstandingObligation` clears as claimants collect), and
+        // gross would over-price this batch by it.
         uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 
         uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
@@ -382,9 +369,9 @@ contract VifiUSDC is
 
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
-        // QUEUED, NOT BOOKED. The fee ranks behind the redeemers it was charged on (#231 review):
-        // booking it here, before `_fund`, let it take free float an epoch needed, and reverted
-        // the strike outright when an earlier reservation held every free dollar.
+        // Queued, not booked. The fee ranks behind the redeemers it was charged on: booking it
+        // here, before `_fund`, let it take free float an epoch needed, and reverted the strike
+        // outright when an earlier reservation held every free dollar.
         pendingFees += fee;
 
         _fund(epoch);
@@ -509,13 +496,13 @@ contract VifiUSDC is
             mgmtOwed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
         }
         uint256 owed = mgmtOwed;
-        // THE PERFORMANCE CHECK RUNS EVERY CALL, NOT ONCE PER BLOCK: a strike in the block of an
-        // earlier touch must still charge the gain its own mark just booked (2026-10-08 audit
-        // finding 18). The management fee is time-based, so it alone waits for the clock.
+        // The performance check runs on every call, not once per block: a strike in the block of
+        // an earlier touch must still charge the gain its own mark just booked. The management
+        // fee is time-based, so it alone waits for the clock.
         if (perf != 0) {
-            // THE GAIN BASE IS THE PRICE AFTER THE MANAGEMENT FEE COMES OFF. Canon's base is the
-            // share-price gain and "no dollar is taxed twice" (core-maths Remark 9); the price
-            // before it would bill the management fee itself as performance.
+            // The gain base is the price after the management fee comes off. The base is the
+            // share-price gain, and no dollar is taxed twice; the price before it would bill the
+            // management fee itself as performance.
             uint256 net = booked > mgmtOwed ? booked - mgmtOwed : 0;
             uint256 price = Math.mulDiv(net + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
             if (price > highWaterMark) {
@@ -524,12 +511,9 @@ contract VifiUSDC is
             }
         }
 
-        // FLOORED, so the residue stays with the holders rather than the purse. The fee debits
-        // `A_U`, the same float redemptions draw from, so this also rounds in the direction that
-        // keeps the backing behind the senior claims intact. The sub-unit remainder carries to
-        // the next accrual instead of being dropped, or frequent touches would floor the
-        // management fee away entirely.
-        // QUEUED, NOT BOOKED: the caller settles once it has funded the redeemers (`_settleFees`).
+        // Floored, so the residue stays with the holders and the backing behind the senior claims
+        // holds. The sub-unit remainder carries to the next accrual, or frequent touches would
+        // floor the fee away. Queued, not booked: the caller settles it (`_settleFees`).
         owed += feeDustWad;
         pendingFees += owed / USDC_TO_WAD;
         feeDustWad = owed % USDC_TO_WAD;
@@ -540,8 +524,8 @@ contract VifiUSDC is
     /// manager's claim and ranks behind redeemers whose shares have burned, so it may never take
     /// float an epoch is waiting on, and a fee the float cannot cover waits instead of reverting.
     function _settleFees() internal {
-        // FUNDS FIRST, FEE OR NO FEE. Fresh float goes to a struck epoch before anything else
-        // can take it, whether or not a fee is waiting behind it (2026-10-08 audit lead).
+        // Funds first, fee or no fee. Fresh float goes to a struck epoch before anything else can
+        // take it, whether or not a fee is waiting behind it.
         _fund(settlementEpoch);
         uint256 pending = pendingFees;
         if (pending == 0) return;
@@ -854,12 +838,9 @@ contract VifiUSDC is
         // Fees charged but not yet booked are owed to the manager just as the obligation is owed
         // to the queue, so both come off before the holders' price.
         uint256 senior = (outstandingObligation + pendingFees) * USDC_TO_WAD; // widening is exact
-        // SATURATES RATHER THAN REVERTING, and the distinction matters more than it looks. An
-        // obligation is struck once, at one moment's price, while `nav()` keeps moving
-        // underneath it -- so `nav()` can fall below it with no write-down anywhere. An
-        // unclamped subtraction would take down `totalAssets`, both conversions and the deposit
-        // gate at once, which reports nothing and hides the state. At the floor the remaining
-        // holders' equity genuinely is zero: the queue is owed more than the Vault claim holds.
+        // Saturates rather than reverting: `nav()` keeps moving under an obligation struck once,
+        // so it can fall below it with no write-down. A revert would take down `totalAssets`, both
+        // conversions and the deposit gate at once. At the floor the holders' equity is zero.
         return booked > senior ? booked - senior : 0;
     }
 

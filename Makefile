@@ -109,7 +109,7 @@ FLOAT_ASSET = $(shell $(CAST) call $(LP_VAULT) "asset()(address)" --rpc-url $(RP
 COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
-.PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
+.PHONY: build fmt fmt-check lint-events lint-comments test test-pr test-ci test-nightly coverage snapshot clean
 .PHONY: poc-test check-rpc-base
 .PHONY: prepare-sepolia-mocks prepare-sepolia-mocks-simulate deploy-mocks deploy-mocks-simulate
 .PHONY: prepare-sepolia-fiat prepare-sepolia-fiat-simulate deploy-currency-mocks deploy-currency-mocks-simulate
@@ -190,10 +190,17 @@ fmt-check:
 lint-events:
 	@python3 tooling/check_event_surface.py
 
-# Test rungs, escalating fuzz/invariant depth on a fixed seed.
-#   test     -> local default profile
-#   test-pr  -> light gate, mirrors pr.yml
-#   test-ci  -> heavy gate, mirrors merge.yml
+# Keep spec provenance out of the inline `//` comments in `src/`.
+lint-comments:
+	@python3 tooling/check_inline_comments.py
+
+# Test rungs, escalating fuzz/invariant depth.
+#   test         -> local default profile
+#   test-pr      -> light gate, mirrors pr.yml
+#   test-ci      -> merge gate, mirrors merge.yml
+#   test-nightly -> deep fuzzing, mirrors nightly.yml. Seeded from the clock
+#                   unless FOUNDRY_FUZZ_SEED is set; pass a failing night's
+#                   seed to reproduce it. The other rungs use the fixed seed.
 # --isolate runs each top-level call as its own transaction, which is what makes
 # the gas accounting behind the snapshots accurate.
 test:
@@ -204,6 +211,9 @@ test-pr:
 
 test-ci:
 	@FOUNDRY_PROFILE=ci $(FORGE) test --isolate
+
+test-nightly:
+	@FOUNDRY_PROFILE=nightly FOUNDRY_FUZZ_SEED=$${FOUNDRY_FUZZ_SEED:-$$(date +%s)} $(FORGE) test --isolate
 
 # The POC suite. 49 of its 55 tests are fork
 # tests against pinned Base mainnet — ForkFixture calls createSelectFork itself and

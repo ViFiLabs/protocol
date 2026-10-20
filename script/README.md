@@ -322,6 +322,12 @@ The live system takes further currencies without a redeploy. A currency is one f
 `rwa` and `premium` (`I_R` = parallel - official, inside `GenesisMath`'s `I_R <= (2/3) * O_R` at
 zeta = 0.5), and its `[zk_oracle]` table from the feeder. KES and BRL carry oracle values only.
 
+Check the rwaFiat token before the Curator names it. The code assumes that the token delivers the
+full amount on every transfer, does not rebase and has 18 decimals or fewer, and nothing enforces this
+on-chain. Read the token's code for fees, burns, rebasing and transfer hooks, and move a small amount
+on a fork. `test/RwaFiat.t.sol` runs these checks for cNGN and is the template. Record the result in
+`deployments/<chainId>.md` with the admission.
+
 ## Post-deployment smoke test
 
 There is no ViFi router. A trade is a two-hop v4 path in one unlock, and any v4 router can walk

@@ -92,6 +92,22 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(c.ft.balanceOf(address(keeper)), 0, "the keeper holds nothing");
     }
 
+    /// @dev The book records the amount it asked for. This pins that the real cNGN delivered all of
+    /// it: the book, the PoolManager's custody and the depositor's loss move by the same amount. A
+    /// fee or a burn on transfer would break the first equality (issue #308).
+    function test_addLiquidity_booksExactlyTheFiatThatReachedThePoolManager() public {
+        IERC20 fiat = IERC20(Addresses.CNGN);
+        uint256 bookBefore = _fiatReserve();
+        uint256 managerBefore = fiat.balanceOf(Addresses.POOL_MANAGER);
+
+        _join(bob, JOIN);
+
+        uint256 booked = _fiatReserve() - bookBefore;
+        assertEq(booked, JOIN / 1e12, "not vacuous: the book took the fiat leg that bob named");
+        assertEq(fiat.balanceOf(Addresses.POOL_MANAGER) - managerBefore, booked, "the PoolManager received it all");
+        assertEq(fiat.balanceOf(bob), 0, "and bob paid exactly that");
+    }
+
     function test_addLiquidity_refusesAMintUnderTheCallersFloor() public {
         MetaVifi.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
@@ -248,6 +264,25 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(hook.pendingShares(bob), 0, "the pending row cleared");
         assertEq(hook.totalPending(), 0, "and the class with it");
         assertEq(hook.unlockAt(bob), 0, "and the clock");
+    }
+
+    /// @dev The mirror of the deposit check: on exit the book, the PoolManager's custody and the
+    /// owner's gain all move by the same fiat amount (issue #308).
+    function test_remove_booksExactlyTheFiatThatLeftThePoolManager() public {
+        IERC20 fiat = IERC20(Addresses.CNGN);
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+        vm.warp(unlockAt);
+        uint256 bookBefore = _fiatReserve();
+        uint256 managerBefore = fiat.balanceOf(Addresses.POOL_MANAGER);
+
+        (, uint256 fiatOut) = _remove(bob);
+
+        assertGt(fiatOut, 0, "not vacuous: the exit paid fiat");
+        assertEq(bookBefore - _fiatReserve(), fiatOut, "the book gave up what was paid");
+        assertEq(managerBefore - fiat.balanceOf(Addresses.POOL_MANAGER), fiatOut, "the PoolManager released that much");
+        assertEq(fiat.balanceOf(bob), fiatOut, "and bob received all of it");
     }
 
     /// @dev The owner is the keeper's caller, so a removal can only ever reach the caller's own
@@ -599,6 +634,12 @@ contract ssAMMLiquidityTest is ForkFixture {
     function _ftIs0() internal view returns (bool) {
         MetaVifi.Currency memory c = core.currency(id);
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
+    }
+
+    /// @dev The fiat leg of the hook's reserve ledger.
+    function _fiatReserve() internal view returns (uint256) {
+        (uint256 r0, uint256 r1) = _ssamm(id).reserves();
+        return _ftIs0() ? r1 : r0;
     }
 
     /// @dev A balanced deposit through the keeper: `ftAmount` FT and the same value of cNGN.

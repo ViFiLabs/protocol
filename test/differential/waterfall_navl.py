@@ -5,6 +5,8 @@ floored by MetaVifi.navL).
 Mirrors the exact integer arithmetic of both: `_marks`'s two WAD marks (what one currency's
 vpAMM position is worth, and what its parked books are worth, both over the single
 denominator `D = P_R + rho`) and the registry sum of the float, fee buckets and headroom.
+A terminated entry contributes nothing: its `NAV_LP` collapsed to the float at the touch, and
+what its `S_U` and `B_U` still hold is the user claim and the rent (Definition 11).
 The sum stays in WAD until the final conversion to raw USDC units.
 
 The vpAMM position maths are the SAME closed-form `SqrtPriceMath` formulas
@@ -17,7 +19,7 @@ iterative, and nothing here touches the ssAMM at all.
 Usage:
     waterfall_navl.py <aU> <count> \
         [<sqrtLower> <sqrtUpper> <sqrtPriceX96> <liquidity> <ftIsCurrency0> \
-         <ftSupply> <rtSupply> <zF> <zR> <sU> <hU> <qU>] * count
+         <ftSupply> <rtSupply> <zF> <zR> <sU> <hU> <qU> <terminated>] * count
 
 Prints ABI-encoded (uint256): navL's total.
 """
@@ -76,7 +78,9 @@ def _marks(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_su
 def nav_l(a_u, currencies):
     total = a_u * USDC_TO_WAD
     for c in currencies:
-        (sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r, s_u, h_u, q_u) = c
+        (sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r, s_u, h_u, q_u, dead) = c
+        if dead:
+            continue
         position, parked = _marks(
             sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r
         )
@@ -89,7 +93,7 @@ def main():
     a_u = int(sys.argv[1])
     count = int(sys.argv[2])
     rest = sys.argv[3:]
-    stride = 12
+    stride = 13
     currencies = []
     for i in range(count):
         chunk = rest[i * stride : (i + 1) * stride]
@@ -107,6 +111,7 @@ def main():
                 int(chunk[9]),
                 int(chunk[10]),
                 int(chunk[11]),
+                chunk[12] in ("1", "true", "True"),
             )
         )
     total = nav_l(a_u, currencies)

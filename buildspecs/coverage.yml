@@ -1,4 +1,4 @@
-# Coverage gate on every pull request: hard 90% line-coverage floor over
+# Coverage gate on every pull request: hard 95% line-coverage floor over
 # first-party code. Runs on CodeBuild project `protocol-coverage` (org Actions
 # billing blocks workflow runs; see protocol#5).
 #
@@ -7,9 +7,10 @@
 # sticky PR comment from the old Actions job needs GitHub write-back and stays
 # deferred.
 #
-# The filter drops test/ and script/ records from the lcov report so the floor
-# measures src/ only. Implemented in python3 (in the build image) rather than
-# the lcov tool, which the build image does not ship.
+# The filter drops test/, script/ and src/mocks/ records from the lcov report so the
+# floor measures the same files as `make coverage` (95%, src/ without mocks).
+# Implemented in python3 (in the build image) rather than the lcov tool, which the
+# build image does not ship.
 
 version: 0.2
 
@@ -17,7 +18,7 @@ env:
   variables:
     # Pinned in lockstep with pr.yml/merge.yml.
     FOUNDRY_VERSION: v1.8.1
-    COVERAGE_FLOOR: "90"
+    COVERAGE_FLOOR: "95"
     # Sepolia stays on the public endpoint: only the script layer reads it.
     RPC_BASE_SEPOLIA: https://sepolia.base.org
   secrets-manager:
@@ -29,9 +30,14 @@ env:
 phases:
   install:
     commands:
-      - curl -fsSL https://foundry.paradigm.xyz | bash
+      # A newer push to the same PR makes this build's result stale. Stop it
+      # first so only the latest push spends minutes; a failure here never
+      # fails the build.
+      - 'bash tooling/ci/stop_superseded_builds.sh || echo "stop-superseded: skipped"'
       - export PATH="$HOME/.foundry/bin:$PATH"
-      - foundryup --install "$FOUNDRY_VERSION"
+      # The toolchain comes back from the S3 cache below; download it only on a
+      # cache miss or a FOUNDRY_VERSION bump.
+      - 'forge --version 2>/dev/null | head -n 1 | grep -qxF "forge Version: ${FOUNDRY_VERSION#v}" || { curl -fsSL https://foundry.paradigm.xyz | bash && foundryup --install "$FOUNDRY_VERSION"; }'
       - git submodule update --init --recursive
       # Pinned like the toolchain: the VARQ differential suite shells out to
       # mpmath over FFI (test/differential/optimal_r.py).
@@ -53,19 +59,41 @@ phases:
         python3 - << 'PYEOF'
         import os, sys
 
-        floor = float(os.environ.get("COVERAGE_FLOOR", "90"))
+        floor = float(os.environ.get("COVERAGE_FLOOR", "95"))
         lh = lf = 0
         keep = True
         for line in open("lcov.info"):
             line = line.strip()
             if line.startswith("SF:"):
                 path = line[3:]
-                keep = not (path.startswith("test/") or path.startswith("script/"))
+                keep = not path.startswith(("test/", "script/", "src/mocks/"))
             elif keep and line.startswith("LH:"):
                 lh += int(line[3:])
             elif keep and line.startswith("LF:"):
                 lf += int(line[3:])
         pct = 100.0 * lh / lf if lf else 0.0
-        print(f"filtered line coverage (src/ only): {pct:.2f}% ({lh}/{lf}), floor {floor}%")
+        print(f"filtered line coverage (src/ without mocks): {pct:.2f}% ({lh}/{lf}), floor {floor}%")
         sys.exit(0 if pct >= floor else 1)
         PYEOF
+
+# Carried between builds through the project's S3 cache:
+# - fork state: forge caches it per chain and block under ~/.foundry/cache/rpc,
+#   and the fork suites pin Addresses.FORK_BLOCK, so every run reads the same
+#   immutable state. The cache turns those reads into disk hits instead of
+#   archive-node calls that the RPC rate-limits.
+# - the toolchain (forge, solc, pip wheels), so install skips the downloads.
+# - the compile cache: forge rebuilds only sources whose content hash changed.
+#   cache/fuzz and cache/invariant stay out on purpose: forge replays persisted
+#   failures, so carrying them would let one branch's counterexamples run on
+#   another and break the fixed-seed reproducibility the profiles rely on.
+# Takes effect only while the project's cache is set to S3 in CodeBuild; with
+# NO_CACHE this block is ignored.
+cache:
+  paths:
+    - "/root/.foundry/bin/**/*"
+    - "/root/.foundry/versions/**/*"
+    - "/root/.foundry/cache/rpc/**/*"
+    - "/root/.svm/**/*"
+    - "/root/.cache/pip/**/*"
+    - "out/**/*"
+    - "cache/solidity-files-cache.json"

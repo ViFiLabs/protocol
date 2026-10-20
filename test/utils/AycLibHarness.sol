@@ -35,6 +35,10 @@ contract AycLibHarness {
         return AycLib.fund(registry, aycMarked, i_usdc, amount);
     }
 
+    function lowerWatermarksForRaise(uint256 realized) external {
+        AycLib.lowerWatermarksForRaise(registry, aycMarked, realized);
+    }
+
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return registry.params[venue];
     }
