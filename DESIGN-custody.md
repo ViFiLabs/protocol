@@ -135,8 +135,17 @@ stays open. The wind-down doors stay open: `markYield`, `realizeForLoss`, `decla
 and `enforceTermination`. A silent venue with a zero watermark holds nothing, so it closes
 nothing.
 
-`fund` and `delistAdapter` still use a stale venue that answers. A stale venue can be unwound,
-and an empty one can be delisted. A venue that does not answer cannot.
+A door may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So
+`fund` and `delistAdapter` still use a stale venue that answers, and `deployIdle` refuses one. A
+stale venue can be unwound, and an empty one can be delisted. A venue that does not answer
+cannot. `fund` is safe on a stale quote because `withdrawExact` requires the exact USDC, and for
+sUSDS the PSM3 swap runs at the same rate as the valuation. Skipping stale venues in `fund`
+would trap their money and, with little idle USDC, revert the fixed-price doors above.
+
+When a pull empties a venue, `fund` sets its watermark to zero. `valuationInUSDC` is zero once the
+principal is zero, so what is left of the watermark is a loss the slack absorbed and nobody booked.
+`marked` is not in `M_U`, so this moves no bucket. Without it, the empty venue could not be
+delisted, and a later silence would count the leftover as backing.
 
 The freeze is per venue and ends on its own. The admission row fixes `freezeWindow`, from 0 to
 the pause ceiling `i_pauseMax`. The first `markYield` that sees the venue silent writes

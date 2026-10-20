@@ -328,6 +328,27 @@ contract AycLibTest is Test {
         assertEq(core.aycValue(), 40e6);
     }
 
+    /// @dev A loss nobody booked leaves the watermark above the value. A pull that empties the
+    /// venue zeroes it, so the empty venue can leave and a later silence counts nothing.
+    function test_fund_zeroesTheWatermarkOfAVenueItEmpties() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        first.lose(3e6);
+        uint256 live = first.valuationInUSDC();
+        assertEq(live, CAP - 3e6);
+
+        core.fund(asset.balanceOf(address(core)) + live);
+
+        assertEq(first.principal(), 0);
+        assertEq(core.aycMarked(address(first)), 0);
+        first.setUnreadable(true);
+        assertEq(core.aycValue(), 0);
+        assertEq(core.frozenHeld(), 0);
+        first.setUnreadable(false);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+    }
+
     function test_fund_pullsInListingOrderAndStopsAtTheRequiredAmount() public {
         _fundBoth();
         core.fund(150e6);

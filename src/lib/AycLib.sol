@@ -18,9 +18,10 @@ uint256 constant AYC_AGE_WARN_BPS = 7_000;
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
 /// and its immutable USDC token. Admission rows are fixed; listing order is payment order.
 /// A venue is silent when its valuation or timestamp read reverts or its price is older than
-/// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. `fund`
-/// and `delistAdapter` still use a stale venue that answers. A venue that burns its own gas is not
-/// handled here.
+/// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. A door
+/// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So `fund`
+/// and `delistAdapter` still use a stale venue that answers, and `deployIdle` refuses one. A venue
+/// that burns its own gas is not handled here.
 /// `warnAging` reports trusted venues approaching the boundary during every mark.
 library AycLib {
     using SafeERC20 for IERC20;
@@ -149,7 +150,11 @@ library AycLib {
             if (withdrawable != 0) pull = Math.min(pull, withdrawable);
             if (pull == 0) continue;
             try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
-                marked[venue] = consumed >= marked[venue] ? 0 : marked[venue] - consumed;
+                // An emptied venue is worth zero, so what is left of its watermark is a loss the
+                // slack absorbed and nobody booked. Keeping it would block delisting and count as
+                // backing if the venue went silent.
+                marked[venue] =
+                    consumed >= marked[venue] || BaseAYCAdapter(venue).principal() == 0 ? 0 : marked[venue] - consumed;
                 if (consumed > pull) friction += consumed - pull;
             } catch (bytes memory reason) {
                 lastReason = reason;
