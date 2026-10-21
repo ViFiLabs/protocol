@@ -828,6 +828,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// `VifiKeeper`, which opens a fresh lock for each; the Curator's half of the governance door
     /// and the Allocator's gate on the depth pair are checked there too. The four Guarantor doors
     /// are permissionless on `VifiKeeper`, which names its caller as the owner, and so is the sweep.
+    /// `syncTheta` admits only the currency's own ssAMM hook, by address.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
@@ -839,7 +840,8 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.addLiquidity.selector || selector == MetaVifi.requestRemoveLiquidity.selector
             || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
             || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
-            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector;
+            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
+            || selector == MetaVifi.syncTheta.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
