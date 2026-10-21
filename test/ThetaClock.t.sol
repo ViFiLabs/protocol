@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test} from "forge-std/Test.sol";
-import {ThetaClock, ThetaClockLib} from "src/lib/ThetaClockLib.sol";
+import {Test} from "@forge-std/Test.sol";
+import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @dev Unit tests for the theta breach clock. `true` means theta is below the floor. The grace
 /// window is 7 days, and a pause deadline of 0 means no pause.
 contract ThetaClockTest is Test {
-    using ThetaClockLib for ThetaClock;
+    using ThetaClockLib for DataTypes.ThetaClock;
 
     uint256 internal constant GRACE = 7 days;
     uint256 internal constant T0 = 1_000_000;
 
     function test_step_opensTheRecordAtTheCrossing() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         assertFalse(k.step(false, T0, 0, GRACE), "a healthy reading opens nothing");
         assertEq(k.breachedAt, 0);
 
@@ -23,7 +24,7 @@ contract ThetaClockTest is Test {
     }
 
     function test_step_aDipAndUnwindInOneTimestampAddsNothing() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0, 0, GRACE);
 
@@ -34,7 +35,7 @@ contract ThetaClockTest is Test {
     /// @dev A healthy currency pushed under the floor for 2 seconds, twice, one grace window
     /// apart. Each dip adds only its own length, so termination is not due.
     function test_step_aDipThatIsUnwoundAddsOnlyItsLength() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0 + 2, 0, GRACE);
         k.step(true, T0 + GRACE, 0, GRACE);
@@ -49,7 +50,7 @@ contract ThetaClockTest is Test {
     /// @dev A failing currency lifted over the floor for one block on day 6. The lift stops the
     /// clock for 2 seconds, and the clock reaches the grace window 2 seconds late.
     function test_step_aShortLiftStopsTheClockButDoesNotClearIt() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0 + 6 days, 0, GRACE);
         k.step(true, T0 + 6 days + 2, 0, GRACE);
@@ -60,7 +61,7 @@ contract ThetaClockTest is Test {
     }
 
     function test_step_aLiftThatHoldsAGraceWindowClearsTheRecord() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0 + 1 days, 0, GRACE);
 
@@ -75,7 +76,7 @@ contract ThetaClockTest is Test {
     /// @dev The hold is measured from the recovery to the next write, so a dip after a full hold
     /// opens a fresh record with no time carried over.
     function test_step_aDipAfterAHeldCureOpensAFreshRecord() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0 + 3 days, 0, GRACE);
 
@@ -84,8 +85,36 @@ contract ThetaClockTest is Test {
         assertEq(k.breachTime(T0 + 3 days + GRACE, 0), 0, "nothing carried over");
     }
 
+    /// @dev A dip and its unwind at one timestamp after a recovery: the hold keeps its start, so
+    /// the record clears one grace window after the recovery.
+    function test_step_aZeroSecondDipKeepsTheHold() public pure {
+        DataTypes.ThetaClock memory k;
+        k.step(true, T0, 0, GRACE);
+        k.step(false, T0 + 1 days, 0, GRACE);
+        k.step(true, T0 + 7 days, 0, GRACE);
+        k.step(false, T0 + 7 days, 0, GRACE);
+        assertEq(k.breachTime(T0 + 7 days, 0), 1 days, "the round trip added no time below");
+
+        k.step(false, T0 + 1 days + GRACE, 0, GRACE);
+        assertEq(k.breachedAt, 0, "the cure held a full window above the floor");
+    }
+
+    /// @dev A dip that lasts into a later timestamp restarts the hold.
+    function test_step_aDipThatLastsRestartsTheHold() public pure {
+        DataTypes.ThetaClock memory k;
+        k.step(true, T0, 0, GRACE);
+        k.step(false, T0 + 1 days, 0, GRACE);
+        k.step(true, T0 + 7 days, 0, GRACE);
+        k.step(false, T0 + 7 days + 2, 0, GRACE);
+
+        k.step(false, T0 + 1 days + GRACE, 0, GRACE);
+        assertEq(k.breachedAt, T0, "the hold restarted at the end of the dip");
+        k.step(false, T0 + 7 days + 2 + GRACE, 0, GRACE);
+        assertEq(k.breachedAt, 0, "the restarted hold held");
+    }
+
     function test_due_needsThetaBelowTheFloor() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0 + GRACE + 1 days, 0, GRACE);
         assertFalse(k.due(T0 + GRACE + 1 days, 0, GRACE), "above the floor now");
@@ -96,7 +125,7 @@ contract ThetaClockTest is Test {
 
     /// @dev A 2-day pause inside a stretch below the floor adds 2 days to the window.
     function test_breachTime_netsPauseInsideAStretchBelow() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.repause(T0 + 1 days, 0, T0 + 3 days);
 
@@ -108,7 +137,7 @@ contract ThetaClockTest is Test {
 
     /// @dev Only the part of a pause that overlaps a stretch below the floor counts.
     function test_breachTime_ignoresPauseWhileAboveTheFloor() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.step(false, T0 + 1 days, 0, GRACE);
         k.repause(T0 + 2 days, 0, T0 + 4 days);
@@ -119,7 +148,7 @@ contract ThetaClockTest is Test {
     }
 
     function test_repause_anEarlyReleaseStopsTheToll() public pure {
-        ThetaClock memory k;
+        DataTypes.ThetaClock memory k;
         k.step(true, T0, 0, GRACE);
         k.repause(T0 + 1 days, 0, T0 + 5 days);
         k.repause(T0 + 2 days, T0 + 5 days, T0 + 2 days);
@@ -131,12 +160,12 @@ contract ThetaClockTest is Test {
 
     /// @dev Over any sequence of writes, the breach time never exceeds the age of the record, and
     /// it never falls while the same record stays open.
-    function testFuzz_breachTime_isBoundedAndMonotone(uint256 seed) public pure {
-        ThetaClock memory k;
+    function test_fuzz_breachTime_isBoundedAndMonotone(uint256 seed) public pure {
+        DataTypes.ThetaClock memory k;
         uint256 t = T0;
         uint256 lastRecord;
         uint256 lastTime;
-        for (uint256 i; i < 32; ++i) {
+        for (uint256 i = 0; i < 32; i++) {
             seed = uint256(keccak256(abi.encode(seed)));
             t += seed % 3 days;
             bool opened = k.step((seed & 1) == 1, t, 0, GRACE);

@@ -36,7 +36,6 @@ import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
-import {ThetaClock} from "src/lib/ThetaClockLib.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
 /// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
@@ -749,9 +748,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// means an id nothing was ever registered at -- which `_currency` answers first.
     mapping(bytes32 => uint256) public thetaMinOf;
 
-    /// @notice This VFE's theta breach clock. `TerminationLib.syncTheta` moves it at every write
-    /// that can move theta.
-    mapping(bytes32 => ThetaClock) internal thetaClockOf;
+    /// @dev Retired: the breach clock `thetaClockOf` replaced these three. The slots stay in place
+    /// so the slots after them keep their positions, per AGENTS.md section 2.
+    mapping(bytes32 => uint256) internal retiredThetaBreachedAtOf;
+    mapping(bytes32 => uint256) internal pausedForOf;
+    mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
     /// @notice `VifiKeeper`, the only address allowed to call the eleven keeper doors: `addDepth`,
     /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`, `enforceTermination`,
@@ -772,6 +773,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// collateral (AYC), and each bucket's backing is a pro-rata claim on that pool."
     /// @dev Append-only AYC registry. The old singleton and watermark slots stay in place.
     DataTypes.AycRegistry internal ayc;
+
+    /// @notice This VFE's theta breach clock. `TerminationLib.syncTheta` moves it at every write
+    /// that can move theta.
+    /// @dev Appended last, per AGENTS.md section 2.
+    mapping(bytes32 => DataTypes.ThetaClock) internal thetaClockOf;
 
     modifier onlyVault() {
         _onlyVault();
@@ -1304,8 +1310,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
 
-        _assertLocations(c);
         _syncTheta(id);
+        _assertLocations(c);
     }
 
     /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow),
@@ -1371,9 +1377,10 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall
         usdc.safeTransfer(recipient, usdcOut);
 
+        _syncTheta(id);
+
         // FRE-PI's P step: the buy-back and the exercise moved R between its two locations.
         _assertLocations(currencies[id]);
-        _syncTheta(id);
     }
 
     /// @notice Pulls USDC from the vifiUSDC vault into the float.
@@ -2394,8 +2401,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @return fiatToIssuer The rwaFiat paid to the Issuer.
     function sweepssAMM(bytes32 id) external nonReentrant onlyKeeper returns (uint256 ftToZF, uint256 fiatToIssuer) {
         (ftToZF, fiatToIssuer) = GuarantorLib.sweep(currencies, id);
-        _assertLocations(currencies[id]);
         _syncTheta(id);
+        _assertLocations(currencies[id]);
     }
 
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
@@ -2415,7 +2422,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// The record opens at the write that pushes theta below the floor. The clock adds up the time
     /// below the floor, net of paused time. A return above the floor stops it, and clears the record
     /// only after it holds for a full grace window. So a swap that is unwound, in one transaction or
-    /// across blocks, moves the clock only by the time it lasts.
+    /// across blocks, moves the clock only by the time it lasts. A dip that starts and ends at one
+    /// timestamp also leaves that hold as it was.
     /// @dev THE FOUR ARMS, NONE OF WHICH REVERTS. `Sound`: no record. `Checkpointed`: this call
     /// opened the record, which happens only when no write did. `Curing`: a record is open and not
     /// yet due. `Closed`: theta is below the floor and the clock has reached the grace window.
@@ -2442,6 +2450,13 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     {
         outcome = _syncTheta(id);
         if (outcome == ThetaOutcome.Closed) vaultTake = _runTermination(id);
+    }
+
+    /// @notice Moves `id`'s theta breach clock after a swap on its ssAMM book.
+    /// @dev Only that currency's ssAMM hook may call it.
+    function syncTheta(bytes32 id) external {
+        if (msg.sender != address(_currency(id).ssammKey.hooks)) revert NotAuthorized(msg.sender, msg.sig);
+        _syncTheta(id);
     }
 
     /// @notice Canon's collateral door, which has no entry point of its own (D93): the
@@ -3289,13 +3304,6 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// write.
     function rentIndex(bytes32 id) external view returns (uint256) {
         return rentPerShare[id];
-    }
-
-    /// @notice Moves `id`'s theta breach clock after a swap on its ssAMM book.
-    /// @dev Only that currency's ssAMM hook may call it.
-    function syncTheta(bytes32 id) external {
-        if (msg.sender != address(_currency(id).ssammKey.hooks)) revert NotAuthorized(msg.sender, msg.sig);
-        _syncTheta(id);
     }
 
     /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually

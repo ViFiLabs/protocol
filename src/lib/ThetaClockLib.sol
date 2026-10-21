@@ -2,28 +2,12 @@
 pragma solidity 0.8.30;
 
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-
-/// @notice One currency's theta breach clock, packed into one slot. All times are timestamps or
-/// seconds.
-/// @param breachedAt When the open breach record started. Zero means no record.
-/// @param since When the current stretch started: below the floor if `below`, else at or above it.
-/// @param belowFor Seconds below the floor in the stretches that ended, paused time included.
-/// @param pausedFor Paused seconds that fell inside stretches below the floor.
-/// @param pauseStartedAt Start of a pause still to settle against the current stretch below. Zero
-/// means none.
-/// @param below True while theta is below the floor.
-struct ThetaClock {
-    uint40 breachedAt;
-    uint40 since;
-    uint40 belowFor;
-    uint40 pausedFor;
-    uint40 pauseStartedAt;
-    bool below;
-}
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The rule that makes a theta termination due: theta below its floor for a total of one
 /// grace window, net of paused time. A return above the floor stops the clock. It clears the record
-/// only after it holds for a full grace window.
+/// only after it holds for a full grace window. A dip that starts and ends at one timestamp does not
+/// restart that hold.
 /// @dev Call `step` at every write that can move theta, so each stretch is measured exactly.
 library ThetaClockLib {
     using SafeCast for uint256;
@@ -32,7 +16,7 @@ library ThetaClockLib {
     /// @param pausedUntil The currency's pause deadline.
     /// @param grace The grace window, in seconds.
     /// @return opened True when this step opened a new breach record.
-    function step(ThetaClock memory k, bool below, uint256 t, uint256 pausedUntil, uint256 grace)
+    function step(DataTypes.ThetaClock memory k, bool below, uint256 t, uint256 pausedUntil, uint256 grace)
         internal
         pure
         returns (bool opened)
@@ -41,7 +25,7 @@ library ThetaClockLib {
 
         if (k.breachedAt == 0) {
             if (!below) return false;
-            k.breachedAt = t.toUint40();
+            k.breachedAt = k.since = t.toUint40();
             _startBelow(k, t, pausedUntil);
             return true;
         }
@@ -52,7 +36,8 @@ library ThetaClockLib {
         } else {
             k.belowFor = (k.belowFor + t - k.since).toUint40();
             _settlePause(k, t, pausedUntil);
-            k.since = t.toUint40();
+            // A stretch below that ends at the timestamp it started keeps the hold it interrupted.
+            k.since = t == k.since ? k.heldSince : t.toUint40();
             k.below = false;
         }
     }
@@ -60,13 +45,13 @@ library ThetaClockLib {
     /// @notice Settles the pause that ends or changes at time `t`, then starts the new one.
     /// @param oldUntil The pause deadline before the change.
     /// @param newUntil The pause deadline after the change.
-    function repause(ThetaClock memory k, uint256 t, uint256 oldUntil, uint256 newUntil) internal pure {
+    function repause(DataTypes.ThetaClock memory k, uint256 t, uint256 oldUntil, uint256 newUntil) internal pure {
         _settlePause(k, t, oldUntil);
         if (k.below && t < newUntil) k.pauseStartedAt = t.toUint40();
     }
 
     /// @notice Seconds of breach at time `t`: the time below the floor, net of paused time.
-    function breachTime(ThetaClock memory k, uint256 t, uint256 pausedUntil) internal pure returns (uint256) {
+    function breachTime(DataTypes.ThetaClock memory k, uint256 t, uint256 pausedUntil) internal pure returns (uint256) {
         uint256 b = k.belowFor;
         uint256 p = k.pausedFor;
         if (k.below) {
@@ -77,17 +62,22 @@ library ThetaClockLib {
     }
 
     /// @notice True when termination is due at time `t`.
-    function due(ThetaClock memory k, uint256 t, uint256 pausedUntil, uint256 grace) internal pure returns (bool) {
+    function due(DataTypes.ThetaClock memory k, uint256 t, uint256 pausedUntil, uint256 grace)
+        internal
+        pure
+        returns (bool)
+    {
         return k.below && breachTime(k, t, pausedUntil) >= grace;
     }
 
-    function _startBelow(ThetaClock memory k, uint256 t, uint256 pausedUntil) private pure {
+    function _startBelow(DataTypes.ThetaClock memory k, uint256 t, uint256 pausedUntil) private pure {
+        k.heldSince = k.since;
         k.since = t.toUint40();
         k.below = true;
         k.pauseStartedAt = t < pausedUntil ? t.toUint40() : 0;
     }
 
-    function _settlePause(ThetaClock memory k, uint256 t, uint256 pausedUntil) private pure {
+    function _settlePause(DataTypes.ThetaClock memory k, uint256 t, uint256 pausedUntil) private pure {
         k.pausedFor = (k.pausedFor + _pausedSince(k.pauseStartedAt, t, pausedUntil)).toUint40();
         k.pauseStartedAt = 0;
     }
@@ -99,9 +89,10 @@ library ThetaClockLib {
         return end > startedAt ? end - startedAt : 0;
     }
 
-    function _clear(ThetaClock memory k) private pure {
+    function _clear(DataTypes.ThetaClock memory k) private pure {
         k.breachedAt = 0;
         k.since = 0;
+        k.heldSince = 0;
         k.belowFor = 0;
         k.pausedFor = 0;
         k.pauseStartedAt = 0;

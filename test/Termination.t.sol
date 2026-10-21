@@ -2088,6 +2088,32 @@ contract TerminationTest is ForkFixture {
         assertFalse(meta.currency(id).terminated, "nothing closed");
     }
 
+    /// @dev A ROUND TRIP AT ONE TIMESTAMP DOES NOT RESTART THE CURE HOLD. A dip and its buy-back
+    /// two seconds later open a record and start the hold. A day later a second dip and buy-back
+    /// land at one timestamp. The record still clears one grace window after the first buy-back.
+    function test_enforceTermination_aRoundTripInOneTimestampKeepsTheHold() public {
+        bytes32 id = _terminable();
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        deal(address(meta.currency(id).ft), address(straddle), _ftToDrainTheBook(id));
+
+        uint256 rwaOut = straddle.ssamm(id, false, _ftToDrainTheBook(id));
+        vm.warp(block.timestamp + 2);
+        uint256 ftBack = straddle.ssamm(id, true, rwaOut);
+        uint256 heldFrom = vm.getBlockTimestamp();
+        assertGe(meta.theta(id), THETA_MIN, "the hold starts");
+
+        vm.warp(heldFrom + 1 days);
+        rwaOut = straddle.ssamm(id, false, ftBack);
+        assertLt(meta.theta(id), THETA_MIN, "not vacuous: the second dip took theta under the floor");
+        straddle.ssamm(id, true, rwaOut);
+        assertGe(meta.theta(id), THETA_MIN, "and the buy-back at the same timestamp restored it");
+
+        vm.warp(heldFrom + GRACE_WINDOW);
+        (MetaVifi.ThetaOutcome held,) = keeper.enforceTermination(id);
+        assertEq(uint256(held), uint256(MetaVifi.ThetaOutcome.Sound), "the hold kept its start");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "and cleared the record");
+    }
+
     /// @dev A LIFT BY A SWAP MUST HOLD A FULL GRACE WINDOW TO CLEAR THE RECORD. The book is restored,
     /// and then a sale of rwaFiat into it is the write that lifts theta. One second short of the
     /// window the record stands; at the window it clears. The clear at exactly that time also shows
