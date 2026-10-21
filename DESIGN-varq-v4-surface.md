@@ -75,6 +75,8 @@ it. *Amended 2026-09-28* (PR #226 audit, finding 1):
   `nonReentrant` and rely on this alone: `requestRemoveLiquidity`, which moves no token, and
   `registerCurrency`, which admits only the bound factory, whose `createCurrency` admits only the
   bound keeper.
+- **The hook check** guards `syncTheta`, which carries no `nonReentrant` and no governance gate.
+  It admits only the currency's own ssAMM hook, moves no token, and writes only the θ clock.
 - **The payment check** binds on every call. Every other mutating door is governance-gated and
   either moves no token (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, the setters) or only
   lowers the core's USDC (`deployIdle`).
@@ -182,7 +184,8 @@ and `sweepssAMM` sync the clock in the core, and every ssAMM swap syncs it throu
 raise's P8) leave `W_F` unchanged, so they do not sync. The record opens at the write that
 pushes θ below the floor. The clock adds up the time below the floor, net of paused time that
 overlaps it. A return above the floor stops the clock, and it clears the record only after it
-holds for a full grace window. So a skew that is unwound moves the clock only by the time it
+holds for a full grace window. A dip that starts and ends at one timestamp does not restart that
+hold (ruling 2026-10-21). So a skew that is unwound moves the clock only by the time it
 lasts, whatever transactions carry it. Forcing a close needs θ below the floor for a total of
 one grace window, and keeping a failing currency alive needs a cure that holds for one. With the vpAMM
 door, outsiders cannot swap the vpAMM directly, but
