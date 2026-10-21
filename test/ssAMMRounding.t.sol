@@ -127,6 +127,10 @@ contract ssAMMRoundingTest is ForkFixture {
     /// row, and the assertions are all local (the state before the step against the
     /// state after it), which is what makes a run robust to whatever the previous runs
     /// left the pool in.
+    /// @dev RUN COUNT CAPPED ON THE PR GATE ONLY. A run costs 3-6M gas, so 10,000 runs of this
+    /// and the round trip below set the PR gate's longest suite. ci and nightly keep their
+    /// profile depth.
+    /// forge-config: pr.fuzz.runs = 2500
     function test_fuzz_poolSequenceNeverLowersTheSharePrice(uint256 seed, uint8 rounds) public {
         rounds = uint8(bound(rounds, 4, 16));
         _refuel();
@@ -182,6 +186,8 @@ contract ssAMMRoundingTest is ForkFixture {
     /// every root on the trip to land integral with `D` conserved exactly, which the
     /// decimal gap of the 18/6 pair forbids in practice and a same-denomination pair
     /// permits; the leak direction (more back than spent) is the edge this guards.
+    /// @dev Run count capped on the PR gate; see test_fuzz_poolSequenceNeverLowersTheSharePrice.
+    /// forge-config: pr.fuzz.runs = 2500
     function test_fuzz_roundTripNeverReturnsMoreThanItSpent(uint256 seed, uint8 rounds) public {
         rounds = uint8(bound(rounds, 2, 8));
         _refuel();
@@ -258,9 +264,16 @@ contract ssAMMRoundingTest is ForkFixture {
     /// `SwapAmountTooSmall`.
     /// @dev THE ZERO-DECIMAL LEG IS THE SHARPEST CASE AND IS IN DOMAIN: at 0 decimals
     /// the scale is 1e18, one native unit is a whole WAD, and any output below 1e18 WAD
-    /// is a zero cliff. Every run below drives it.
-    function test_fuzz_hostileDecimalLegSurvivesTheCrossingEndToEnd(uint8 fiatDecimals) public {
-        fiatDecimals = uint8(bound(fiatDecimals, 0, 8));
+    /// is a zero cliff.
+    /// @dev EXHAUSTIVE, NOT FUZZED: the domain is the nine decimal counts 0 to 8, so the
+    /// test walks every one instead of drawing up to 100,000 runs from nine values.
+    function test_hostileDecimalLegSurvivesTheCrossingEndToEnd() public {
+        for (uint8 fiatDecimals = 0; fiatDecimals <= 8; fiatDecimals++) {
+            _hostileDecimalLegSurvivesTheCrossing(fiatDecimals);
+        }
+    }
+
+    function _hostileDecimalLegSurvivesTheCrossing(uint8 fiatDecimals) internal {
         HostileFiat fiat = new HostileFiat(fiatDecimals, "Hostile Fiat");
 
         ssAMMHook h = _deployHookFor(SSAMM_A);

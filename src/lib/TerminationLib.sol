@@ -185,14 +185,12 @@ library TerminationLib {
         external
         returns (uint256 vaultTake, uint256 newAU)
     {
-        // === THE SNAPSHOTS. Only `wF` is FORCED to be here -- it is `S_F - Y_F - Z_F` (`:148`)
-        // and the unwind empties both subtrahends, so after it there is nothing left to
-        // subtract. `rate` and `lockedD` are read here for `removeDepth`'s reason instead: both
-        // legs below are rate-preserving, so these are the same numbers afterwards, and reading
-        // them once is what stops two reads disagreeing about which state they priced.
+        // === Snapshots. Only `wF` must be read here: it is `S_F - Y_F - Z_F`, and the unwind
+        // empties both subtrahends. `rate` and `lockedD` are read here for `removeDepth`'s reason:
+        // both legs below keep the rate, and one read stops two reads disagreeing about the state.
         WindDownLocals memory s;
         (s.xR, s.yF) = CoreLib.reserves(poolManager, c);
-        s.wF = c.ft.totalSupply() - s.yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
+        s.wF = c.ft.totalSupply() - s.yF - c.zF; // S_F = W_F + Y_F + Z_F
         // P_R, inlined for `removeDepth`'s reason and read here for its second one: the
         // balanced pull below is supply-neutral, so this is the same number afterwards.
         s.rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
@@ -204,14 +202,9 @@ library TerminationLib {
         c.zR += s.rGot;
         c.zF += s.fGot;
 
-        // === LEG 2: exercise from parked, `removeDepth`'s row with the parked fiat as the
-        // bound instead of a caller's request. `requiredF` is `Z_F` to the wei; the floor on
-        // the R leg leaves the residue in `Z_F`, protocol-side.
-        //
-        // Bounded by the R book as well as by the fiat, because the binding leg flips as `W_F`
-        // falls -- see the docblock. While anything circulates the first term is the smaller by
-        // the whole senior reserve `W_F/P_R`; at a fully-exited currency the second is, by the
-        // wei the pull's floor could not withdraw.
+        // === LEG 2: exercise from parked, `removeDepth`'s row with the parked fiat as the bound.
+        // The R book bounds it too, because the binding leg flips as `W_F` falls: the fiat bound
+        // is the smaller while anything circulates, the R bound at a fully-exited currency.
         s.exercisable = Math.mulDiv(c.zF, 1e18, s.rate); // Z_F / P_R
         s.rExercised = s.exercisable < c.zR ? s.exercisable : c.zR;
         s.requiredF = Math.mulDiv(s.rExercised, s.rate, 1e18); // == Z_F, modulo one wei
@@ -226,37 +219,19 @@ library TerminationLib {
         // holds less fiat than `Z_F` books must refuse with the named error, not inside the burn.
         CoreLib.assertLocations(c);
 
-        // === THE CANCELLATION (`:407`, `:862`): "the parked `Z_R` is protocol-held and cancels
-        // in the final partition at its mark `V_R(Z_R)`". After the pull `X_R` is the pool's
-        // stranded wei, so every R the core owns is parked and this burns `S_R` down to that wei.
-        // The parked fiat the exercise floored goes with it: it is the protocol's own, and no door
-        // could spend it once the venue is closed. Neither burn touches a holder's fiat, so the
-        // senior claim `W_F` is untouched, and this is the cancellation canon names beside
-        // exercise-with-fiat as the only other way `Z_R` may leave -- not a naked burn of a live
-        // venue's R, which would reprice its holders; this venue prices nobody any more.
+        // The cancellation: the parked `Z_R` and `Z_F` are protocol-held, so they burn here.
+        // Neither burn touches a holder's fiat, so the senior claim `W_F` is untouched. It is not
+        // a naked burn of a live venue's R: this venue prices nobody any more.
         uint256 zR = c.zR;
         uint256 zF = c.zF;
         c.zR = 0;
         c.zF = 0;
         CoreLib.burn(c, zF, zR);
 
-        // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the float,
-        // the rent and the user claim held static awaiting collection". The escrow keeps exactly
-        // the user claim `V_F(W_F) = W_F / lockedD` and everything above it is the Vault's share:
-        // the purse `C_U`, what the exercise raised, and the parked mark `V_R(Z_R)` the line above
-        // cancelled. `B_U` is not named because it does not move -- that IS the rent held static.
-        //
-        // THE USER CLAIM IS CEILED, THE ONE ROUNDING HERE THAT DOES NOT FAVOUR THE PROTOCOL, and
-        // deliberately: it is the senior claim, and each `claimFiat` floors, so a ceiling here is
-        // what guarantees the claims over any split of `W_F` never outrun the escrow. The Vault
-        // gives up under one raw unit for it.
-        //
-        // A CLAIM OVER THE ESCROW RELEASES NOTHING AND LEAVES `sU` WHERE IT STANDS. Step 3
-        // (`:864`) puts `V_F(W_F) <= S_R <= S_U`, so the ceiled claim can pass the escrow only by
-        // the ceiling's unit, and only where the parked mark between them is itself under a unit:
-        // `rho ~ 0` makes `D ~ P_R`, or the circulating claim is dust. There the escrow keeps all
-        // it has and `ClaimExceedsEscrow` bounds the last claim by that unit, rather than an
-        // underflow here refusing a close that canon calls mandatory (`:429`).
+        // The escrow keeps the user claim `W_F / lockedD`; everything above it goes to the Vault.
+        // The claim rounds up, against the protocol, so floored `claimFiat`s never outrun the
+        // escrow. If that pushes the claim past the escrow (dust only), `release` is zero rather
+        // than an underflow, so the close always succeeds.
         s.userClaim = Math.mulDiv(s.wF, 1e6, lockedD, Math.Rounding.Ceil);
         s.release = c.sU > s.userClaim ? c.sU - s.userClaim : 0;
         vaultTake = c.qU + c.hU + s.release;
@@ -265,9 +240,9 @@ library TerminationLib {
         c.sU -= s.release;
         newAU = aU + vaultTake;
 
-        // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull, the exercise and the
-        // cancellation all move R, and Proposition 9's partition-completeness (`:673`) rests on
-        // `S_R = X_R + Z_R` holding after them -- here as `X_R^dust + 0`.
+        // FRE-PI's P step, as in `addDepth` and `removeDepth`: the pull, the exercise and the
+        // cancellation all move R, so `S_R = X_R + Z_R` must hold after them, here as
+        // `X_R^dust + 0`.
         CoreLib.assertLocations(c);
 
         emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);

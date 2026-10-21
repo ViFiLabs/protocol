@@ -390,11 +390,9 @@ library WaterfallLib {
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
-        // A loss keeps an unreadable venue at its held mark (`AycLib.read`'s own fallback):
-        // a failed read is not evidence of a loss, so stage 1 and the Vault claim must not
-        // charge one. A gain is the opposite question -- it pays out of `sU`, where claimants
-        // can take it -- so it may only draw on backing this pass actually confirmed, never
-        // on an unreadable venue's held mark, which could be stale in either direction.
+        // A loss keeps an unreadable venue at its held mark: a failed read is not evidence of a
+        // loss. A gain pays out of `sU`, so it may only draw on backing this pass confirmed, never
+        // on an unreadable venue's held mark.
         ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
     }
 
@@ -421,35 +419,22 @@ library WaterfallLib {
         MarkContext memory ctx
     ) private returns (uint256 newAU, uint256 shortfall) {
         uint256 backing = ctx.backing;
-        // `tU` IS IN THE AGGREGATE BECAUSE CANON'S IS. With the purse live the bound is
-        // `M_U = A_U + T_U + Sum_i E_U(i)` (Definition 14), collapsing to Proposition 9's
-        // three-term form only while `T_U` is zero. Omit it and an accrued fee is a booked dollar
-        // nothing counts, so the mark would call a real impairment slack by the purse's balance.
+        // `tU` is in the sum: the bound is `M_U = A_U + T_U + Sum_i E_U(i)`. Without it, an accrued
+        // fee is a booked dollar that nothing counts, and the mark calls a real impairment slack.
         uint256 booked =
             ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
-        // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still covers
-        // every booked dollar the loss sat entirely in the slack, so nothing books and the
-        // watermark stays where it is.
+        // Stage 1: while the backing covers every booked dollar, the loss sat in the slack.
+        // Nothing books and the watermark stays where it is.
         if (backing >= booked) return (ctx.aU, 0);
 
-        // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion that
-        // would push value(AUM) below M_U".
+        // Stage 2: the Vault claim, on the residual `M_U - value(AUM)`.
         uint256 residual = Math.min(booked - backing, ctx.marked - ctx.live);
         (shortfall, newAU) = _vaultClaim(currencies, currencyIds, residual, ctx.aU);
 
-        // STAGE 3 IS NOT THIS FUNCTION'S, AND SAYING SO IS NOT THE SAME AS REFUSING (#180). Past
-        // the Vault claim the loss can only be met by realizing vault POSITION equity, which needs
-        // the pool managers and the airlock -- neither of which belongs in the impairment ledger.
-        // So the shortfall is REPORTED to the caller, which is `MetaVifi`, which owns the raise.
-        // What it must not do is throw the ledger absorption away: a revert here unwound every
-        // stage above it, which is why the impairment used to sit unbooked across three
-        // transactions while the caller went and found the handler.
-        //
-        // THE WATERMARK ADVANCES BY WHAT WAS ACTUALLY BOOKED, NOT BY THE WHOLE RESIDUAL: `shortfall`
-        // is zero when the stages could cover it, so this is the old line generalized rather than a
-        // second rule. Advancing it by the residual would credit the books with an absorption that
-        // did not happen, and a later recovery would then recognize a gain against dollars nobody
-        // wrote down.
+        // Past the Vault claim only position equity can meet the loss, and that needs the pool
+        // managers, so the shortfall is returned to the caller. A revert would unwind the
+        // absorption. The watermark advances by what was booked, not the whole residual, or a
+        // later recovery would book a gain against dollars nobody wrote down.
         aycMarked[ctx.venue] = ctx.marked - (residual - shortfall);
     }
 
@@ -477,7 +462,7 @@ library WaterfallLib {
 
         for (uint256 i = 0; i < n; i++) {
             MetaVifi.Currency storage c = currencies[currencyIds[i]];
-            if (c.terminated) continue; // held static awaiting collection (`:848`)
+            if (c.terminated) continue; // held static awaiting collection
             uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
             c.sU += share;
             y += share;
@@ -567,11 +552,9 @@ library WaterfallLib {
         if (eTotal == 0) return 0;
 
         uint256 remaining = need;
-        // Pass 1 pays each VFE's proportional share, capped at what that VFE actually holds.
-        // Pass 2 sweeps whatever the caps left behind, in registration order. Two passes rather
-        // than one because a VFE that cannot cover its share must not silently shrink the
-        // stage -- the shortfall belongs to the VFEs that can still pay it, at this stage,
-        // before the order moves on.
+        // The first pass pays each VFE's proportional share, capped at what it holds. The second
+        // sweeps what the caps left behind, in registration order, so a VFE that cannot cover its
+        // share does not silently shrink the stage.
         for (uint256 pass = 0; pass < 2; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
                 MetaVifi.Currency storage c = currencies[currencyIds[i]];
@@ -619,10 +602,9 @@ library WaterfallLib {
         mapping(address => uint256) storage aycMarked
     ) external view returns (uint256 residual, uint256 vaultClaim) {
         uint256 backing = usdc.balanceOf(address(this)) + AycLib.value(registry, aycMarked);
-        // Same aggregate as `markYield`'s, and it has to be the same or the two would disagree
-        // about whether a residual exists at all. `tU` is senior: canon's impairment order is
-        // Vault -> Beta -> Fiat and names no purse stage, so the purse raises what the Vault
-        // claim must absorb and is never itself absorbed.
+        // Same aggregate as `markYield`'s, or the two would disagree on whether a residual exists.
+        // `tU` is senior: the impairment order is Vault -> Beta -> Fiat and has no purse stage, so
+        // the purse raises what the Vault claim must absorb and is never absorbed itself.
         uint256 booked = aU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal(currencies, currencyIds);
@@ -743,17 +725,13 @@ library WaterfallLib {
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
             MetaVifi.Currency storage c = currencies[id];
-            // A CLOSED ENTRY'S `NAV_LP` IS ZERO, AND IT IS SKIPPED RATHER THAN SUMMED TO ZERO.
-            // Theorem 2 collapsed the Vault's share through the hub to the float at the touch
-            // (`:848`), so what is left in this entry is the user claim in `sU` and the rent in
-            // `bU` -- a liability and somebody else's money, neither of them the vault's. Summing
-            // it would read the escrow through `CoreLib.headroom` as a purse: with the parked R
-            // cancelled `S_R` is dust, so `S_U - S_R` is the whole user claim, and vifiUSDC would
-            // price its shares off dollars owed to the holders of a closed currency.
+            // A closed entry's `NAV_LP` is zero, so it is skipped. What is left in it is the user
+            // claim in `sU` and the rent in `bU`, neither the vault's: summing it would price
+            // vifiUSDC shares off dollars owed to the holders of a closed currency.
             if (c.terminated) continue;
             (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
-            // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
-            // Guarantor's rent and belongs to Proposition 9's separate claimant.
+            // `c.qU` and not `c.bU`: the alpha-share is the LPs' income. The beta-share is the
+            // Guarantor's rent, which a separate claimant owns.
             total += (c.qU + c.hU + CoreLib.headroom(c)) * USDC_TO_WAD + position + parked;
         }
     }
@@ -801,32 +779,10 @@ library WaterfallLib {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         // Principal only: the vpAMM position cannot accrue LP fees (`CoreLib.reserves` says why).
         (uint256 rtAmt, uint256 ftAmt) = CoreLib.reserves(poolManager, c);
-        // === A CLOSED ENTRY, OR ONE WITH NO REDEMPTION SUPPLY, MARKS ZERO RATHER THAN DIVIDING (#187).
-        // `pR` is `S_F/S_R` and OZ's `mulDiv` panics on a zero denominator, so without this line one
-        // such entry panics `navLP(id)` -- and, through `navWad`, would have panicked `navL()` for
-        // the whole registry, which is what the vifiUSDC strategy reports as its share price.
-        //
-        // A TERMINATED ENTRY REACHES IT ON EVERY TERMINATION NOW, NOT AS AN EDGE CASE. The touch
-        // cancels the whole parked R book (ruling 2026-10-08, `TerminationLib.terminate`), so
-        // `S_R` is left as the wei the pool's rounding stranded: zero, or a few wei over which
-        // `pR` is a ratio about dust. The answer is zero by canon rather than by construction --
-        // the position and the parked books collapsed to the float at the touch, so a closed
-        // entry's `NAV_LP` is zero (Definition 11) -- and `navWad` skips the entry before it gets
-        // here; `navLP(id)` is what still asks.
-        //
-        // A LIVE ENTRY KEEPS THE SUPPLY HALF OF THE GUARD, AND THE BURDEN IS STILL A PROOF. The
-        // claim path that used to drive a currency's `S_R` toward zero is gone, but canon admits a
-        // live currency whose circulating fiat falls to zero, after which "P8 drains `X_R` flat"
-        // (`:406`) and the exercise can take the redemption supply down to residue. AGENTS.md
-        // section 11 admits a guard where a call can plausibly succeed while violating it; removing
-        // this needs a proof that `S_R` cannot reach zero on a live entry, not the absence of a
-        // measurement showing that it can.
-        //
-        // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
-        // answer, and `CoreLib.rr`'s `type(uint256).max` sentinel does NOT transfer here. `rr` gets
-        // away with it because its one consumer never divides by it. Every consumer of `pR` does
-        // arithmetic with it: `dMark` is `pR + rho`, so the sentinel OVERFLOWS, and a rate of zero
-        // would have `dMark` read `rho` and quietly stop equalling the lock.
+        // A closed entry, or one with no redemption supply, marks zero rather than dividing: `pR`
+        // is `S_F/S_R`, and a zero denominator would panic `navL()` and the vifiUSDC share price.
+        // The supply half of the guard stays until `S_R` is proven nonzero on a live entry. No
+        // sentinel instead: `CoreLib.rr`'s `type(uint256).max` would overflow `dMark`.
         if (c.terminated || c.rt.totalSupply() == 0) return (0, 0);
         uint256 _rho = CoreLib.rho(poolManager, c);
         uint256 D = CoreLib.pR(c) + _rho;

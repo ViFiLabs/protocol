@@ -170,7 +170,7 @@ contract VARQHook is BaseHook, IVARQCallback {
             : (outAmount.toInt128(), inAmount.toInt128());
         emit IHookEvents.HookSwap(PoolId.unwrap(PoolIdLibrary.toId(key)), sender, amount0, amount1, 0, 0);
 
-        // The specified leg is the input on exact-in and the output on exact-out (D125).
+        // The specified leg is the input on exact-in and the output on exact-out.
         BeforeSwapDelta delta = params.amountSpecified < 0
             ? toBeforeSwapDelta(inAmount.toInt128(), -(outAmount.toInt128()))
             : toBeforeSwapDelta(-(outAmount.toInt128()), inAmount.toInt128());

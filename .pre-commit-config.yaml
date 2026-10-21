@@ -50,6 +50,12 @@ repos:
         language: system
         files: \.sol$
         pass_filenames: false
+      - id: inline-comments
+        name: inline comment provenance
+        entry: python3 tooling/check_inline_comments.py
+        language: system
+        files: ^(src/.*\.sol|tooling/check_inline_comments\.py)$
+        pass_filenames: false
       - id: vault-layout
         name: vault lifecycle layout
         entry: python3 tooling/check_contract_layout.py

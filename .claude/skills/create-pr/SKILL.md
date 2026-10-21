@@ -12,6 +12,7 @@ description: Use when opening a pull request in this repo - pushing work up for 
 - **Motivation** - one or two sentences of concise, plain technical language on why the change is needed: the problem or requirement it addresses, not the implementation.
 - **Changes** - a `Resolves #<n>` line when the PR closes an issue (delete the line otherwise), then one bullet per commit: short commit hash + a single-line summary of that commit's message, ordered the way a reviewer should read them.
 - **Invariants / protocol maths** - prose only: where any newly implemented invariant lives and how each component upholds it across the changed paths. If nothing is affected, write exactly: "No protocol invariants or domain-math quantities are affected."
+- **Audit readiness** - name each `AUDIT_READINESS.md` section the PR changes and the update made. If no claim in it is affected, write exactly: "AUDIT_READINESS.md is unaffected."
 - **Tests** - the commands to run the relevant tests, or the modules whose results should differ from the base commit.
 
 **Doc drift:** if a formula or invariant documented elsewhere changes, update that doc in the same PR - code and its canonical description never drift.

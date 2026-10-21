@@ -120,13 +120,9 @@ library AycLib {
                 continue;
             }
             uint256 pull = Math.min(amount - idle, live);
-            // Cap by what the venue reports it can pay right now, so a position only partly
-            // liquid pays what it can instead of the whole pull reverting and skipping the
-            // venue entirely (the venue is tried again, for the rest, on a later call). A
-            // reported zero is read as "unknown" rather than "illiquid": some conformant
-            // venues misreport zero while a withdrawal would still succeed
-            // (`ERC4626Adapter.withdrawableNow`'s own docblock measures this on the default
-            // venue), and a failed read is the same "unknown".
+            // Cap by what the venue reports it can pay now, so a partly liquid position pays what
+            // it can instead of the whole pull reverting. A reported zero or a failed read is
+            // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
             uint256 withdrawable = _withdrawableNow(venue);
             if (withdrawable != 0) pull = Math.min(pull, withdrawable);
             if (pull == 0) continue;

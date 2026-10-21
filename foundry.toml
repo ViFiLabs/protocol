@@ -1,7 +1,9 @@
 # Foundry configuration for vifi/contracts-v2.
 #
-# Profiles escalate fuzz/invariant depth only — never the seed, so every run is
-# reproducible: default (local) -> pr (light, on PR) -> ci (heavy, on merge).
+# Profiles escalate fuzz/invariant depth: default (local) -> pr (light, on PR)
+# -> ci (on merge, sized to finish well inside the gate's timeout) -> nightly
+# (deep, on a schedule). default, pr and ci share one fixed seed, so every gate
+# run is reproducible; nightly takes a fresh seed per run (see its section).
 # Each profile inherits [profile.default]; only the keys listed under it differ.
 # `debug` drops viaIR for fast local iteration.
 #
@@ -44,6 +46,9 @@ dynamic_test_linking = false
 # EIP-170 headroom back (docs/extraction-spike.md). The cost is a link-time
 # address baked into `MetaVifi`'s bytecode.
 #
+# Seven libraries are linked in all: those three, `AycLib`, `OtcLib`, `GuarantorLib` and
+# `VARQLib` (`Deploy.checkLibraryLinks`).
+#
 # There is deliberately NO `libraries = [...]` key here. That key pins
 # ALREADY-DEPLOYED addresses, which are per-chain and do not exist until a
 # deploy has run; a placeholder in it would be a wrong address that links
@@ -55,25 +60,43 @@ dynamic_test_linking = false
 #   forge create src/lib/AirlockLib.sol:AirlockLib ...
 #   forge create src/lib/TerminationLib.sol:TerminationLib \
 #     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> ...
+#   forge create src/lib/OtcLib.sol:OtcLib ...
+#   forge create src/lib/GuarantorLib.sol:GuarantorLib ...
+#   forge create src/lib/VARQLib.sol:VARQLib --libraries src/lib/OtcLib.sol:OtcLib:<addr> ...
 #   forge create src/MetaVifi.sol:MetaVifi \
 #     --libraries src/lib/AycLib.sol:AycLib:<addr> \
 #     --libraries src/lib/WaterfallLib.sol:WaterfallLib:<addr> \
 #     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> \
-#     --libraries src/lib/TerminationLib.sol:TerminationLib:<addr> ...
+#     --libraries src/lib/TerminationLib.sol:TerminationLib:<addr> \
+#     --libraries src/lib/OtcLib.sol:OtcLib:<addr> \
+#     --libraries src/lib/GuarantorLib.sol:GuarantorLib:<addr> \
+#     --libraries src/lib/VARQLib.sol:VARQLib:<addr> ...
 #
 # THE ORDER ABOVE IS A CONSTRAINT, NOT A PREFERENCE. `TerminationLib` reaches
 # `AirlockLib.pullVpamm`, so the LIBRARY itself must be linked against
-# `AirlockLib` before `MetaVifi` can be linked against it. `src/lib/CoreLib.sol`
+# `AirlockLib` before `MetaVifi` can be linked against it. `VARQLib` calls
+# `OtcLib` and is linked against it the same way. `src/lib/CoreLib.sol`
 # is the exception that needs nothing: it is `internal` throughout, so `solc`
 # inlines it into each caller and it deploys as a 57-byte stub nobody links.
 #
 # A GREEN SUITE DOES NOT PROVE THAT PATH -- the auto-linking is precisely what
-# would hide a broken one. The sequence above was run against anvil when the
-# libraries landed: both addresses appear in the deployed runtime and it
-# measures the size `forge build --sizes` reports.
+# would hide a broken one. The sequence for the first four libraries was run against
+# anvil when they landed: both addresses appear in the deployed runtime and it
+# measures the size `forge build --sizes` reports. `OtcLib`, `GuarantorLib` and
+# `VARQLib` came later, and only their link dependencies were checked: `forge inspect
+# <lib> bytecode` shows one placeholder for `VARQLib` and none for the other two.
 
 # EIP-1153 transient storage (flash accounting) requires cancun.
 evm_version = "cancun"
+
+# The hooks deploy by CREATE2 at a salt mined over their creation code, in the
+# deploy scripts and in every fork fixture, so that code must not depend on the
+# machine. The default ipfs metadata hash covers the remappings forge detects in
+# nested libs, which carry the absolute checkout path, and CodeBuild checks out
+# to a random path per build: each build mined different hook addresses, so gas
+# snapshots drifted by 12 and token-order-sensitive tests failed on some builds.
+# "none" drops the hash; the CBOR tail keeps only the solc version.
+bytecode_hash = "none"
 
 # solc is deliberately NOT pinned here. First-party code pins `0.8.30` while
 # v4-core's PoolManager.sol pins `0.8.26` exactly — one global version cannot
@@ -147,8 +170,8 @@ remappings = [
     "@reclaim/=lib/reclaim-contracts/",
 ]
 
-# The seed is fixed and shared by every profile (mirrored in .env as
-# FOUNDRY_FUZZ_SEED). Profiles vary the run count, never the seed.
+# The seed is fixed and shared by default, pr and ci (mirrored in .env as
+# FOUNDRY_FUZZ_SEED). Those profiles vary the run count, never the seed.
 [profile.default.fuzz]
 runs = 1_000
 seed = "0x5649"
@@ -177,12 +200,34 @@ runs = 10_000
 runs = 30
 depth = 50 # 1,500 calls, ~6-7 min at the measured rate
 
-# --- ci: heavy gate on merge to the default branch --------------------------
+# --- ci: gate on merge to the default branch --------------------------------
+#
+# Sized so the merge gate always finishes: a fuzz test runs on one thread, so
+# the slowest single test sets the build's wall time and more cores do not
+# help. At 100,000 runs the fork-backed unmarked-yield tests took ~47 min each
+# against a 60 min timeout, and a third of merge builds timed out. The deep
+# runs moved to nightly below.
 
 [profile.ci.fuzz]
-runs = 100_000
+runs = 25_000
 
 [profile.ci.invariant]
+runs = 40
+depth = 50 # 2,000 calls, ~6 min at the rate measured on the merge gate
+
+# --- nightly: deep fuzzing on a schedule -------------------------------------
+#
+# The depth the merge gate used to run. buildspecs/nightly.yml runs it once a
+# night, only when main has moved since the last green nightly, and exports a
+# fresh FOUNDRY_FUZZ_SEED (the build's Unix timestamp), which overrides the
+# fixed seed above. Each night therefore explores new inputs instead of
+# replaying the last night's. The build log prints the seed; reproduce a
+# failure with FOUNDRY_PROFILE=nightly FOUNDRY_FUZZ_SEED=<seed>.
+
+[profile.nightly.fuzz]
+runs = 100_000
+
+[profile.nightly.invariant]
 runs = 80
 depth = 100 # 8,000 calls, ~33 min at the measured rate
 
