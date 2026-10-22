@@ -27,10 +27,12 @@ interface IAYCRegistry {
      * @dev    Curator-gated through governance, including its execution delay. A cut is always
      *         allowed and moves no ledger: the cap bounds the next deployIdle only, so a cap below
      *         the live position liquidates nothing. A cut to zero de-admits the venue. It stays
-     *         listed, fund still pays out of it, and its losses still mark, but it books no gain
-     *         until the cap is above zero again. A raise must wait the ramp window after the
-     *         listing or the last raise, may add at most the step share of AUM, and may reach at
-     *         most the ceiling share of AUM. AUM is read when the step runs and includes venue
+     *         listed, fund still pays out of it, and its losses still mark, but it books no gain.
+     *         A raise from zero reopens the venue: it needs a trusted read, and it first pays the
+     *         venue's value above its watermark into idle USDC. A gain reported while closed is
+     *         therefore realized, never booked as yield, and a venue that cannot pay stays closed.
+     *         A raise must wait the ramp window after the listing or the last raise, may add at
+     *         most the step share of AUM, and may reach at most the ceiling share of AUM. AUM is read when the step runs and includes venue
      *         valuations, so a donation or a same-transaction deposit lifts the bounds by their
      *         share of it. The cap is in USDC 6 decimals; a value at 18 decimals exceeds the
      *         ceiling and reverts.

@@ -240,14 +240,63 @@ contract AycLibRampTest is Test {
         assertEq(core.aycValue(), DEPLOYED - 10_000e6);
     }
 
-    function test_stepAdapterCap_raiseFromZeroLiftsTheFreeze() public {
+    /// @dev The attack waits for a scheduled reopening: shares donated while the venue is closed would
+    /// book as gain at the first mark after the raise. Reopening pays that excess out first, so it
+    /// lands as idle USDC and the venue is left at or under its watermark, with nothing to book.
+    function test_stepAdapterCap_reopeningPaysOutTheValueAboveTheWatermark() public {
         _deployed();
         core.stepAdapterCap(address(venue), 0);
         asset.mint(address(venue), DONATION);
+        uint256 idle = asset.balanceOf(address(core));
 
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         core.stepAdapterCap(address(venue), 10e6);
-        assertEq(core.aycValue(), DEPLOYED + DONATION);
+
+        assertEq(asset.balanceOf(address(core)), idle + DONATION, "the excess is paid into idle");
+        assertEq(core.aycMarked(address(venue)), DEPLOYED, "the watermark does not move");
+        // The adapter's pro rata basis rounds the value one unit under the watermark, never over it.
+        assertLe(core.aycValue(), DEPLOYED, "no gain is left to book");
+        assertApproxEqAbs(core.aycValue(), DEPLOYED, 1);
+        assertEq(_cap(venue), 10e6);
+    }
+
+    function test_stepAdapterCap_reopeningRefusesAVenueThatCannotPay() public {
+        _deployed();
+        core.stepAdapterCap(address(venue), 0);
+        asset.mint(address(venue), DONATION);
+        venue.setCannotPay(true);
+
+        vm.warp(vm.getBlockTimestamp() + WINDOW);
+        vm.expectRevert("FaultyAYCAdapter: cannot pay");
+        core.stepAdapterCap(address(venue), 10e6);
+        assertEq(_cap(venue), 0, "the venue stays closed");
+    }
+
+    function test_stepAdapterCap_reopeningNeedsATrustedRead() public {
+        _deployed();
+        core.stepAdapterCap(address(venue), 0);
+        vm.warp(vm.getBlockTimestamp() + 30 days);
+
+        uint256 old = vm.getBlockTimestamp() - 21 days - 1;
+        venue.setPriceUpdatedAt(old);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__StaleVenue.selector, venue, old, 21 days));
+        core.stepAdapterCap(address(venue), 10e6);
+
+        venue.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, venue));
+        core.stepAdapterCap(address(venue), 10e6);
+    }
+
+    function test_stepAdapterCap_reopeningBelowTheWatermarkPaysNothing() public {
+        _deployed();
+        core.stepAdapterCap(address(venue), 0);
+        venue.lose(10_000e6);
+        uint256 idle = asset.balanceOf(address(core));
+
+        vm.warp(vm.getBlockTimestamp() + WINDOW);
+        core.stepAdapterCap(address(venue), 10e6);
+        assertEq(asset.balanceOf(address(core)), idle, "idle");
+        assertEq(core.aycValue(), DEPLOYED - 10_000e6, "the loss still marks");
     }
 
     /// @dev `fund` reads the venue raw, so it pays out every dollar the venue holds, including a
