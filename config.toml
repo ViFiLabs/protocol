@@ -246,19 +246,13 @@ max_age = 2_592_000
 freeze_window = 0
 susds_max_premium_bps = 2_000
 
-# The exposure-cap ramp. Each bps value is a share of AUM (idle USDC plus the priced AYC total)
-# when the cap is written: initial_bps bounds a listing, step_bps bounds one raise, and
-# ceiling_bps bounds the cap. window is the shortest time between two raises of one venue,
-# seconds. A cut is never bounded and never waits.
-#
-# Config may only tighten the compiled ramp: initial_bps and step_bps at most 500, ceiling_bps at
-# most 4_000 and at least initial_bps, window at least 1 day. A shorter window raises the cap
-# faster, so its compiled bound is a floor. MetaVifi's constructor refuses zero, which is what a
-# missing key parses to, and anything outside these ranges (AYC__RampOutOfRange).
-#
-# The window is its own value and not the Curator's delay: the core cannot read that delay, which
-# sits on the role grant or in a delay module on the Curator's Safe. 7 days is provisional; at 7
-# days a venue reaches the 40% ceiling seven windows after its listing.
+# The exposure-cap ramp, as shares of AUM (idle USDC plus the priced AYC total) when a cap is
+# written: initial_bps bounds a listing, step_bps one raise, ceiling_bps the cap. window is the
+# shortest time between two raises of one venue, seconds; a cut never waits. Config may only
+# tighten the compiled ramp (at most 500 / 500 / 4_000 bps, window at least 1 day), and MetaVifi's
+# constructor refuses zero or anything outside it. The core cannot read the Curator's delay, so
+# the window is its own value. 7 days is provisional: a venue then reaches the 40% ceiling seven
+# windows after its listing.
 [ayc.ramp]
 initial_bps = 500
 step_bps    = 500

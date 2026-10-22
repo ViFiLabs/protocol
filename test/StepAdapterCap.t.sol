@@ -69,18 +69,6 @@ contract StepAdapterCapTest is ForkFixture {
         governance.bindMetaVifi(address(core));
     }
 
-    function _listCall(address adapter) internal pure returns (bytes memory) {
-        return abi.encodeCall(MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days)));
-    }
-
-    function _scheduleAndExecute(address target, bytes memory data) internal {
-        vm.prank(curator);
-        governance.schedule(target, data, 0);
-        vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY);
-        vm.prank(curator);
-        governance.execute(target, data);
-    }
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The compiled ramp                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -155,7 +143,14 @@ contract StepAdapterCapTest is ForkFixture {
         MetaVifi delayed = _core(CURATOR_DELAY, _rampParams());
         FaultyAYCAdapter adapter = new FaultyAYCAdapter(address(delayed), address(asset));
         asset.mint(address(delayed), AUM);
-        _scheduleAndExecute(address(delayed), _listCall(address(adapter)));
+        bytes memory list = abi.encodeCall(
+            MetaVifi.listAdapter, (address(adapter), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days))
+        );
+        vm.prank(curator);
+        governance.schedule(address(delayed), list, 0);
+        vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(delayed), list);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
 
         vm.prank(curator);

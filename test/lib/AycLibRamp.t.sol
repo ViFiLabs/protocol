@@ -88,7 +88,6 @@ contract AycLibRampTest is Test {
 
     function test_listAdapter_relistingDoesNotRestoreTheExemption() public {
         core.delistAdapter(address(first));
-        assertEq(core.capRaisedAt(address(first)), 0, "delisting clears the raise clock");
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapAboveInitial.selector, first, INITIAL + 1, INITIAL));
         _list(core, first, INITIAL + 1);

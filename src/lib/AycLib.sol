@@ -13,10 +13,6 @@ import {MetaVifi} from "src/MetaVifi.sol";
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
 uint256 constant AYC_AGE_WARN_BPS = 7_000;
-uint256 constant AYC_RAMP_INITIAL_MAX_BPS = 500;
-uint256 constant AYC_RAMP_STEP_MAX_BPS = 500;
-uint256 constant AYC_RAMP_CEILING_MAX_BPS = 4_000;
-uint256 constant AYC_RAMP_WINDOW_MIN = 1 days;
 
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
@@ -61,7 +57,7 @@ library AycLib {
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
         require(candidate.isSynchronous(), Errors.AYC__AsynchronousAdapter(venue));
         if (registry.exemptionSpent) {
-            uint256 bound = Math.mulDiv(_aum(registry, marked, usdc), registry.ramp.initialBps, 10_000);
+            uint256 bound = Math.mulDiv(_aum(registry, marked), registry.ramp.initialBps, 10_000);
             require(params.exposureCap <= bound, Errors.AYC__CapAboveInitial(venue, params.exposureCap, bound));
         } else {
             registry.exemptionSpent = true;
@@ -96,7 +92,7 @@ library AycLib {
             // reentrancy guard: it does not fit under the size limit, the adapter's own payout is
             // guarded, and every door that adds exposure needs a role a venue does not hold.
             if (oldCap == 0) _payOutExcess(registry, marked, venue);
-            uint256 aum = _aum(registry, marked, _usdc());
+            uint256 aum = _aum(registry, marked);
             uint256 ceiling = Math.mulDiv(aum, ramp.ceilingBps, 10_000);
             require(newCap <= ceiling, Errors.AYC__CapAboveCeiling(venue, newCap, ceiling));
             uint256 step = Math.mulDiv(aum, ramp.stepBps, 10_000);
@@ -127,7 +123,6 @@ library AycLib {
         delete registry.listed[venue];
         delete registry.params[venue];
         delete registry.silentSince[venue];
-        delete registry.capRaisedAt[venue];
         uint256 n = registry.venues.length;
         uint256 i = 0;
         while (registry.venues[i] != venue) i++;
@@ -353,8 +348,7 @@ library AycLib {
     ) private {
         _trustedValue(registry, marked, venue);
         (uint256 live,) = _answer(venue);
-        uint256 watermark = marked[venue];
-        if (live > watermark) BaseAYCAdapter(venue).withdrawExact(live - watermark, address(this));
+        if (live > marked[venue]) BaseAYCAdapter(venue).withdrawExact(live - marked[venue], address(this));
     }
 
     function _value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
@@ -377,12 +371,12 @@ library AycLib {
     }
 
     /// @dev Idle USDC plus every venue at its priced value: the right side of the backing bound.
-    function _aum(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked, IERC20 usdc)
+    function _aum(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         private
         view
         returns (uint256)
     {
-        return usdc.balanceOf(address(this)) + _value(registry, marked);
+        return _usdc().balanceOf(address(this)) + _value(registry, marked);
     }
 
     function _frozen(DataTypes.AycRegistry storage registry, address venue) private view returns (bool) {

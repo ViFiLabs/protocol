@@ -31,13 +31,7 @@ import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
-import {
-    AycLib,
-    AYC_RAMP_INITIAL_MAX_BPS,
-    AYC_RAMP_STEP_MAX_BPS,
-    AYC_RAMP_CEILING_MAX_BPS,
-    AYC_RAMP_WINDOW_MIN
-} from "src/lib/AycLib.sol";
+import {AycLib} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -540,6 +534,13 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// number chosen to look round: config may set the window at canon's length or longer (which
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
+
+    /// @notice The compiled exposure-cap ramp that `[ayc.ramp]` may only tighten: shares of AUM in
+    /// bps, and a floor under the window between two raises.
+    uint256 internal constant RAMP_INITIAL_MAX_BPS = 500;
+    uint256 internal constant RAMP_STEP_MAX_BPS = 500;
+    uint256 internal constant RAMP_CEILING_MAX_BPS = 4_000;
+    uint256 internal constant RAMP_WINDOW_MIN = 1 days;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -1092,9 +1093,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         // Config may only tighten the compiled ramp. Zero is what a missing key parses to: a zero
         // window would let every step raise again at once, and a zero bps value freezes the ramp.
         if (
-            _ramp.initialBps == 0 || _ramp.initialBps > AYC_RAMP_INITIAL_MAX_BPS || _ramp.stepBps == 0
-                || _ramp.stepBps > AYC_RAMP_STEP_MAX_BPS || _ramp.ceilingBps < _ramp.initialBps
-                || _ramp.ceilingBps > AYC_RAMP_CEILING_MAX_BPS || _ramp.window < AYC_RAMP_WINDOW_MIN
+            _ramp.initialBps == 0 || _ramp.initialBps > RAMP_INITIAL_MAX_BPS || _ramp.stepBps == 0
+                || _ramp.stepBps > RAMP_STEP_MAX_BPS || _ramp.ceilingBps < _ramp.initialBps
+                || _ramp.ceilingBps > RAMP_CEILING_MAX_BPS || _ramp.window < RAMP_WINDOW_MIN
         ) {
             revert Errors.AYC__RampOutOfRange(_ramp.initialBps, _ramp.stepBps, _ramp.ceilingBps, _ramp.window);
         }
