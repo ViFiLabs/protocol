@@ -7,17 +7,37 @@ interface IAYCRegistry {
     /**
      * @notice Lists a synchronous USDC venue and fixes its admission row.
      * @dev    Curator-gated through governance, including its execution delay. A venue cannot
-     *         be listed twice while it is listed. No assets move at listing. A zero cap blocks
-     *         deposits but does not remove the venue; use delistAdapter for that. A price older
-     *         than maxAge makes the venue silent. A silent venue with a non-zero watermark closes
-     *         the doors that strike a vault price: VifiUSDC.deposit, mint, and fulfillEpoch. The
-     *         freeze lasts freezeWindow from the first mark that sees the silence; zero means no
-     *         freeze.
+     *         be listed twice while it is listed. No assets move at listing. The cap may be at
+     *         most the ramp's initial share of AUM (idle USDC plus the priced AYC total). Only the
+     *         first listing in the core's life skips that bound, once, and a relisting does not
+     *         restore it. Every field except the cap is fixed; stepAdapterCap moves the cap. A
+     *         zero cap blocks deposits but does not remove the venue; use delistAdapter for that.
+     *         A price older than maxAge makes the venue silent. A silent venue with a non-zero
+     *         watermark closes the doors that strike a vault price: VifiUSDC.deposit, mint, and
+     *         fulfillEpoch. The freeze lasts freezeWindow from the first mark that sees the
+     *         silence; zero means no freeze.
      * @param  venue  The adapter bound to this core and its USDC token.
      * @param  params The principal cap [USDC 6d], gain ceiling [bps, 0..10,000], fixed maximum
      *                price age [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
      */
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
+
+    /**
+     * @notice Steps a listed venue's principal cap inside the ramp.
+     * @dev    Curator-gated through governance, including its execution delay. A cut is always
+     *         allowed and moves no ledger: the cap bounds the next deployIdle only, so a cap below
+     *         the live position liquidates nothing. A cut to zero de-admits the venue. It stays
+     *         listed, fund still pays out of it, and it still marks. A raise must wait the ramp
+     *         window after the
+     *         listing or the last raise, may add at most the step share of AUM, and may reach at
+     *         most the ceiling share of AUM. AUM is read when the step runs and includes venue
+     *         valuations, so a donation or a same-transaction deposit lifts the bounds by their
+     *         share of it. The cap is in USDC 6 decimals; a value at 18 decimals exceeds the
+     *         ceiling and reverts.
+     * @param  venue  The listed adapter.
+     * @param  newCap The new principal cap [USDC 6d].
+     */
+    function stepAdapterCap(address venue, uint256 newCap) external;
 
     /**
      * @notice Removes a fully unwound venue from the registry.
@@ -44,7 +64,7 @@ interface IAYCRegistry {
     function deployIdle(address venue, uint256 amount) external;
 
     /**
-     * @notice Returns a venue's fixed admission row.
+     * @notice Returns a venue's admission row, with its current cap.
      * @dev    An unlisted address returns zeros. Use enumeration to distinguish a zero-cap listing.
      * @param  venue  The adapter address.
      * @return params The principal cap [USDC 6d], gain ceiling [bps], fixed maximum price age

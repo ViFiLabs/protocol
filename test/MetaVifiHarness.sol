@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {MetaVifi, EPSILON} from "src/MetaVifi.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
@@ -24,8 +25,11 @@ contract MetaVifiHarness is MetaVifi {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        TerminationParams memory _termination
-    ) MetaVifi(usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, _termination) {}
+        TerminationParams memory _termination,
+        DataTypes.RampParams memory _ramp
+    )
+        MetaVifi(usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, _termination, _ramp)
+    {}
 
     /// @notice Test-only access to the VARQ mint leg, which production reaches only through
     /// `expansion`. Exposed because `expansion` is parked-book-NEUTRAL -- it swaps the minted

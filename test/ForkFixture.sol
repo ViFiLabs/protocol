@@ -178,7 +178,8 @@ abstract contract ForkFixture is Test {
             pauseMax,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
         governance.bindMetaVifi(address(core));
     }
@@ -195,7 +196,8 @@ abstract contract ForkFixture is Test {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
         governance.bindMetaVifi(address(core));
     }
@@ -236,6 +238,26 @@ abstract contract ForkFixture is Test {
             graceWindowFloor: GRACE_WINDOW_FLOOR,
             graceWindowCeiling: GRACE_WINDOW_CEILING
         });
+    }
+
+    /// @dev The committed `[ayc.ramp]` values.
+    function _rampParams() internal pure returns (DataTypes.RampParams memory) {
+        return DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days});
+    }
+
+    /// @dev A venue cap far above any deposit a suite makes, USDC 6 dp.
+    uint256 internal constant OPEN_CAP = 1_000_000_000e6;
+
+    /// @notice Lists a venue at a cap above the ramp's initial bound.
+    /// @dev The suites that call this test payment, marking and silence across venues, not the ramp,
+    /// and their AUM is too small for the caps they need. So the core holds enough USDC for the
+    /// bound to admit the cap during the listing only, and its balance is then put back. The ramp
+    /// itself is tested in `test/lib/AycLibRamp.t.sol`.
+    function _listAboveTheRamp(MetaVifi core, address venue, DataTypes.AdmissionParams memory params) internal {
+        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(core));
+        deal(Addresses.USDC, address(core), idle + Math.mulDiv(params.exposureCap, 10_000, _rampParams().initialBps));
+        core.listAdapter(venue, params);
+        deal(Addresses.USDC, address(core), idle);
     }
 
     function fundCNGN(address to, uint256 amount) internal {

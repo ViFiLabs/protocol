@@ -233,7 +233,9 @@ rr_max = "1500000000000000000"
 # past SUSDS_MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
 # bounds nothing worth bounding).
 [ayc]
-# Per-venue principal cap in USDC6; zero disables deposits.
+# Per-venue principal cap in USDC6; zero disables deposits. The first listing in the core's life
+# skips the ramp below, once, so give that venue its intended cap here. Every later listing is
+# refused above ramp.initial_bps of AUM.
 exposure_cap = "0"
 max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days. The sUSDS
@@ -243,6 +245,25 @@ max_age = 2_592_000
 # Zero is no silent-venue freeze: a silent sUSDS can hide only a small gain.
 freeze_window = 0
 susds_max_premium_bps = 2_000
+
+# The exposure-cap ramp. Each bps value is a share of AUM (idle USDC plus the priced AYC total)
+# when the cap is written: initial_bps bounds a listing, step_bps bounds one raise, and
+# ceiling_bps bounds the cap. window is the shortest time between two raises of one venue,
+# seconds. A cut is never bounded and never waits.
+#
+# Config may only tighten the compiled ramp: initial_bps and step_bps at most 500, ceiling_bps at
+# most 4_000 and at least initial_bps, window at least 1 day. A shorter window raises the cap
+# faster, so its compiled bound is a floor. MetaVifi's constructor refuses zero, which is what a
+# missing key parses to, and anything outside these ranges (AYC__RampOutOfRange).
+#
+# The window is its own value and not the Curator's delay: the core cannot read that delay, which
+# sits on the role grant or in a delay module on the Curator's Safe. 7 days is provisional; at 7
+# days a venue reaches the 40% ceiling seven windows after its listing.
+[ayc.ramp]
+initial_bps = 500
+step_bps    = 500
+ceiling_bps = 4_000
+window      = 604_800
 
 # Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key
 # shapes for backward compat.
@@ -334,7 +355,6 @@ grace_window_ceiling = 2592000
 # guarantor_tau                          -> #44, #47
 # deploy_epoch_cap                       -> #51
 # funding_n                              -> #82
-# admission_ramp / exposure_cap          -> #113
 # tau_rng, tau_res (Def 9b)              -> no protocol issue
 # buffer_floor                           -> no protocol issue (docs#139)
 # kappa, delta, reallocation_rate_limit  -> no protocol issue (docs#111 4.3)

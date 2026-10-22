@@ -13,10 +13,15 @@ import {MetaVifi} from "src/MetaVifi.sol";
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
 uint256 constant AYC_AGE_WARN_BPS = 7_000;
+uint256 constant AYC_RAMP_INITIAL_MAX_BPS = 500;
+uint256 constant AYC_RAMP_STEP_MAX_BPS = 500;
+uint256 constant AYC_RAMP_CEILING_MAX_BPS = 4_000;
+uint256 constant AYC_RAMP_WINDOW_MIN = 1 days;
 
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
-/// and its immutable USDC token. Admission rows are fixed; listing order is payment order.
+/// and its immutable USDC token. Admission rows are fixed except the exposure cap, which steps
+/// inside the ramp. Listing order is payment order.
 /// A venue is silent when its valuation or timestamp read reverts or its price is older than
 /// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. A door
 /// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So `fund`
@@ -30,13 +35,16 @@ library AycLib {
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev The first listing in the core's life skips the initial bound, once, and a relisting
+    /// does not restore that exemption.
     function listAdapter(
         DataTypes.AycRegistry storage registry,
-        IERC20 usdc,
+        mapping(address => uint256) storage marked,
         address venue,
         DataTypes.AdmissionParams calldata params,
         uint256 pauseMax
     ) external {
+        IERC20 usdc = _usdc();
         require(venue != address(0), Errors.AYC__ZeroAdapter());
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
@@ -52,11 +60,44 @@ library AycLib {
         address asset = address(candidate.usdc());
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
         require(candidate.isSynchronous(), Errors.AYC__AsynchronousAdapter(venue));
+        if (registry.exemptionSpent) {
+            uint256 bound = Math.mulDiv(_aum(registry, marked, usdc), registry.ramp.initialBps, 10_000);
+            require(params.exposureCap <= bound, Errors.AYC__CapAboveInitial(venue, params.exposureCap, bound));
+        } else {
+            registry.exemptionSpent = true;
+        }
 
         registry.listed[venue] = true;
         registry.params[venue] = params;
+        registry.capRaisedAt[venue] = block.timestamp;
         registry.venues.push(venue);
         emit IMetaVifi.AdapterListed(venue, params);
+    }
+
+    /// @dev A cut always passes and keeps the raise clock. A raise waits a full window after the
+    /// listing or the last raise, and both of its bounds read AUM now. AUM counts each venue at its
+    /// priced value, so a donation to a venue lifts the bounds by the bound's share of it.
+    function stepAdapterCap(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 newCap
+    ) external {
+        require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        uint256 oldCap = registry.params[venue].exposureCap;
+        if (newCap > oldCap) {
+            DataTypes.RampParams memory ramp = registry.ramp;
+            uint256 nextAt = registry.capRaisedAt[venue] + ramp.window;
+            require(block.timestamp >= nextAt, Errors.AYC__CapStepTooSoon(venue, nextAt));
+            uint256 aum = _aum(registry, marked, _usdc());
+            uint256 ceiling = Math.mulDiv(aum, ramp.ceilingBps, 10_000);
+            require(newCap <= ceiling, Errors.AYC__CapAboveCeiling(venue, newCap, ceiling));
+            uint256 step = Math.mulDiv(aum, ramp.stepBps, 10_000);
+            require(newCap - oldCap <= step, Errors.AYC__CapStepTooLarge(venue, newCap - oldCap, step));
+            registry.capRaisedAt[venue] = block.timestamp;
+        }
+        registry.params[venue].exposureCap = newCap;
+        emit IMetaVifi.AdapterCapStepped(venue, newCap);
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
@@ -79,6 +120,7 @@ library AycLib {
         delete registry.listed[venue];
         delete registry.params[venue];
         delete registry.silentSince[venue];
+        delete registry.capRaisedAt[venue];
         uint256 n = registry.venues.length;
         uint256 i = 0;
         while (registry.venues[i] != venue) i++;
@@ -226,12 +268,7 @@ library AycLib {
         view
         returns (uint256 total)
     {
-        uint256 n = registry.venues.length;
-        for (uint256 i = 0; i < n; i++) {
-            address venue = registry.venues[i];
-            (uint256 live,) = read(registry, marked, venue);
-            total += live;
-        }
+        return _value(registry, marked);
     }
 
     /// @dev One sweep for the total, the silent venues, and the frozen sum. A silent venue is frozen
@@ -287,6 +324,34 @@ library AycLib {
         } catch {
             return (marked[venue], DataTypes.VenueState.Unreadable, 0);
         }
+    }
+
+    function _value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
+        private
+        view
+        returns (uint256 total)
+    {
+        uint256 n = registry.venues.length;
+        for (uint256 i = 0; i < n; i++) {
+            address venue = registry.venues[i];
+            (uint256 live,) = read(registry, marked, venue);
+            total += live;
+        }
+    }
+
+    /// @dev The core's USDC, read from the core and not passed in. The two governance doors that
+    /// need it are rare, so the call costs gas there and saves the core the bytes of an argument.
+    function _usdc() private view returns (IERC20) {
+        return MetaVifi(address(this)).usdc();
+    }
+
+    /// @dev Idle USDC plus every venue at its priced value: the right side of the backing bound.
+    function _aum(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked, IERC20 usdc)
+        private
+        view
+        returns (uint256)
+    {
+        return usdc.balanceOf(address(this)) + _value(registry, marked);
     }
 
     function _frozen(DataTypes.AycRegistry storage registry, address venue) private view returns (bool) {

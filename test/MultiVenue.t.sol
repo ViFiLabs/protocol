@@ -17,8 +17,8 @@ contract MultiVenueTest is AycFixture {
         super.setUp();
         first = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         second = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(first), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
-        meta.listAdapter(address(second), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(first), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(second), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
     }
 
     function _deployBoth() internal {
@@ -117,7 +117,7 @@ contract MultiVenueTest is AycFixture {
     function test_aycValue_sumsPinnedSkyAndMorphoPositions() public {
         _fillFloat(100_000e6);
         ERC4626Adapter morpho = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(morpho), DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(morpho), DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 30_000e6);
         meta.deployIdle(address(morpho), 30_000e6);
         assertEq(aycValueOf(meta), adapter.valuationInUSDC() + morpho.valuationInUSDC());
@@ -164,7 +164,7 @@ contract MultiVenueTest is AycFixture {
     function test_delistAdapter_leavesTheOtherVenuesAccountingUnaffected() public {
         bytes32 id = _createNgn();
         FaultyAYCAdapter third = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(third), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(third), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         _deployBoth();
         meta.delistAdapter(address(third));
         assertEq(meta.adapterCount(), 3, "the Sky venue, first and second remain");

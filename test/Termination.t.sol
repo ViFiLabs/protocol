@@ -3593,7 +3593,8 @@ contract TerminationTest is ForkFixture {
                 graceWindow: GRACE_WINDOW,
                 graceWindowFloor: GRACE_WINDOW_FLOOR,
                 graceWindowCeiling: GRACE_WINDOW_CEILING
-            })
+            }),
+            _rampParams()
         );
     }
 
