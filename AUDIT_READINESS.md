@@ -110,7 +110,8 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`.
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
-- A venue with a zero cap books losses and no gain. Its real yield reaches idle USDC through `fund` and is not booked as yield until the cap is raised again.
+- The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
+- A venue with a zero cap books losses and no gain. Its real yield reaches idle USDC through `fund`, or through the payout that a raise from zero makes first, and is never booked as yield.
 
 ## 9. Invariants
 
