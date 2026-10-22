@@ -189,7 +189,6 @@ Listed in config so it is the single index of what governance controls.
 # guarantor_tau                          -> #44, #47
 # deploy_epoch_cap                       -> #51
 # funding_n                              -> #82
-# admission_ramp / exposure_cap          -> #113
 # tau_rng, tau_res (Def 9b)              -> no protocol issue
 # buffer_floor                           -> no protocol issue (docs#139)
 # kappa, delta, reallocation_rate_limit  -> no protocol issue (docs#111 §4.3)
