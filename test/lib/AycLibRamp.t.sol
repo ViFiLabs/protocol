@@ -10,7 +10,8 @@ import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
-/// @notice The exposure-cap ramp, and the listing bound with its one-shot exemption.
+/// @notice The exposure-cap ramp, the listing bound with its one-shot exemption, and the rule that
+/// a zero-cap venue books losses and no gain.
 /// @dev AUM is idle USDC plus every venue's priced value. It stays 1,000,000 USDC until a test moves
 /// it, so the bounds below are exact.
 contract AycLibRampTest is Test {
@@ -211,6 +212,59 @@ contract AycLibRampTest is Test {
         core.deployIdle(address(venue), 1);
         assertEq(core.adapterCount(), 2);
         assertEq(core.adapters(1), address(venue));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    A zero-cap venue                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The Summer.fi path: shares sent into a de-admitted venue must not lift the price. The
+    /// same donation into an open venue does count, up to the gain ceiling, which is what the zero
+    /// cap turns off.
+    function test_readState_zeroCapVenueBooksNoGainFromADonation() public {
+        _deployed();
+        asset.mint(address(venue), DONATION);
+        assertEq(core.aycValue(), DEPLOYED + DONATION, "an open venue counts the donation");
+
+        core.stepAdapterCap(address(venue), 0);
+        assertEq(core.aycValue(), DEPLOYED, "a zero-cap venue counts its watermark");
+        (, uint256[] memory values, bool[] memory readable) = core.snapshot();
+        assertEq(values[1], DEPLOYED, "the mark reads the watermark");
+        assertTrue(readable[1], "the venue is still trusted, so its losses still mark");
+    }
+
+    function test_readState_zeroCapVenueStillShowsALoss() public {
+        _deployed();
+        core.stepAdapterCap(address(venue), 0);
+        venue.lose(10_000e6);
+        assertEq(core.aycValue(), DEPLOYED - 10_000e6);
+    }
+
+    function test_stepAdapterCap_raiseFromZeroLiftsTheFreeze() public {
+        _deployed();
+        core.stepAdapterCap(address(venue), 0);
+        asset.mint(address(venue), DONATION);
+
+        vm.warp(vm.getBlockTimestamp() + WINDOW);
+        core.stepAdapterCap(address(venue), 10e6);
+        assertEq(core.aycValue(), DEPLOYED + DONATION);
+    }
+
+    /// @dev `fund` reads the venue raw, so it pays out every dollar the venue holds, including a
+    /// gain the books never took. Once empty, the venue can leave the set.
+    function test_fund_paysOutAZeroCapVenueInFull() public {
+        _deployed();
+        core.stepAdapterCap(address(venue), 0);
+        asset.mint(address(venue), DONATION);
+        uint256 idle = asset.balanceOf(address(core));
+
+        core.fund(idle + DEPLOYED + DONATION);
+
+        assertEq(asset.balanceOf(address(core)), idle + DEPLOYED + DONATION, "idle");
+        assertEq(asset.balanceOf(address(venue)), 0, "venue");
+        assertEq(core.aycMarked(address(venue)), 0, "watermark");
+        core.delistAdapter(address(venue));
+        assertEq(core.adapterCount(), 1);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

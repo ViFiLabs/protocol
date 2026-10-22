@@ -318,6 +318,9 @@ library AycLib {
 
         try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 time) {
             if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
+                // A zero-cap venue books losses and no gain. Governance closed it because its value
+                // is in doubt, so a donation of mispriced shares into it must not lift the price.
+                if (registry.params[venue].exposureCap == 0 && live > marked[venue]) live = marked[venue];
                 return (live, DataTypes.VenueState.Trusted, time);
             }
             return (marked[venue], DataTypes.VenueState.Stale, time);
