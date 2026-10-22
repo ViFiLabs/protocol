@@ -168,16 +168,16 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     /// @dev Once the Issuer has walked its genesis book out of the ssAMM (D116, D117), the book
-    /// holds no rwa depth to speak of, so theta reads under the floor and the door's measuring arm
-    /// runs: the unappointed call reached the core and committed a checkpoint.
+    /// holds no rwa depth to speak of, so the withdrawal opens a breach record. The unappointed
+    /// call reaches the core and reads the clock.
     function test_enforceTermination_isPermissionlessThroughTheKeeper() public {
         hookTau = 1 days; // inside the gate's `tauStale`
         bytes32 id = keeper.createCurrency(_params("NGN"));
         _exitGenesisBook(core, id);
         vm.prank(makeAddr("nobody"));
         (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach was measured");
-        assertEq(core.thetaBreachedAtOf(id), block.timestamp, "and the clock started");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the breach is on record");
+        assertEq(core.thetaBreachedAtOf(id), block.timestamp, "from the withdrawal");
     }
 
     function test_declareTermination_namesTheCurator() public {
@@ -232,7 +232,7 @@ contract VifiKeeperTest is ForkFixture {
         vm.startPrank(makeAddr("nobody"));
         assertEq(keeper.markYield(), 0, "the mark still runs");
         (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "and the rule door still measures");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "and the rule door still reads the clock");
         vm.stopPrank();
     }
 
