@@ -37,6 +37,7 @@ library DataTypes {
         RampParams ramp;
         mapping(address venue => uint256 raisedAt) capRaisedAt; // Listing or last cap raise.
         bool exemptionSpent; // The first listing in the core's life skips the ramp, once.
+        mapping(address venue => bool closed) closed; // A step to zero closed it until it is delisted.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

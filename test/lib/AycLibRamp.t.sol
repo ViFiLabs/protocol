@@ -239,63 +239,31 @@ contract AycLibRampTest is Test {
         assertEq(core.aycValue(), DEPLOYED - 10_000e6);
     }
 
-    /// @dev The attack waits for a scheduled reopening: shares donated while the venue is closed would
-    /// book as gain at the first mark after the raise. Reopening pays that excess out first, so it
-    /// lands as idle USDC and the venue is left at or under its watermark, with nothing to book.
-    function test_stepAdapterCap_reopeningPaysOutTheValueAboveTheWatermark() public {
+    /// @dev Reopening would book every gain the venue reported while closed, which is what a
+    /// donation made before a scheduled raise waits for. So a step to zero is final.
+    function test_stepAdapterCap_stepToZeroIsFinal() public {
         _deployed();
         core.stepAdapterCap(address(venue), 0);
         asset.mint(address(venue), DONATION);
-        uint256 idle = asset.balanceOf(address(core));
-
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        core.stepAdapterCap(address(venue), 10e6);
 
-        assertEq(asset.balanceOf(address(core)), idle + DONATION, "the excess is paid into idle");
-        assertEq(core.aycMarked(address(venue)), DEPLOYED, "the watermark does not move");
-        // The adapter's pro rata basis rounds the value one unit under the watermark, never over it.
-        assertLe(core.aycValue(), DEPLOYED, "no gain is left to book");
-        assertApproxEqAbs(core.aycValue(), DEPLOYED, 1);
-        assertEq(_cap(venue), 10e6);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueClosed.selector, venue));
+        core.stepAdapterCap(address(venue), 1);
+        core.stepAdapterCap(address(venue), 0);
+        assertEq(core.aycValue(), DEPLOYED, "the donation is never booked");
     }
 
-    function test_stepAdapterCap_reopeningRefusesAVenueThatCannotPay() public {
+    /// @dev A closed venue returns only as a fresh listing, after it has emptied.
+    function test_listAdapter_relistingAClosedVenueOpensItAgain() public {
         _deployed();
         core.stepAdapterCap(address(venue), 0);
-        asset.mint(address(venue), DONATION);
-        venue.setCannotPay(true);
+        core.fund(asset.balanceOf(address(core)) + DEPLOYED);
+        core.delistAdapter(address(venue));
 
+        _list(core, venue, 0);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        vm.expectRevert("FaultyAYCAdapter: cannot pay");
-        core.stepAdapterCap(address(venue), 10e6);
-        assertEq(_cap(venue), 0, "the venue stays closed");
-    }
-
-    function test_stepAdapterCap_reopeningNeedsATrustedRead() public {
-        _deployed();
-        core.stepAdapterCap(address(venue), 0);
-        vm.warp(vm.getBlockTimestamp() + 30 days);
-
-        uint256 old = vm.getBlockTimestamp() - 21 days - 1;
-        venue.setPriceUpdatedAt(old);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__StaleVenue.selector, venue, old, 21 days));
-        core.stepAdapterCap(address(venue), 10e6);
-
-        venue.setUnreadable(true);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, venue));
-        core.stepAdapterCap(address(venue), 10e6);
-    }
-
-    function test_stepAdapterCap_reopeningBelowTheWatermarkPaysNothing() public {
-        _deployed();
-        core.stepAdapterCap(address(venue), 0);
-        venue.lose(10_000e6);
-        uint256 idle = asset.balanceOf(address(core));
-
-        vm.warp(vm.getBlockTimestamp() + WINDOW);
-        core.stepAdapterCap(address(venue), 10e6);
-        assertEq(asset.balanceOf(address(core)), idle, "idle");
-        assertEq(core.aycValue(), DEPLOYED - 10_000e6, "the loss still marks");
+        core.stepAdapterCap(address(venue), STEP);
+        assertEq(_cap(venue), STEP);
     }
 
     /// @dev `fund` reads the venue raw, so it pays out every dollar the venue holds, including a
@@ -320,22 +288,25 @@ contract AycLibRampTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Any sequence of steps and waits: a step succeeds exactly when the model allows it. A cut
-    /// always passes, and a raise needs a full window, at most one step, and at most the ceiling.
+    /// always passes. A raise needs an open venue, a full window, at most one step, and at most the
+    /// ceiling; a step to zero closes the venue.
     function test_fuzz_stepAdapterCap_noSequenceOutrunsTheRamp(uint256[12] calldata caps, uint256[12] calldata gaps)
         public
     {
         _list(core, venue, 0);
         uint256 cap;
         uint256 raisedAt = vm.getBlockTimestamp();
+        bool closed;
         for (uint256 i = 0; i < caps.length; i++) {
             vm.warp(vm.getBlockTimestamp() + bound(gaps[i], 0, 2 * WINDOW));
             uint256 newCap = bound(caps[i], 0, cap + 2 * STEP);
             bool allowed = newCap <= cap
-                || (vm.getBlockTimestamp() >= raisedAt + WINDOW && newCap <= CEILING && newCap - cap <= STEP);
+                || (!closed && vm.getBlockTimestamp() >= raisedAt + WINDOW && newCap <= CEILING && newCap - cap <= STEP);
 
             try core.stepAdapterCap(address(venue), newCap) {
                 assertTrue(allowed, "a step the ramp forbids passed");
                 if (newCap > cap) raisedAt = vm.getBlockTimestamp();
+                if (newCap == 0) closed = true;
                 cap = newCap;
             } catch {
                 assertFalse(allowed, "a step the ramp allows failed");

@@ -72,8 +72,8 @@ library AycLib {
 
     /// @dev A cut always passes and keeps the raise clock. A raise waits a full window after the
     /// listing or the last raise, and both of its bounds read AUM now. AUM counts each venue at its
-    /// priced value, so a donation to a venue lifts the bounds by the bound's share of it. A raise
-    /// from zero reopens the venue, so it first pays out the venue's value above its watermark.
+    /// priced value, so a donation to a venue lifts the bounds by the bound's share of it. A step to
+    /// zero closes the venue for good: its cap is never raised again until it is delisted.
     function stepAdapterCap(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -83,15 +83,11 @@ library AycLib {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
         uint256 oldCap = registry.params[venue].exposureCap;
         if (newCap > oldCap) {
+            // Reopening would book every gain the venue reported while closed, so it never reopens.
+            require(!registry.closed[venue], Errors.AYC__VenueClosed(venue));
             DataTypes.RampParams memory ramp = registry.ramp;
             uint256 nextAt = registry.capRaisedAt[venue] + ramp.window;
             require(block.timestamp >= nextAt, Errors.AYC__CapStepTooSoon(venue, nextAt));
-            // The payout runs before the cap is written, so the venue stays closed, and books no
-            // gain, while it holds control. Writing the cap first would let a mark called from
-            // inside the payout book the very gain the payout removes. The core door carries no
-            // reentrancy guard: it does not fit under the size limit, the adapter's own payout is
-            // guarded, and every door that adds exposure needs a role a venue does not hold.
-            if (oldCap == 0) _payOutExcess(registry, marked, venue);
             uint256 aum = _aum(registry, marked);
             uint256 ceiling = Math.mulDiv(aum, ramp.ceilingBps, 10_000);
             require(newCap <= ceiling, Errors.AYC__CapAboveCeiling(venue, newCap, ceiling));
@@ -100,6 +96,7 @@ library AycLib {
             registry.capRaisedAt[venue] = block.timestamp;
         }
         registry.params[venue].exposureCap = newCap;
+        if (newCap == 0) registry.closed[venue] = true;
         emit IMetaVifi.AdapterCapStepped(venue, newCap);
     }
 
@@ -123,6 +120,7 @@ library AycLib {
         delete registry.listed[venue];
         delete registry.params[venue];
         delete registry.silentSince[venue];
+        delete registry.closed[venue];
         uint256 n = registry.venues.length;
         uint256 i = 0;
         while (registry.venues[i] != venue) i++;
@@ -141,8 +139,17 @@ library AycLib {
         uint256 amount
     ) external returns (uint256 friction) {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
-        // A deposit books the venue's own quote as realized, so a silent venue cannot take one.
-        uint256 beforeValue = _trustedValue(registry, marked, venue);
+        uint256 beforeValue;
+        {
+            // A deposit books the venue's own quote as realized, so a silent venue cannot take one.
+            DataTypes.VenueState state;
+            uint256 updatedAt;
+            (beforeValue, state, updatedAt) = readState(registry, marked, venue);
+            if (state == DataTypes.VenueState.Stale) {
+                revert Errors.AYC__StaleVenue(venue, updatedAt, registry.params[venue].maxAge);
+            }
+            require(state == DataTypes.VenueState.Trusted, Errors.AYC__UnreadableVenue(venue));
+        }
         BaseAYCAdapter adapter = BaseAYCAdapter(venue);
         uint256 principal = adapter.principal();
         uint256 cap = registry.params[venue].exposureCap;
@@ -320,35 +327,6 @@ library AycLib {
         } catch {
             return (marked[venue], DataTypes.VenueState.Unreadable, 0);
         }
-    }
-
-    /// @dev The venue's priced value, refusing a silent venue by its cause. Only a trusted quote may
-    /// add exposure.
-    function _trustedValue(
-        DataTypes.AycRegistry storage registry,
-        mapping(address => uint256) storage marked,
-        address venue
-    ) private view returns (uint256 venueValue) {
-        DataTypes.VenueState state;
-        uint256 updatedAt;
-        (venueValue, state, updatedAt) = readState(registry, marked, venue);
-        if (state == DataTypes.VenueState.Stale) {
-            revert Errors.AYC__StaleVenue(venue, updatedAt, registry.params[venue].maxAge);
-        }
-        require(state == DataTypes.VenueState.Trusted, Errors.AYC__UnreadableVenue(venue));
-    }
-
-    /// @dev Pays a closed venue's value above its watermark into idle USDC. A gain the venue reported
-    /// while closed must then be realizable, and it lands as unbooked idle USDC, never as booked
-    /// yield. A venue that cannot pay reverts here and stays closed. The watermark does not move.
-    function _payOutExcess(
-        DataTypes.AycRegistry storage registry,
-        mapping(address => uint256) storage marked,
-        address venue
-    ) private {
-        _trustedValue(registry, marked, venue);
-        (uint256 live,) = _answer(venue);
-        if (live > marked[venue]) BaseAYCAdapter(venue).withdrawExact(live - marked[venue], address(this));
     }
 
     function _value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)

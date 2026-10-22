@@ -26,6 +26,7 @@ library Errors {
     error AYC__CapAboveCeiling(address venue, uint256 cap, uint256 bound);
     error AYC__CapStepTooLarge(address venue, uint256 raise, uint256 bound);
     error AYC__CapStepTooSoon(address venue, uint256 nextAt);
+    error AYC__VenueClosed(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

@@ -24,13 +24,13 @@ interface IAYCRegistry {
     /**
      * @notice Steps a listed venue's principal cap inside the exposure-cap ramp.
      * @dev    Curator-gated through governance, including its execution delay. A cut is always
-     *         allowed and moves no ledger; a cap below the live position liquidates nothing. At
-     *         zero the venue takes no deposit and books no gain, but still pays out and marks its
-     *         losses. A raise waits the ramp window after the listing or the last raise, adds at
-     *         most the step share of AUM, and reaches at most the ceiling share. A raise from zero
-     *         needs a trusted read and first pays the venue's value above its watermark into idle
-     *         USDC; a venue that cannot pay stays closed. AUM is idle USDC plus the priced AYC
-     *         total when the step runs, so a donation lifts the bounds by their share of it.
+     *         allowed and moves no ledger; a cap below the live position liquidates nothing. A
+     *         step to zero closes the venue for good: it takes no deposit and books no gain, but
+     *         still pays out and marks its losses, and no later step raises its cap. It returns
+     *         only by emptying, delisting and listing again. A raise waits the ramp window after
+     *         the listing or the last raise, adds at most the step share of AUM, and reaches at
+     *         most the ceiling share. AUM is idle USDC plus the priced AYC total when the step
+     *         runs, so a donation lifts the bounds by their share of it.
      * @param  venue  The listed adapter.
      * @param  newCap The new principal cap [USDC 6d]. A value at 18 decimals exceeds the ceiling.
      */
