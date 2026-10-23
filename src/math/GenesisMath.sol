@@ -71,4 +71,11 @@ library GenesisMath {
         }
         g.zF = g.f0 - claims;
     }
+
+    /// @notice The Issuer's genesis USDC stake `U_user = iota * Delta^gen_U`, USDC 6 dp. The float
+    /// pays the rest of the provision.
+    /// @dev Rounds up, so the Issuer pays at least `iota * Delta^gen_U`.
+    function issuerUsdc(uint256 provision) internal pure returns (uint256) {
+        return Math.mulDiv(IOTA, provision, WAD, Math.Rounding.Ceil);
+    }
 }

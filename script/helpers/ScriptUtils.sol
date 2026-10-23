@@ -106,7 +106,7 @@ abstract contract ScriptUtils is Script {
         return string.concat(PERMIT_DIR, vm.toString(block.chainid), "/", vm.toLowercase(currencyName), ".json");
     }
 
-    /// @dev Writes the Issuer's seed permit, with the digest it signs, for the Curator's proposal.
+    /// @dev Writes the Issuer's stake and seed permit, with the digest it signs, for the Curator's proposal.
     /// The keeper and hooks are recorded for the operator to read; the proposal checks the
     /// signature against its own params, so a stale file is refused, not trusted.
     function _writeIssuerPermit(
@@ -124,7 +124,8 @@ abstract contract ScriptUtils is Script {
         vm.serializeString(k, "currencyName", currencyName);
         vm.serializeAddress(k, "ssammHook", ssammHook);
         vm.serializeAddress(k, "varqHook", varqHook);
-        vm.serializeString(k, "amount", vm.toString(permit.amount));
+        vm.serializeString(k, "usdcAmount", vm.toString(permit.usdcAmount));
+        vm.serializeString(k, "rwaAmount", vm.toString(permit.rwaAmount));
         vm.serializeString(k, "nonce", vm.toString(permit.nonce));
         vm.serializeString(k, "deadline", vm.toString(permit.deadline));
         vm.serializeBytes32(k, "digest", digest);
@@ -135,7 +136,8 @@ abstract contract ScriptUtils is Script {
     function _readIssuerPermit(string memory path) internal view returns (VifiKeeper.IssuerPermit memory permit) {
         require(vm.exists(path), "issuer permit: run sign-issuer-permit");
         string memory json = vm.readFile(path);
-        permit.amount = vm.parseUint(vm.parseJsonString(json, ".amount"));
+        permit.usdcAmount = vm.parseUint(vm.parseJsonString(json, ".usdcAmount"));
+        permit.rwaAmount = vm.parseUint(vm.parseJsonString(json, ".rwaAmount"));
         permit.nonce = vm.parseUint(vm.parseJsonString(json, ".nonce"));
         permit.deadline = vm.parseUint(vm.parseJsonString(json, ".deadline"));
         permit.signature = vm.parseJsonBytes(json, ".signature");

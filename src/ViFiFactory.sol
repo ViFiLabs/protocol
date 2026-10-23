@@ -31,8 +31,8 @@ contract ViFiFactory {
         string currencyName; // "NGN" -- the currency name and both legs' identity
         address rwaFiat; // the ssAMM's counter leg
         address rateSource; // supplies O_R
-        address issuer; // funds the genesis rwaFiat leg and owns the genesis Guarantor shares
-        uint256 provision; // Delta^gen_U, USDC 6 dp, drawn from MetaVifi's float
+        address issuer; // funds the genesis USDC stake and rwaFiat leg, owns the genesis Guarantor shares
+        uint256 provision; // Delta^gen_U, USDC 6 dp: 90% from MetaVifi's float, 10% from the Issuer
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
         uint256 gamma; // the fee rate, WAD fraction in [0, 1]
@@ -48,7 +48,6 @@ contract ViFiFactory {
 
     /// @notice `createCurrency` was called by an address other than the core's bound keeper.
     error NotKeeper();
-    error ZeroRwaLeg();
     /// @notice The ssAMM hook's commitment lock `tau` is under canon's one-day floor
     /// (`core-maths.md:514`), so its Guarantors would not be committed at all (D117).
     error CommitmentLockTooShort(uint256 commitmentLock);
@@ -324,10 +323,9 @@ contract ViFiFactory {
     /// one funds a book whose two legs disagree with the price the pool was opened at.
     /// `_ssammParityPriceX96` reads the same row for the same reason. It is nonzero for any id in
     /// the registry, since `registerCurrency` refuses a key whose hook is not bound to it.
-    /// @dev `ZeroRwaLeg` refuses a `W_F` that floors to zero rwaFiat once scaled. `GenesisMath`
-    /// guards only `Y_F` and is asset-blind, so this is one step further down a chain it cannot
-    /// see; without it the seed would reach `ssAMMHook.NoLiquidityToAdd`, which names the symptom
-    /// in the layer that knows nothing about rwaFiat's decimals.
+    /// @dev THE rwaFiat LEG ROUNDS UP, so `rwaAmount * scale >= W_F` and the Issuer never pairs
+    /// `W_F` with less rwaFiat than its value. For any provision of one raw unit or more and an
+    /// emerging-market `O_R` (above 1), `W_F >= 1e11`, so the leg is never zero.
     /// @param id The registered currency.
     /// @return wF The Issuer's genesis fiat, WAD, held by the core until the seed.
     /// @return rwaAmount The rwaFiat that pairs it, in the token's own decimals.
@@ -336,8 +334,7 @@ contract ViFiFactory {
         wF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).wF;
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
         (uint256 scale0, uint256 scale1) = ssAMMHook(address(c.ssammKey.hooks)).wadScales();
-        rwaAmount = wF / (ftIsCurrency0 ? scale1 : scale0);
-        if (rwaAmount == 0) revert ZeroRwaLeg();
+        rwaAmount = Math.ceilDiv(wF, ftIsCurrency0 ? scale1 : scale0);
     }
 
     /// @dev The FT/rwaFiat ssAMM leg as a Uniswap v4 pool priced by `ssammHook`, rather than

@@ -570,7 +570,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// `drawFloat` enforces.
     /// @dev `aU + Sum (sU + hU + qU + bU) == usdc.balanceOf(address(this))` always, over
     /// `currencies[id]`. putFloat/drawFloat move the balance and `aU` together; registerCurrency
-    /// moves `aU` into that entry's `sU` AND its `hU` while the USDC itself stays put;
+    /// moves `aU` into that entry's `sU` AND its `hU`, less the Issuer's stake `U_user`, which the
+    /// keeper pulls onto this contract in the same lock, so the balance rises by exactly that;
     /// pushToHub/pullFromHub move `aU` and one entry's `hU` against each other and touch no
     /// balance at all; expansion moves the balance by the GROSS `Delta^in_U` and books it across
     /// `sU`, `qU` and `bU`, which sum to exactly that; contraction moves the balance by the NET
@@ -589,8 +590,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// from the left-hand side, which is the one way this bound must never be satisfied.
     /// @dev THE `hU` TERM IS NEW AND THE IDENTITY WOULD FAIL WITHOUT IT. Before the airlock
     /// split `registerCurrency` drew only `(1-zeta)*Delta^gen_U` and left the buffer in
-    /// `aU`; it now draws the WHOLE provision, so the dollars canon calls `H_U` are missing
-    /// from `aU` and present in no other term unless `hU` is summed here.
+    /// `aU`; it now books the WHOLE provision, so the dollars canon calls `H_U` are missing
+    /// from `aU` and present in no other term unless `hU` is summed here. It draws `U_vifi` of it;
+    /// the Issuer pays the rest.
     /// @dev The raw balance is still not a valid stand-in for the float on its own — `aU`
     /// is the undeployed remainder, not the total custodied — so a test that observes the
     /// two equal without a registered currency has shown the sum, not the float.
@@ -1977,7 +1979,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     }
 
     /// @notice Writes one currency into the registry and executes its genesis ledger:
-    /// draws `X_R` from the float, mints `F_0` and `X_R`, puts `(X_R, Y_F)` into the vpAMM
+    /// draws `U_vifi` from the float, mints `F_0` and `X_R`, puts `(X_R, Y_F)` into the vpAMM
     /// as a position this contract owns, keeps `W_F` here for the Issuer's genesis seed and parks
     /// `Z_F` here.
     /// @dev `W_F` STAYS ON THIS CONTRACT (D116). `VifiKeeper.createCurrency` deposits it into the
@@ -1990,13 +1992,15 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev `g` arrives already constructed rather than being recomputed: `GenesisMath`
     /// reverts before anything is deployed (its own `ZeroPremium` / `Infeasible` refusals), so
     /// by the time this runs the construction is known feasible.
-    /// @dev THE DRAW IS THE WHOLE PROVISION NOW, `g.xR + g.cU = Delta^gen_U`, and it lands
-    /// in TWO buckets. `g.xR`, i.e. `(1-zeta)*Delta^gen_U`, funds the mint and reappears
-    /// across this entry's marks: `V_R(X_R) + V_F(Y_F)` in the position and
-    /// `V_F(Z_F) + V_R(Z_R)` in the parked books, which exhaust `X_R` less the `V_F(W_F)`
-    /// seeded for the Issuer — the whole of what `navL()` loses here. `g.cU`, the buffer
-    /// `zeta*Delta^gen_U`, funds nothing and is booked straight to `c.hU`. The USDC itself
-    /// does not move for either leg.
+    /// @dev THE ENTRY BOOKS THE WHOLE PROVISION, `g.xR + g.cU = Delta^gen_U`, in TWO buckets,
+    /// but the float pays only `U_vifi = (1-iota)*Delta^gen_U` of it (vificore section 7.1). The
+    /// Issuer pays `U_user = iota*Delta^gen_U` (`GenesisMath.issuerUsdc`), and
+    /// `VifiKeeper.createCurrency` pulls it onto this contract in the same lock. `g.xR`, i.e.
+    /// `(1-zeta)*Delta^gen_U`, funds the mint and reappears across this entry's marks:
+    /// `V_R(X_R) + V_F(Y_F)` in the position and `V_F(Z_F) + V_R(Z_R)` in the parked books, which
+    /// exhaust `X_R` less the `V_F(W_F)` seeded for the Issuer. That `V_F(W_F)` is the Issuer's
+    /// stake, so `navL()` does not fall here. `g.cU`, the buffer `zeta*Delta^gen_U`, funds nothing
+    /// and is booked straight to `c.hU`.
     /// @dev THE BUFFER USED TO STAY IN `aU` AND THAT WAS THE DEFECT THIS CLOSES. `maxDraw()`
     /// returns `aU`, so a buffer left in the float was indistinguishable from free float
     /// inside it and the vifiUSDC vault could withdraw it — measured on the pinned fork at
@@ -2047,9 +2051,10 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         // The genesis buffer leg, booked to hU below.
         uint256 hub = g.cU / USDC_TO_WAD;
         // Checked as one claim on the float, not two: a genesis that could fund the mint but not
-        // the buffer is refused outright rather than half-executed.
+        // the buffer is refused outright rather than half-executed. The float pays `U_vifi`; the
+        // Issuer's `U_user` arrives from `VifiKeeper.createCurrency` in the same lock.
         {
-            uint256 committed = draw + hub;
+            uint256 committed = draw + hub - GenesisMath.issuerUsdc(c.provision);
             // Bounded by custody (`maxDraw()`, which refuses while an unbooked loss stands) and by
             // cash reserved for fulfilled redemptions (`deployableFloat()`); the lower applies.
             // Open: whether to derive one ceiling from the other.
