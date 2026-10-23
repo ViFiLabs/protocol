@@ -1,6 +1,8 @@
 # createCurrency — canon-derived genesis
 
-> Design spec. Status: **awaiting review**. Nothing is built. Amends `DESIGN.md`, which
+> Design spec. Status: **built**. Later decisions replace parts of it: D116 in
+> `DESIGN-varq-v4-surface.md` replaces `seedCurrency`, and D19 in `DESIGN-custody.md` replaces
+> the Curve pool. Amends `DESIGN.md`, which
 > records what milestone 1 actually built; this records what replaces its genesis.
 
 ## Why
@@ -99,7 +101,7 @@ bytes32[] public currencyIds;
 
 Storing `(provision, premium, buffer, genesisOr)` is registration state, not ledger — §5.7
 already fixes `A^ss` and `f^ss` at registration. `W_F` is **derived** when `seedCurrency` needs
-it, from those four. The rate is one of them because genesis is a moment: `createCurrency`
+it, from those four (D116 in `DESIGN-varq-v4-surface.md` later replaced `seedCurrency`). The rate is one of them because genesis is a moment: `createCurrency`
 minted the Issuer their `W_F` at the `O_R` it read, and a `W_F` re-derived from a later print
 is a different number — too large to pay, or short enough to strand the remainder on them.
 
@@ -108,6 +110,11 @@ same one-time pointer pattern as `setFloatStrategy`, per `DESIGN.md`'s state-set
 convention. `MetaVifi.registerCurrency` is `onlyFactory`.
 
 ## The two calls
+
+**Replaced.** D116 in `DESIGN-varq-v4-surface.md` deletes `seedCurrency`.
+`VifiKeeper.createCurrency` registers the currency and seeds the ssAMM in the same lock. D19 in
+`DESIGN-custody.md` replaces the Curve pool with a Uniswap v4 pool and the ssAMM hook. The two
+calls below are the design as first written.
 
 **`createCurrency(CurrencyParams)`** — deployer-gated:
 
@@ -193,7 +200,7 @@ gives the refusal test.
 `P_R == O_R`. Today's single `ρ ≈ O_R` passes only because of the seeding defect.
 
 Fork tests then cover what the pure tests cannot: that the v4 pool initialises at the `I_R`
-price, that the Curve pool takes the Issuer's 1:1 pair, and that `S_G > 0` from birth.
+price, that the Curve pool (replaced by the v4 ssAMM pool, D19) takes the Issuer's 1:1 pair, and that `S_G > 0` from birth.
 
 ## What this does not do
 
