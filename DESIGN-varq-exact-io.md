@@ -1,8 +1,8 @@
 # VARQ exact-in and exact-out, both directions
 
 *Extends [`DESIGN-varq-v4-surface.md`](DESIGN-varq-v4-surface.md). Decisions continue at D120 and
-replace D106's stub. Canon: `core-maths.md` §5.1 (P1, `:303`), Definition 6 (I2, `:231`),
-Definition 7 and the P2 flow (`:317-357`), Remark 4 (`:371`). The reference model is
+replace D106's stub. Canon: `core-maths.md` §5.1 (P1), Definition 6 (I2, section 4),
+Definition 7 and the P2 flow (section 5.2), Remark 4 (section 5.2). The reference model is
 `vifi-msml-v2` (`src/Implementations/Python/Policies/Core.py` `expansion_p1_policy`,
 `contraction_p2_policy`; `engine.py` `budget_split`, `x_root`). Part 6 of 6, recut from #214.*
 

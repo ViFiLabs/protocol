@@ -275,7 +275,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > and absorbing through the existing `H_U` row. That is canon's sentence clause by clause: the
 > residual "realizes vault position equity, **pro-rata across all VFEs' liquid realizable
 > capacity** (the effective gauge `z* + r*`, USD-raised; P8 mechanics — proceeds land in `H_U`
-> and absorb via the existing `H_U` row)" (`:429`). It introduces **no new primitive**, which is
+> and absorb via the existing `H_U` row)" (core-maths section 5.5, stage 3a). It introduces **no new primitive**, which is
 > also canon's own claim about the stage — `_removeDepth` already performed exactly this pull;
 > what was missing was the driver. Worked on the two-VFE fork fixture: gauges of 48,917.368421
 > and 42,935.368421 against a residual of exactly 10,000 past the Vault claim give shares of
@@ -297,7 +297,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > **What stage 4 has to handle first, and it is not a matter of effort.** Stage 4 must reach a
 > **terminated** VFE's `B_U`. Theorem 2 Step 3 is explicit that a terminated book's shortfall is
 > "absorbed junior-first — `C_U`, then the Vault's `NAV_LP`, then `B_U`, and only past the entire
-> rent claim the most-senior `V_F(W_F)`" (`:864`; `:848` carries the same ordering in prose).
+> rent claim the most-senior `V_F(W_F)`" (core-maths Theorem 2, Step 3; the opening of core-maths section 10 carries the same ordering in prose).
 > But M7's terminated-skip lives in `_liveEscrowTotal` (`src/MetaVifi.sol:2300`), the
 > denominator of every `∝ E_U` split — so
 > reusing `_absorbStage` for stage 4 would apportion the Beta row across live entries alone and
@@ -307,7 +307,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 >
 > **The gauge M7 used OVERSTATED canon's, so replacing `terminate`'s predicate is a CORRECTION
 > and not the loosening this milestone was planned as.** Canon's effective gauge is
-> `z* = min(Z_R, Z_F/P_R)` and `r* = min(S^res_R, (Z_F − z*P_R)/(P_R − ρ))` (`:774`); M7 read it
+> `z* = min(Z_R, Z_F/P_R)` and `r* = min(S^res_R, (Z_F − z*P_R)/(P_R − ρ))` (core-maths section 8, Definition 15); M7 read it
 > as `residualDepth(id) + Z_R`. Measured on the fork fixture the two read **50,085.966322 against
 > 48,917.368421**, and after one maximal P8 **2,471.443554 against ZERO** — so on M7's form stage
 > 3a would have demanded dollars from a VFE whose `removeDepth` reverts `ParkedFiatShortfall`.
@@ -318,7 +318,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > test is pinned by the full predicate restore and by neither half.
 >
 > **What is deferred, with each reason verified against canon rather than assumed.** `δ`
-> ordering is **not** deferred for effort: `:429` makes 3a "pro-rata across all VFEs' liquid
+> ordering is **not** deferred for effort: core-maths section 5.5, stage 3, makes 3a "pro-rata across all VFEs' liquid
 > realizable capacity" — an apportionment, with no sequence in it — and `δ` appears only in the
 > next clause, ordering **terminations**: "among VFEs at that depth, terminations proceed
 > weakest-first by ascending `δ_i` (recall-consistent), stopping at the residual". Since
@@ -432,7 +432,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > **What M7 bought: canon's Theorem 2, exactly, through one of its three doors.** `terminate(id)`
 > locks the rate, unwinds the whole vpAMM position balanced, exercises the protocol's own parked
 > fiat, and partitions the escrow into the Vault's share, the rent and the user claim — with the
-> conservation identity (`core-maths.md:860`, "the buckets sum to exactly the claims") asserted as
+> conservation identity (core-maths Theorem 2, Step 1: "the buckets sum to exactly the claims") asserted as
 > an exact equality, no flooring tolerance. Eight mutating doors then refuse a terminated VFE, and
 > `markYield` — protocol-wide, so it cannot refuse — skips terminated entries in **both**
 > directions of the mark while `M_U` keeps counting them. Details in
@@ -441,12 +441,12 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > **The waterfall's true state, because the M6 block below is now half stale.** Stages 1 and 2
 > landed in M6; **stage 3's termination is this milestone**. Stages 4 and 5 remain unbuilt, and
 > stage 4's dependency on stage 3 is unchanged and load-bearing: canon reaches Beta only "past
-> *all* realized vault equity" (`:429`), which is stage 3's output, and stage 3a's protocol-wide
+> *all* realized vault equity" (core-maths section 5.5, stage 4), which is stage 3's output, and stage 3a's protocol-wide
 > pro-rata gauge — the `z*+r*` split ordered weakest-first by ascending `δ` — is still not built.
 > So the ladder is **not** absent, and it is **not** complete: it is 1, 2 and half of 3.
 >
 > *(Superseded by the M8 block above on both counts. The gauge is built and the ladder is 1, 2
-> and 3. And the parenthetical is wrong quite apart from being stale: `:429` attaches
+> and 3. And the parenthetical is wrong quite apart from being stale: core-maths section 5.5, stage 3, attaches
 > weakest-first-by-ascending-`δ` to **terminations** "among VFEs at that depth", not to the
 > split, which the same sentence makes "pro-rata across all VFEs' liquid realizable capacity".
 > The `z*+r*` split has no ordering in it. Left standing with the correction rather than
@@ -455,9 +455,9 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > **Termination is one door of three, and that is structural rather than a shortcut.** Canon
 > reaches Theorem 2 by "the governance judgment on an exogenously strained VFE …, the
 > liquidity-driven recall plan (§8.1), or the mandatory collateral-driven stage of the loss
-> ladder" (`:848`). This POC has no roles tier, no epoch and no Allocator, so the first two have
+> ladder" (core-maths section 10, opening). This POC has no roles tier, no epoch and no Allocator, so the first two have
 > **no caller** — building them means building their callers first. The third needs no role at
-> all, because canon makes its execution "mandatory and unvetoable" (`:429`). The same absence
+> all, because canon makes its execution "mandatory and unvetoable" (core-maths section 5.5, stage 3). The same absence
 > makes the guard narrow: with no pro-rata gauge, `terminate` fires on *this VFE's own* liquid
 > capacity, which is exact for a single VFE and **conservative for several** — it can refuse a
 > termination the split would have required, never authorize one it would not.
@@ -537,8 +537,8 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > **Two corrections landed against this milestone's own plan.** It said the exit's venue draw
 > must be sized on the gross redemption; that would have liquidated `Δ_U·γ` out of sUSDS on every
 > exit and paid PSM3's rounding on it, for no reason — buckets are *"accounting, not earmarked
-> assets"* (`:89`), so fee income needs no idle dollars behind it. And it cited `:608` for the
-> four-term escrow when the identity is `:147`. Both were caught by implementers checking the
+> assets"* (core-maths section 1, the buckets), so fee income needs no idle dollars behind it. And it cited core-maths section 6 (the
+> collected matrix) for the four-term escrow when the identity is in section 2 (Invariants). Both were caught by implementers checking the
 > source rather than the brief, which is the only reason a plan written from canon's prose keeps
 > producing code that matches canon's tables.
 
@@ -962,7 +962,7 @@ past the Vault claim — so the float ledger could stand well above custody with
 this getter to say so: measured at 51,570.63 against `value(AUM)` of 11,064.63, where
 whoever withdrew first took the lot. `maxDraw()` is now the float less the unbooked residual
 `M_U - value(AUM)`, which is exactly the write-down `markYield`'s stage 2 would apply to
-`aU`, applied at read time. `A_U` is stage 1 of the Vault claim (`core-maths.md:429`), so
+`aU`, applied at read time. `A_U` is stage 1 of the Vault claim (core-maths section 5.5, stage 2), so
 the junior float absorbing first is canon's ordering rather than a new rule. What a moved mark
 does reach is the *share price*, which is a value-transfer surface between LPs rather than a
 drain. Neither is exercised at milestone 1: no test swaps against the vpAMM, so `rho` never
@@ -1135,7 +1135,7 @@ decision rather than a default:
 3. **`split`: gated on the bound router. `unlockCallback`: open to the PoolManager by
    design.** `split` used to be **permissionless**, on the reasoning that minting the two legs
    against `O_R` was the protocol's public entry point. That reasoning went with the
-   caller-chosen recipient. M2b Task 2 removed it — canon's `core-maths.md:87` routes
+   caller-chosen recipient. M2b Task 2 removed it — canon's core-maths section 1 (the holdings split) routes
    `USD ↔ (Z_R, Z_F) ↔ (X_R, Y_F)` as **vault-side** liquidity, not as a user door, and with
    nothing handed back an open `split` takes a caller's USDC and returns them nothing. So it
    carries `onlyRouter`, a deployer-set once-only pointer built exactly like `setFactory` and

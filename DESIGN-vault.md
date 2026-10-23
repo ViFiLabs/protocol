@@ -172,7 +172,7 @@ The brief says `core.nav()` is absent and `navL()` "is not the same quantity". T
 right; the second is not, and the difference matters because it shrinks the core ask from new
 logic to a decimal domain.
 
-Canon (`core-maths.md:661`, Definition 11):
+Canon (core-maths section 7.1, Definition 11):
 
 ```
 NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)

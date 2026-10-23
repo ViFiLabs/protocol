@@ -139,7 +139,7 @@ the exit maths changed and a redeploy anyway.
 `contraction`, the OTC reverse leg and a dust exit pay USDC out of the core's idle balance and
 withdraw any shortfall from the AYC venue, through the same `_fund` and `_bookFriction` that
 `drawFloat`, `claimFiat` and `claimRent` use: the venue's rounding is booked against `A_U`. This
-follows canon mechanism-mechanics/vault.md `:87` ("a contraction swap short of custody USDC settles
+follows canon mechanism-mechanics/vault.md (Layer 1, the cooldown bound: "a contraction swap short of custody USDC settles
 via the PSM"), and is what `main` already did. The venue call runs inside the swapper's lock and
 under the core's shared reentrancy guard, so its gas and its failures land on the swap. A venue that
 cannot deliver the shortfall reverts `VenueCannotPay(idle, owed, reason)`, and so does every other
@@ -147,7 +147,7 @@ cannot deliver the shortfall reverts `VenueCannotPay(idle, owed, reason)`, and s
 `drawFloat` does. The 2026-09-24 form ("no yield-venue call inside a swap", idle only) never
 shipped. The buffer floor (vault.md Layer 2) bounds deployments and stays with the vault vertical.
 
-**D111 — Leftover FT on exit sweeps to Z_F.** Canon core-maths `:371` (Remark 4) already says so;
+**D111 — Leftover FT on exit sweeps to Z_F.** Canon core-maths Remark 4 (section 5.2) already says so;
 the refund to the recipient was the drift. An exact-in swap has one output, so the refund had
 nowhere to go.
 
@@ -161,7 +161,7 @@ shape as `setFactory`, binds it, and nothing may re-point it. The six keeper doo
 The keeper holds no role. This supersedes the 2026-09-24 choice of a role, never a stored address:
 `KEEPER_ROLE` was administered by the Admin, which gave the Admin a veto over realization and
 termination (revoke the role, or close the target), although canon makes forced realization
-"mandatory and unvetoable" (`core-maths.md:429`). It also gave the Admin a termination path without
+"mandatory and unvetoable" (core-maths section 5.5, stage 3). It also gave the Admin a termination path without
 the Curator: `KEEPER_ROLE` had no grant delay, so the Admin could grant it to its own lock opener
 and call `declareTermination` with the Guardian's co-sign. A keeper bound this way cannot be
 replaced.
@@ -209,12 +209,12 @@ initialized the hook's pool, which is the factory inside `createCurrency`.
 `VifiKeeper.createCurrency` registers the currency and, in the same lock, calls the ordinary
 `MetaVifi.addLiquidity` with the issuer as owner: W_F comes from the core (minted at registration
 and held, not sent to the issuer) and the cNGN leg from the issuer, who approves VifiKeeper
-beforehand. S_G > 0 from birth (canon core-maths `:534`).
+beforehand. S_G > 0 from birth (canon core-maths section 5.7, Genesis).
 
 **D117 — The commitment lock is canon's τ, per currency.** Exit is two steps:
 `requestRemoveLiquidity` settles rent, moves shares out of S_G (rent stops) into a pending balance
 that still owns reserves, and sets `unlockAt = now + τ`; `removeLiquidity` pays the pending shares'
-pro-rata reserves after τ (canon core-maths `:514-515`, `:538`). τ is `[currency.ssamm]
+pro-rata reserves after τ (canon core-maths section 5.7: the Guarantor cooldown and Release operations, and exit clause 1). τ is `[currency.ssamm]
 commitment_lock` in `config/<ccy>.config.toml`, in seconds, an immutable ssAMMHook constructor
 argument like `amplification`. The factory refuses a hook whose τ is under 1 day. `claimBook`
 (after termination) takes active and pending shares at once, with no τ.
@@ -224,12 +224,12 @@ argument like `amplification`. The factory refuses a hook whose τ is under 1 da
 it takes no rent and strands nothing in B_U. Share pricing and pro-rata payouts use
 `totalShares + totalPending`, since pending shares still own reserves. When no share is live (every
 Guarantor has requested out), the fee split treats the book as canon's empty PFP and β folds to α
-(core-maths `:548`).
+(core-maths section 5.7, the rent domain guard).
 
 **D119 — An OTC remainder goes through the normal path (ruled 24 September).** When OTC fills
 only part of a swap, the unfilled remainder runs through ordinary expansion or contraction in the
 same call, and the swap returns one output. #177's per-swap refund is removed. This follows canon
-mechanism-mechanics/varq.md `:213` ("remainder to the vpAMM"); architecture-map G-34's "return the
+mechanism-mechanics/varq.md (open question 3: "remainder to the vpAMM"); architecture-map G-34's "return the
 unfilled remainder" is amended in a companion specs PR. `OtcLib` stops moving tokens: the core
 collects the whole input through the callback and delivers the whole output once, and the fill's
 own P step narrows to "fiat supply unchanged".
