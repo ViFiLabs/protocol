@@ -617,7 +617,7 @@ contract FactoryTest is ForkFixture {
 
     /// @dev Genesis converts `X_R` of float into three claims: the position, the `Z_F` parked on the
     /// core, and the `W_F` seeded for the Issuer. The vault owns the first two. `W_F` is the Issuer's
-    /// G-book leg and is not vault equity, so it is paid for by the Issuer's `U_user` and not by the
+    /// G-book leg and is not vault equity, so it is paid for by the Issuer's `U_issuer` and not by the
     /// float: the float pays `U_vifi = (1-iota)*Delta^gen_U` and the new entry's `NAV_LP` is that
     /// same amount, so `navL()` does not fall (vificore section 7.1, issue #336).
     /// @dev Before issue #336 the float paid the whole provision, and `navL()` fell by
@@ -636,7 +636,7 @@ contract FactoryTest is ForkFixture {
         emit log_named_uint("V_F(W_F), the Issuer's leg", issuerLeg);
 
         assertApproxEqAbs(meta.navL(), navBefore, 1, "navL does not fall: the Issuer pays for W_F");
-        assertApproxEqAbs(issuerLeg, GenesisMath.issuerUsdc(PROVISION), 1, "and V_F(W_F) is the Issuer's U_user");
+        assertApproxEqAbs(issuerLeg, GenesisMath.issuerUsdc(PROVISION), 1, "and V_F(W_F) is the Issuer's U_issuer");
     }
 
     /// @dev `navL()` enumerates `currencyIds`, so the sum has to hold for MORE than one

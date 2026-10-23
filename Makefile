@@ -347,8 +347,9 @@ deploy-vifi: check-password check-sender check-rpc
 
 # Step 3: fund the float, the whole door into A_U. The LP approves the float asset and deposits
 # into the LP vault in one forge script. Each genesis draws only its vault leg, 90% of the
-# provision; the Issuer pays the other 10% (issue #336). `LP_VAULT` is the `vifiUSDC` `deploy-vifi`
-# printed, from this chain's committed broadcast record. `FLOAT_AMOUNT` is raw 6 dp.
+# provision's USDC; the Issuer pays the other 10% and all of the rwaFiat (issue #336). `LP_VAULT` is
+# the `vifiUSDC` `deploy-vifi` printed, from this chain's committed broadcast record. `FLOAT_AMOUNT`
+# is raw 6 dp.
 #   make fund-float CHAIN_ID=84532 LP_VAULT=0x...
 #   make fund-float CHAIN_ID=8453  LP_VAULT=0x...
 fund-float-simulate: check-lp-password check-lp-sender check-rpc check-lp-vault
@@ -372,7 +373,7 @@ fund-float: check-lp-password check-lp-sender check-rpc check-lp-vault
 # the Curator's admission batch opens, and any v4 router can walk it.
 #
 # ADMISSION NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws 90% of the
-# provision out of A_U (the Issuer pays the rest), and the only way in is putFloat, which is
+# provision's USDC out of A_U (the Issuer pays the rest), and the only way in is putFloat, which is
 # onlyVault -- i.e. an LP depositing USDC into the VifiUSDC
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # propose-currency-admission refuses an unfunded float before writing the batch.

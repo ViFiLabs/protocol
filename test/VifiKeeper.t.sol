@@ -395,9 +395,9 @@ contract VifiKeeperTest is ForkFixture {
     /// The lock reverts whole, so the float's draw goes with it.
     function test_createCurrency_refusesAStakeAboveTheIssuersCap() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        uint256 uUser = GenesisMath.issuerUsdc(p.provision);
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, uUser - 1, type(uint256).max);
-        vm.expectRevert(abi.encodeWithSelector(ISignatureTransfer.InvalidAmount.selector, uUser - 1));
+        uint256 uIssuer = GenesisMath.issuerUsdc(p.provision);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, uIssuer - 1, type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(ISignatureTransfer.InvalidAmount.selector, uIssuer - 1));
         keeper.createCurrency(p, permit);
     }
 
@@ -405,9 +405,9 @@ contract VifiKeeperTest is ForkFixture {
     /// USDC token's own refusal as `TRANSFER_FROM_FAILED`.
     function test_createCurrency_refusesAnIssuerShortOfTheStake() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        uint256 uUser = GenesisMath.issuerUsdc(p.provision);
+        uint256 uIssuer = GenesisMath.issuerUsdc(p.provision);
         VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
-        deal(Addresses.USDC, issuer, uUser - 1, true);
+        deal(Addresses.USDC, issuer, uIssuer - 1, true);
         vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
         keeper.createCurrency(p, permit);
     }

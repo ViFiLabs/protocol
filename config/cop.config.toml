@@ -33,7 +33,7 @@ decimals = 6
 
 [currency.genesis]
 # `Delta^gen_U`, USDC 6 dp. 185,000 USDC: 90% from the float (`U_vifi`, 166,500), 10% from the
-# Issuer (`U_user`, 18,500), pulled by `VifiKeeper.createCurrency`.
+# Issuer (`U_issuer`, 18,500), pulled by `VifiKeeper.createCurrency`.
 provision = 185_000_000_000
 
 # `zeta`, WAD in [0, 1); opens the reserve ratio at `RR = 1/(1-zeta)` = 2.

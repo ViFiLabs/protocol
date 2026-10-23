@@ -174,8 +174,8 @@ contract VifiKeeper is IUnlockCallback {
     /// did not sign, changes any field after it did, or registers the gate at another rate, is
     /// refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
     /// Issuer signs the same typed data as an EOA.
-    /// @dev THE ISSUER PAYS `U_user = iota * Delta^gen_U` IN USDC (vificore section 7.1, issue #336).
-    /// The float pays only the rest, so `registerCurrency` leaves the core short by `U_user` until
+    /// @dev THE ISSUER PAYS `U_issuer = iota * Delta^gen_U` IN USDC (vificore section 7.1, issue #336).
+    /// The float pays only the rest, so `registerCurrency` leaves the core short by `U_issuer` until
     /// the pull below, in the same lock. The lock reverts `IssuerStakeShort` if the core's USDC rose
     /// by less than that, and `GenesisDilutesVault` if `navL()` fell across the genesis.
     /// @dev The rwaFiat amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal

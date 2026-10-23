@@ -261,7 +261,7 @@ contract GenesisTest is ForkFixture {
         assertGt(metaVifi.navLP(id), 0, "the draw reappears as a marked position");
         assertApproxEqAbs(metaVifi.navL(), GENESIS_FLOAT, 1, "III: navL() is the float again: the Issuer pays its leg");
         assertLe(metaVifi.navL(), GENESIS_FLOAT, "III: and rounding never invents value");
-        assertApproxEqAbs(issuerLeg, GenesisMath.issuerUsdc(PROVISION), 1, "and the Issuer's leg is its U_user");
+        assertApproxEqAbs(issuerLeg, GenesisMath.issuerUsdc(PROVISION), 1, "and the Issuer's leg is its U_issuer");
     }
 
     /// @dev Definition 4's own stated requirement, pinned against a registry currency: the

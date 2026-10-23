@@ -50,7 +50,7 @@ currency_name = "NGN"
 # The Issuer (canon's `W_F` holder, D15). Its `W_F`, a tenth of the provision as
 # fiat, is seeded into the ssAMM at genesis with rwaFiat the Issuer signed for through
 # Permit2, so it owns the genesis Guarantor shares (D116). The Issuer also pays a tenth
-# of the provision in USDC (`U_user`), under the same signature. There is no
+# of the provision in USDC (`U_issuer`), under the same signature. There is no
 # re-assignment: `MetaVifi.Currency.issuer` is written once by
 # `registerCurrency`. Nothing downstream refuses the zero address by name, so the
 # reader refuses it here instead.
@@ -93,7 +93,7 @@ decimals = 6
 
 [currency.genesis]
 # `Delta^gen_U`, USDC 6 dp. 100,000 USDC, the figure the suite's fixtures register at:
-# 90% from the float (`U_vifi`, 90,000), 10% from the Issuer (`U_user`, 10,000), pulled by
+# 90% from the float (`U_vifi`, 90,000), 10% from the Issuer (`U_issuer`, 10,000), pulled by
 # `VifiKeeper.createCurrency`.
 provision = 100_000_000_000
 

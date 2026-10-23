@@ -570,7 +570,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// `drawFloat` enforces.
     /// @dev `aU + Sum (sU + hU + qU + bU) == usdc.balanceOf(address(this))` always, over
     /// `currencies[id]`. putFloat/drawFloat move the balance and `aU` together; registerCurrency
-    /// moves `aU` into that entry's `sU` AND its `hU`, less the Issuer's stake `U_user`, which the
+    /// moves `aU` into that entry's `sU` AND its `hU`, less the Issuer's stake `U_issuer`, which the
     /// keeper pulls onto this contract in the same lock, so the balance rises by exactly that;
     /// pushToHub/pullFromHub move `aU` and one entry's `hU` against each other and touch no
     /// balance at all; expansion moves the balance by the GROSS `Delta^in_U` and books it across
@@ -1994,7 +1994,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// by the time this runs the construction is known feasible.
     /// @dev THE ENTRY BOOKS THE WHOLE PROVISION, `g.xR + g.cU = Delta^gen_U`, in TWO buckets,
     /// but the float pays only `U_vifi = (1-iota)*Delta^gen_U` of it (vificore section 7.1). The
-    /// Issuer pays `U_user = iota*Delta^gen_U` (`GenesisMath.issuerUsdc`), and
+    /// Issuer pays `U_issuer = iota*Delta^gen_U` (`GenesisMath.issuerUsdc`), and
     /// `VifiKeeper.createCurrency` pulls it onto this contract in the same lock. `g.xR`, i.e.
     /// `(1-zeta)*Delta^gen_U`, funds the mint and reappears across this entry's marks:
     /// `V_R(X_R) + V_F(Y_F)` in the position and `V_F(Z_F) + V_R(Z_R)` in the parked books, which
@@ -2052,7 +2052,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         uint256 hub = g.cU / USDC_TO_WAD;
         // Checked as one claim on the float, not two: a genesis that could fund the mint but not
         // the buffer is refused outright rather than half-executed. The float pays `U_vifi`; the
-        // Issuer's `U_user` arrives from `VifiKeeper.createCurrency` in the same lock.
+        // Issuer's `U_issuer` arrives from `VifiKeeper.createCurrency` in the same lock.
         {
             uint256 committed = draw + hub - GenesisMath.issuerUsdc(c.provision);
             // Bounded by custody (`maxDraw()`, which refuses while an unbooked loss stands) and by

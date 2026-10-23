@@ -460,7 +460,7 @@ contract AirlockTest is ForkFixture {
         uint256 ceiling = meta.deployableFloat();
         assertEq(ceiling, GENESIS_FLOAT - floor_, "an empty registry makes NAV the float exactly");
 
-        // The float pays `provision - U_user`, so the largest provision that clears is the ceiling
+        // The float pays `provision - U_issuer`, so the largest provision that clears is the ceiling
         // grossed up by 10/9. At this fixture that is exact: 198,000 -> 220,000, less 22,000.
         _createCurrency("vNGN", ceiling * 10 / 9);
 

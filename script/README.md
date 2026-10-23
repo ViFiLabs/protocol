@@ -56,10 +56,11 @@ The old commands `deploy-mocks`, `deploy-currency-mocks`, `prepare-currency`, an
 two deployed hook addresses and writes a proposal. The new names are below.
 
 The shipped currencies, their provisions, the split of each provision, and the Issuer's exact
-seed at each `genesis_rate`. The float pays 90% of a provision (`U_vifi`). The Issuer pays the
-other 10% in USDC (`U_user`, rounded up) and the seed in rwaFiat (issue #336):
+seed at each `genesis_rate`. The split is of the provision's USDC only: the float pays 90% (`U_vifi`)
+and the Issuer pays 10% (`U_issuer`, rounded up). The Issuer also supplies 100% of the rwaFiat seed;
+the vault supplies none of it (issue #336):
 
-| Currency | File | Provision | Float leg (90%) | Issuer USDC (10%) | `O_R` → `O_R + I_R` | Seed (`approve-issuer`, `sign-issuer-permit`) |
+| Currency | File | Provision | Float USDC (90%) | Issuer USDC (10%) | `O_R` → `O_R + I_R` | Seed (`approve-issuer`, `sign-issuer-permit`) |
 |---|---|---|---|---|---|---|
 | NGN | `config/ngn.config.toml` | 100,000 USDC | 90,000 | 10,000 | 1,329 → 1,395.45 | 13,954,500 cNGN (`13954500e6`, 6 dp) |
 | COP | `config/cop.config.toml` | 185,000 USDC | 166,500 | 18,500 | 3,306 → 3,471.3 | 64,219,050 cCOP (`64219050e6`, 6 dp) |
@@ -216,8 +217,8 @@ make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=5800000
 
 `FundFloat.s.sol` checks the LP balance and `maxDeposit`, approves the strategy for the exact
 amount, and deposits. It gives the shares to the LP. The simulate form
-sends no transaction. Each admission draws 90% of its provision from this float (`U_vifi`); the
-Issuer pays the other 10% (step 5). The float legs of the four shipped currencies sum to 571,500
+sends no transaction. Each admission draws 90% of its provision's USDC from this float (`U_vifi`); the
+Issuer pays the other 10% of the USDC and all of the rwaFiat (step 5). The float legs of the four shipped currencies sum to 571,500
 USDC. Two more things come out of the deposit: the float must stay above the buffer floor
 (`navL() / 100`, about 1% of the float, which genesis no longer lowers), and the vault takes its
 entry fee (`entry_bps` in `config.toml`, 25 bps). So the last admission needs a deposit of at

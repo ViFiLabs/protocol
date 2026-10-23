@@ -11,7 +11,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The Issuer pays the 10% genesis USDC leg and the float pays the other 90% (issue #336,
-/// vificore section 7.1: `U_vifi = (1 - iota) * Delta^gen_U`, `U_user = iota * Delta^gen_U`).
+/// vificore section 7.1: `U_vifi = (1 - iota) * Delta^gen_U`, `U_issuer = iota * Delta^gen_U`).
 contract IssuerStakeTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
@@ -70,8 +70,8 @@ contract IssuerStakeTest is ForkFixture {
     /// USDC falls by 10,000 and lands on the core, the entry books `S_U = 100,000`, and the vault's
     /// `navL()` does not move. Before issue #336 the float paid all 100,000 and `navL()` fell by 10,000.
     function test_genesis_splitsTheProvisionBetweenTheFloatAndTheIssuer() public {
-        uint256 uUser = GenesisMath.issuerUsdc(PROVISION);
-        assertEq(uUser, 10_000e6, "U_user is a tenth of the provision");
+        uint256 uIssuer = GenesisMath.issuerUsdc(PROVISION);
+        assertEq(uIssuer, 10_000e6, "U_issuer is a tenth of the provision");
         uint256 aUBefore = core.aU();
         uint256 navBefore = core.navL();
         uint256 issuerBefore = _usdc(issuer);
@@ -79,9 +79,9 @@ contract IssuerStakeTest is ForkFixture {
 
         bytes32 id = _admit(_params(PROVISION, PREMIUM, BUFFER));
 
-        assertEq(aUBefore - core.aU(), PROVISION - uUser, "the float pays U_vifi, 90,000");
-        assertEq(issuerBefore - _usdc(issuer), uUser, "the Issuer pays U_user, 10,000");
-        assertEq(_usdc(address(core)) - coreBefore, uUser, "and exactly that lands on the core");
+        assertEq(aUBefore - core.aU(), PROVISION - uIssuer, "the float pays U_vifi, 90,000");
+        assertEq(issuerBefore - _usdc(issuer), uIssuer, "the Issuer pays U_issuer, 10,000");
+        assertEq(_usdc(address(core)) - coreBefore, uIssuer, "and exactly that lands on the core");
         assertEq(core.currency(id).sU, PROVISION, "S_U is the whole provision");
         assertApproxEqAbs(core.navL(), navBefore, 1, "the vault's navL() does not fall across genesis");
     }
@@ -143,7 +143,7 @@ contract IssuerStakeTest is ForkFixture {
     }
 
     /// @dev `issuerUsdc` rounds up (the Issuer pays at least `iota * Delta`, by under one unit), and
-    /// the float leg `draw + hub - U_user` is within one unit of the exact 90% for any provision
+    /// the float leg `draw + hub - U_issuer` is within one unit of the exact 90% for any provision
     /// from two raw units up. At one raw unit with a buffer, the floors in `draw` and `hub` are both
     /// zero, under the stake of one, and `registerCurrency` reverts on the subtraction.
     function testFuzz_issuerUsdc_roundsUpAndLeavesTheFloatItsNinetyPercent(uint256 provision, uint256 buffer)
@@ -153,17 +153,17 @@ contract IssuerStakeTest is ForkFixture {
         provision = bound(provision, 2, type(uint64).max);
         buffer = bound(buffer, 0, 0.99e18);
 
-        uint256 uUser = GenesisMath.issuerUsdc(provision);
-        assertGe(uUser * 1e18, GenesisMath.IOTA * provision, "U_user is at least iota * Delta");
-        assertLt(uUser * 1e18, GenesisMath.IOTA * provision + 1e18, "and under one unit above it");
+        uint256 uIssuer = GenesisMath.issuerUsdc(provision);
+        assertGe(uIssuer * 1e18, GenesisMath.IOTA * provision, "U_issuer is at least iota * Delta");
+        assertLt(uIssuer * 1e18, GenesisMath.IOTA * provision + 1e18, "and under one unit above it");
 
         uint256 wad = provision * 1e12;
         uint256 draw = Math.mulDiv(1e18 - buffer, wad, 1e18) / 1e12;
         uint256 hub = Math.mulDiv(buffer, wad, 1e18) / 1e12;
-        assertGe(draw + hub, uUser, "the entry books at least the stake, so the float leg cannot underflow");
-        uint256 uVifi = draw + hub - uUser;
-        assertEq(uUser + uVifi, draw + hub, "the two legs sum to what the entry books");
-        assertApproxEqAbs(uVifi, provision - uUser, 1, "and the float leg is the exact 90% to one unit");
+        assertGe(draw + hub, uIssuer, "the entry books at least the stake, so the float leg cannot underflow");
+        uint256 uVifi = draw + hub - uIssuer;
+        assertEq(uIssuer + uVifi, draw + hub, "the two legs sum to what the entry books");
+        assertApproxEqAbs(uVifi, provision - uIssuer, 1, "and the float leg is the exact 90% to one unit");
     }
 
     /// @dev Over the genesis inputs the Curator controls, a genesis never lowers `navL()` by more
