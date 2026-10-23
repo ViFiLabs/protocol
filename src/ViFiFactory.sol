@@ -247,6 +247,8 @@ contract ViFiFactory {
     /// and no role the Admin controls can block or open this door.
     /// @dev THE CALLER CHECK IS THE FIRST STATEMENT OF THE BODY, before the parameter checks:
     /// the refusals below it are about the parameters, and canon puts the caller first.
+    /// @dev `p.rwaFiat` IS NOT CHECKED AGAINST USDC, ON PURPOSE. ViFi serves non-US, emerging-market
+    /// currencies that have a parallel market, so USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
