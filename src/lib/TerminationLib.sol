@@ -80,7 +80,7 @@ library TerminationLib {
     /// currency's vFiat and collects it out of `S_U` at the rate the touch locked.
     /// @dev IT BURNS THE HOLDER'S FIAT AND NOTHING ELSE, BECAUSE THE TOUCH ALREADY SETTLED THE REST.
     /// `terminate` cancels every parked R and leaves the escrow holding exactly the user claim
-    /// `ceil(W_F / lockedD)` (ruling 2026-10-08, release at the touch; DESIGN-termination.md), so a
+    /// `ceil(W_F / lockedD)` (ruling 2026-10-08, release at the touch; vificore-tech-spec section 13, D127), so a
     /// claim is a liability settling against the dollars set aside for it: `S_U` and the holder's
     /// fiat fall together, and neither `A_U` nor `nav()` moves. There is no R left to cancel and no
     /// rate left to hold still -- `P_R` stopped existing with the parked book, and the price a
