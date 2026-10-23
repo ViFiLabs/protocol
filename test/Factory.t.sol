@@ -559,8 +559,8 @@ contract FactoryTest is ForkFixture {
 
     /// @dev The position is the core's, not a periphery NFT's, which is the reason the POC
     /// can claim custody at all.
-    /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
-    /// USDC itself never moves. `navL()` now books what that draw bought —
+    /// @dev Also pins the float accounting: aU falls by exactly the entry's books less the Issuer's
+    /// tenth (issue #336), and the only USDC that moves is that tenth, onto the core. `navL()` now books what that draw bought —
     /// `test_navL_sumsEveryRegisteredCurrency` here is where the sum over `currencyIds` is
     /// pinned. The residual that `navL()` does not book was measured in
     /// `FloatStrategy.t.sol`, which went with the Yearn strategy; `B_U` is outside `N` by
@@ -575,11 +575,15 @@ contract FactoryTest is ForkFixture {
 
         assertEq(
             aUBefore - meta.aU(),
-            (g.xR + g.cU) / 1e12,
-            "aU falls by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
+            (g.xR + g.cU) / 1e12 - GenesisMath.issuerUsdc(PROVISION),
+            "aU falls by U_vifi: the (1-zeta) mint leg plus the zeta buffer, less the Issuer's tenth"
         );
         assertEq(_cU(meta, id), g.cU / 1e12, "and the buffer half of it is the convergence purse, not the mint leg");
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
+        assertEq(
+            IERC20(Addresses.USDC).balanceOf(address(meta)),
+            GENESIS_FLOAT + GenesisMath.issuerUsdc(PROVISION),
+            "the only USDC that moved is the Issuer's stake"
+        );
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
@@ -611,35 +615,28 @@ contract FactoryTest is ForkFixture {
         assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR, "S_R = X_R + Z_R, and nowhere else");
     }
 
-    /// @dev Genesis converts `X_R` of float into three claims — the position, the `Z_F`
-    /// parked on the core, and the `W_F` seeded for the Issuer. The vault owns the first
-    /// two: `Z_F` is fiat nobody else has a claim on, funded by the same provision. `W_F`
-    /// is the Issuer's G-book leg and is not vault equity, so it is canon's `NAV_U`
-    /// (`core-maths.md:664`) and not `NAV_LP`. `navL()` must therefore fall by exactly
-    /// `V_F(W_F)`, no more.
-    /// @dev The magnitude is pinned as well as the difference, and the two are independent
-    /// claims. `V_F(W_F) = W_F/D = iota*Delta^gen_U*(O_R + I_R)/(P_R + rho)`, and at genesis
-    /// `P_R = O_R` and `rho = I_R`, so the whole thing collapses to `iota*Delta^gen_U` — a
-    /// tenth of the provision, in dollars, with the rate cancelling out. Without that
-    /// second line a `navL()` that fell by nothing at all against an `issuerLeg` that
-    /// computed to zero would agree with itself.
-    /// @dev This test cannot see the `V_R(Z_R)` term: genesis parks only what v4's
-    /// settlement left behind (21,854 wei of R at this fixture), which marks to under a
-    /// millionth of a USDC unit and floors away. `Mint.t.sol`'s
-    /// `test_mint_raisesNavLByExactlyTheDollarsIn` is where that term is load-bearing.
-    function test_navL_falls_byTheIssuerLegAlone() public {
-        uint256 floatBefore = meta.navL();
+    /// @dev Genesis converts `X_R` of float into three claims: the position, the `Z_F` parked on the
+    /// core, and the `W_F` seeded for the Issuer. The vault owns the first two. `W_F` is the Issuer's
+    /// G-book leg and is not vault equity, so it is paid for by the Issuer's `U_user` and not by the
+    /// float: the float pays `U_vifi = (1-iota)*Delta^gen_U` and the new entry's `NAV_LP` is that
+    /// same amount, so `navL()` does not fall (vificore section 7.1, issue #336).
+    /// @dev Before issue #336 the float paid the whole provision, and `navL()` fell by
+    /// `V_F(W_F) = iota*Delta^gen_U`, with the rate cancelling. The old figure is still pinned, as
+    /// the Issuer's stake, so a `navL()` that did not fall because `W_F` computed to zero would not
+    /// pass.
+    function test_navL_doesNotFallAcrossGenesis() public {
+        uint256 navBefore = meta.navL();
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g =
             GenesisMath.construct(PROVISION_WAD, meta.currency(id).genesisOr, PREMIUM, BUFFER);
         uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, _dMark(meta, id)) / 1e12;
 
-        emit log_named_uint("navL() before the construction", floatBefore);
+        emit log_named_uint("navL() before the construction", navBefore);
         emit log_named_uint("navL() after ", meta.navL());
         emit log_named_uint("V_F(W_F), the Issuer's leg", issuerLeg);
 
-        assertApproxEqAbs(floatBefore - meta.navL(), issuerLeg, 2, "navL falls by V_F(W_F) and nothing else");
-        assertApproxEqAbs(issuerLeg, PROVISION / 10, 1, "and V_F(W_F) is iota * Delta^gen_U, the rate cancelling");
+        assertApproxEqAbs(meta.navL(), navBefore, 1, "navL does not fall: the Issuer pays for W_F");
+        assertApproxEqAbs(issuerLeg, GenesisMath.issuerUsdc(PROVISION), 1, "and V_F(W_F) is the Issuer's U_user");
     }
 
     /// @dev `navL()` enumerates `currencyIds`, so the sum has to hold for MORE than one
@@ -1120,11 +1117,11 @@ contract FactoryTest is ForkFixture {
     /// @dev The provision is drawn from the float, so a currency larger than the float is
     /// refused by the same `maxDraw()` bound `drawFloat` carries — the core cannot deploy
     /// value it does not hold.
-    /// @dev THE REFUSAL NAMES THE WHOLE PROVISION NOW, not its `(1-zeta)` share. Before the
-    /// airlock split a 400k provision against a 300k float asked the float for 200k and was
-    /// let through; the buffer that made up the difference simply stayed in `A_U`, where
-    /// `maxDraw()` went on offering it. The commitment is `Delta^gen_U` and the refusal
-    /// says so.
+    /// @dev THE REFUSAL NAMES THE FLOAT'S WHOLE LEG, `U_vifi`, not the `(1-zeta)` share or the whole
+    /// provision. Before the airlock split a 400k provision against a 300k float asked the float for
+    /// 200k and was let through; the buffer that made up the difference simply stayed in `A_U`,
+    /// where `maxDraw()` went on offering it. The commitment is `(1-iota)*Delta^gen_U`, since the
+    /// Issuer pays the other tenth (issue #336), and the refusal says so.
     /// @dev AND THE CEILING IS `deployableFloat()`, NOT THE FLOAT. Canon's OQ-4 buffer floor
     /// holds back `navL() / 100`, so the number this refusal names is strictly below the float
     /// the fixture seeded. It is read off the contract rather than restated, because the
@@ -1133,7 +1130,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint256 ceiling = meta.deployableFloat();
         assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 400_000e6, ceiling));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 360_000e6, ceiling));
         _create(400_000e6, PREMIUM, BUFFER, h);
     }
 
@@ -1377,7 +1374,9 @@ contract FactoryTest is ForkFixture {
         (uint256 ftReserve, uint256 fiatReserve) = ftFirst ? (r0, r1) : (r1, r0);
         uint256 wF = GenesisMath.construct(SMALL_PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER).wF;
         assertEq(ftReserve, wF, "the whole W_F went into the FT leg");
-        assertEq(fiatReserve, wF / 1e12, "and the counter leg is sized on the frozen scale too");
+        assertEq(
+            fiatReserve, Math.ceilDiv(wF, 1e12), "and the counter leg is sized on the frozen scale too, rounded up"
+        );
     }
 
     /// @dev The rate FALLS after registration. `createCurrency` minted and seeded `W_F` at the
@@ -1441,41 +1440,5 @@ contract FactoryTest is ForkFixture {
             "and the Issuer holds the whole spendable G-book"
         );
         assertGt(hook.shares(issuer), 0, "S_G > 0 from birth in this ordering too");
-    }
-
-    /// @dev `GenesisMath.ZeroPoolLeg` guards `Y_F` floor-to-zero, but `rwaAmount = W_F /
-    /// 1e12` is a SECOND, independent floor — one decimal-scaling step further down, in
-    /// `ViFiFactory` rather than `GenesisMath`, which is asset-blind and knows nothing of
-    /// rwaFiat's decimals. `zeta=0, provisionWad=1e12, oR=1e18, iR=1e6` (a near-parity rate
-    /// a fixed-rate stand-in reaches, since the real NGN/USD feed on the pinned block reports
-    /// O_R ~= 1333e18 and never floors this leg): `Y_F = 1` (nonzero, clears ZeroPoolLeg) but
-    /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and the genesis seed would ask
-    /// `ssAMMHook.addLiquidity` to run with one leg empty. The whole admission reverts with it.
-    function test_createCurrency_refusesASeedWhoseRwaLegFloorsToZero() public {
-        address flatRate = address(new ControlledRateSource("ZZZ", 1e18));
-        GenesisMath.Genesis memory g = GenesisMath.construct(1e12, 1e18, 1e6, 0);
-        assertGt(g.yF, 0, "Y_F clears GenesisMath's own guard");
-        assertEq(g.wF, 1e11, "W_F floors below 1e12 once scaled to rwaFiat's 6 decimals");
-
-        ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
-            currencyName: "ZZZ",
-            rwaFiat: Addresses.CNGN,
-            rateSource: flatRate,
-            issuer: issuer,
-            provision: 1,
-            premium: 1e6,
-            buffer: 0,
-            gamma: GAMMA,
-            thetaMin: THETA_MIN,
-            alphaBps: ALPHA_BPS,
-            ssammA: SSAMM_A,
-            ssammFee: SSAMM_FEE,
-            ssammHook: address(_deployHookFor(SSAMM_A)),
-            varqHook: address(_deployVARQHookFor()),
-            vpammFee: VPAMM_FEE,
-            vpammTickSpacing: VPAMM_TICK_SPACING
-        });
-        vm.expectRevert(ViFiFactory.ZeroRwaLeg.selector);
-        _admit(p);
     }
 }

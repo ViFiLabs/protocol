@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
@@ -301,14 +302,19 @@ contract VifiKeeperTest is ForkFixture {
 
         ViFiFactory.CurrencyParams memory p = _params("NGN");
         p.issuer = guarantor;
-        VifiKeeper.IssuerPermit memory noConsent =
-            VifiKeeper.IssuerPermit({amount: type(uint256).max, nonce: 0, deadline: block.timestamp, signature: ""});
+        VifiKeeper.IssuerPermit memory noConsent = VifiKeeper.IssuerPermit({
+            usdcAmount: type(uint256).max,
+            rwaAmount: type(uint256).max,
+            nonce: 0,
+            deadline: block.timestamp,
+            signature: ""
+        });
         vm.expectRevert(SignatureVerification.InvalidSignatureLength.selector);
         keeper.createCurrency(p, noConsent);
 
         // Nor does the real Issuer's signature move it: it signed for itself, not the Guarantor.
         p.issuer = issuer;
-        VifiKeeper.IssuerPermit memory issuers = _seedPermit(p, type(uint256).max);
+        VifiKeeper.IssuerPermit memory issuers = _seedPermit(p, type(uint256).max, type(uint256).max);
         p.issuer = guarantor;
         vm.expectRevert(SignatureVerification.InvalidSigner.selector);
         keeper.createCurrency(p, issuers);
@@ -320,7 +326,7 @@ contract VifiKeeperTest is ForkFixture {
     /// Issuer signed, here the premium, presents a permit for a currency the Issuer never saw.
     function test_createCurrency_refusesParamsTheIssuerDidNotSign() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
         p.premium += 1;
         vm.expectRevert(SignatureVerification.InvalidSigner.selector);
         keeper.createCurrency(p, permit);
@@ -330,7 +336,7 @@ contract VifiKeeperTest is ForkFixture {
     /// higher rate than the gate holds, so the smaller seed the gate's rate needs is refused.
     function test_createCurrency_refusesARateTheIssuerDidNotSign() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
         permit.signature = _sign(
             keyOf[issuer],
             Permit2Digest.seedDigest(
@@ -339,7 +345,7 @@ contract VifiKeeperTest is ForkFixture {
                 address(keeper),
                 p,
                 _genesisRate(p) * 2,
-                permit.amount,
+                _permitted(Addresses.USDC, permit.usdcAmount, p.rwaFiat, permit.rwaAmount),
                 permit.nonce,
                 permit.deadline
             )
@@ -361,7 +367,7 @@ contract VifiKeeperTest is ForkFixture {
         vm.stopPrank();
         ViFiFactory.CurrencyParams memory p = _params("GHS");
         permitNonce = nonce;
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
         vm.expectRevert(INVALID_NONCE);
         keeper.createCurrency(p, permit);
     }
@@ -369,30 +375,72 @@ contract VifiKeeperTest is ForkFixture {
     /// @dev A permit past its deadline seeds nothing, so a consent cannot be held for later.
     function test_createCurrency_refusesAnExpiredPermit() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
         permit.deadline = block.timestamp - 1;
-        permit.signature = _sign(
-            keyOf[issuer],
-            Permit2Digest.seedDigest(
-                block.chainid,
-                Addresses.PERMIT2,
-                address(keeper),
-                p,
-                _genesisRate(p),
-                permit.amount,
-                permit.nonce,
-                permit.deadline
-            )
-        );
+        permit.signature =
+            _signSeed(keeper, p, _permitted(Addresses.USDC, permit.usdcAmount, p.rwaFiat, permit.rwaAmount), permit);
         vm.expectRevert(abi.encodeWithSelector(SIGNATURE_EXPIRED, permit.deadline));
         keeper.createCurrency(p, permit);
     }
 
-    /// @dev The Issuer's `amount` is a cap on the seed: a genesis that needs more is refused.
+    /// @dev The Issuer's `rwaAmount` is a cap on the seed: a genesis that needs more is refused.
     function test_createCurrency_refusesASeedAboveTheIssuersCap() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, 1);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, 1);
         vm.expectRevert(abi.encodeWithSelector(ISignatureTransfer.InvalidAmount.selector, 1));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev The Issuer's `usdcAmount` is a cap on the stake: a genesis that needs more is refused.
+    /// The lock reverts whole, so the float's draw goes with it.
+    function test_createCurrency_refusesAStakeAboveTheIssuersCap() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        uint256 uUser = GenesisMath.issuerUsdc(p.provision);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, uUser - 1, type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(ISignatureTransfer.InvalidAmount.selector, uUser - 1));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev An Issuer short of the stake by one unit cannot fund the genesis. Permit2 reports the
+    /// USDC token's own refusal as `TRANSFER_FROM_FAILED`.
+    function test_createCurrency_refusesAnIssuerShortOfTheStake() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        uint256 uUser = GenesisMath.issuerUsdc(p.provision);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        deal(Addresses.USDC, issuer, uUser - 1, true);
+        vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev An Issuer that never approved Permit2 for USDC cannot fund the genesis, whatever it signed.
+    function test_createCurrency_refusesAnIssuerWithNoUsdcApproval() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        vm.prank(issuer);
+        IERC20(Addresses.USDC).approve(Addresses.PERMIT2, 0);
+        vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev A signature over a batch that names another token than USDC first does not cover the
+    /// stake: the keeper rebuilds the batch with USDC at index 0, so the digests differ.
+    function test_createCurrency_refusesAPermitThatOmitsUsdc() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        permit.signature =
+            _signSeed(keeper, p, _permitted(Addresses.CNGN, type(uint256).max, p.rwaFiat, type(uint256).max), permit);
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev The batch order is part of what the Issuer signs: rwaFiat first and USDC second is refused,
+    /// so the keeper's order (USDC before the untrusted token) cannot be flipped by a Curator.
+    function test_createCurrency_refusesASwappedBatchOrder() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        permit.signature =
+            _signSeed(keeper, p, _permitted(p.rwaFiat, type(uint256).max, Addresses.USDC, type(uint256).max), permit);
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
         keeper.createCurrency(p, permit);
     }
 
@@ -402,10 +450,17 @@ contract VifiKeeperTest is ForkFixture {
         ContractIssuer safe = new ContractIssuer(address(this));
         fundCNGN(address(safe), 1e30);
         safe.approvePermit2(Addresses.CNGN);
+        fundUSDC(address(safe), ISSUER_USDC);
+        safe.approvePermit2(Addresses.USDC);
         ViFiFactory.CurrencyParams memory p = _params("NGN");
         p.issuer = address(safe);
-        VifiKeeper.IssuerPermit memory permit =
-            VifiKeeper.IssuerPermit({amount: type(uint256).max, nonce: 7, deadline: block.timestamp, signature: ""});
+        VifiKeeper.IssuerPermit memory permit = VifiKeeper.IssuerPermit({
+            usdcAmount: type(uint256).max,
+            rwaAmount: type(uint256).max,
+            nonce: 7,
+            deadline: block.timestamp,
+            signature: ""
+        });
         safe.approveDigest(
             Permit2Digest.seedDigest(
                 block.chainid,
@@ -413,7 +468,7 @@ contract VifiKeeperTest is ForkFixture {
                 address(keeper),
                 p,
                 _genesisRate(p),
-                permit.amount,
+                _permitted(Addresses.USDC, permit.usdcAmount, p.rwaFiat, permit.rwaAmount),
                 permit.nonce,
                 permit.deadline
             )

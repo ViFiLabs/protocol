@@ -50,17 +50,18 @@ contract AirlockTest is ForkFixture {
     uint256 internal constant GENESIS_BUFFER = 50_000e6;
 
     // `maxDraw()` before the split and after it. The first is the over-report; the second
-    // is what was ever genuinely free.
-    uint256 internal constant MAX_DRAW_BEFORE_THE_SPLIT = 150_000e6;
-    uint256 internal constant MAX_DRAW_AFTER_THE_SPLIT = 100_000e6;
+    // is what was ever genuinely free. Both carry the Issuer's tenth, 10,000, which stays in the
+    // float because the Issuer pays it (issue #336): the float pays 90,000 of the 100,000 provision.
+    uint256 internal constant MAX_DRAW_BEFORE_THE_SPLIT = 160_000e6;
+    uint256 internal constant MAX_DRAW_AFTER_THE_SPLIT = 110_000e6;
 
-    /// @dev `navL()` for this exact fixture, MEASURED ON THE PRE-SPLIT BUILD and pinned
-    /// here as a golden value. It cannot be recomputed from the post-split source without
-    /// asking the contract under test for the answer it is being checked against, and the
-    /// "before" side of a before/after equality lives in a build this test cannot run — so
-    /// the number is carried across the change rather than derived on either side of it.
-    /// Reproduced by running this suite's fixture against HEAD~1 and logging `navL()`.
-    uint256 internal constant NAV_L_BEFORE_THE_SPLIT = 189_999_999_999;
+    /// @dev `navL()` for this exact fixture, pinned here as a golden value. It cannot be
+    /// recomputed from the source without asking the contract under test for the answer it is
+    /// being checked against. It was first measured on the pre-split build.
+    /// @dev RE-MEASURED UNDER issue #336: the float then paid the whole provision and `navL()` fell
+    /// by the Issuer's tenth to 189,999,999,999. The Issuer pays that tenth now, so `navL()` holds
+    /// the whole float, less the one unit the marks floor.
+    uint256 internal constant NAV_L_BEFORE_THE_SPLIT = 199_999_999_999;
 
     // I_R is 5% of the fixture gate genesis rate.
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -288,13 +289,16 @@ contract AirlockTest is ForkFixture {
         assertEq(c.hU, 0, "H_U = 0: the hub was a corridor, not a destination");
         assertEq(c.sU, PROVISION, "S_U = E_U = Delta^gen_U, the whole provision");
         assertEq(c.sU, g.xR / 1e12 + g.cU / 1e12, "which is the mint leg and the buffer, both rows");
-        assertEq(meta.aU(), GENESIS_FLOAT - PROVISION, "the float fell by the WHOLE provision, both legs");
+        assertEq(
+            meta.aU(),
+            GENESIS_FLOAT - PROVISION + GenesisMath.issuerUsdc(PROVISION),
+            "the float fell by U_vifi, both legs; the Issuer paid the other tenth (issue #336)"
+        );
     }
 
-    /// @dev The whole provision has to fit in the float now, not merely its `(1-zeta)`
-    /// share, and the refusal names the full commitment rather than the mint leg. Before the
-    /// split a 200,000 provision against a 200,000 float drew 100,000 and left the other
-    /// 100,000 uncommitted-looking; it is a 200,000 claim now.
+    /// @dev The float's whole leg has to fit in the float, not merely its `(1-zeta)` share, and
+    /// the refusal names that commitment, `U_vifi = (1-iota)*Delta^gen_U`, rather than the mint leg
+    /// or the whole provision: the Issuer pays the other tenth (issue #336).
     /// @dev AND THE CEILING IT CLEARS AGAINST IS `deployableFloat()`, NOT THE FLOAT. Canon's
     /// OQ-4 buffer floor holds back `navL() / 100`, so the 200,000 that used to clear exactly
     /// no longer does -- the ceiling is read off the contract rather than restated here,
@@ -305,14 +309,18 @@ contract AirlockTest is ForkFixture {
         address bigGate = _gateFor("BIG");
         uint256 ceiling = meta.deployableFloat();
         assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, GENESIS_FLOAT + 2, ceiling));
+        // The smallest whole-USDC provision whose float leg is over the ceiling.
+        uint256 provision = (ceiling * 10 / 9 / 1e6 + 1) * 1e6;
+        uint256 uVifi = provision - GenesisMath.issuerUsdc(provision);
+        assertGt(uVifi, ceiling, "the float leg is over the ceiling");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, uVifi, ceiling));
         _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "BIG",
                 rwaFiat: Addresses.CNGN,
                 rateSource: bigGate,
                 issuer: issuer,
-                provision: GENESIS_FLOAT + 2,
+                provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
@@ -347,7 +355,7 @@ contract AirlockTest is ForkFixture {
         emit log_named_uint("value(USDC)          ", custodied);
 
         assertEq(_mU(id), custodied, "M_U == value(USDC) after genesis");
-        assertEq(_mU(id), GENESIS_FLOAT, "and nothing has left the singleton at all");
+        assertEq(_mU(id), GENESIS_FLOAT + PROVISION / 10, "and nothing has left it: the Issuer's tenth came in");
 
         meta.pushToHub(id, 40_000e6);
         assertEq(_mU(id), custodied, "the push is M_U-neutral, canon's float-leg row");
@@ -452,9 +460,9 @@ contract AirlockTest is ForkFixture {
         uint256 ceiling = meta.deployableFloat();
         assertEq(ceiling, GENESIS_FLOAT - floor_, "an empty registry makes NAV the float exactly");
 
-        // `committed` rounds up to `provision + 2` on this fixture (see the refusal test), so the
-        // largest provision that clears is the ceiling less that rounding.
-        _createCurrency("vNGN", ceiling - 2);
+        // The float pays `provision - U_user`, so the largest provision that clears is the ceiling
+        // grossed up by 10/9. At this fixture that is exact: 198,000 -> 220,000, less 22,000.
+        _createCurrency("vNGN", ceiling * 10 / 9);
 
         assertGt(meta.aU(), 0, "the float is not empty, which is the whole point");
         assertApproxEqAbs(meta.aU(), floor_, 2, "and what is left is the floor, not an arbitrary remainder");

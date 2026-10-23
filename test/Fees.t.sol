@@ -514,11 +514,11 @@ contract FeesTest is RouteTest {
     /// adapter before the entry, so `aycValue()` is nonzero and the right-hand side is a claim
     /// about backing rather than about an idle balance -- `Ayc.t.sol`'s own non-vacuity
     /// discipline, kept here.
-    /// @dev A SECOND `_fillFloat` IS WHAT MAKES THAT POSSIBLE. This suite's `GENESIS_FLOAT`
-    /// equals its `PROVISION`, so `registerCurrency` commits the entire float and leaves
-    /// `A_U = 0` -- `deployIdle(aU / 2)` would deploy nothing and the venue term would be
-    /// vacuously zero. `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` hits the same wall
-    /// and sizes around it the other way, by shrinking the provision.
+    /// @dev A SECOND `_fillFloat` KEEPS THAT SAFE. This suite's `GENESIS_FLOAT` equals its
+    /// `PROVISION`, and `registerCurrency` draws only the float's leg, 90% of it (issue #336), so the
+    /// float keeps a tenth. The second fill makes the venue term large rather than a tenth of the
+    /// float. `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` sizes around the same limit the
+    /// other way, by shrinking the provision.
     function test_fees_backingBoundCoversBothFeeBuckets() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _fillFloat(GENESIS_FLOAT);

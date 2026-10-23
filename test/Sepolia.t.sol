@@ -21,6 +21,7 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -199,11 +200,17 @@ contract SepoliaDeploymentTest is Test {
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
         hook = _deployHookFor(SSAMM_A);
-        // The Issuer's genesis fiat leg, which `createCurrency` pulls inside its lock (D116). On
-        // the real cNGN, minting it is the step gated behind the operator's whitelist.
-        fiat.mint(issuer, g.wF / 1e12);
-        vm.prank(issuer);
-        fiat.approve(Addresses.PERMIT2, g.wF / 1e12);
+        // The Issuer's genesis stake and fiat leg, which `createCurrency` pulls inside its lock
+        // (D116, issue #336). On the real cNGN, minting the fiat is the step gated behind the operator's
+        // whitelist.
+        uint256 seedFiat = Math.ceilDiv(g.wF, 1e12);
+        uint256 stake = GenesisMath.issuerUsdc(PROVISION);
+        fiat.mint(issuer, seedFiat);
+        usdc.mint(issuer, stake);
+        vm.startPrank(issuer);
+        fiat.approve(Addresses.PERMIT2, seedFiat);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, stake);
+        vm.stopPrank();
         ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
             currencyName: "NGN",
             rwaFiat: address(fiat),
@@ -223,12 +230,16 @@ contract SepoliaDeploymentTest is Test {
             vpammTickSpacing: TICK_SPACING
         });
         // The Issuer's consent to exactly this currency (#235), signed over Permit2's typed data.
-        VifiKeeper.IssuerPermit memory permit =
-            VifiKeeper.IssuerPermit({amount: g.wF / 1e12, nonce: 0, deadline: block.timestamp, signature: ""});
+        VifiKeeper.IssuerPermit memory permit = VifiKeeper.IssuerPermit({
+            usdcAmount: stake, rwaAmount: seedFiat, nonce: 0, deadline: block.timestamp, signature: ""
+        });
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: address(usdc), amount: stake});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: address(fiat), amount: seedFiat});
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(
             issuerKey,
             Permit2Digest.seedDigest(
-                block.chainid, Addresses.PERMIT2, address(keeper), p, oR, permit.amount, permit.nonce, permit.deadline
+                block.chainid, Addresses.PERMIT2, address(keeper), p, oR, permitted, permit.nonce, permit.deadline
             )
         );
         permit.signature = abi.encodePacked(r, s, v);
@@ -260,7 +271,7 @@ contract SepoliaDeploymentTest is Test {
         assertEq(meta.currency(id).provision, PROVISION, "provision recorded");
         assertEq(meta.currency(id).genesisOr, oR, "genesis O_R recorded");
         assertGt(meta.navLP(id), 0, "vpAMM position held by the core");
-        assertEq(meta.maxDraw(), FLOAT - PROVISION, "the whole provision left the float");
+        assertEq(meta.maxDraw(), FLOAT - PROVISION + GenesisMath.issuerUsdc(PROVISION), "the vault leg left the float");
 
         // The books Definition 10 says genesis produces, to the unit: P0's mint leg plus the
         // float leg plus P6, so `S_U = E_U = Delta`, `H_U = 0` and `C_U = zeta*Delta`.
