@@ -95,7 +95,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > `internal constant` is not reachable as `MetaVifi.USDC_TO_WAD` from another file, solc 9582,
 > so it became a file-level constant at `src/MetaVifi.sol:68`), and a proposed hoist that would
 > have **changed which error a failed genesis reports**. But the miss that mattered was
-> categorical rather than numerical: **audit-mv §4 enumerated `public view` FUNCTIONS and never
+> categorical rather than numerical: **audit-mv section 4 enumerated `public view` FUNCTIONS and never
 > scanned `public` STATE getters**, whose compiler-generated getters cost exactly the same
 > selector and dispatch entry — and **every byte that closed the gap was in the category it
 > skipped** (`positionManager`, `deployer`, `floatStrategy`: three state bindings, 212 bytes).
@@ -185,10 +185,10 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > rather than surface it owes. The raw-vs-raw row stays below 1.00 and is not a third opinion.
 >
 > **THE 27 LAYER-PAIR DISTINCTIONS ARE WRITTEN DOWN AND ARE THE RENAMING EXERCISE'S INPUT — and
-> recounting them makes it 28.** They live in `audit-mv.md` §3 (14 numbered items) and
-> `audit-rest.md` §3 (14 bolded items), with the four description tables
+> recounting them makes it 28.** They live in `audit-mv.md` section 3 (14 numbered items) and
+> `audit-rest.md` section 3 (14 bolded items), with the four description tables
 > (`mv-a.md`, `mv-b.md`, `periphery.md`, `leaf.md`) carrying a per-function row beneath them.
-> The standing figure of 27 is one short: `audit-rest.md` §3's
+> The standing figure of 27 is one short: `audit-rest.md` section 3's
 > `BaseAYCAdapter.{deposit, withdrawExact, valuationInUSDC}` / `{_deploy, _withdraw,
 > _grossValueUSD}` item is the only one of the 28 whose bold marker **wraps across two lines**,
 > so a line-based scan does not see it — which is precisely the pair whose finding is that the
@@ -214,7 +214,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > selectors, so the next externally-visible function spends part of it back. Extraction is no
 > longer needed for **deployability**; it may still be wanted for readability or for headroom
 > after the renaming pass, and the thing that should catch the next regression is the size
-> snapshot (`AGENTS.md` §11) rather than a red build in CI — which this branch cannot currently
+> snapshot (`AGENTS.md` section 11) rather than a red build in CI — which this branch cannot currently
 > do, because it deleted the parent protocol's `snapshots/` directory along with the rest of it
 > (D1) and no test here emits `snapshotValue`. Eight deployables changed size across M9, so
 > whoever restores that gate re-records at milestone level, not per task. Also still open:
@@ -451,7 +451,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 >
 > **Termination is one door of three, and that is structural rather than a shortcut.** Canon
 > reaches Theorem 2 by "the governance judgment on an exogenously strained VFE …, the
-> liquidity-driven recall plan (§8.1), or the mandatory collateral-driven stage of the loss
+> liquidity-driven recall plan (section 8.1), or the mandatory collateral-driven stage of the loss
 > ladder" (`:848`). This POC has no roles tier, no epoch and no Allocator, so the first two have
 > **no caller** — building them means building their callers first. The third needs no role at
 > all, because canon makes its execution "mandatory and unvetoable" (`:429`). The same absence
@@ -472,7 +472,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > bytes OVER EIP-170 and is not deployable.** Runtime 25,591 against the 24,576 limit. It is
 > pre-existing — the M7 ledger records 25,357 / −781 before this milestone's refusals, which added
 > 234, the smallest of four forms tried — and it went unnoticed
-> because D1 deleted the `snapshots/` directory that `AGENTS.md` §11's size gate reads. The
+> because D1 deleted the `snapshots/` directory that `AGENTS.md` section 11's size gate reads. The
 > contrast with the prior art is the point: `vifi-v4-hooks`'s `VARQCore` holds **+1,285 bytes of
 > headroom** off "six delegatecalled-library extractions" (`univifi/AUDIT.md:120`). Our singleton
 > has none, and `MetaVifi.sol` alone is 47% of this POC's owned code. It also hard-constrains the
@@ -840,10 +840,10 @@ The first deliverable. One fork test, mostly deploy-script wiring:
 3. LPs deposit USDC into the vault and receive shares
 4. `update_debt(CoreFloatStrategy, x)` → `putFloat(x)` → the core's `A_U = x`
 5. The core splits from `A_U` at `O_R`; `PoolManager.initialize` the RT/FT pool at `P_R = O_R`; mint the full-range position, owned by the core
-6. `deploy_plain_pool([FT, cNGN], A, fee)`; the **Issuer** seeds it 1:1 as first Guarantor, so `S_G > 0` from birth (protocol#50, §7.1.1)
+6. `deploy_plain_pool([FT, cNGN], A, fee)`; the **Issuer** seeds it 1:1 as first Guarantor, so `S_G > 0` from birth (protocol#50, section 7.1.1)
 7. Assert the genesis invariants: `P_R = O_R`, `S_G > 0` (as the Issuer's LP *balance*, not
    `add_liquidity`'s return), `nav()` conserved against the USDC that entered the float, and
-   the opening ratio per CM §5.8 — checked as **value parity between the pool's own custodied
+   the opening ratio per CM section 5.8 — checked as **value parity between the pool's own custodied
    balances**, cNGN scaled by `1e12`.
 
    Not `get_virtual_price() ≈ 1e18`: that **cannot fail on a first deposit**. Curve NG mints
@@ -884,7 +884,7 @@ sizes the cNGN leg as `cngnLeg = ftOut / 1e12` from `split`'s own return value
 with `split`'s output even if `split` is wrong. **No first-party formula can break invariant
 IV.** What it does verify is real and worth checking — that Curve took both legs in full and
 custodied them, which a transposed coin order or a fee-taking pool would break — but that is
-a property of the *rented pool*, not the opening ratio of CM §5.8, which is what this row
+a property of the *rented pool*, not the opening ratio of CM section 5.8, which is what this row
 used to be labelled. Sizing `cngnLeg` from `usdcIn` and `O_R` directly rather than from
 `split`'s return would turn IV into a real constraint on the contract (the test's own
 comment at `:118` notes the two are numerically equal today, so the swap is free); that is

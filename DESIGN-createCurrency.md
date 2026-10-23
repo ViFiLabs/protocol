@@ -7,7 +7,7 @@
 
 Picking apart the M1 architecture surfaced a genuine conflict with canon, not doc drift.
 
-Canon fixes genesis exactly. **CM §5.8, Definition 10** gives three degrees of freedom — the
+Canon fixes genesis exactly. **CM section 5.8, Definition 10** gives three degrees of freedom — the
 provision `Δ^gen_U`, the declared parallel premium `I_R`, the buffer fraction `ζ` — plus the
 Issuer share `ι` (canonically `0.1`). Everything else follows, and the pool seed is
 
@@ -47,9 +47,9 @@ Continuing `DESIGN.md`'s numbering.
 |---|---|---|
 | D13 | Implement Definition 10's **pricing and feasibility**, not its ledger | The derived quantities size both seeds and gate the construction, but `W_F`/`Z_F`/`C_U` are not booked as core storage. The ledger is exactly the bespoke accounting no external protocol provides, and the POC's thesis is how little of that we own |
 | D14 | `MetaVifi` becomes a **registry**: one deployment, N currencies | Canon's shape — the singleton runs every VFE's two pools, and `Valuations.nav` enumerates `s.currencyIds` |
-| D15 | Split on the **actor boundary**: `createCurrency` (protocol) and `seedCurrency` (Issuer) | Genesis has two funders. The vpAMM leg is the provision, arriving through the float (`NAV_LP = (1-ι)Δ^gen_U` is vault equity); the ssAMM leg is *"the Issuer's 10% leg … their genesis `W_F` paired 1:1 with their rwaFiat"* (§5.7). Atomic creation would require the Issuer's rwaFiat approval in the registering transaction |
+| D15 | Split on the **actor boundary**: `createCurrency` (protocol) and `seedCurrency` (Issuer) | Genesis has two funders. The vpAMM leg is the provision, arriving through the float (`NAV_LP = (1-ι)Δ^gen_U` is vault equity); the ssAMM leg is *"the Issuer's 10% leg … their genesis `W_F` paired 1:1 with their rwaFiat"* (section 5.7). Atomic creation would require the Issuer's rwaFiat approval in the registering transaction |
 | D16 | Construction moves to a separate **`ViFiFactory`**; `MetaVifi` keeps custody | Deploying tokens and calling an external factory has no custody implication and does not belong beside the code holding the money. It also keeps one-shot setup code out of a singleton that must stay under EIP-170 |
-| D17 | `ι = 0.1` fixed; `A^ss = 100`; `f^ss = 0` | `ι` is canon's canonical value. `A^ss` and `f^ss` are registration-fixed per §5.7; 100 is a registration choice, not a divergence — canon's 1000 is the default it carries, not a requirement |
+| D17 | `ι = 0.1` fixed; `A^ss = 100`; `f^ss = 0` | `ι` is canon's canonical value. `A^ss` and `f^ss` are registration-fixed per section 5.7; 100 is a registration choice, not a divergence — canon's 1000 is the default it carries, not a requirement |
 | D18 | The single-currency surface is **wiped**, not adapted | Every currency-scoped field moves into the registry entry; the construction entry points are deleted rather than parameterised |
 
 ## The construction
@@ -97,7 +97,7 @@ mapping(bytes32 => Currency) internal currencies;
 bytes32[] public currencyIds;
 ```
 
-Storing `(provision, premium, buffer, genesisOr)` is registration state, not ledger — §5.7
+Storing `(provision, premium, buffer, genesisOr)` is registration state, not ledger — section 5.7
 already fixes `A^ss` and `f^ss` at registration. `W_F` is **derived** when `seedCurrency` needs
 it, from those four. The rate is one of them because genesis is a moment: `createCurrency`
 minted the Issuer their `W_F` at the `O_R` it read, and a `W_F` re-derived from a later print
@@ -139,7 +139,7 @@ rwaFiat (`W_F / 10**(18-d)` for a `d`-decimal counter leg, with `10**(18-d)` rea
 the scale `SSAMMHook.initializePool` froze rather than from a live `decimals()`) and
 deposits both through
 `SSAMMHook.addLiquidity`, which credits the Issuer's `shares` row — that row *is* `S_G`
-(D22; there is no LP token to receive). §5.7's *"`S_G > 0` from birth"* becomes an
+(D22; there is no LP token to receive). Section 5.7's *"`S_G > 0` from birth"* becomes an
 assertion.
 
 ## What the registry wipes
@@ -197,10 +197,10 @@ price, that the Curve pool takes the Issuer's 1:1 pair, and that `S_G > 0` from 
 
 ## What this does not do
 
-- **No VFE ledger** (D13). `W_F`, `Z_F` and `C_U` are quantities, not booked state, so the §2
+- **No VFE ledger** (D13). `W_F`, `Z_F` and `C_U` are quantities, not booked state, so the section 2
   invariants and the coverage identity cannot be asserted on-chain — only in `GenesisMath`'s
   pure tests against canon's example.
-- **No multi-wrapper books.** §5.7 allows a set of SSAMM books per currency, one per listed
+- **No multi-wrapper books.** Section 5.7 allows a set of SSAMM books per currency, one per listed
   wrapper, each with its own Guarantor book. This builds the `|w| = 1` case, which canon says
   is that form verbatim.
 - **No Guarantor lifecycle** — no rent `B_U`, no cooldown `τ`, no `θ` gauge. Genesis only.

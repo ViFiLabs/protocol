@@ -43,12 +43,12 @@ MIT OZ community-contracts `ERC7540` base, or implement the interface ourselves?
    These are not missing features we extend; they are a competing state machine we would have to
    disable. Overriding a base's central decisions is how you get a contract nobody can reason
    about — and the reasoning is the deliverable here, since the delay rule is the whole point.
-3. **The repo's dependency posture already leans against it.** `AGENTS.md` §0: "OpenZeppelin
+3. **The repo's dependency posture already leans against it.** `AGENTS.md` section 0: "OpenZeppelin
    utilities plus the Uniswap v4 stack the spec builds on… do NOT add Solady or a new math
    library, and implement protocol math in-house." community-contracts is a separate,
    explicitly-experimental repo — a new submodule, not the vendored `lib/openzeppelin-contracts`.
 4. **What we actually want from OZ is already vendored and audited**: `ERC20`, `Math.mulDiv`,
-   `SafeERC20`, and the `ERC4626` virtual-offset pattern for the inflation guard (§11.1 / OPEN-4).
+   `SafeERC20`, and the `ERC4626` virtual-offset pattern for the inflation guard (section 11.1 / OPEN-4).
 
 **What we give up, and the mitigation.** Inheriting would have handed us the ERC-7540 conformance
 surface for free — the operator model, the `(requestId, controller)` accounting, the reverting
@@ -94,7 +94,7 @@ and the choice decides the rounding:
 - **Goldfinch** computes the user's **asset** payout:
   `epoch.usdcAllocated * wr.fiduRequested / epoch.fiduRequested`.
 
-**We are share-denominated, following Centrifuge.** The spec already picked this at §7.6 —
+**We are share-denominated, following Centrifuge.** The spec already picked this at section 7.6 —
 `claimable = requested * paid / obligation − claimed` in shares, then `assets = mulDiv(shares, pE, 1e30)`
 — and share-denomination is the right side here because `pE` is struck once per epoch, so
 converting last keeps one price at one site.
@@ -108,7 +108,7 @@ claimant up to 1 wei per claim to stop unbounded drift in `sum(user.pending) <= 
 `M_U = A_U + Σ E_U` sits under the backing bound `M_U ≤ value(AUM)`. Flooring what leaves means
 vifiUSDC draws *less* than its exact entitlement and the residue stays in `A_U`, so rounding can
 never erode the backing behind the Beta and Fiat claims. Over-drawing is the failure mode; a floor
-makes it unreachable. This is `AGENTS.md` §3's favour-the-protocol rule, sharpened — and the
+makes it unreachable. This is `AGENTS.md` section 3's favour-the-protocol rule, sharpened — and the
 reason belongs in a comment at the site, because a future reader will see a claimant lose a wei
 and want to "fix" it.
 
@@ -116,20 +116,20 @@ and want to "fix" it.
 carries `userOrder.pending` as mutable per-user state decremented on each claim, *alongside* a
 separate `pendingTotal`. Two independently-mutated aggregates is precisely what drifts, and the
 ceiling is the guard. Our spec derives claimability lazily from `(requested, paid, obligation,
-claimed)` and stores no per-user pending aggregate (§3, §7.6), so that drift class is structurally
+claimed)` and stores no per-user pending aggregate (section 3, section 7.6), so that drift class is structurally
 absent rather than defended against. What we do keep is the ceiling on the *discharge* side where
 it exists: `withdraw` computes `shares = mulDivUp(assets, 1e30, pE)`, burning more shares per
 asset. **Do not port Centrifuge's double-ratio mechanically** — port the direction rule, and pin
 the structural difference with a test.
 
-### 1.2 Finding: §7.6 over-delivers by exactly the exit fee
+### 1.2 Finding: section 7.6 over-delivers by exactly the exit fee
 
 Checking the above surfaced a live defect in the spec's own claim path, latent only because fees
 ship at zero — and Matthew has now ruled fees in, so it becomes reachable.
 
-§7.4 strikes `gross = R_E·pE`, books `exitFee` through `accrueManagerFee`, and sets
+Section 7.4 strikes `gross = R_E·pE`, books `exitFee` through `accrueManagerFee`, and sets
 `obligation = gross − exitFee` — **net**. `paid` therefore tracks funding against the *net*
-payable. But §7.6 converts a claim at the **gross** price: `assets = mulDiv(shares, pE, 1e30)`.
+payable. But section 7.6 converts a claim at the **gross** price: `assets = mulDiv(shares, pE, 1e30)`.
 
 Worked at the G-48 cap (1% exit fee, `R_E` = 1e6 shares, `pE` ≈ 1.05, fully funded):
 
@@ -146,8 +146,8 @@ INV13 ("Σ delivered never exceeds `paid`") fails by the fee, on every epoch, fo
 
 **Canon is not the problem and needs no amendment.** [core-maths Proposition 12](https://github.com/ViFiLabs/protocol_design_docs/blob/main/research/mathdocs/core-maths.md)'s
 exit row is consistent and complete: `A_U -= R·p_E`, delivered `(1−f_ex)·R·p_E`,
-`T_U += f_ex·R·p_E`. The inconsistency is *internal to the component spec*, between §7.4's net
-`obligation` and §7.6's gross conversion.
+`T_U += f_ex·R·p_E`. The inconsistency is *internal to the component spec*, between section 7.4's net
+`obligation` and section 7.6's gross conversion.
 
 **Minimal fix: convert at the epoch's net realized rate, not at `pE`.**
 
@@ -207,8 +207,8 @@ It is canon's `N`, exactly, and `B_U` is correctly excluded (the docblock argues
 NOT `c.bU`"). A terminated entry is skipped (D127): its `NAV_LP` collapsed to `A_U` at the touch,
 and what its escrow still holds is the user claim and the rent. Two gaps remain, neither of them composition:
 
-1. **Decimal domain.** `navL()` returns USDC-6; vifiUSDC needs 18d WAD (vifiusdc §2.2; vificore
-   §6.6 "Named views do not scale… `nav()` returns 18d WAD").
+1. **Decimal domain.** `navL()` returns USDC-6; vifiUSDC needs 18d WAD (vifiusdc section 2.2; vificore
+   section 6.6 "Named views do not scale… `nav()` returns 18d WAD").
 2. **Rounding direction.** `navL()` floors the marks per currency. vificore already rules against
    that for this read: *"flooring `N` understates it, which on the deposit path mints more shares
    and so rounds toward the depositor, against the policy."* vifiUSDC pricing off today's `navL()`
@@ -250,7 +250,7 @@ Per instruction I am scoping it, not doing it: it is a core-side change and belo
 
 ## 4. Finding: fees on an immutable pair are a deploy-time decision
 
-§8 ships the four fee params frozen at 0 and Owner-activatable within the G-48 caps, and OPEN-7
+Section 8 ships the four fee params frozen at 0 and Owner-activatable within the G-48 caps, and OPEN-7
 files `core.accrueManagerFee` as "before fee activation, not MVP". But D-J/D-K make **both**
 contracts immutable.
 
@@ -265,7 +265,7 @@ fees-never on this deployment and vifiUSDC ships without the four params.
 The deployment is intended to be the lasting one, so closing that door permanently is not
 acceptable. Shape:
 
-- **values in `config.toml`, default 0** (per `AGENTS.md` §8 — a ViFi decision an operator retunes
+- **values in `config.toml`, default 0** (per `AGENTS.md` section 8 — a ViFi decision an operator retunes
   per deployment is config, not a Solidity constant);
 - **a compiled ceiling, and deliberately no compiled floor** — zero must remain a legal setting, so
   a floor would be wrong;
@@ -273,7 +273,7 @@ acceptable. Shape:
   `entryFee_max` / `exitFee_max` **1% / 1%**, `mgmtFee_max` **2%/yr**, `perfFee_max` **20%**.
 
 **A distinction to carry into the code comments,** because the next reader will hit the apparent
-contradiction: CM §7.1 forbids an **exiter-specific haircut** — a *price* that differs for the
+contradiction: CM section 7.1 forbids an **exiter-specific haircut** — a *price* that differs for the
 person leaving, like Lido's `min(rate_at_request, rate_at_finalisation)`. A disclosed, symmetric,
 capped fee is a different object, and canon explicitly provides for one (Definition 14, G-50).
 **No haircut on the price; a permitted capped fee on top.**
@@ -300,9 +300,9 @@ The live question is the narrow one #139 isolates:
 - **It adds no asset location.** The cash stays in `A_U`; the reserve is a constraint on one
   passage, not a bucket. That is precisely the property whose absence killed the escrow branch.
 - **It is the only answer that makes `claimableRedeemRequest` executable.** Under "nothing", the
-  Allocator's `FloatToHub` gate is a *direction* condition (net inflow, core-maths §5.4) that
+  Allocator's `FloatToHub` gate is a *direction* condition (net inflow, core-maths section 5.4) that
   knows nothing about the queue, so it can move float vifiUSDC has already published as
-  claimable. ERC-7540 integrators — and the Morpho listing §11.2 names — treat `maxRedeem` and
+  claimable. ERC-7540 integrators — and the Morpho listing section 11.2 names — treat `maxRedeem` and
   `claimableRedeemRequest` as executable. A view that reverts on execution is a composability
   break, and it is the one thing the delay rule does *not* license: the rule permits paying late,
   not publishing a claim the contract cannot honour.
@@ -325,8 +325,8 @@ function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reser
 - `drawFloat` decrements `reservedForVault` alongside `aU`.
 - the airlock's `FloatToHub` bound becomes `aU − reservedForVault`.
 
-**This also closes an internal inconsistency in the spec.** §7.4 step 2 computes
-`avail = min(deliverable A_U, obligation − paid)`, but §4's crossing table — "anything not listed
+**This also closes an internal inconsistency in the spec.** Section 7.4 step 2 computes
+`avail = min(deliverable A_U, obligation − paid)`, but section 4's crossing table — "anything not listed
 here does not exist" — has no call for reading `A_U`. Under the ceiling shape vifiUSDC never reads
 the float at all, and the step dissolves.
 
@@ -396,7 +396,7 @@ action* — and tests that requirement against a mock core whose NAV an attacker
 inside a `deposit`. Deposit code can be written now: its shape is one read from the core either way.
 
 What the docs#145 ruling can still change is *which* read (live `nav()` versus a settlement or
-lagged mark). That is a one-line change at one call site, or at most one extra row in §4's crossing
+lagged mark). That is a one-line change at one call site, or at most one extra row in section 4's crossing
 table — not a redesign. **So OPEN-19 blocks deploy, not development, and #178 is the thing that
 actually clears it.**
 
@@ -409,12 +409,12 @@ scheduling.
 
 | # | Addition | Signature | Semantics | Issue | Blocking |
 |---|---|---|---|---|---|
-| 1 | NAV read | `function nav() external view returns (uint256)` | canon `N = A_U + Σ NAV_LP(i)`, **18d WAD, unfloored**. Same sum `navL()` already computes; see §2 for the `_navWad()` shape | new (relates #37) | **yes** — deposit + fulfilment |
+| 1 | NAV read | `function nav() external view returns (uint256)` | canon `N = A_U + Σ NAV_LP(i)`, **18d WAD, unfloored**. Same sum `navL()` already computes; see section 2 for the `_navWad()` shape | new (relates #37) | **yes** — deposit + fulfilment |
 | 2 | `navL` zero-supply fix | — | `pR` must answer at `S_R == 0` instead of panicking `DIVISION_BY_ZERO`, so a fully-claimed currency contributes zero rather than taking the whole registry's view down | **#187** | **yes** — liveness bound on every vault path |
 | 3 | Protocol pause read | `function isPaused() external view returns (bool)` | `block.timestamp < pausedUntil` on the **singleton** only; per-VFE pauses do not gate vifiUSDC (INV14) | **#120** | **yes** — every mutating entry |
-| 4 | Non-rotatable vault binding | `setVault(address)` once; `putFloat`/`drawFloat` become `onlyVault` | replaces the `floatStrategy` slot. See §3: the Yearn seam must go first or two addresses reach `A_U` | **#119** (+ seam removal) | **yes** — the whole asset path |
+| 4 | Non-rotatable vault binding | `setVault(address)` once; `putFloat`/`drawFloat` become `onlyVault` | replaces the `floatStrategy` slot. See section 3: the Yearn seam must go first or two addresses reach `A_U` | **#119** (+ seam removal) | **yes** — the whole asset path |
 | 5 | Reserve scalar *(if OPEN-14 lands on answer A)* | `uint256 public reservedForVault;`<br>`function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved)` | ceiling-shaped; `drawFloat` decrements it; `FloatToHub` bounds on `aU − reservedForVault` | docs#139 | **yes** — `fund()` and claim |
-| 6 | Manager-fee accrual | `function accrueManagerFee(uint256 assets6) external onlyVault` | books an `A_U → ψ_U` reclassification (R-2) | OPEN-7 | **see §4** — before *core deploy*, not before activation |
+| 6 | Manager-fee accrual | `function accrueManagerFee(uint256 assets6) external onlyVault` | books an `A_U → ψ_U` reclassification (R-2) | OPEN-7 | **see section 4** — before *core deploy*, not before activation |
 | 7 | Mark manipulability | — | `nav()` must not be movable by an unprivileged same-transaction action | **#178** | blocks **deploy**, not development |
 | 8 | Event-surface gate | — | admit `src/interfaces/IVifiUSDC.sol` as a second declaration site, or the first vault commit fails the hook | **#118** | **yes** — literally the first commit |
 
@@ -504,13 +504,13 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 
 | # | Item | Status |
 |---|---|---|
-| OPEN-7 / fees (§4) | `accrueManagerFee` at core deploy? | **RULED 2026-09-20** — fees in, `config.toml` values, compiled ceiling, no floor |
-| Build shape (§1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
-| docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
-| docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
-| Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stood until 2026-09-27 |
+| OPEN-7 / fees (section 4) | `accrueManagerFee` at core deploy? | **RULED 2026-09-20** — fees in, `config.toml` values, compiled ceiling, no floor |
+| Build shape (section 1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
+| docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (section 5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
+| docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (section 11) |
+| Observation gate (section 11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stood until 2026-09-27 |
 | Fulfilment's read | settled or live at `fulfillEpoch`? | **moot** — one ratio again; everything reads live `nav()` |
-| Observation gates (§11) | gate the deposit or the fulfilment on a clean mark? | **RULED 2026-09-27** — no, on either. Deposit prices at live `N` with no request fallback; fulfilment strikes `p_E` at live `N` when called. `gamma` on both legs and the entry and exit fees price a bracket (docs#156) |
+| Observation gates (section 11) | gate the deposit or the fulfilment on a clean mark? | **RULED 2026-09-27** — no, on either. Deposit prices at live `N` with no request fallback; fulfilment strikes `p_E` at live `N` when called. `gamma` on both legs and the entry and exit fees price a bracket (docs#156) |
 | Callback reads and stale marks (audit, 2026-10-08) | does `gamma` also cover a read from inside a swap callback, and may a price be struck on an unmarked venue? | **RULED 2026-10-08** — no, and no. The vault seams refuse inside any core door, and every deposit and strike marks first (see *Audit corrections* below). The 2026-09-27 no-gate ruling stands for completed trades |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
