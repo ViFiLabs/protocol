@@ -17,13 +17,13 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 ## 2. Phase 1: genesis (deployer, any key)
 
 - `make deploy-vifi-simulate CHAIN_ID=<id> USDC=<..> VAULT=<..>`, read the output, then `make deploy-vifi …`.
-- Read addresses from `broadcast/DeployVifi.s.sol/<id>/run-latest.json`, never from `output/`: `MetaVifi`, `VifiKeeper`, `MetaVifiFloatStrategy` (vifiUSDC), `OracleGate`, `VifiGovernance`.
+- Read addresses from `broadcast/DeployVifi.s.sol/<id>/run-latest.json`, never from `output/`: `MetaVifi`, `VifiKeeper`, `VifiUSDC` (vifiUSDC), `OracleGate`, `VifiGovernance`.
 - **The lens, straight away.** `make deploy-lens-simulate CORE=<MetaVifi>`, then `make deploy-lens …`. It is read-only and needs no currency registered.
 - Confirm on-chain that the deploy key holds no role and each Safe holds its own (role ids: admin 0, curator 1, allocator 2, guardian 3, owner 4): `cast call <governance> "hasRole(uint64,address)(bool,uint32)" <role> <address> --rpc-url <rpc>`.
 
 ## 3. Phase 2: currencies
 
-1. **Float.** `make fund-float STRATEGY=<vifiUSDC> FLOAT_AMOUNT=<sum of provisions, 6 dp> LP_ACCOUNT=<lp>`.
+1. **Float.** `make fund-float LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=<sum of provisions, 6 dp> LP_ACCOUNT=<lp>`.
 2. **Per currency, the Issuer's approval.** `make approve-issuer KEEPER=<..> CURRENCY=<c> ISSUER_ACCOUNT=<issuer>`, signed by the file's `issuer`.
 3. **Per currency, deploy hooks.** `make deploy-currency-hooks-simulate KEEPER=<..> CURRENCY=<c>`, then `make deploy-currency-hooks …`. Record both hook addresses *and* both salts from the broadcast - the proposal recomputes each address from its salt and refuses a mismatch. The recipe also archives `run-latest.json` to `<c>.json` in the same directory, since every currency reuses this script; commit that archive, not only the last currency's `run-latest.json`. If it reverts with `"create2 proxy"` (a front-runner copied the calldata), rerun with `SSAMM_SALT=<..> VARQ_SALT=<..>` set to the salts it printed, to reuse that deploy instead of mining past it.
 4. **Propose admission.** `make propose-currency-admission KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c> SSAMM_HOOK=<..> VARQ_HOOK=<..> SSAMM_SALT=<..> VARQ_SALT=<..>`. It sends nothing and checks the hooks, float, Issuer allowance, and Curator calls. Read the source commit and config hash in its output.
