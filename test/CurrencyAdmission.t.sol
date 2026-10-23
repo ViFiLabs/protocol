@@ -550,6 +550,14 @@ contract CurrencyAdmissionTest is Test {
         permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
+    /// @dev One token would need one allowance for both amounts, and `approve-issuer` sets one.
+    function test_checkIssuerPermit_refusesAUsdcRwaFiatLeg() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        p.rwaFiat = address(usdc);
+        vm.expectRevert(bytes("rwaFiat is the core USDC"));
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
     function test_checkIssuerPermit_refusesAnIssuerShortOfTheSeed() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
         vm.prank(deployer);

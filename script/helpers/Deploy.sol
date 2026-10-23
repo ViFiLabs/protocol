@@ -488,6 +488,7 @@ library Deploy {
     ) internal view {
         uint256 stake = GenesisMath.issuerUsdc(p.provision);
         IERC20 usdc = IERC20(keeper_.usdc());
+        require(p.rwaFiat != address(usdc), "rwaFiat is the core USDC");
         require(usdc.balanceOf(p.issuer) >= stake, "issuer USDC balance: run approve-issuer");
         require(usdc.allowance(p.issuer, Addresses.PERMIT2) >= stake, "issuer USDC approval: run approve-issuer");
         require(IERC20(p.rwaFiat).balanceOf(p.issuer) >= seed, "issuer rwa balance: run approve-issuer");

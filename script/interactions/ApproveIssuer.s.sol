@@ -46,6 +46,8 @@ contract ApproveIssuer is ScriptUtils {
             Deploy.resolveCurrency(toml, block.chainid, address(0), address(0), address(0));
         _requireCode(p.rwaFiat, "rwa");
         usdc = Deploy.resolve(Deploy.networkConfig(block.chainid).usdc, usdc, "usdc");
+        // One token would take both approvals, and the second would replace the first.
+        require(p.rwaFiat != usdc, "rwaFiat is the core USDC");
         Leg memory stake = _leg(usdc, GenesisMath.issuerUsdc(p.provision), p.issuer);
         Leg memory seed = _leg(p.rwaFiat, Deploy.seedAmountAtGenesis(toml, block.chainid), p.issuer);
 
