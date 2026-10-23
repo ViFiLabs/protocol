@@ -89,7 +89,7 @@ only the L-book — which is what it actually has a claim on.
 ### Issue 195: several AYC venues
 
 D33 now uses an enumerable registry. Each Curator admission fixes a principal exposure cap
-in USDC6, a gain ceiling in bps and a maximum price age in seconds. The adapter reads its gain ceiling from that row. A zero
+in USDC6 and a gain ceiling in bps. The adapter reads its gain ceiling from that row. A zero
 cap stops new deposits but does not remove the venue (#263 adds removal, below). The old
 singleton slot and selectors remain deprecated; the old calls revert. Cap changes and ramps
 belong to #113.
@@ -102,9 +102,10 @@ other venues, which is the payment order. The watermark is already zero at remov
 venue that is listed again starts as a new venue.
 
 D52's one-venue observation no longer holds. `WaterfallLib.markYield` takes one snapshot
-of all venue values and adds idle USDC to form total backing. A silent venue contributes
-its watermark and emits `AdapterUnreadable`; `aycStatus` also reports it (see issue #115,
-below). Each loss booking is bounded by that venue's own marked-value decrease. Each gain booking is bounded by total
+of all venue values and adds idle USDC to form total backing. A failed read contributes
+that venue's watermark and emits `AdapterUnreadable`; `aycStatus` also reports failed reads.
+This held value can be stale and does not prove liquidity (#115). Each loss booking is
+bounded by that venue's own marked-value decrease. Each gain booking is bounded by total
 remaining slack. Thus a gain that absorbs another venue's loss cannot also be booked as
 income. Watermarks advance only by values actually booked.
 
@@ -112,91 +113,6 @@ income. Watermarks advance only by values actually booked.
 withdrawal and tries the next venue. A guarded withdrawal checks exact token receipt and
 its final valuation before it returns consumed value. Failure rolls back that venue's
 whole pull. If the complete payment is unavailable, the whole transaction reverts.
-
-### Issue 115: silent and stale venues
-
-A venue is silent when its valuation or price-age read reverts, or its price is older than
-`maxAge`. `AycLib` states this rule once, in its header. Every reader follows it.
-
-A silent venue stays at its watermark. It books no gain and no loss. `aycStatus` lists it and
-`AdapterUnreadable` reports it. A watermark is stale and does not prove cash. It is a placeholder.
-
-While a silent venue holds a watermark, every door that strikes a price from the AYC total closes:
-`VifiUSDC.deposit`, `mint` and `fulfillEpoch` revert. The `frozenHeld` return of `aycStatus` is
-the sum that decides it. The core serves the total, the silent venues and this sum through one
-view, because each view that wraps a library call costs it about 108 bytes. A deposit closes for
-the same reason as a strike: a hidden gain dilutes the holders the same way a hidden loss does.
-`deployIdle` refuses a silent venue because it moves existing backing and adds none.
-
-The claims at a fixed price stay open, because none of them reads the AYC value: `contraction`
-(Fiat at `P_R`, CM Prop 5), `claimRent` (Beta), `claimFiat`, `drawFloat` for an epoch already
-struck, and `collectManagerFee` (`T_U` is a booked USD claim that does not ride vault risk). To
-close them would put senior claims behind the junior Vault claim, against CM Prop 11. `putFloat`
-stays open. The wind-down doors stay open: `markYield`, `realizeForLoss`, `declareTermination`
-and `enforceTermination`. A silent venue with a zero watermark holds nothing, so it closes
-nothing.
-
-A door may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So
-`fund` and `delistAdapter` still use a stale venue that answers, and `deployIdle` refuses one. A
-stale venue can be unwound, and an empty one can be delisted. A venue that does not answer
-cannot. `fund` is safe on a stale quote because `withdrawExact` requires the exact USDC, and for
-sUSDS the PSM3 swap runs at the same rate as the valuation. Skipping stale venues in `fund`
-would trap their money and, with little idle USDC, revert the fixed-price doors above.
-
-When a pull empties a venue, `fund` sets its watermark to zero. `valuationInUSDC` is zero once the
-principal is zero, so what is left of the watermark is a loss the slack absorbed and nobody booked.
-`marked` is not in `M_U`, so this moves no bucket. Without it, the empty venue could not be
-delisted, and a later silence would count the leftover as backing.
-
-The freeze is per venue and ends on its own. The admission row fixes `freezeWindow`, from 0 to
-the pause ceiling `i_pauseMax`. The first `markYield` that sees the venue silent writes
-`silentSince`, and the venue counts in `frozenHeld` until `silentSince + freezeWindow`. A
-later mark does not restart the clock, and the first trusted read clears it. Until a mark has
-seen the silence, the venue counts, unless its window is zero. Zero means no silent-venue freeze:
-the venue stays at its watermark and closes no door. A longer stop is a Guardian `pause`, which
-canon caps per call. The window is per venue because the risk is: a silent sUSDS can hide only a
-small gain, while a lending venue that reverts can hide bad debt.
-
-Declined: carrying a silent venue at zero (a deposit made while it is silent would take the whole
-recovery), a decaying discount (nobody can measure the decay yet), halting mint alone (a
-deposit at a held price dilutes the holders when the venue hides a gain), and a Guardian early
-release (a sUSDS false alarm freezes nothing, see below).
-
-`maxAge` is fixed at listing, from 1 to 30 days. The sUSDS venue uses 30 days and a zero
-`freezeWindow`. The relay forwards mainnet `susds.rho()`, the last mainnet `drip`, and mainnet
-drips on every deposit and withdrawal. So the age is the time since the last relay, not the time
-since Sky changed the rate. The price is wrong only while the relay is dark and the SSR changes,
-by about SSR times age at most. The rate provider refreshed about every 14 days in the 90 days
-before 2026-10-11. That cadence is observed, not promised, and the mainnet
-`SSROracleForwarderOptimism.refresh(uint32)` is public, so anyone can relay.
-
-`AdapterPriceAging` warns when a trusted venue reaches 70% of `maxAge`. For sUSDS this is
-21 days. Every mark emits it while the age stays in the warning window, and it keeps no storage.
-`markYield` is permissionless, so a bot can call it to get the signal. When it fires for sUSDS,
-the keeper calls the mainnet `refresh`. It only warns. The gate and the silent rule are unchanged.
-
-The relay path, checked on 2026-10-20: PSM3's rate provider on Base is `SSRAuthOracle`
-`0x65d946e533748A998B1f0E430803e39A6388f7a1`. Its only `DATA_PROVIDER_ROLE` holder is the receiver
-`0x212871A1C235892F86cAB30E937e18c94AEd8474`, whose `l1Authority` is the Ethereum forwarder
-`0xB2833392527f41262eB0E3C7b47AFbe030ef188E`. Spark's address registry lists it as
-`BASE_SSR_FORWARDER`, `SSROracleForwarderOptimism` at `dc9fc30`, where `refresh(uint32 gasLimit)`
-is `public` with no access check. On that day the relay was 12.85 days old.
-
-Known limit, left open on purpose: after its window, a venue that never answers again is priced at
-its watermark, so its loss falls on the holders who stay, up to its exposure cap. It cannot be
-unwound or delisted. The exit is a delayed Curator write-down through the waterfall, issue #318.
-
-`ERC4626Adapter` can never go stale: its price is the vault share price, which has no outside
-source, so `priceUpdatedAt` returns the block time. For that venue the silent posture covers only
-a valuation that reverts. A mark reads each venue's price time once, in `snapshot`, and the
-warning reuses it. `deployIdle` names the cause: `AYC__StaleVenue(venue, updatedAt, maxAge)` for an
-old or a future time, and `AYC__UnreadableVenue` when the venue does not answer.
-
-Also left open: the venue calls have no gas limit (issue #317), and a venue that returns fewer
-than 32 bytes reverts its caller outside the `try` (issue #316). PR #260 recorded the first. A
-gas cap on view reads was measured (the Morpho valuation costs 138,938 gas when cold) and not
-built, because a cap makes every `nav()` read revert for a caller with little gas. Issue #115
-rules a gas floor on the paths that write state from a read instead, built in issue #317.
 
 ## The shape
 
