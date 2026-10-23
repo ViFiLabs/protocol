@@ -216,12 +216,11 @@ abstract contract ForkFixture is Test {
     /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
     /// @dev IT BINDS THE KEEPER TO THE CORE TOO, with the one-shot `setKeeper` a deployment sends:
     /// the core's keeper doors and the factory's `createCurrency` admit that address alone.
-    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS STAKE AND SEED (D116, issue #336). `createCurrency` pulls the
-    /// USDC stake and the rwaFiat that pairs `W_F` from the Issuer inside its lock, through the
-    /// Issuer's signed Permit2 consent (`_admit`), so the fixture's Issuer holds `ISSUER_USDC` of
-    /// USDC and `ISSUER_CNGN` of cNGN and has approved Permit2 for all of both. A suite that
-    /// registers against another rwaFiat, or names another Issuer, funds and approves that pair
-    /// itself.
+    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS STAKE AND SEED (D116). `createCurrency` pulls both
+    /// from the Issuer inside its lock, through the Issuer's signed Permit2 consent (`_admit`), so
+    /// the fixture's Issuer holds `ISSUER_USDC` of USDC and `ISSUER_CNGN` of cNGN and has approved
+    /// Permit2 for all of both. A suite that registers against another rwaFiat, or names another
+    /// Issuer, funds and approves that pair itself.
     function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
         k = new VifiKeeper(
             address(governance),

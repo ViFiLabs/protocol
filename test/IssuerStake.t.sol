@@ -67,8 +67,8 @@ contract IssuerStakeTest is ForkFixture {
     }
 
     /// @dev Canon Example 5 with `Delta^gen_U = 100,000`: the float falls by 90,000, the Issuer's
-    /// USDC falls by 10,000 and lands on the core, the entry books `S_U = 100,000`, and the vault's
-    /// `navL()` does not move. Before issue #336 the float paid all 100,000 and `navL()` fell by 10,000.
+    /// USDC falls by 10,000 and lands on the core, the entry books `S_U = 100,000`, and `navL()`
+    /// does not move.
     function test_genesis_splitsTheProvisionBetweenTheFloatAndTheIssuer() public {
         uint256 uIssuer = GenesisMath.issuerUsdc(PROVISION);
         assertEq(uIssuer, 10_000e6, "U_issuer is a tenth of the provision");
@@ -86,8 +86,8 @@ contract IssuerStakeTest is ForkFixture {
         assertApproxEqAbs(core.navL(), navBefore, 1, "the vault's navL() does not fall across genesis");
     }
 
-    /// @dev The ceiling is `A_U >= U_vifi`, not `A_U >= Delta^gen_U`: a provision larger than the
-    /// deployable float is admitted when the float's own leg fits.
+    /// @dev The ceiling is `A_U >= U_vifi`: a provision larger than the deployable float is
+    /// admitted when the float's own leg fits.
     function test_registerCurrency_admitsAProvisionLargerThanTheDeployableFloat() public {
         uint256 provision = 1_050_000e6;
         uint256 ceiling = core.deployableFloat();
@@ -99,10 +99,8 @@ contract IssuerStakeTest is ForkFixture {
         assertEq(core.currency(id).sU, provision, "admitted at the full provision");
     }
 
-    /// @dev The birth check: a genesis that leaves `navL()` lower than it found it reverts. The
-    /// stake tests above pin that a correct genesis does not fall; this pins the comparator, that
-    /// the keeper refuses one that does. `navL()` is mocked to answer the keeper's two reads in
-    /// order. That the real genesis cannot reach it is the job of the fuzz below.
+    /// @dev The birth check's comparator, with `navL()` mocked to answer the keeper's two reads in
+    /// order. That a real genesis cannot reach it is the fuzz's job.
     function test_createCurrency_revertsWhenGenesisLowersNavL() public {
         ViFiFactory.CurrencyParams memory p = _params(PROVISION, PREMIUM, BUFFER);
         VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
@@ -127,10 +125,8 @@ contract IssuerStakeTest is ForkFixture {
         keeper.createCurrency(p, permit);
     }
 
-    /// @dev The stake is backed: `navL()` reads no balance, so a netted debit with no matching pull
-    /// would pass the birth check above. The keeper compares the core's USDC before and after the
-    /// pull instead. The balance read is mocked flat, as a USDC that took the whole transfer as a
-    /// fee would show it.
+    /// @dev `navL()` reads no balance, so a stake that never arrives passes the birth check. The
+    /// keeper compares the core's USDC before and after the pull; the read is mocked flat here.
     function test_createCurrency_revertsWhenTheStakeDoesNotArrive() public {
         ViFiFactory.CurrencyParams memory p = _params(PROVISION, PREMIUM, BUFFER);
         VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
@@ -166,11 +162,9 @@ contract IssuerStakeTest is ForkFixture {
         assertApproxEqAbs(uVifi, provision - uIssuer, 1, "and the float leg is the exact 90% to one unit");
     }
 
-    /// @dev Over the genesis inputs the Curator controls, a genesis never lowers `navL()` by more
-    /// than the keeper's one-unit tolerance. The keeper reverts if it does, so a run that completes
-    /// is the proof, and the explicit bounds below state the same claim outside the keeper. The
-    /// entry rises by up to two units, from the floors the float keeps. Each run mines two hooks
-    /// and builds a currency on the fork, so the cap is per profile.
+    /// @dev Over the Curator's genesis inputs, `navL()` falls by at most the keeper's one-unit
+    /// tolerance and rises by at most two units, from the floors the float keeps. Each run mines two
+    /// hooks and builds a currency on the fork, so the run count is capped per profile.
     /// forge-config: default.fuzz.runs = 50
     /// forge-config: pr.fuzz.runs = 500
     /// forge-config: ci.fuzz.runs = 1000

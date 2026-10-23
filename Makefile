@@ -466,8 +466,7 @@ prepare-sepolia-fiat: check-password check-sender check-rpc
 # The Issuer approves Permit2 for exactly the genesis USDC stake (10% of the provision, issue #336) and
 # the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`; on a
 # mock chain (no USDC mapped) a short balance is minted from the open-mint MockUSDC and MockFiat
-# first. USDC is required where the network maps none (Base Sepolia), refused where it does. The
-# approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
+# first, and `USDC=` names that mock. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
 # (sign-issuer-permit, #235). It needs no hooks, so it can run any time before admission. A Safe
 # Issuer runs it with ISSUER_PASSWORD unset: it sends nothing and writes
 # output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.

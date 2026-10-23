@@ -560,7 +560,7 @@ contract FactoryTest is ForkFixture {
     /// @dev The position is the core's, not a periphery NFT's, which is the reason the POC
     /// can claim custody at all.
     /// @dev Also pins the float accounting: aU falls by exactly the entry's books less the Issuer's
-    /// tenth (issue #336), and the only USDC that moves is that tenth, onto the core. `navL()` now books what that draw bought —
+    /// stake, and the only USDC that moves is that stake, onto the core. `navL()` now books what that draw bought —
     /// `test_navL_sumsEveryRegisteredCurrency` here is where the sum over `currencyIds` is
     /// pinned. The residual that `navL()` does not book was measured in
     /// `FloatStrategy.t.sol`, which went with the Yearn strategy; `B_U` is outside `N` by
@@ -617,13 +617,9 @@ contract FactoryTest is ForkFixture {
 
     /// @dev Genesis converts `X_R` of float into three claims: the position, the `Z_F` parked on the
     /// core, and the `W_F` seeded for the Issuer. The vault owns the first two. `W_F` is the Issuer's
-    /// G-book leg and is not vault equity, so it is paid for by the Issuer's `U_issuer` and not by the
-    /// float: the float pays `U_vifi = (1-iota)*Delta^gen_U` and the new entry's `NAV_LP` is that
-    /// same amount, so `navL()` does not fall (vificore section 7.1, issue #336).
-    /// @dev Before issue #336 the float paid the whole provision, and `navL()` fell by
-    /// `V_F(W_F) = iota*Delta^gen_U`, with the rate cancelling. The old figure is still pinned, as
-    /// the Issuer's stake, so a `navL()` that did not fall because `W_F` computed to zero would not
-    /// pass.
+    /// G-book leg, paid for by `U_issuer` and not by the float, so `navL()` does not fall. The
+    /// magnitude is pinned too, so a `W_F` that computed to zero would not pass: `V_F(W_F)` is
+    /// `iota*Delta^gen_U`, with the rate cancelling.
     function test_navL_doesNotFallAcrossGenesis() public {
         uint256 navBefore = meta.navL();
         bytes32 id = _createNgn();
@@ -1120,8 +1116,7 @@ contract FactoryTest is ForkFixture {
     /// @dev THE REFUSAL NAMES THE FLOAT'S WHOLE LEG, `U_vifi`, not the `(1-zeta)` share or the whole
     /// provision. Before the airlock split a 400k provision against a 300k float asked the float for
     /// 200k and was let through; the buffer that made up the difference simply stayed in `A_U`,
-    /// where `maxDraw()` went on offering it. The commitment is `(1-iota)*Delta^gen_U`, since the
-    /// Issuer pays the other tenth (issue #336), and the refusal says so.
+    /// where `maxDraw()` went on offering it.
     /// @dev AND THE CEILING IS `deployableFloat()`, NOT THE FLOAT. Canon's OQ-4 buffer floor
     /// holds back `navL() / 100`, so the number this refusal names is strictly below the float
     /// the fixture seeded. It is read off the contract rather than restated, because the

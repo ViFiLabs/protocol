@@ -93,11 +93,9 @@ contract VifiKeeper is IUnlockCallback {
     error NotAuthorized(address caller, bytes4 selector);
     /// @notice `declareTermination` was called by an address that is not a Curator.
     error NotCurator(address caller);
-    /// @notice A genesis lowered `navL()` by more than the rounding allows: the float paid for
-    /// value the new currency does not hold.
+    /// @notice A genesis lowered `navL()` by more than the rounding allows.
     error GenesisDilutesVault(uint256 navBefore, uint256 navAfter);
-    /// @notice The core's USDC rose by less than the Issuer's stake, so the float's netted debit
-    /// is not backed (a fee-on-transfer USDC, say). `navL()` cannot see this, it reads no balance.
+    /// @notice The core's USDC rose by less than the Issuer's stake.
     error IssuerStakeShort(uint256 expected, uint256 received);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -114,9 +112,8 @@ contract VifiKeeper is IUnlockCallback {
     string internal constant SEED_CONSENT_TYPE = "SeedConsent(CurrencyParams params,uint256 genesisRate)";
     bytes32 internal constant SEED_CONSENT_TYPEHASH =
         keccak256(abi.encodePacked(SEED_CONSENT_TYPE, CURRENCY_PARAMS_TYPE));
-    /// @dev How far `navL()` may fall across a genesis, USDC 6 dp: the one floor `navL()` takes.
-    /// The fixture of `Airlock.t.sol` falls by exactly one unit, and a fuzz over the Curator's inputs
-    /// never fell by more.
+    /// @dev The most `navL()` may fall across a genesis: 1 raw USDC unit (0.000001 USDC), from the
+    /// floor `navL()` takes. The Airlock fixture falls by exactly this.
     uint256 internal constant GENESIS_NAV_TOLERANCE = 1;
     /// @dev Permit2's witness type string: the witness's type, then its nested types in EIP-712
     /// alphabetical order.
@@ -174,15 +171,13 @@ contract VifiKeeper is IUnlockCallback {
     /// did not sign, changes any field after it did, or registers the gate at another rate, is
     /// refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
     /// Issuer signs the same typed data as an EOA.
-    /// @dev THE ISSUER PAYS `U_issuer = iota * Delta^gen_U` IN USDC (vificore section 7.1, issue #336).
-    /// The float pays only the rest, so `registerCurrency` leaves the core short by `U_issuer` until
-    /// the pull below, in the same lock. The lock reverts `IssuerStakeShort` if the core's USDC rose
-    /// by less than that, and `GenesisDilutesVault` if `navL()` fell across the genesis.
+    /// @dev THE ISSUER ALSO PAYS `U_issuer`, 10% OF THE PROVISION IN USDC (issue #336): see
+    /// `MetaVifi.registerCurrency`. The lock reverts `IssuerStakeShort` if the core's USDC rose by
+    /// less than that, and `GenesisDilutesVault` if `navL()` fell across the genesis.
     /// @dev The rwaFiat amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal
     /// scale, so it is known only once `createCurrency` has initialized the pool: both pulls run
-    /// inside the lock, after registration, straight from `p.issuer` to the core, and must not
-    /// exceed their caps. USDC is pulled first, so it is on the core before the rwaFiat token's
-    /// `transferFrom` runs. The `W_F` leg is the one `registerCurrency` minted and kept on the core.
+    /// inside the lock, after registration, straight from `p.issuer` to the core. The `W_F` leg is
+    /// the one `registerCurrency` minted and kept on the core.
     /// Both go in through the ordinary `MetaVifi.addLiquidity`, with the Issuer as owner, so the
     /// genesis shares are ordinary shares and subject to `tau` like any other.
     /// @dev A SCHEDULED ADMISSION MUST OUTLIVE ITS DELAY: through `VifiGovernance.execute`, the
@@ -374,9 +369,10 @@ contract VifiKeeper is IUnlockCallback {
         if (navAfter + GENESIS_NAV_TOLERANCE < navBefore) revert GenesisDilutesVault(navBefore, navAfter);
     }
 
-    /// @dev Pulls the Issuer's USDC stake, then its rwaFiat seed, onto the core in one Permit2 batch.
-    /// `registerCurrency` already netted the stake out of the float's debit, so the core's USDC must
-    /// rise by at least the stake: `navL()` reads no balance and would not notice a short pull.
+    /// @dev Pulls the Issuer's USDC stake, then its rwaFiat seed, in one Permit2 batch. USDC goes
+    /// first so it is on the core before the untrusted token's `transferFrom` runs.
+    /// `registerCurrency` netted the stake out of the float's debit, so the core's USDC must rise by
+    /// at least the stake: `navL()` reads no balance and would not notice a short pull.
     function _pullIssuer(ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit, bytes32 id, uint256 rwaAmount)
         internal
     {

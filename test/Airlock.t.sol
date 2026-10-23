@@ -50,17 +50,18 @@ contract AirlockTest is ForkFixture {
     uint256 internal constant GENESIS_BUFFER = 50_000e6;
 
     // `maxDraw()` before the split and after it. The first is the over-report; the second
-    // is what was ever genuinely free. Both carry the Issuer's tenth, 10,000, which stays in the
-    // float because the Issuer pays it (issue #336): the float pays 90,000 of the 100,000 provision.
+    // is what was ever genuinely free. Both include the Issuer's 10,000: the float pays 90,000.
     uint256 internal constant MAX_DRAW_BEFORE_THE_SPLIT = 160_000e6;
     uint256 internal constant MAX_DRAW_AFTER_THE_SPLIT = 110_000e6;
 
-    /// @dev `navL()` for this exact fixture, pinned here as a golden value. It cannot be
-    /// recomputed from the source without asking the contract under test for the answer it is
-    /// being checked against. It was first measured on the pre-split build.
-    /// @dev RE-MEASURED UNDER issue #336: the float then paid the whole provision and `navL()` fell
-    /// by the Issuer's tenth to 189,999,999,999. The Issuer pays that tenth now, so `navL()` holds
-    /// the whole float, less the one unit the marks floor.
+    /// @dev `navL()` for this exact fixture, MEASURED ON THE PRE-SPLIT BUILD and pinned
+    /// here as a golden value. It cannot be recomputed from the post-split source without
+    /// asking the contract under test for the answer it is being checked against, and the
+    /// "before" side of a before/after equality lives in a build this test cannot run — so
+    /// the number is carried across the change rather than derived on either side of it.
+    /// Reproduced by running this suite's fixture against HEAD~1 and logging `navL()`.
+    /// It was 189,999,999,999 while the float paid the whole provision, and is the float less one
+    /// floored unit now that the Issuer pays its tenth.
     uint256 internal constant NAV_L_BEFORE_THE_SPLIT = 199_999_999_999;
 
     // I_R is 5% of the fixture gate genesis rate.
@@ -297,8 +298,7 @@ contract AirlockTest is ForkFixture {
     }
 
     /// @dev The float's whole leg has to fit in the float, not merely its `(1-zeta)` share, and
-    /// the refusal names that commitment, `U_vifi = (1-iota)*Delta^gen_U`, rather than the mint leg
-    /// or the whole provision: the Issuer pays the other tenth (issue #336).
+    /// the refusal names that commitment, `U_vifi`, rather than the mint leg or the whole provision.
     /// @dev AND THE CEILING IT CLEARS AGAINST IS `deployableFloat()`, NOT THE FLOAT. Canon's
     /// OQ-4 buffer floor holds back `navL() / 100`, so the 200,000 that used to clear exactly
     /// no longer does -- the ceiling is read off the contract rather than restated here,
@@ -460,8 +460,7 @@ contract AirlockTest is ForkFixture {
         uint256 ceiling = meta.deployableFloat();
         assertEq(ceiling, GENESIS_FLOAT - floor_, "an empty registry makes NAV the float exactly");
 
-        // The float pays `provision - U_issuer`, so the largest provision that clears is the ceiling
-        // grossed up by 10/9. At this fixture that is exact: 198,000 -> 220,000, less 22,000.
+        // The float pays 90% of the provision, so the largest provision that clears is the ceiling x 10/9.
         _createCurrency("vNGN", ceiling * 10 / 9);
 
         assertGt(meta.aU(), 0, "the float is not empty, which is the whole point");

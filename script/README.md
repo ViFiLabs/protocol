@@ -56,9 +56,8 @@ The old commands `deploy-mocks`, `deploy-currency-mocks`, `prepare-currency`, an
 two deployed hook addresses and writes a proposal. The new names are below.
 
 The shipped currencies, their provisions, the split of each provision, and the Issuer's exact
-seed at each `genesis_rate`. The split is of the provision's USDC only: the float pays 90% (`U_vifi`)
-and the Issuer pays 10% (`U_issuer`, rounded up). The Issuer also supplies 100% of the rwaFiat seed;
-the vault supplies none of it (issue #336):
+seed at each `genesis_rate`. The float pays 90% of the provision's USDC (`U_vifi`), and the Issuer
+pays the other 10% (`U_issuer`, rounded up) and all of the rwaFiat seed (issue #336):
 
 | Currency | File | Provision | Float USDC (90%) | Issuer USDC (10%) | `O_R` → `O_R + I_R` | Seed (`approve-issuer`, `sign-issuer-permit`) |
 |---|---|---|---|---|---|---|
@@ -67,8 +66,7 @@ the vault supplies none of it (issue #336):
 | TTD | `config/ttd.config.toml` | 250,000 USDC | 225,000 | 25,000 | 6.8 → 8.3 | 207,500 cTTD (`207500e18`) |
 | ARS | `config/ars.config.toml` | 100,000 USDC | 90,000 | 10,000 | 1,540 → 1,600 | 16,000,000 cARS (`16000000e18`) |
 
-Together they draw **571,500 USDC** from the float (635,000 USDC of provision, less 63,500 USDC
-from the Issuers). The seed is `W_F = 0.1 * provision * (O_R + I_R)` at the rwaFiat's own
+Together they draw **571,500 USDC** from the float. The seed is `W_F = 0.1 * provision * (O_R + I_R)` at the rwaFiat's own
 decimals, rounded up; `test/CurrencyAdmission.t.sol` pins every figure against what genesis
 actually pulls. ARS's oracle request is a provisional draft against BCRA's API (see its
 file); it must match what the zk feeder prints before ARS is admitted.
@@ -217,13 +215,11 @@ make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=5800000
 
 `FundFloat.s.sol` checks the LP balance and `maxDeposit`, approves the strategy for the exact
 amount, and deposits. It gives the shares to the LP. The simulate form
-sends no transaction. Each admission draws 90% of its provision's USDC from this float (`U_vifi`); the
-Issuer pays the other 10% of the USDC and all of the rwaFiat (step 5). The float legs of the four shipped currencies sum to 571,500
-USDC. Two more things come out of the deposit: the float must stay above the buffer floor
-(`navL() / 100`, about 1% of the float, which genesis no longer lowers), and the vault takes its
-entry fee (`entry_bps` in `config.toml`, 25 bps). So the last admission needs a deposit of at
-least 571,500 / 0.99 / 0.9975, or 578,720 USDC. `580000000000` (580,000 USDC) is the figure
-above; `test/CurrencyAdmission.t.sol` admits all four from it.
+sends no transaction. Each admission draws 90% of its provision's USDC from this float (`U_vifi`).
+The float must also stay above the buffer floor (`navL() / 100`) and the vault takes its entry fee
+(`entry_bps` in `config.toml`, 25 bps) out of the deposit, so the four shipped currencies need at
+least 571,500 / 0.99 / 0.9975 = 578,720 USDC. `580000000000` is the figure above, and
+`test/CurrencyAdmission.t.sol` admits all four from it.
 
 ## Step 5, the Issuer's approvals to Permit2
 

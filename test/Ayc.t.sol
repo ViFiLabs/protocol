@@ -607,7 +607,7 @@ contract AycTest is AycFixture {
     /// @dev Genesis draws against `A_U`, not against the idle balance, so a currency can be
     /// registered with every dollar in the core already earning. The float's USDC does not move at
     /// genesis -- `A_U` falls and `S_U` and `H_U` rise between them -- which is exactly why it
-    /// does not care where the assets sit. Only the Issuer's tenth arrives, idle (issue #336).
+    /// does not care where the assets sit. Only the Issuer's stake arrives, idle.
     function test_registerCurrency_succeedsWithEveryDollarDeployed() public {
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(address(adapter), _idle());
