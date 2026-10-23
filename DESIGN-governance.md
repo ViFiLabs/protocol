@@ -37,8 +37,8 @@ merits, not a move forced by the wall — an in-core layer would fit today. The 
 | D72 | Canon's **admission delay and Guardian veto window collapse into one number**: the Curator's execution delay | They are two rows in canon (`vificore` §7.4, both class Gov) because canon assumed an in-core pending store with an explicit veto window. With the queue rented, `cancel()` is available for the whole scheduled period, so the delay *is* the veto window. One config value, not two |
 | D73 | The **1-day execution window is `expiration()` overridden**, not a pending-row store | `AccessManager.expiration()` is `public view virtual`, defaulting to 1 week. Overriding it gives canon's `validAt..validAt+1d` (#149) for free. This is the single largest piece of avoided construction: the whole `submitAction` / pending-row / staleness design becomes a constructor argument |
 | D81 | **Appointing is not acting.** Neither the Admin nor the Owner passes a Curator- or Allocator-gated door without first being granted that role | `AccessManager`'s behaviour, verified: `hasRole` is plain membership with no admin fallthrough. It matches the half of canon's Owner row that still applies, "holds no operational power". The other half, "the root of the appointment tree", no longer describes the Owner: under D83 the Admin is the root. An earlier draft overstated this as a separation. It is only as strong as the grant delay: a self-appointment is visible, but it waits `grant` and nothing longer, and with `grant = 0` it is a single instant transaction. Refined by D83, which splits appointment from structure |
-| D74 | Canon's **`onlyCuratorWithGuardianCosign` is two calls on existing surfaces**, not a sixth role | Canon's role set is five and contains no "terminator" (zero corpus hits). The co-sign is a gate, not a principal: `modifier onlyCuratorWithGuardianCosign(bytes32 ccy)` (`vificore:159`). The Guardian records a co-sign; the Curator then calls `terminate`. Modelling it as one 2-of-2 Safe would invent a principal canon does not name and hide *which* two roles acted |
-| D75 | The **governance door reuses `terminate`**, as a second arm beside the collateral door | `TerminationLib`'s own header states the shape: "`MetaVifi.terminate` keeps its guard and calls this; a second door adds its own guard and calls the same function, which is what stops the terminal effect from being written twice." The collateral arm stays permissionless and pause-exempt — canon calls it "mandatory and unvetoable" |
+| D74 | Canon's **`onlyCuratorWithGuardianCosign` is two calls on existing surfaces**, not a sixth role | Canon's role set is five and contains no "terminator" (zero corpus hits). The co-sign is a gate, not a principal: `modifier onlyCuratorWithGuardianCosign(bytes32 ccy)` (vificore-tech-spec section 2.3). The Guardian records a co-sign; the Curator then calls `terminate`. Modelling it as one 2-of-2 Safe would invent a principal canon does not name and hide *which* two roles acted |
+| D75 | The **governance door reuses `terminate`**, as a second arm beside the collateral door, **superseded by [DESIGN-termination.md](DESIGN-termination.md) D89-D93** | `TerminationLib`'s own header states the shape: "`MetaVifi.terminate` keeps its guard and calls this; a second door adds its own guard and calls the same function, which is what stops the terminal effect from being written twice." The collateral arm stays permissionless and pause-exempt — canon calls it "mandatory and unvetoable" |
 | D76 | A recorded co-sign **does not expire** | User ruling, 2026-09-16. The hazard it accepts — a co-sign recorded today spent a year later by a key compromised in between — is filed as an open question on docs PR #111 rather than resolved here |
 | D77 | Every governance time value is **config inside a compiled range**, not a compiled constant | Canon classes several of these Dpt (recompile to change), but that classification assumed an in-core store. The repo already has the better pattern: `susds_max_premium_bps` is a config value inside a compiled `SUSDS_MAX_PREMIUM_BPS` outer range. Config may tighten, never loosen, which preserves canon's "over-cap configurations are unrepresentable" without forcing a recompile to retune a testnet |
 | D78 | `MAX_GAMMA` tightens from **1e18 to 5e16** (5%) | Canon's γ_max is 5% (G-48, ratified 2026-07-04). Today's 1e18 is an *arithmetic* guard, not a policy one — its NatSpec says both bounds "GUARD AN UNDERFLOW RATHER THAN A POLICY". The policy bound subsumes the arithmetic one, and the NatSpec must keep both rationales so a later reader cannot relax it back toward 1e18 without realising what else they are holding |
@@ -49,7 +49,7 @@ merits, not a move forced by the wall — an in-core layer would fit today. The 
 | D85 | **`Delays` shrinks to `{curator, grant}`.** The Guardian, Allocator, Owner and Admin carry no execution delay. `grant` applies to all five role ids | User ruling, 2026-09-16: those roles are not timelocked, so a delay field for them had no correct value. A Guardian delay in particular had only harmful values — it would postpone the emergency stop. `grant` is kept and widened to the Admin and Owner roles because an appointment to either is the fastest takeover path. `_setGrantDelay` refuses only `PUBLIC_ROLE`, so the Admin role is allowed |
 | D86 | **The Admin's levers are not sealed** | User ruling, 2026-09-16. Consequence, stated because an earlier draft claimed the opposite: **nothing in the role table is write-once.** The binders refuse a second run, but the Admin can still remap any selector with `setTargetFunctionRole`, close any target, or unwire the Guardian's veto, and instantly, because every target admin delay is 0. The Guardian cannot cancel any of it (see Caveats) |
 | D87 | **The veneer shrinks to `isCurator`** | User ruling, 2026-09-16. `isOwner`, `isAllocator` and `isGuardian` had no production consumer; off-chain readers call `hasRole`. `isCurator` has two, both in `MetaVifi`: the defend gate and the governance arm of `terminate` |
-| D88 | **`deployHubToHeadroom` carries canon's `onlyAllocatorWithinCapOrCurator`, literally**, and the Curator is not granted `ALLOCATOR_ROLE` | User ruling, 2026-09-17, after Umar's review on #172. Canon: "Allocator within the per-defend-window cap, Curator above it" (`vificore:153-155`, `:636`); a Curator escalation "does not consume this budget" (`:644`); and the escalation is not in the timelocked set, which is "registration, admission, cap step" (`:1754`). `AccessManager` maps one selector to one role, so this one function gets a purpose-built gate: **Curator first** — `isCurator(msg.sender)` passes uncapped and uncharged; otherwise the caller must hold the Allocator role and is charged against the cap. Consequences: a principal holding both roles takes the Curator path; the escalation is never timelocked, because `isCurator` ignores execution delay and a Curator cannot `schedule` an Allocator-mapped selector; a scheduled call always arrives from `VifiGovernance` and so always takes the capped Allocator path. **This row replaces two earlier states.** The first forced every Curator to hold `ALLOCATOR_ROLE`, which opened all six Allocator doors to it, and also silently capped the escalation whenever the Curator carried a delay, since the grant inherited that delay. The second recorded that forced grant as a caveat, misreading the ruling: the intent was that nothing *prevents* one principal holding both roles, never that the system *forces* it. The alternative weighed and declined was splitting the door into an Allocator selector and a Curator selector, which fits `AccessManager` natively but would have timelocked the escalation alongside admissions |
+| D88 | **`deployHubToHeadroom` carries canon's `onlyAllocatorWithinCapOrCurator`, literally**, and the Curator is not granted `ALLOCATOR_ROLE` | User ruling, 2026-09-17, after Umar's review on #172. Canon: "Allocator within the per-defend-window cap, Curator above it" (vificore-tech-spec sections 2.3 and 3.7.4); a Curator escalation "does not consume this budget" (section 3.7.4); and the escalation is not in the timelocked set, which is "registration, admission, cap step" (section 9.4). `AccessManager` maps one selector to one role, so this one function gets a purpose-built gate: **Curator first** — `isCurator(msg.sender)` passes uncapped and uncharged; otherwise the caller must hold the Allocator role and is charged against the cap. Consequences: a principal holding both roles takes the Curator path; the escalation is never timelocked, because `isCurator` ignores execution delay and a Curator cannot `schedule` an Allocator-mapped selector; a scheduled call always arrives from `VifiGovernance` and so always takes the capped Allocator path. **This row replaces two earlier states.** The first forced every Curator to hold `ALLOCATOR_ROLE`, which opened all six Allocator doors to it, and also silently capped the escalation whenever the Curator carried a delay, since the grant inherited that delay. The second recorded that forced grant as a caveat, misreading the ruling: the intent was that nothing *prevents* one principal holding both roles, never that the system *forces* it. The alternative weighed and declined was splitting the door into an Allocator selector and a Curator selector, which fits `AccessManager` natively but would have timelocked the escalation alongside admissions |
 | D82 | **Nothing keyed by currency goes in the `Currency` struct unless a swap path reads it** | `MetaVifi.currency(id)` returns `Currency memory`, and `ViFiRouter.swapRForF` / `swapFForRExactOut` each copy that struct — and `expansion` and `contraction` call *into* the router, so the copy is inside the measured path, twice per user operation. The first cut of M11 put `pausedUntil`, `cosignedAt`, `defendSpent` and `defendWindowStart` in the struct and paid ~2,200 gas per field on every swap: +11,565 (+4.27%) on `expansion`, of which only the pause read was the feature. Moving all four to their own mappings recovered 6,744 gas for 91 bytes of extra getter. Bisection pinned the mechanism exactly — the role-gate commit, which adds no field, costs +320. The struct is a payload the router copies, not a namespace for everything keyed by currency |
 
 ## Canon conflicts, and which ruling this milestone follows
@@ -59,12 +59,12 @@ document precedence. Recorded here because the PR implements one side of each.
 
 | Conflict | Sides | Latest ruling | Built |
 |---|---|---|---|
-| Curator defend cap | `architecture-map.md:244` + `overview:522` (25% binds all governance defend spend) vs `vificore:644`/`:1840` (Allocator budget only) | #98 batch, 2026-08-24 | Allocator-only. **0xumarkhatab's A2 objection on #111 (2026-09-01) argues this breaks D-J and "needs to be decided rather than assumed" — it is a review comment, not a ruling, so it is flagged, not implemented** |
-| Curator parameter changes vetoable | `architecture-map.md:332` (vetoable during timelock) vs `vificore:1717` (`setCurrencyParams`, no timelock) | OQ-20 2026-07-21 + #149 2026-08-25 | Instant and clamped; revoke covers admissions only |
-| θ exit-depth door | `core-maths.md:540` (Curator-executed, Guardian co-signed, window from forecast) vs `vificore:1546` (permissionless `foreclose`, window from measured breach) | R4, 2026-07-28 | Permissionless. `core-maths` was never updated; that staleness is reported, not corrected here |
+| Curator defend cap | architecture-map D-G + overview-tech-spec section 9.1 (25% binds all governance defend spend) vs vificore-tech-spec sections 3.7.4 and 9.8 (Allocator budget only) | #98 batch, 2026-08-24 | Allocator-only. **0xumarkhatab's A2 objection on #111 (2026-09-01) argues this breaks D-J and "needs to be decided rather than assumed" — it is a review comment, not a ruling, so it is flagged, not implemented** |
+| Curator parameter changes vetoable | architecture-map D-I (vetoable during timelock) vs vificore-tech-spec section 9.2 (`setCurrencyParams`, no timelock) | OQ-20 2026-07-21 + #149 2026-08-25 | Instant and clamped; revoke covers admissions only |
+| θ exit-depth door | core-maths section 5.7, exit clause 3 (Curator-executed, Guardian co-signed, window from forecast) vs vificore-tech-spec section 7.3 (permissionless `foreclose`, window from measured breach) | R4, 2026-07-28 | Permissionless. `core-maths` was never updated; that staleness is reported, not corrected here |
 | γ cap | G-48 5% vs `ViFiFactory.MAX_GAMMA = 1e18` | G-48, 2026-07-04 | 5% (D78) |
-| Pause class vs signature | `vificore:1628` (Rnt [0,7d], implying a runtime duration) vs `:1752` (`pause(bool,bytes32)`, no duration) | OQ-4 table, 2026-08-22 — later than the 07-30 signature ruling | Runtime duration argument |
-| Buffer-floor setter | `architecture-map.md:374` (Curator sets, rate-limited, Guardian-vetoable) vs neither component spec printing a setter | docs#139, still open | Out of scope — no vault on main to hold it |
+| Pause class vs signature | vificore-tech-spec section 7.4 (Rnt [0,7d], implying a runtime duration) vs section 9.4 (`pause(bool,bytes32)`, no duration) | OQ-4 table, 2026-08-22 — later than the 07-30 signature ruling | Runtime duration argument |
+| Buffer-floor setter | architecture-map OQ-4 (Curator sets, rate-limited, Guardian-vetoable) vs neither component spec printing a setter | docs#139, still open | Out of scope — no vault on main to hold it |
 
 ## The split
 
@@ -102,7 +102,7 @@ also put a DELEGATECALL on every `terminate`, including the permissionless colla
 | Function | Today | Role | `whenNotPaused` |
 |---|---|---|---|
 | `setFloatStrategy`, `setFactory`, `setRouter` | `onlyDeployer` | Admin, one-shot clause kept (D83) | n/a |
-| `listAdapter(address, AdmissionParams)` | registry admission | Curator, delayed (`vificore:1595`) | n/a |
+| `listAdapter(address, AdmissionParams)` | registry admission | Curator, delayed (vificore-tech-spec section 7.4) | n/a |
 | `delistAdapter(address)` | registry removal of an unwound venue | Curator, delayed | n/a |
 | `pushToHub`, `pullFromHub`, `addDepth`, `removeDepth`, `deployIdle` | `onlyDeployer` | Allocator | yes |
 | `deployHubToHeadroom` | `onlyDeployer` | Allocator within cap, Curator above | yes |
@@ -111,8 +111,9 @@ also put a DELEGATECALL on every `terminate`, including the permissionless colla
 | `putFloat`, `drawFloat` | `onlyFloatStrategy` | unchanged | yes — G-49 puts exits inside the pause |
 | `pause`, `isPaused` | — | Guardian (new) | n/a |
 | `cosignTermination` | — | Guardian (new) | n/a |
-| `terminate` — governance arm | — | Curator + recorded co-sign | n/a |
-| `terminate` — collateral arm | permissionless | unchanged | exempt |
+| `declareTermination`, the governance door (was the `terminate` governance arm) | — | Curator + recorded co-sign, through `VifiKeeper` | n/a |
+| `enforceTermination`, the θ rule door | — | permissionless, through `VifiKeeper` | yes |
+| `_forceTermination`, the collateral door, internal to `realizeForLoss` (was the `terminate` collateral arm) | permissionless | unchanged | exempt |
 | `realizeForLoss`, `markYield`, `convertExcessHeadroom` | permissionless | unchanged | exempt |
 
 The exemptions follow canon: the marks and the mandatory collateral door keep running during a
@@ -172,10 +173,10 @@ defend_cap_bps = 2_500     # Allocator defend per window, share of E_U; compiled
 
 [fees]
 max_gamma = "50000000000000000"   # 5% WAD (D78); compiled ceiling 5e16
-
-[oracle]
-max_age = 259200   # 72h (D79); compiled range [24h, 14d]
 ```
+
+The `[oracle] max_age` line that stood here is gone: D104 in `DESIGN.md` moved `O_R` to the zk
+oracle.
 
 `gamma` is WAD because it is a rate, not an amount — `MetaVifi:309`: "THE FEE SHARE IS IN BPS
 WHILE THE FEE RATE `gamma` IS IN WAD, on purpose rather than by accident."
@@ -223,7 +224,7 @@ is feature-complete against canon's modifier surface and **not** feature-parity 
 threat model. The follow-up that closes it is deploy wiring, not Solidity.
 
 Also out of scope, each for want of a subsystem on main rather than a decision: the θ door's
-grace-window tolling (no `foreclose`), the admission cap ramp (#113), and everything in
+grace-window tolling (no `foreclose`; the θ door now exists as `enforceTermination`), the admission cap ramp (#113), and everything in
 `[governance.todo]`. Issue #195 supplies the registry admission flow.
 
 ## Caveats
@@ -274,8 +275,8 @@ the ruling (2026-09-16) is that such fixes are recorded, not built. Every one is
    and it passes to whoever holds the roles later: a newly appointed or compromised Curator can
    spend it, and a new Guardian cannot retract its predecessor's consent. A co-sign on the wrong
    currency cannot be undone. **Nor can the Guardian stop it by pausing**: `terminate` carries no
-   pause gate, which matches canon — `vificore:1552` declares the governance door without one,
-   and only the θ rule door is pause-gated (`:1546`). Measured, not inferred: co-sign, pause
+   pause gate, which matches canon — vificore-tech-spec section 7.3 declares the governance door without one,
+   and only the θ rule door is pause-gated (the same section). Measured, not inferred: co-sign, pause
    (per-VFE or global), then the Curator's `terminate` succeeds. An earlier revision of the
    `cosignTermination` NatSpec claimed the pause was the Guardian's answer; that was false. The
    only stop is the Owner revoking the Curator, and the successor inherits the same co-sign.
