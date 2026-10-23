@@ -1,12 +1,15 @@
 # POC: renting the protocol
 
+This file is the record of the POC milestones (M1-M9). Later design notes and the code
+supersede parts of it; a superseded decision carries a marker that names its successor.
+
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
 > Milestones 1, 2 (M2a-M2e), 3, 4, 5, 6, 7, 8 and 9 are delivered; the round trip works end to
 > end, the airlock buckets are split, an impairment past the Vault claim realizes depth pro-rata
 > out of every VFE, a VFE that cannot carry its share can be terminated exactly, and M9's
 > collapse of the redundant surface put `MetaVifi` back under EIP-170 with the PR gate green.
-> Nothing is deployed anywhere —
-> the whole thing lives as fork tests against pinned Base mainnet.
+> At the milestones, nothing was deployed: the POC lived as fork tests against pinned Base
+> mainnet. A later Base Sepolia rehearsal is recorded in `deployments/84532.md`.
 
 ## Thesis
 
@@ -705,16 +708,16 @@ flatters, recorded under "Prior art".
 | # | Decision | Rationale |
 |---|---|---|
 | D1 | Clean room: this branch **deletes** the parent protocol; `src/` holds only POC code | Structural, not enforced. The v1 contracts, tests, scripts, snapshots and broadcast artifacts are removed on `poc/external-infra` and remain on `main`. Nothing can import code that is not in the tree, so no gate is needed — an earlier draft hardened one before this was seen |
-| D2 | Success bar: deposit → SPLIT → swap both legs → RECOMBINE → vault redeem, with idle USDC earning and marking into NAV | Guarantor lifecycle deferred |
+| D2 | Success bar: deposit → SPLIT → swap both legs → RECOMBINE → vault redeem, with idle USDC earning and marking into NAV, **superseded by [DESIGN-varq-v4-surface.md](DESIGN-varq-v4-surface.md) D115-D118** | Guarantor lifecycle deferred |
 | D3 | Fork tests only, against Base mainnet | Every counterparty real, fully reproducible, nothing left standing to operate |
-| D4 | vpAMM = vanilla full-range Uniswap v4 pool (RT/FT), no hook | Confirmed by `vifi-v4-hooks`: a vanilla pool suffices for this leg |
+| D4 | vpAMM = vanilla full-range Uniswap v4 pool (RT/FT), no hook, **superseded by [DESIGN-varq-v4-surface.md](DESIGN-varq-v4-surface.md) D108** | Confirmed by `vifi-v4-hooks`: a vanilla pool suffices for this leg |
 | D5 | ssAMM = Curve stableswap-ng pool (FT/cNGN) — **superseded by [DESIGN-custody.md](DESIGN-custody.md) D19** | Chosen over Aerodrome on evidence — see below |
-| D6 | The USDC vault is a Yearn v3 vault from the permissionless factory | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
+| D6 | The USDC vault is a Yearn v3 vault from the permissionless factory, **superseded by [DESIGN-vault.md](DESIGN-vault.md)** | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed, **superseded by D104** | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is sourced from the core's float `A_U`, not from the harness | Canon: `Valuations.nav` is `s.aU` plus every VFE's booked `NAV_LP`, so the **core** holds the positions and the vault holds a claim on `nav()`. Supersedes the earlier harness-seeded scoping |
 | D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault — **superseded by [DESIGN-custody.md](DESIGN-custody.md) D22** | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg. **The "zero owned lines" claim no longer holds**: D22 makes the G-book a share ledger inside the ssAMM hook we write and own, not a rented token — an owned-line recount is pending, tracked with the rest of the milestone |
-| D11 | `putFloat`/`drawFloat` is a Yearn TokenizedStrategy | The strategy interface is the float pair verbatim: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → the claim on `nav()`. One vault, two strategies; Yearn's debt allocator decides float versus yield and `update_max_debt_for_strategy` caps each |
+| D11 | `putFloat`/`drawFloat` is a Yearn TokenizedStrategy, **superseded by [DESIGN-vault.md](DESIGN-vault.md)** | The strategy interface is the float pair verbatim: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → the claim on `nav()`. One vault, two strategies; Yearn's debt allocator decides float versus yield and `update_max_debt_for_strategy` caps each |
 | D12 | Genesis ships first; the round trip is milestone 2 | Genesis is the deploy-script-heavy half, which is where this design claims the wiring lives |
 | D104 | **`O_R` comes from the zk oracle: one `OracleGate` and one `OracleZk` per chain, with every currency registered in them.** The Chainlink source, its feed constant and `[oracle].max_age` are removed | The OracleGate tech spec reads `O_R` from the official page itself, proved by a Reclaim (zkTLS) proof and then guarded by core-maths Definition 9. Chainlink only stood in for that page (D8) and lagged it by a day. `OracleZk` proves where a print came from; `OracleGate` decides whether to accept it, and holds each currency's guard, including `tau_stale` (so D79 goes too). One pair per chain gives one Curator door per chain. The genesis rate is a governance seed and needs no proof; the Curator binds each currency's proof request (verifier, URL prefix, and the hash of one fixed request JSON) before the currency can be created, and can rebind it when a bank changes its API. Only a proof of that exact request can move the rate. On a stale rate the mint prices at `lambda = 1` and OTC stands aside, since its premium is relative to a live `O_R`. |
 
@@ -1046,6 +1049,10 @@ genesis could have answered:
 
 ## What this does not prove
 
+This section describes milestone 1. The current code differs: `MetaVifi` is the core,
+`VifiUSDC` is the ERC-7540 vault, `vpAMMHook` guards the vpAMM, and `ssAMMHook` holds the τ
+commitment lock.
+
 D9 and D11 close the custody gap the earlier draft carried: the core holds both
 positions and books `NAV_LP`, exactly as `Valuations.nav` requires, and the
 vault's claim runs through `nav()` rather than through position ownership. There
@@ -1154,6 +1161,10 @@ central claim is that the **core** custodies the positions, and a core whose poi
 address can set custodies nothing.
 
 ## Layout
+
+This section describes milestone 1. Today the core is `src/MetaVifi.sol`, the vault is
+`src/vault/VifiUSDC.sol`, and the hooks are `src/hooks/vpAMMHook.sol` and
+`src/hooks/ssAMMHook.sol` (with the τ commitment lock).
 
 ```
 src/            Addresses, ChainlinkRateSource, FT, RT, Core, CoreFloatStrategy, interfaces/
