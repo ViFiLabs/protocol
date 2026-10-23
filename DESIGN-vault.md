@@ -400,6 +400,10 @@ lagged mark). That is a one-line change at one call site, or at most one extra r
 table — not a redesign. **So OPEN-19 blocks deploy, not development, and #178 is the thing that
 actually clears it.**
 
+**Closed since.** [Issue #178](https://github.com/ViFiLabs/protocol/issues/178) is closed.
+`vpAMMHook` admits swaps and liquidity only from the core (`DESIGN-varq-v4-surface.md` D108, D130),
+so an unprivileged caller cannot move the mark.
+
 ---
 
 ## 7. Core-side additions — the exact list
@@ -415,7 +419,7 @@ scheduling.
 | 4 | Non-rotatable vault binding | `setVault(address)` once; `putFloat`/`drawFloat` become `onlyVault` | replaces the `floatStrategy` slot. See §3: the Yearn seam must go first or two addresses reach `A_U` | **#119** (+ seam removal) | **yes** — the whole asset path |
 | 5 | Reserve scalar *(if OPEN-14 lands on answer A)* | `uint256 public reservedForVault;`<br>`function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved)` | ceiling-shaped; `drawFloat` decrements it; `FloatToHub` bounds on `aU − reservedForVault` | docs#139 | **yes** — `fund()` and claim |
 | 6 | Manager-fee accrual | `function accrueManagerFee(uint256 assets6) external onlyVault` | books an `A_U → ψ_U` reclassification (R-2) | OPEN-7 | **see §4** — before *core deploy*, not before activation |
-| 7 | Mark manipulability | — | `nav()` must not be movable by an unprivileged same-transaction action | **#178** | blocks **deploy**, not development |
+| 7 | Mark manipulability | — | `nav()` must not be movable by an unprivileged same-transaction action | **#178** | blocks **deploy**, not development; **cleared**: [issue #178](https://github.com/ViFiLabs/protocol/issues/178) is closed (D108, D130) |
 | 8 | Event-surface gate | — | admit `src/interfaces/IVifiUSDC.sol` as a second declaration site, or the first vault commit fails the hook | **#118** | **yes** — literally the first commit |
 
 | 9 | Buffer floor *(added after the note was written — see below)* | `function bufferFloor() external view returns (uint256)`; `deployableFloat()` subtracts it | canon's OQ-4 hardcoded minimum of **1% of vault NAV**; bounds **deployment** only, never `maxDraw()` | OQ-4 | no — but it is the guarantee the epoch machine's deliverability rests on |
@@ -506,7 +510,7 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 |---|---|---|
 | OPEN-7 / fees (§4) | `accrueManagerFee` at core deploy? | **RULED 2026-09-20** — fees in, `config.toml` values, compiled ceiling, no floor |
 | Build shape (§1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
-| docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
+| docs#139 / OPEN-14 | does `paid` bind the core? | **RULED 2026-10-06 and built in this repo**: the `aResU` reservation (see *PR #204 review corrections* below). Docs [issue #139](https://github.com/ViFiLabs/protocol_design_docs/issues/139) stays open until docs [PR #157](https://github.com/ViFiLabs/protocol_design_docs/pull/157) lands. Was: **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
 | docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
 | Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stood until 2026-09-27 |
 | Fulfilment's read | settled or live at `fulfillEpoch`? | **moot** — one ratio again; everything reads live `nav()` |
@@ -517,6 +521,9 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
 these depend on where committed cash sits. The `fulfillEpoch`, `fund` and claim **bodies** stay
 unwritten until OPEN-14 lands.
+
+**Since then:** OPEN-14 is built, and the `fulfillEpoch`, `fund` and claim bodies are written in
+`src/vault/VifiUSDC.sol`.
 
 ---
 
