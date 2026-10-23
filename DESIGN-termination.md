@@ -124,6 +124,10 @@ and predates both this milestone and #172.** Building claim paths over a manipul
 building on sand, so the module's claim half should not land before the mark is sound. The fix's
 shape — derive the mark from the position rather than spot, or gate the pool — is being costed.
 
+**Closed since.** [Issue #178](https://github.com/ViFiLabs/protocol/issues/178) is closed. The pool
+is no longer hookless: `vpAMMHook` admits swaps and liquidity only from the core
+(`DESIGN-varq-v4-surface.md` D108, D130), so an outsider cannot move `rho` before the touch.
+
 **A second defect the mark's placement does not close.** Marking inside the process removes the
 ordering race, but `maxDraw()` still returns `aU` outright and `drawFloat` still consults no
 custody bound. Post-touch that read overstated `value(AUM)` roughly ninefold in the audited
@@ -191,3 +195,8 @@ claimant 21,694 of 25,000; at 10x, 17,500; at 100x, 4,375. **Downward is bounded
 Proposition 1**: `rho >= 0` gives `D >= P_R`, so the claim can never exceed `W_F/P_R`, which is
 exactly `S_R` -- the over-collateralization is the defence, and there is no matching one on the
 upside. The claims can now be *written*; #178 is what makes the number they divide by trustworthy.
+
+**Closed since.** [Issue #178](https://github.com/ViFiLabs/protocol/issues/178) is closed, so it no
+longer gates the claims. `vpAMMHook` admits swaps and liquidity only from the core
+(`DESIGN-varq-v4-surface.md` D108, D130). The vpAMM is not a hookless public pool, and an outsider
+cannot skew `rho` before the touch.
