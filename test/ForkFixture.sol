@@ -216,11 +216,11 @@ abstract contract ForkFixture is Test {
     /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
     /// @dev IT BINDS THE KEEPER TO THE CORE TOO, with the one-shot `setKeeper` a deployment sends:
     /// the core's keeper doors and the factory's `createCurrency` admit that address alone.
-    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS SEED (D116). `createCurrency` pulls the rwaFiat that
-    /// pairs `W_F` from the Issuer inside its lock, through the Issuer's signed Permit2 consent
-    /// (`_admit`), so the fixture's Issuer holds `ISSUER_CNGN` of cNGN and has approved Permit2 for
-    /// all of it. A suite that registers against another rwaFiat, or names another Issuer, funds
-    /// and approves that pair itself.
+    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS STAKE AND SEED (D116). `createCurrency` pulls both
+    /// from the Issuer inside its lock, through the Issuer's signed Permit2 consent (`_admit`), so
+    /// the fixture's Issuer holds `ISSUER_USDC` of USDC and `ISSUER_CNGN` of cNGN and has approved
+    /// Permit2 for all of both. A suite that registers against another rwaFiat, or names another
+    /// Issuer, funds and approves that pair itself.
     function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
         k = new VifiKeeper(
             address(governance),
@@ -232,6 +232,8 @@ abstract contract ForkFixture is Test {
         governance.bindKeeper(address(k));
         core.setKeeper(address(k));
         keeper = k;
+        fundUSDC(issuer, ISSUER_USDC);
+        _approvePermit2(issuer, Addresses.USDC);
         fundCNGN(issuer, ISSUER_CNGN);
         _approvePermit2(issuer, Addresses.CNGN);
     }
@@ -249,29 +251,62 @@ abstract contract ForkFixture is Test {
         IERC20(token).approve(Addresses.PERMIT2, type(uint256).max);
     }
 
-    /// @notice `p.issuer`'s signed consent to seed `p` through the current keeper, with at most
-    /// `amount` of `p.rwaFiat`, valid for an hour.
-    function _seedPermit(ViFiFactory.CurrencyParams memory p, uint256 amount)
+    /// @notice `p.issuer`'s signed consent to fund `p` through the current keeper, with at most
+    /// `usdcAmount` of USDC and `rwaAmount` of `p.rwaFiat`, valid for an hour.
+    function _seedPermit(ViFiFactory.CurrencyParams memory p, uint256 usdcAmount, uint256 rwaAmount)
         internal
         returns (VifiKeeper.IssuerPermit memory)
     {
-        return _seedPermit(keeper, p, amount);
+        return _seedPermit(keeper, p, usdcAmount, rwaAmount);
     }
 
     /// @notice The same consent, for a keeper other than the most recent.
-    function _seedPermit(VifiKeeper k, ViFiFactory.CurrencyParams memory p, uint256 amount)
+    function _seedPermit(VifiKeeper k, ViFiFactory.CurrencyParams memory p, uint256 usdcAmount, uint256 rwaAmount)
         internal
         returns (VifiKeeper.IssuerPermit memory permit)
     {
         permit = VifiKeeper.IssuerPermit({
-            amount: amount, nonce: permitNonce++, deadline: block.timestamp + 1 hours, signature: ""
+            usdcAmount: usdcAmount,
+            rwaAmount: rwaAmount,
+            nonce: permitNonce++,
+            deadline: block.timestamp + 1 hours,
+            signature: ""
         });
-        permit.signature = _sign(
+        permit.signature = _signSeed(k, p, _permitted(Addresses.USDC, usdcAmount, p.rwaFiat, rwaAmount), permit);
+    }
+
+    /// @notice `p.issuer`'s signature over `permitted` under `permit`'s nonce and deadline. The
+    /// keeper redeems USDC then rwaFiat; a test that signs another batch passes it here.
+    function _signSeed(
+        VifiKeeper k,
+        ViFiFactory.CurrencyParams memory p,
+        ISignatureTransfer.TokenPermissions[] memory permitted,
+        VifiKeeper.IssuerPermit memory permit
+    ) internal returns (bytes memory) {
+        return _sign(
             keyOf[p.issuer],
             Permit2Digest.seedDigest(
-                block.chainid, Addresses.PERMIT2, address(k), p, _genesisRate(p), amount, permit.nonce, permit.deadline
+                block.chainid,
+                Addresses.PERMIT2,
+                address(k),
+                p,
+                _genesisRate(p),
+                permitted,
+                permit.nonce,
+                permit.deadline
             )
         );
+    }
+
+    /// @notice A two-entry Permit2 batch, in the order given.
+    function _permitted(address token0, uint256 amount0, address token1, uint256 amount1)
+        internal
+        pure
+        returns (ISignatureTransfer.TokenPermissions[] memory permitted)
+    {
+        permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: token0, amount: amount0});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: token1, amount: amount1});
     }
 
     /// @notice The rate `p`'s gate holds for it, which the genesis is built at and the Issuer signs.
@@ -293,7 +328,9 @@ abstract contract ForkFixture is Test {
 
     /// @notice The same admission, through a keeper other than the most recent.
     function _admit(VifiKeeper k, ViFiFactory.CurrencyParams memory p) internal returns (bytes32) {
-        return k.createCurrency(p, _seedPermit(k, p, type(uint256).max));
+        // A local, not an argument: the call's ABI encoder is out of stack inside `Mint.t.sol` otherwise.
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(k, p, type(uint256).max, type(uint256).max);
+        return k.createCurrency(p, permit);
     }
 
     /// @dev REFUSES A SIGNER WITH CODE ON THE FORK. A `makeAddr` label's key is public, and some
@@ -309,6 +346,10 @@ abstract contract ForkFixture is Test {
     /// @dev The cNGN `_deployKeeper` gives the fixture's Issuer for genesis seeds, 6 dp: far more
     /// than any suite's `W_F` pairs with.
     uint256 internal constant ISSUER_CNGN = 1e30;
+
+    /// @dev The USDC `_deployKeeper` gives the fixture's Issuer for genesis stakes, 6 dp: a
+    /// billion dollars, far more than any suite's `iota * Delta^gen_U`.
+    uint256 internal constant ISSUER_USDC = 1e15;
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts
     /// totalSupply, which keeps a token's own invariants intact.

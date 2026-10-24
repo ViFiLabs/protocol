@@ -2,12 +2,14 @@
 pragma solidity 0.8.30;
 
 import {console} from "@forge-std/console.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice The Issuer's consent to seed one currency (#235): a Permit2 signature over the exact
+/// @notice The Issuer's consent to fund one currency's genesis (issue #235, issue #336): a Permit2 batch
+/// signature for the USDC stake and the rwaFiat seed, over the exact
 /// `CurrencyParams` the Curator's admission will register and the file's `genesis_rate`, written
 /// for `propose-currency-admission`.
 /// @dev RUNS AFTER `deploy-currency-hooks`, because the params it signs name both hooks. It sends
@@ -38,7 +40,8 @@ contract SignIssuerPermit is ScriptUtils {
         ViFiFactory.CurrencyParams memory p = Deploy.resolveCurrency(toml, block.chainid, gate, ssammHook, varqHook);
 
         permit = VifiKeeper.IssuerPermit({
-            amount: Deploy.seedAmountAtGenesis(toml, block.chainid),
+            usdcAmount: GenesisMath.issuerUsdc(p.provision),
+            rwaAmount: Deploy.seedAmountAtGenesis(toml, block.chainid),
             nonce: Deploy.issuerPermitNonce(VifiKeeper(keeper), p.currencyName, block.chainid),
             deadline: deadline,
             signature: ""
@@ -56,7 +59,8 @@ contract SignIssuerPermit is ScriptUtils {
         console.log("currency:         %s", p.currencyName);
         console.log("issuer:           %s", p.issuer);
         console.log("genesis O_R:      %s", genesisRate);
-        console.log("seed cap (raw):   %s", permit.amount);
+        console.log("USDC cap (6dp):   %s", permit.usdcAmount);
+        console.log("seed cap (raw):   %s", permit.rwaAmount);
         console.log("nonce:            %s", permit.nonce);
         console.log("deadline:         %s", permit.deadline);
         console.log("digest:           %s", vm.toString(digest));

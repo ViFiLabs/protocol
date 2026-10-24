@@ -346,8 +346,10 @@ deploy-vifi: check-password check-sender check-rpc
 		--broadcast
 
 # Step 3: fund the float, the whole door into A_U. The LP approves the float asset and deposits
-# into the LP vault in one forge script. `LP_VAULT` is the `vifiUSDC` `deploy-vifi` printed, from
-# this chain's committed broadcast record. `FLOAT_AMOUNT` is raw 6 dp.
+# into the LP vault in one forge script. Each genesis draws only its vault leg, 90% of the
+# provision's USDC; the Issuer pays the other 10% and all of the rwaFiat (issue #336). `LP_VAULT` is
+# the `vifiUSDC` `deploy-vifi` printed, from this chain's committed broadcast record. `FLOAT_AMOUNT`
+# is raw 6 dp.
 #   make fund-float CHAIN_ID=84532 LP_VAULT=0x...
 #   make fund-float CHAIN_ID=8453  LP_VAULT=0x...
 fund-float-simulate: check-lp-password check-lp-sender check-rpc check-lp-vault
@@ -370,8 +372,8 @@ fund-float: check-lp-password check-lp-sender check-rpc check-lp-vault
 # There is no router step: swaps go through each currency's VARQ pool (D107), which
 # the Curator's admission batch opens, and any v4 router can walk it.
 #
-# ADMISSION NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the
-# whole provision out of A_U, and the only way in is putFloat, which is
+# ADMISSION NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws 90% of the
+# provision's USDC out of A_U (the Issuer pays the rest), and the only way in is putFloat, which is
 # onlyVault -- i.e. an LP depositing USDC into the VifiUSDC
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # propose-currency-admission refuses an unfunded float before writing the batch.
@@ -461,28 +463,29 @@ prepare-sepolia-fiat: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# The Issuer approves Permit2 for exactly the genesis seed of $(CURRENCY_CONFIG), at its
-# genesis_rate. Signed by the file's `issuer`; on a mock chain (no USDC mapped) a short balance is
-# minted from the open-mint MockFiat first. The approval alone moves nothing: the keeper pulls the
-# seed only against the Issuer's signed permit (sign-issuer-permit, #235). It needs no hooks, so
-# it can run any time before admission. A Safe Issuer runs it with ISSUER_PASSWORD unset: it sends
-# nothing and writes output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.
-#   make approve-issuer CURRENCY=ttd CHAIN_ID=84532
+# The Issuer approves Permit2 for exactly the genesis USDC stake (10% of the provision, issue #336) and
+# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`; on a
+# mock chain (no USDC mapped) a short balance is minted from the open-mint MockUSDC and MockFiat
+# first, and `USDC=` names that mock. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
+# (sign-issuer-permit, #235). It needs no hooks, so it can run any time before admission. A Safe
+# Issuer runs it with ISSUER_PASSWORD unset: it sends nothing and writes
+# output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.
+#   make approve-issuer CURRENCY=ttd CHAIN_ID=84532 USDC=0x...
 approve-issuer-simulate: check-issuer-sender check-rpc
 	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
 		$(ISSUER_SIGNER_FLAGS) $(FORGE_SCRIPT_TX_FLAGS) \
-		--sig "run(string)" $(CURRENCY_CONFIG) \
+		--sig "run(string,address)" $(CURRENCY_CONFIG) $(USDC) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 approve-issuer: check-issuer-sender check-rpc
 	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
 		$(ISSUER_SIGNER_FLAGS) $(FORGE_SCRIPT_TX_FLAGS) \
-		--sig "run(string)" $(CURRENCY_CONFIG) \
+		--sig "run(string,address)" $(CURRENCY_CONFIG) $(USDC) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
-# The Issuer's consent to seed exactly this currency (#235): a Permit2 signature over the full
-# CurrencyParams, hooks included, and the file's genesis_rate, so it runs after
-# deploy-currency-hooks. Sends no transaction, so it has no -simulate twin. An EOA Issuer signs with
+# The Issuer's consent to fund exactly this currency's genesis (issue #235, issue #336): one Permit2 batch
+# signature for the USDC stake and the rwaFiat seed, over the full CurrencyParams, hooks included,
+# and the file's genesis_rate, so it runs after deploy-currency-hooks. Sends no transaction, so it has no -simulate twin. An EOA Issuer signs with
 # its keystore; a contract (Safe) Issuer runs it with ISSUER_PASSWORD unset and gets the digest to
 # sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's delay, which
 # propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.

@@ -157,7 +157,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
     function test_createCurrency_revertsForAFeeOnTransferRwaFiat() public {
         fiat.setFeeBps(100);
         ViFiFactory.CurrencyParams memory p = _params(_deployHookFor(SSAMM_A));
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
 
         vm.expectPartialRevert(IERC20Errors.ERC20InsufficientBalance.selector);
         keeper.createCurrency(p, permit);

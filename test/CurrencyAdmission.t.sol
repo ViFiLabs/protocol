@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
@@ -72,14 +73,15 @@ contract CurrencyAdmissionTest is Test {
     address internal guardian = makeAddr("guardian");
     /// @dev The Owner seat must hold code; a stand-in contract, kept to grant a delayed Curator.
     address internal ownerHolder;
-    /// @dev Funded above the four provisions' exact sum (635,000 USDC). The current reserve/
-    /// impairment accounting (`MetaVifi._impairmentResidual`) holds back a few thousand USDC of
-    /// the float across the three earlier registrations before the fourth is admitted, and the
-    /// vault's configured entry fee (`[vault_fees].entry_bps`) takes a slice of the deposit
-    /// itself; funding the float at a round surplus absorbs both without pinning either figure
-    /// here.
-    uint256 internal constant FLOAT = 700_000e6;
+    /// @dev The float legs of the four provisions sum to 571,500 USDC (90% of 635,000; the Issuers
+    /// pay the other 63,500). The fourth admission also has to clear the buffer floor, `navL() / 100`,
+    /// and the vault's entry fee (`[vault_fees].entry_bps`, 25) takes a slice of the deposit, so the
+    /// least that admits all four is 571,500 / 0.99 / 0.9975 = 578,719.2 USDC. 580,000 is the round
+    /// figure `script/README.md` documents, and this test is what keeps that figure true.
+    uint256 internal constant FLOAT = 580_000e6;
     uint256 internal constant TOTAL_PROVISIONS = 635_000e6;
+    uint256 internal constant TOTAL_FLOAT_LEGS = 571_500e6;
+    uint256 internal constant TOTAL_ISSUER_STAKES = 63_500e6;
 
     MockUSDC internal usdc;
     Deploy.Genesis internal g;
@@ -127,14 +129,17 @@ contract CurrencyAdmissionTest is Test {
     }
 
     /// @dev What `sign-issuer-permit` produces for `p`: the Issuer's signature over exactly these
-    /// params at `genesisRate`, capped at `amount`, valid for `delay` plus a day.
-    function _signIssuerPermit(ViFiFactory.CurrencyParams memory p, uint256 genesisRate, uint256 amount, uint32 delay)
-        internal
-        view
-        returns (VifiKeeper.IssuerPermit memory permit)
-    {
+    /// params at `genesisRate`, capped at `usdcAmount` and `rwaAmount`, valid for `delay` plus a day.
+    function _signIssuerPermit(
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        uint256 usdcAmount,
+        uint256 rwaAmount,
+        uint32 delay
+    ) internal view returns (VifiKeeper.IssuerPermit memory permit) {
         permit = VifiKeeper.IssuerPermit({
-            amount: amount,
+            usdcAmount: usdcAmount,
+            rwaAmount: rwaAmount,
             nonce: Deploy.issuerPermitNonce(g.keeper, p.currencyName, block.chainid),
             deadline: block.timestamp + delay + 1 days,
             signature: ""
@@ -160,7 +165,7 @@ contract CurrencyAdmissionTest is Test {
         delay = Deploy.curatorDelay(
             g.governance, curator, Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, lastPermit)
         );
-        lastPermit = _signIssuerPermit(p, oracle.genesisRate, approved, delay);
+        lastPermit = _signIssuerPermit(p, oracle.genesisRate, GenesisMath.issuerUsdc(p.provision), approved, delay);
         lastParams = p;
         calls = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p, lastPermit);
         Deploy.checkIssuerPermit(g.keeper, p, oracle.genesisRate, lastPermit, approved, delay);
@@ -191,9 +196,13 @@ contract CurrencyAdmissionTest is Test {
         (p.ssammHook, p.varqHook) = _deployHooks(p.ssammA, Deploy.resolveCommitmentLock(toml));
 
         approved = Deploy.previewSeedRwaAmount(p, oracle.genesisRate);
+        uint256 stake = GenesisMath.issuerUsdc(p.provision);
         fiat.mint(deployer, approved);
-        vm.prank(deployer);
+        usdc.mint(deployer, stake);
+        vm.startPrank(deployer);
         fiat.approve(Addresses.PERMIT2, approved);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, stake);
+        vm.stopPrank();
 
         (SafeBatch.Call[] memory calls, uint32 delay) = _propose(oracle, request, p, approved);
         assertEq(calls.length, 3, "register, bind, create");
@@ -208,12 +217,14 @@ contract CurrencyAdmissionTest is Test {
     }
 
     /// @dev Review focus 2: two 6-dp and two 18-dp rwaFiat legs, each approved to Permit2 and
-    /// signed for exactly what genesis pulls, and together drawing the whole float.
+    /// signed for exactly what genesis pulls, and together drawing 90% of the four provisions.
     function test_admission_admitsAllFourCurrencies() public {
         string[4] memory files =
             ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
         uint256[4] memory runbook = [uint256(13_954_500e6), 64_219_050e6, 207_500e18, 16_000_000e18];
         uint256 drawn;
+        uint256 aUBefore = g.metaVifi.aU();
+        uint256 custodyBefore = usdc.balanceOf(address(g.metaVifi));
         for (uint256 i = 0; i < files.length; i++) {
             (bytes32 id, uint256 approved) = _admit(files[i]);
             (, uint256 rwaAmount) = g.factory.seedAmounts(id);
@@ -223,6 +234,10 @@ contract CurrencyAdmissionTest is Test {
             drawn += g.metaVifi.currency(id).provision;
         }
         assertEq(drawn, TOTAL_PROVISIONS, "100k + 185k + 250k + 100k");
+        assertEq(aUBefore - g.metaVifi.aU(), TOTAL_FLOAT_LEGS, "the float paid 90% of each provision");
+        assertEq(
+            usdc.balanceOf(address(g.metaVifi)) - custodyBefore, TOTAL_ISSUER_STAKES, "and the Issuers paid the rest"
+        );
     }
 
     /// @dev Review focus 1: a second prepare after hooks already exist mines past them.
@@ -474,10 +489,14 @@ contract CurrencyAdmissionTest is Test {
         p.ssammHook = makeAddr("ssamm hook");
         p.varqHook = makeAddr("varq hook");
         seed = Deploy.previewSeedRwaAmount(p, _ngnRate());
+        uint256 stake = GenesisMath.issuerUsdc(p.provision);
         fiat.mint(deployer, seed);
-        vm.prank(deployer);
+        usdc.mint(deployer, stake);
+        vm.startPrank(deployer);
         fiat.approve(Addresses.PERMIT2, seed);
-        permit = _signIssuerPermit(p, _ngnRate(), seed, delay);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, stake);
+        vm.stopPrank();
+        permit = _signIssuerPermit(p, _ngnRate(), stake, seed, delay);
     }
 
     /// @dev The NGN file's `genesis_rate`, which the admission batch registers on the gate.
@@ -517,8 +536,49 @@ contract CurrencyAdmissionTest is Test {
 
     function test_checkIssuerPermit_refusesACapBelowTheSeed() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
-        permit.amount = seed - 1;
+        permit.rwaAmount = seed - 1;
         vm.expectRevert(bytes("issuer permit below the seed: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
+    /// @dev The USDC stake is the second leg of the one signature (issue #336): each of its checks is
+    /// refused by name before a batch is written.
+    function test_checkIssuerPermit_refusesACapBelowTheUsdcStake() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        permit.usdcAmount = GenesisMath.issuerUsdc(p.provision) - 1;
+        vm.expectRevert(bytes("issuer permit below the USDC stake: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
+    /// @dev One token would need one allowance for both amounts, and `approve-issuer` sets one.
+    function test_checkIssuerPermit_refusesAUsdcRwaFiatLeg() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        p.rwaFiat = address(usdc);
+        vm.expectRevert(bytes("rwaFiat is the core USDC"));
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
+    function test_checkIssuerPermit_refusesAnIssuerShortOfTheSeed() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.prank(deployer);
+        MockFiat(p.rwaFiat).transfer(makeAddr("elsewhere"), 1);
+        vm.expectRevert(bytes("issuer rwa balance: run approve-issuer"));
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
+    function test_checkIssuerPermit_refusesWithoutTheUsdcApproval() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.prank(deployer);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, GenesisMath.issuerUsdc(p.provision) - 1);
+        vm.expectRevert(bytes("issuer USDC approval: run approve-issuer"));
+        permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
+    }
+
+    function test_checkIssuerPermit_refusesAnIssuerShortOfTheUsdcStake() public {
+        (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
+        vm.prank(deployer);
+        IERC20(address(usdc)).transfer(makeAddr("elsewhere"), 1);
+        vm.expectRevert(bytes("issuer USDC balance: run approve-issuer"));
         permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
@@ -542,10 +602,14 @@ contract CurrencyAdmissionTest is Test {
     /// same file is refused by name.
     function test_checkIssuerPermit_refusesASpentNonce() public {
         (, uint256 approved) = _admit("config/ngn.config.toml");
-        // Admission spent the Permit2 allowance too; restore it so the nonce is what refuses.
+        // Admission spent both Permit2 allowances too; restore them so the nonce is what refuses.
+        uint256 stake = GenesisMath.issuerUsdc(lastParams.provision);
         MockFiat(lastParams.rwaFiat).mint(deployer, approved);
-        vm.prank(deployer);
+        usdc.mint(deployer, stake);
+        vm.startPrank(deployer);
         MockFiat(lastParams.rwaFiat).approve(Addresses.PERMIT2, approved);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, stake);
+        vm.stopPrank();
         vm.expectRevert(bytes("issuer permit nonce spent: run sign-issuer-permit"));
         permitCheck.check(g.keeper, lastParams, _ngnRate(), lastPermit, approved, 0);
     }
@@ -564,10 +628,15 @@ contract CurrencyAdmissionTest is Test {
     function test_issuerPermitFile_roundTrips() public {
         IssuerPermitFileWrapper files = new IssuerPermitFileWrapper();
         VifiKeeper.IssuerPermit memory permit = VifiKeeper.IssuerPermit({
-            amount: 13_954_500e6, nonce: type(uint256).max - 5, deadline: 1_900_000_000, signature: hex"aabbcc"
+            usdcAmount: 10_000e6,
+            rwaAmount: 13_954_500e6,
+            nonce: type(uint256).max - 5,
+            deadline: 1_900_000_000,
+            signature: hex"aabbcc"
         });
         VifiKeeper.IssuerPermit memory back = files.read(files.write(permit));
-        assertEq(back.amount, permit.amount, "amount");
+        assertEq(back.usdcAmount, permit.usdcAmount, "USDC cap");
+        assertEq(back.rwaAmount, permit.rwaAmount, "seed cap");
         assertEq(back.nonce, permit.nonce, "a full-width nonce survives JSON");
         assertEq(back.deadline, permit.deadline, "deadline");
         assertEq(back.signature, permit.signature, "signature");

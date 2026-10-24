@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -373,7 +374,7 @@ library Deploy {
         p.vpammTickSpacing = SafeCast.toInt24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream checks by name: it
-        // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
+        // funds the genesis USDC stake and rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
     }
 
@@ -411,7 +412,7 @@ library Deploy {
     {
         uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
         uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
-        rwaAmount = wF / scale;
+        rwaAmount = Math.ceilDiv(wF, scale);
     }
 
     /// @notice The rwaFiat the Issuer's genesis seed pulls, at the file's `genesis_rate`: what it
@@ -456,31 +457,27 @@ library Deploy {
         return uint256(keccak256(abi.encode("vifi.issuer-permit", address(keeper_), currencyName, chainId)));
     }
 
-    /// @notice The digest the Issuer signs to consent to seeding exactly `p` at `genesisRate`
-    /// through `keeper_`.
+    /// @notice The digest the Issuer signs to consent to funding exactly `p` at `genesisRate`
+    /// through `keeper_`: the USDC stake, then the rwaFiat seed, in `VifiKeeper`'s order.
     function issuerPermitDigest(
         VifiKeeper keeper_,
         ViFiFactory.CurrencyParams memory p,
         uint256 genesisRate,
         VifiKeeper.IssuerPermit memory permit
     ) internal view returns (bytes32) {
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: keeper_.usdc(), amount: permit.usdcAmount});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.rwaAmount});
         return Permit2Digest.seedDigest(
-            block.chainid,
-            Addresses.PERMIT2,
-            address(keeper_),
-            p,
-            genesisRate,
-            permit.amount,
-            permit.nonce,
-            permit.deadline
+            block.chainid, Addresses.PERMIT2, address(keeper_), p, genesisRate, permitted, permit.nonce, permit.deadline
         );
     }
 
     /// @notice Refuses an admission whose Issuer permit `createCurrency` would refuse, naming the
     /// step that fixes it, before a Curator batch is written.
-    /// @dev `genesisRate` is the rate the batch registers on the gate. `delay` is the Curator's
-    /// execution delay: a scheduled admission redeems the permit only after it, so the deadline
-    /// must fall later.
+    /// @dev `genesisRate` is the rate the batch registers on the gate. `seed` is the rwaFiat seed;
+    /// the USDC stake is `GenesisMath.issuerUsdc`. `delay` is the Curator's execution delay: a
+    /// scheduled admission redeems the permit only after it, so the deadline must fall later.
     function checkIssuerPermit(
         VifiKeeper keeper_,
         ViFiFactory.CurrencyParams memory p,
@@ -489,8 +486,15 @@ library Deploy {
         uint256 seed,
         uint32 delay
     ) internal view {
+        uint256 stake = GenesisMath.issuerUsdc(p.provision);
+        IERC20 usdc = IERC20(keeper_.usdc());
+        require(p.rwaFiat != address(usdc), "rwaFiat is the core USDC");
+        require(usdc.balanceOf(p.issuer) >= stake, "issuer USDC balance: run approve-issuer");
+        require(usdc.allowance(p.issuer, Addresses.PERMIT2) >= stake, "issuer USDC approval: run approve-issuer");
+        require(IERC20(p.rwaFiat).balanceOf(p.issuer) >= seed, "issuer rwa balance: run approve-issuer");
         require(IERC20(p.rwaFiat).allowance(p.issuer, Addresses.PERMIT2) >= seed, "issuer approval: run approve-issuer");
-        require(permit.amount >= seed, "issuer permit below the seed: run sign-issuer-permit");
+        require(permit.usdcAmount >= stake, "issuer permit below the USDC stake: run sign-issuer-permit");
+        require(permit.rwaAmount >= seed, "issuer permit below the seed: run sign-issuer-permit");
         require(
             permit.deadline > block.timestamp + delay, "issuer permit expires before admission: re-sign it later-dated"
         );
