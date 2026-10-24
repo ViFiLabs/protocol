@@ -28,7 +28,7 @@ PoolManager and AYC vault a network rents, with zero where it rents none, and
 
 Either mismatch is refused before a transaction is sent, and the result must hold code. Base
 mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager,
-so it takes both, which are the step 0 mocks. Circle's Sepolia USDC is deliberately
+so it takes both, which are the step 0 mocks (`approve-issuer` takes `USDC=` too). Circle's Sepolia USDC is deliberately
 unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
 
@@ -350,7 +350,9 @@ The hook addresses are public for the whole delay: if anyone initializes a pool 
 first, the hook is stranded, the execute batch reverts, and admission restarts with new hooks.
 Record both Safe and on-chain transaction hashes, the chain ID,
 each target, created addresses, and the observed result in `deployments/<chainId>.md`.
-`MetaVifi.navLP(id)` is non-zero once admission has executed.
+`MetaVifi.navLP(id)` is non-zero once admission has executed. Check the money too: `aU()` fell by the
+currency's float USDC in the table above, the core's USDC balance rose by its Issuer USDC, and
+`navL()` did not change.
 
 ## Rebinding a proof request
 
