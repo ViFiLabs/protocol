@@ -313,11 +313,10 @@ contract ssAMMHook is BaseCustomCurve {
     /// VifiKeeper entry opens a lock of its own, which reverts `AlreadyUnlocked` inside the one this
     /// transfer runs in (`v4-core/src/PoolManager.sol:105`). The core's shared `nonReentrant` guard
     /// on `addLiquidity`, `removeLiquidity` and `claimBook` refuses the same re-entry again.
-    /// @dev IT CAN STILL SWAP THIS POOL. While the keeper's lock is open, any contract may call
-    /// `PoolManager.swap` without a lock of its own, so a hostile leg can swap the ssAMM between
-    /// `_getAmountIn` (reserves already written) and here (shares not yet credited). That moves no
-    /// value: the shares were priced in `_getAmountIn`, and a swap conserves `D`, so what those
-    /// shares own is the same with or without it.
+    /// @dev A SWAP ON THIS POOL REVERTS HERE. While the keeper's lock is open, any contract may call
+    /// `PoolManager.swap` without a lock of its own, so a hostile leg can try to swap the ssAMM between
+    /// `_getAmountIn` (reserves already written) and here (shares not yet credited). The swap ends in
+    /// `MetaVifi.syncTheta`, which is `nonReentrant` and so refuses it inside the core's door.
     /// @dev The core always PAYS; the owner is `userInputSalt` (D115). The core holds the legs for
     /// the length of one call and the owner VifiKeeper named must end up holding the shares, and
     /// this ledger has no transfer and no admin move, so a claim credited to the wrong address is

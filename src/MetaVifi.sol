@@ -2457,7 +2457,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
 
     /// @notice Moves `id`'s theta breach clock after a swap on its ssAMM book.
     /// @dev Only that currency's ssAMM hook may call it.
-    function syncTheta(bytes32 id) external {
+    /// @dev `nonReentrant`: a swap on the ssAMM book inside another door would move the clock on a
+    /// half-written book. The shared guard refuses that swap here.
+    function syncTheta(bytes32 id) external nonReentrant {
         if (msg.sender != address(_currency(id).ssammKey.hooks)) revert NotAuthorized(msg.sender, msg.sig);
         _syncTheta(id);
     }
