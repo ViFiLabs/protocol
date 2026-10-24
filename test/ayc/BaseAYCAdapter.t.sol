@@ -24,7 +24,7 @@ contract BaseAYCAdapterTest is Test {
     }
 
     function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory) {
-        return DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS);
+        return DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days);
     }
 
     function _deposit(uint256 amount) internal {

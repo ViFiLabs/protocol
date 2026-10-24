@@ -15,7 +15,7 @@ contract AycLibHarness {
     }
 
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external {
-        AycLib.listAdapter(registry, i_usdc, venue, params);
+        AycLib.listAdapter(registry, i_usdc, venue, params, 7 days);
     }
 
     function delistAdapter(address venue) external {
@@ -55,11 +55,15 @@ contract AycLibHarness {
         return AycLib.value(registry, aycMarked);
     }
 
-    function aycStatus() external view returns (uint256, address[] memory) {
-        return AycLib.status(registry, aycMarked);
+    function frozenHeld() external view returns (uint256 held) {
+        (,, held) = AycLib.status(registry, aycMarked);
     }
 
-    function snapshot() external view returns (uint256, uint256[] memory, bool[] memory) {
-        return AycLib.snapshot(registry, aycMarked);
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable) {
+        (total, unreadable,) = AycLib.status(registry, aycMarked);
+    }
+
+    function snapshot() external view returns (uint256 total, uint256[] memory values, bool[] memory readable) {
+        (total, values, readable,) = AycLib.snapshot(registry, aycMarked);
     }
 }

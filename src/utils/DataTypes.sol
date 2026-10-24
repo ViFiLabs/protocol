@@ -6,15 +6,26 @@ library DataTypes {
     /*                         AYC types                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev How a venue read ends: a trusted value, an answer with a stale or future price time,
+    /// or no answer.
+    enum VenueState {
+        Trusted,
+        Stale,
+        Unreadable
+    }
+
     struct AdmissionParams {
         uint256 exposureCap; // Remaining principal, USDC 6 decimals.
         uint256 maxGainBps; // Maximum admitted gain over principal, bps.
+        uint256 maxAge; // Maximum price age, seconds.
+        uint256 freezeWindow; // How long a silent venue closes the vault's price doors, seconds.
     }
 
     struct AycRegistry {
         address[] venues;
         mapping(address venue => bool listed) listed;
         mapping(address venue => AdmissionParams params) params;
+        mapping(address venue => uint256 since) silentSince; // First mark that saw it silent.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

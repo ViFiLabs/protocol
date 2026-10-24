@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Addresses} from "src/utils/Addresses.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -34,6 +35,6 @@ library BackingBound {
     /// @dev The bound's RIGHT side, canon's `value(AUM)`: idle USDC plus the venue's own
     /// realizable preview of the whole held position.
     function valueAum(MetaVifi meta) internal view returns (uint256) {
-        return IERC20(Addresses.USDC).balanceOf(address(meta)) + meta.aycValue();
+        return IERC20(Addresses.USDC).balanceOf(address(meta)) + aycValueOf(meta);
     }
 }

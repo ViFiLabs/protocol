@@ -19,7 +19,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {AycLib} from "src/lib/AycLib.sol";
+import {AycLib, AYC_MAX_AGE_MIN, AYC_MAX_AGE_MAX} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -177,9 +177,22 @@ library Deploy {
         require(maxGainBps <= 10_000, "max_gain_bps");
     }
 
-    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled.
+    /// @dev Maximum price age in seconds, fixed at listing inside the compiled 1 to 30 day range.
+    function resolveMaxAge(string memory toml) internal pure returns (uint256 maxAge) {
+        maxAge = _tolerantUint(toml, ".ayc.max_age");
+        require(maxAge >= AYC_MAX_AGE_MIN && maxAge <= AYC_MAX_AGE_MAX, "max_age");
+    }
+
+    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
+    /// freeze window is seconds, and zero means no silent-venue freeze. The core refuses a window
+    /// above `pause_max` at listing, by name (`AYC__FreezeWindowOutOfRange`), so it is not guarded here.
     function resolveAdmissionParams(string memory toml) internal pure returns (DataTypes.AdmissionParams memory) {
-        return DataTypes.AdmissionParams(_tolerantUint(toml, ".ayc.exposure_cap"), resolveMaxGainBps(toml));
+        return DataTypes.AdmissionParams(
+            _tolerantUint(toml, ".ayc.exposure_cap"),
+            resolveMaxGainBps(toml),
+            resolveMaxAge(toml),
+            _tolerantUint(toml, ".ayc.freeze_window")
+        );
     }
 
     /// @dev `SusdsAdapter.maxPremiumBps`, how far above par sUSDS may be priced before a
@@ -1006,8 +1019,8 @@ library Deploy {
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
-    /// @dev No re-point: `exposureCap` and `maxGainBps` are fixed at listing, and a venue leaves only
-    /// through `delistAdapterCall`. Cap changes belong to issue #113.
+    /// @dev No re-point: `exposureCap`, `maxGainBps`, `maxAge` and `freezeWindow` are fixed at
+    /// listing, and a venue leaves only through `delistAdapterCall`. Cap changes belong to issue #113.
     function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
         internal
         pure

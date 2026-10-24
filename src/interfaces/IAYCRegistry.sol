@@ -8,9 +8,14 @@ interface IAYCRegistry {
      * @notice Lists a synchronous USDC venue and fixes its admission row.
      * @dev    Curator-gated through governance, including its execution delay. A venue cannot
      *         be listed twice while it is listed. No assets move at listing. A zero cap blocks
-     *         deposits but does not remove the venue; use delistAdapter for that.
+     *         deposits but does not remove the venue; use delistAdapter for that. A price older
+     *         than maxAge makes the venue silent. A silent venue with a non-zero watermark closes
+     *         the doors that strike a vault price: VifiUSDC.deposit, mint, and fulfillEpoch. The
+     *         freeze lasts freezeWindow from the first mark that sees the silence; zero means no
+     *         freeze.
      * @param  venue  The adapter bound to this core and its USDC token.
-     * @param  params The remaining-principal cap [USDC 6d] and gain ceiling [bps, 0..10,000].
+     * @param  params The principal cap [USDC 6d], gain ceiling [bps, 0..10,000], fixed maximum
+     *                price age [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
      */
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
@@ -30,7 +35,9 @@ interface IAYCRegistry {
      * @dev    Allocator-gated and paused by the global stop. Cap checks use remaining cost basis,
      *         never the donation-sensitive valuation. Assets back all buckets together, so the
      *         deposit is not bounded by allocatable float. Token transfer enforces idle custody.
-     *         No bucket moves except actual deposit friction, which is charged to float.
+     *         No bucket moves except actual deposit friction, which is charged to float. It
+     *         reverts when the venue is silent (unreadable or older than maxAge), because it moves
+     *         existing backing and adds none.
      * @param  venue  The listed adapter.
      * @param  amount The nominal deposit [USDC 6d].
      */
@@ -40,7 +47,8 @@ interface IAYCRegistry {
      * @notice Returns a venue's fixed admission row.
      * @dev    An unlisted address returns zeros. Use enumeration to distinguish a zero-cap listing.
      * @param  venue  The adapter address.
-     * @return params The principal cap [USDC 6d] and gain ceiling [bps].
+     * @return params The principal cap [USDC 6d], gain ceiling [bps], fixed maximum price age
+     *                [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
      */
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
 
@@ -58,20 +66,15 @@ interface IAYCRegistry {
     function adapters(uint256 index) external view returns (address venue);
 
     /**
-     * @notice Returns aggregate AYC value with failed-read venues held at their watermarks.
+     * @notice Returns aggregate AYC value, the silent venues, and the held value that closes the
+     *         vault's price doors.
      * @dev    Values depend on external vault previews and can change or be manipulated. A held
-     *         watermark is stale, not a promise of cash. Never use this return as a settlement
-     *         price or an assertion of available liquidity. Use aycStatus to inspect failed reads.
-     * @return total The sum of admitted values or failed-read watermarks [USDC 6d].
+     *         watermark is stale, not a promise of cash. Never use `total` as a settlement price or
+     *         an assertion of available liquidity. The immutable vault reverts deposit, mint, and
+     *         fulfillEpoch while `frozenHeld` is non-zero.
+     * @return total      The sum of admitted values or silent-venue watermarks [USDC 6d].
+     * @return unreadable The unreadable or stale adapters, in listing order.
+     * @return frozenHeld The watermarks of silent venues still inside their freezeWindow [USDC 6d].
      */
-    function aycValue() external view returns (uint256 total);
-
-    /**
-     * @notice Returns the same total as aycValue and the venues whose reads failed.
-     * @dev    External previews can be manipulated and watermarks can be stale. This is a status
-     *         read, never a settlement price or a guarantee that any venue can pay.
-     * @return total      Aggregate AYC value, with watermark fallback [USDC 6d].
-     * @return unreadable The failed-read adapters, in listing order.
-     */
-    function aycStatus() external view returns (uint256 total, address[] memory unreadable);
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 }

@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -522,7 +523,7 @@ contract FeesTest is RouteTest {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(meta.adapters(0), meta.aU() / 2);
-        assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
+        assertGt(aycValueOf(meta), 0, "not vacuous: the AYC term is real");
 
         _expansion(id, FEE_IN, makeAddr("user"));
 
@@ -530,7 +531,7 @@ contract FeesTest is RouteTest {
         assertGt(c.qU, 0, "not vacuous: the entry really booked into Q_U");
         assertGt(c.bU, 0, "and into B_U");
 
-        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(meta)) + meta.aycValue();
+        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(meta)) + aycValueOf(meta);
         uint256 mU = meta.aU() + c.sU + c.hU + c.qU + c.bU;
         uint256 preM5Sum = meta.aU() + c.sU + c.hU;
 

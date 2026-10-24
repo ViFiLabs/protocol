@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -70,7 +71,7 @@ abstract contract ContractionFixture is ForkFixture {
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -367,7 +368,7 @@ contract ContractionTest is ContractionFixture {
         assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
         uint256 expected = _optR(id, exitF) / 1e12;
         expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18, Math.Rounding.Ceil);
-        uint256 venueBefore = meta.aycValue();
+        uint256 venueBefore = aycValueOf(meta);
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 aUBefore = meta.aU();
 
@@ -377,7 +378,7 @@ contract ContractionTest is ContractionFixture {
         assertEq(usdcOut, expected, "the exit pays what the quadratic priced");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
         assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
-        assertEq(venueBefore - meta.aycValue(), usdcOut + friction, "the venue fell by the payout plus friction");
+        assertEq(venueBefore - aycValueOf(meta), usdcOut + friction, "the venue fell by the payout plus friction");
         assertEq(markedBefore - meta.aycMarked(address(adapter)), usdcOut + friction, "the watermark followed it");
     }
 
@@ -535,7 +536,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
-        meta.listAdapter(address(sky), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(sky), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 1e6);
         meta.deployIdle(address(sky), _idle());
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
@@ -550,7 +551,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 1_000e6);
         meta.deployIdle(address(sibling), _idle());
         uint256 held = meta.aycMarked(address(adapter));
@@ -561,9 +562,28 @@ contract ContractionTest is ContractionFixture {
         assertGt(paid, 0);
         assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
         assertEq(meta.aycMarked(address(adapter)), held);
-        (, address[] memory failed) = meta.aycStatus();
+        (, address[] memory failed,) = meta.aycStatus();
         assertEq(failed.length, 1);
         assertEq(failed[0], address(adapter));
+    }
+
+    /// @dev Contraction pays Fiat at `P_R` and never reads the AYC value, so a stale venue that
+    /// holds value does not close it (PR #297 review, A3).
+    function test_contraction_paysWhileAStaleVenueHoldsValue() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
+        FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.deployIdle(address(sibling), 1_000e6);
+        uint256 held = meta.aycMarked(address(sibling));
+        sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
+        assertEq(aycFrozenHeldOf(meta), held);
+
+        uint256 paid = _contraction(id, holder, ftOut / 2, holder);
+
+        assertGt(paid, 0);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder), paid);
     }
 }
 
@@ -585,7 +605,7 @@ contract ContractionReentryTest is ContractionFixture {
         vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         meta.setVault(address(vault));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

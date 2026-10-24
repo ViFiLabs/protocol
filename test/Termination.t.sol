@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
@@ -360,7 +361,7 @@ contract TerminationTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -630,7 +631,7 @@ contract TerminationTest is ForkFixture {
     /// @dev Drives an impairment whose residual `M_U - value(AUM)` is exactly `residual`. Valid
     /// only on the tight books `_genesis` asserts, where the loss and the residual coincide.
     function _impairByResidual(uint256 residual) internal {
-        _repriceVenue(meta.aycValue() - residual);
+        _repriceVenue(aycValueOf(meta) - residual);
     }
 
     /// @dev THE SAME REPRICE, SIZED AGAINST `M_U` DIRECTLY, because `_impairByResidual` above
@@ -3255,7 +3256,7 @@ contract TerminationTest is ForkFixture {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         _impairTo(_vaultClaim(ids) + _capacityTotal() / 2, ids);
-        uint256 residual = _mU(ids) - _idle() - meta.aycValue();
+        uint256 residual = _mU(ids) - _idle() - aycValueOf(meta);
         uint256 claim = _vaultClaim(ids);
         assertGt(residual, claim, "not vacuous: the door is still open on the live entries too");
 
@@ -3640,7 +3641,7 @@ contract TerminationTest is ForkFixture {
         IERC20(Addresses.USDC).approve(Addresses.MORPHO_PRIME_USDC, donation);
         IERC4626(Addresses.MORPHO_PRIME_USDC).deposit(donation, address(adapter));
         assertEq(meta.aycMarked(address(adapter)), marked, "the donation leaves the watermark unchanged");
-        before = meta.aycValue();
+        before = aycValueOf(meta);
         assertGt(before, marked, "the venue has real unmarked yield");
         assertEq(_idle(), 0, "the payout must reach the adapter");
     }
@@ -3648,9 +3649,9 @@ contract TerminationTest is ForkFixture {
     function _assertYieldAfterPayout(bytes32 id, uint256 before, uint256 payout) internal view {
         uint256 gross = adapter.vault().previewRedeem(adapter.vault().balanceOf(address(adapter)));
         assertGt(payout, 0, "the caller received a real payout");
-        assertApproxEqAbs(meta.aycValue(), gross, 5, "remaining yield is not hidden by the ceiling");
-        assertApproxEqAbs(before - meta.aycValue(), payout, 5, "only venue and basis rounding is friction");
-        assertLe(meta.aycMarked(address(adapter)), meta.aycValue());
+        assertApproxEqAbs(aycValueOf(meta), gross, 5, "remaining yield is not hidden by the ceiling");
+        assertApproxEqAbs(before - aycValueOf(meta), payout, 5, "only venue and basis rounding is friction");
+        assertLe(meta.aycMarked(address(adapter)), aycValueOf(meta));
         assertLe(_mU(id), _valueAum(), "the backing covers every bucket after the payout");
     }
 
@@ -3726,11 +3727,11 @@ contract TerminationTest is ForkFixture {
     function test_terminate_unreadableSiblingDoesNotBlockTheRaise() public {
         bytes32 id = _atTheDoor();
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS));
+        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days, 7 days));
         sibling.setUnreadable(true);
         _close(id);
         assertTrue(meta.currency(id).terminated);
-        (, address[] memory failed) = meta.aycStatus();
+        (, address[] memory failed,) = meta.aycStatus();
         assertEq(failed.length, 1);
         assertEq(failed[0], address(sibling));
     }

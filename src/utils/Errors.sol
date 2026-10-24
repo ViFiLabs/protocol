@@ -13,9 +13,13 @@ library Errors {
     error AYC__WrongUsdc(address expected, address actual);
     error AYC__AsynchronousAdapter(address venue);
     error AYC__GainCeilingOutOfRange(uint256 bps);
+    error AYC__MaxAgeOutOfRange(uint256 maxAge);
+    error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
     error AYC__DeprecatedSelector();
     error AYC__UnreadableVenue(address venue);
+    error AYC__StaleVenue(address venue, uint256 updatedAt, uint256 maxAge);
+    error AYC__VenueFrozen(uint256 held);
     error AYC__VenueNotEmpty(address venue, uint256 principal, uint256 marked, uint256 value);
 
     error AYCAdapter__NotMetaVifi();
