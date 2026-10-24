@@ -205,6 +205,9 @@ Payments visit every listed venue in listing order.
 
 ## Step 4, fund the float
 
+Both recipes first run `check-lp-vault`. It reads `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`
+from the committed `HEAD`, never from the working tree, so commit the genesis record before you fund.
+
 ```
 make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
 make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
