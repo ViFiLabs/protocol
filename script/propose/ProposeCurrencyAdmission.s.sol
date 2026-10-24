@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import {console} from "@forge-std/console.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -17,6 +17,8 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @dev The two hooks already exist. This script sends no transaction and can run again with
 /// the same hook addresses when the float, Issuer approval, or governance state changes.
 /// The proposal simulates every call as the configured Curator Safe before writing the batch.
+/// The Issuer's stake and seed permit comes from `sign-issuer-permit`'s file for this currency and chain,
+/// and is checked against these exact params before anything is written (#235).
 /// An immediate Curator receives one direct batch. A delayed Curator receives schedule and
 /// execute batches for the same Safe; the execute batch keeps admission atomic.
 contract ProposeCurrencyAdmission is ScriptUtils {
@@ -30,6 +32,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         Deploy.ZkOracleParams oracle;
         DataTypes.RateProofRequestParams request;
         ViFiFactory.CurrencyParams params;
+        VifiKeeper.IssuerPermit permit;
         uint256 seed;
     }
 
@@ -49,8 +52,10 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         _checkPrerequisites(c, ssammSalt, varqSalt);
         _logCurrency(c, currencyConfigPath);
 
-        calls = Deploy.admissionCalls(c.gate, c.keeper, c.oracle, c.request, c.params);
+        c.permit = _readIssuerPermit(_issuerPermitPath(c.params.currencyName));
+        calls = Deploy.admissionCalls(c.gate, c.keeper, c.oracle, c.request, c.params, c.permit);
         uint32 delay = Deploy.curatorDelay(c.governance, c.curator, calls);
+        Deploy.checkIssuerPermit(c.keeper, c.params, c.oracle.genesisRate, c.permit, c.seed, delay);
         _simulateCuratorBatch(c.governance, c.curator, calls, delay);
         console.log("simulated as the Curator: all %s calls succeed", calls.length);
         bytes32 configHash = keccak256(abi.encode(_config(), c.toml));
@@ -90,10 +95,10 @@ contract ProposeCurrencyAdmission is ScriptUtils {
             c.core
         );
         require(c.gate.rate(c.oracle.currencyId) == 0, "currency already registered on the gate");
-        require(c.core.maxDraw() >= c.params.provision, "float short of provision: run fund-float");
+        // The gate `registerCurrency` applies is `deployableFloat()`, which is never above `maxDraw()`.
         require(
-            IERC20(c.params.rwaFiat).allowance(c.params.issuer, address(c.keeper)) >= c.seed,
-            "issuer approval: run approve-issuer"
+            c.core.deployableFloat() >= c.params.provision - GenesisMath.issuerUsdc(c.params.provision),
+            "float short of the vault leg: run fund-float"
         );
     }
 
@@ -172,5 +177,9 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         console.log("  VARQ hook: %s", c.params.varqHook);
         console.log("  vpAMM fee: %s", c.params.vpammFee);
         console.log("  vpAMM tick spacing: %s", int256(c.params.vpammTickSpacing));
+        console.log("  issuer permit USDC cap: %s", c.permit.usdcAmount);
+        console.log("  issuer permit seed cap: %s", c.permit.rwaAmount);
+        console.log("  issuer permit nonce: %s", c.permit.nonce);
+        console.log("  issuer permit deadline: %s", c.permit.deadline);
     }
 }

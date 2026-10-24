@@ -65,7 +65,7 @@ contract VARQHookTest is ForkFixture {
         vm.stopPrank();
 
         varqHook = _deployVARQHookFor(core);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -359,7 +359,7 @@ contract VARQHookTest is ForkFixture {
                 ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     /// @dev A `CurrencyParams` for a second currency that names `varqHook`, everything else valid.
@@ -403,7 +403,7 @@ contract VARQHookTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(ViFiFactory.VARQHookCoreMismatch.selector, foreign, otherCore, address(core))
         );
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     /// @notice The factory refuses a VARQ hook built for another USDC, which would read every swap
@@ -416,6 +416,6 @@ contract VARQHookTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(ViFiFactory.VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
         );
-        keeper.createCurrency(p);
+        _admit(p);
     }
 }
