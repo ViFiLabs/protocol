@@ -6,8 +6,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
-import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -57,7 +55,6 @@ interface IssAMMHook {
     function settleRent(address holder) external returns (uint256 owed);
     function reserves() external view returns (uint256 r0, uint256 r1);
     function wadScales() external view returns (uint256 s0, uint256 s1);
-    function movedThisTransaction() external view returns (bool);
 }
 
 // USDC's 6-dp escrow domain against the 18-dp domain of the token legs and every protocol
@@ -538,12 +535,6 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
 
-    /// @dev The transient base slot of the per-currency theta marker (#234), derived per id with
-    /// `SlotDerivation.deriveMapping`. TRANSIENT BECAUSE THE TRANSACTION IS THE BOUNDARY: the flag
-    /// outlives a lock, which is the cross-lock straddle D114 left open, and dies with the
-    /// transaction, so a clean read in the next one is never refused.
-    bytes32 internal constant THETA_MOVED_SLOT = keccak256("vifi.MetaVifi.thetaMoved");
-
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
     /// @dev IT IS A PROFIT-HARVEST THRESHOLD, NOT A SAFETY PARAMETER, and canon says so in
@@ -758,44 +749,10 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// means an id nothing was ever registered at -- which `_currency` answers first.
     mapping(bytes32 => uint256) public thetaMinOf;
 
-    /// @notice When this VFE's theta was first MEASURED below the floor, as a timestamp. Zero means
-    /// no breach is on record. Written and cleared by `enforceTermination`, which measures on its
-    /// way in, and never by a read.
-    mapping(bytes32 => uint256) public thetaBreachedAtOf;
-
-    /// @notice Paused seconds already settled against the current theta breach, which the grace
-    /// window is measured net of.
-    /// @dev WHAT IT IS FOR. A theta breach starts a fixed cure window -- `i_graceWindow`, 7 days as
-    /// configured -- in which the Issuer may fix the breach before `enforceTermination` opens. A
-    /// Guardian pause suspends the currency, so for its duration nobody may act on it at all.
-    /// Without this counter a three-day pause inside an open breach would burn three of the
-    /// Issuer's seven days: they would be charged for time in which fixing was not permitted.
-    /// @dev WHAT IT DOES. It accumulates those paused seconds and the grace test subtracts them,
-    /// so the comparison is `block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow`
-    /// rather than the elapsed time alone. A seven-day window with three days of pause inside it
-    /// still leaves the Issuer seven usable days. It is zeroed both when a breach clears and when
-    /// a new one opens, because it is scoped to one breach and not to the currency's lifetime.
-    /// @dev WHY IT EXISTS RATHER THAN THE CLOCK SIMPLY STOPPING. Canon's rule is that a pause
-    /// "delays but never consumes the cure period", and a settled counter states that directly:
-    /// the breach timestamp stays the honest record of when the promise broke, and the paused
-    /// time is subtracted at the comparison instead of being written back into it. Only finished
-    /// windows land here; one still open is held in `pauseStartedAtOf` until it settles.
-    /// @dev INTERNAL, UNLIKE THE BREACH ITSELF, and the asymmetry is what each number is for. The
-    /// checkpoint is the protocol's public statement that a promise is broken and when; these two
-    /// are the bookkeeping behind one comparison, and a getter apiece is EIP-170 headroom spent on
-    /// state a caller cannot act on. What they decide is observable where it matters -- the door
-    /// opens or answers `GraceWindowOpen`.
+    /// @dev Retired: the breach clock `thetaClockOf` replaced these three. The slots stay in place
+    /// so the slots after them keep their positions, per AGENTS.md section 2.
+    mapping(bytes32 => uint256) internal retiredThetaBreachedAtOf;
     mapping(bytes32 => uint256) internal pausedForOf;
-
-    /// @notice The start of a per-VFE pause window not yet settled into `pausedForOf`. Zero when
-    /// there is nothing outstanding to settle.
-    /// @dev WHAT IT IS FOR. `pausedForOf` can only be credited once a pause window has an end, so
-    /// something has to hold the start while the pause is still running. This is that slot, and
-    /// the pair is a stopwatch: this one is the running hand, `pausedForOf` the accumulated total.
-    /// @dev WHAT IT DOES. It is written when a pause begins and read when one ends, at which point
-    /// the elapsed seconds move into `pausedForOf` and this returns to zero. Zero therefore means
-    /// "not currently paused" rather than "never paused", which is why the grace test reads the
-    /// total and not this.
     mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
     /// @notice `VifiKeeper`, the only address allowed to call the eleven keeper doors: `addDepth`,
@@ -817,6 +774,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// collateral (AYC), and each bucket's backing is a pro-rata claim on that pool."
     /// @dev Append-only AYC registry. The old singleton and watermark slots stay in place.
     DataTypes.AycRegistry internal ayc;
+
+    /// @notice This VFE's theta breach clock. `TerminationLib.syncTheta` moves it at every write
+    /// that can move theta.
+    /// @dev Appended last, per AGENTS.md section 2.
+    mapping(bytes32 => DataTypes.ThetaClock) internal thetaClockOf;
 
     modifier onlyVault() {
         _onlyVault();
@@ -1135,36 +1097,13 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         rrMax = rrMax_;
     }
 
-    /// @dev Settles the per-VFE pause window that has finished into `pausedForOf`, so the grace
-    /// window can be measured net of it. Called where a window ENDS or is replaced -- never on a
-    /// read -- so each window is counted exactly once and `pauseStartedAtOf` is the outstanding one.
-    /// @dev IT CLIPS TO `pausedUntilOf` RATHER THAN TO NOW, because a pause tolls the cure period
-    /// for as long as it ran and not for the time since: settling after the deadline must not credit
-    /// the issuer with hours nobody was stopped.
-    function _settlePause(bytes32 id) internal {
-        uint256 startedAt = pauseStartedAtOf[id];
-        if (startedAt == 0) return;
-
-        uint256 until = pausedUntilOf[id];
-        uint256 end = block.timestamp < until ? block.timestamp : until;
-        if (end > startedAt) pausedForOf[id] += end - startedAt;
-        pauseStartedAtOf[id] = 0;
-    }
-
-    /// @dev Marks `id`'s theta as moved for the rest of the transaction (#234). The two VARQ doors
-    /// call it; the ssAMM book keeps its own flag on the hook, set at every swap, deposit and
-    /// withdrawal and read by `_thetaMoved` (`sweepssAMM` does not mark, see the hook's
-    /// `_markMoved`). The depth doors (P7, P8, and the raise's P8) do not mark because they leave
-    /// `W_F` unchanged: each moves `S_F`, `Y_F` and `Z_F` by amounts that net to zero.
-    function _markThetaMoved(bytes32 id) internal {
-        TransientSlot.tstore(TransientSlot.asBoolean(SlotDerivation.deriveMapping(THETA_MOVED_SLOT, id)), true);
-    }
-
-    /// @dev True once anything in this transaction moved a term of `id`'s theta: `W_F` through a
-    /// VARQ door, or the rwa leg through a swap, deposit or withdrawal on the ssAMM book.
-    function _thetaMoved(bytes32 id) internal view returns (bool) {
-        return TransientSlot.tload(TransientSlot.asBoolean(SlotDerivation.deriveMapping(THETA_MOVED_SLOT, id)))
-            || IssAMMHook(address(_currency(id).ssammKey.hooks)).movedThisTransaction();
+    /// @dev Moves `id`'s theta breach clock to now. Called at the end of every write that can move
+    /// theta.
+    function _syncTheta(bytes32 id) internal returns (ThetaOutcome) {
+        return
+            TerminationLib.syncTheta(
+                currencies, thetaClockOf, thetaMinOf, pausedUntilOf, poolManager, id, i_graceWindow
+            );
     }
 
     /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
@@ -1200,9 +1139,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
             // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
             // new window then starts here. An early release (`duration == 0`) starts nothing,
             // because `until` is now and there is no time left in it to toll.
-            _settlePause(ccy);
+            TerminationLib.repause(thetaClockOf, ccy, pausedUntilOf[ccy], until);
             pausedUntilOf[ccy] = until;
-            pauseStartedAtOf[ccy] = duration == 0 ? 0 : block.timestamp;
         }
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
@@ -1348,7 +1286,6 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     {
         if (amountSpecified == 0) revert ZeroAmount();
         Currency storage c = _currency(id);
-        _markThetaMoved(id);
 
         (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amountSpecified);
         usdcIn = filled + rest;
@@ -1374,6 +1311,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
 
+        _syncTheta(id);
         _assertLocations(c);
     }
 
@@ -1435,11 +1373,12 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 ftIn, uint256 usdcOut)
     {
-        _markThetaMoved(id);
         (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
 
         _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall
         usdc.safeTransfer(recipient, usdcOut);
+
+        _syncTheta(id);
 
         // FRE-PI's P step: the buy-back and the exercise moved R between its two locations.
         _assertLocations(currencies[id]);
@@ -2397,7 +2336,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         onlyKeeper
         returns (uint256 shares)
     {
-        return GuarantorLib.addLiquidity(currencies, id, owner, ftAmount, fiatAmount, minShares);
+        shares = GuarantorLib.addLiquidity(currencies, id, owner, ftAmount, fiatAmount, minShares);
+        _syncTheta(id);
     }
 
     /// @notice Canon's Guarantor cooldown (`core-maths.md:514`) for `owner`: settles their rent into
@@ -2433,7 +2373,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         onlyKeeper
         returns (uint256 ftOut, uint256 fiatOut)
     {
-        return GuarantorLib.removeLiquidity(currencies, id, owner, minFt, minFiat);
+        (ftOut, fiatOut) = GuarantorLib.removeLiquidity(currencies, id, owner, minFt, minFiat);
+        _syncTheta(id);
     }
 
     /// @notice The Guarantor's in-kind claim on a TERMINATED currency's G-book (D97, D117): pays
@@ -2463,6 +2404,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @return fiatToIssuer The rwaFiat paid to the Issuer.
     function sweepssAMM(bytes32 id) external nonReentrant onlyKeeper returns (uint256 ftToZF, uint256 fiatToIssuer) {
         (ftToZF, fiatToIssuer) = GuarantorLib.sweep(currencies, id);
+        _syncTheta(id);
         _assertLocations(currencies[id]);
     }
 
@@ -2478,11 +2420,16 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// refusal where a report belonged. This door reports instead, so the measuring call commits and
     /// R4 is satisfied by one function rather than two. The eighth function was also a fourth
     /// category in a taxonomy set at three: not a door, not the process, not a claim.
-    /// @dev THE THREE ARMS, NONE OF WHICH REVERTS. Theta at or above the floor clears any standing
-    /// checkpoint -- canon's backfill cancelling a pending foreclosure -- and returns `Sound`. A
-    /// breach with nothing on record starts the clock and returns `Checkpointed`. A breach whose
-    /// record has aged past the grace window, net of paused time, closes the venue. In between it
-    /// returns `Curing`, which is the issuer's window and not a refusal of the caller.
+    /// @dev THE DOOR READS A CLOCK, NOT THETA AT ONE INSTANT. Every write that can move theta moves
+    /// the breach clock (`TerminationLib.syncTheta`), and this door moves it once more and reads it.
+    /// The record opens at the write that pushes theta below the floor. The clock adds up the time
+    /// below the floor, net of paused time. A return above the floor stops it, and clears the record
+    /// only after it holds for a full grace window. So a swap that is unwound, in one transaction or
+    /// across blocks, moves the clock only by the time it lasts. A dip that starts and ends at one
+    /// timestamp also leaves that hold as it was.
+    /// @dev THE FOUR ARMS, NONE OF WHICH REVERTS. `Sound`: no record. `Checkpointed`: this call
+    /// opened the record, which happens only when no write did. `Curing`: a record is open and not
+    /// yet due. `Closed`: theta is below the floor and the clock has reached the grace window.
     /// @dev IDEMPOTENT ON EVERY ARM, which is what makes it safe to poll. A second call inside the
     /// window re-reads theta and changes nothing; a second call after the close is refused by
     /// `notTerminated`, like every other door.
@@ -2492,34 +2439,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// are readable from `thetaBreachedAtOf(id)`, a public getter, at any block. So what is missing
     /// is a log of the MOMENT rather than the fact -- the same gap #186 tracks for the shortfall,
     /// and it belongs there rather than being solved twice in two different shapes.
-    /// @dev NOTHING CAN SWAP AHEAD OF THE THETA READ IN THE SAME LOCK (#189, D114). Theta's
-    /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock would lift theta
-    /// for the length of that transaction and clear a standing record a moment before it unwound.
-    /// This copy admits only the bound keeper, and `VifiKeeper.enforceTermination` opens a FRESH lock
-    /// for this one call; `PoolManager.unlock` refuses to open inside another lock, so the read can
-    /// never follow a swap in the same lock. The keeper's entry stays permissionless, which keeps
-    /// canon's keeper principle: a rule coming due needs no identity. Outside a lock a holder who
-    /// really moved fiat into the pool keeps it there, which IS the improvement theta measures, so
-    /// the cure arm keeps its canon shape (R4).
-    /// @dev NOR CAN A SWAP IN AN EARLIER LOCK OF THE SAME TRANSACTION (#234, D114). One transaction
-    /// can open several locks in a row, so a sale in one, this door in the keeper's next, and a
-    /// buy-back in a third would read theta skewed and restore it after. `expansion`, `contraction`
-    /// and every swap, deposit and withdrawal on the ssAMM book mark their currency in
-    /// transient storage, and a marked transaction gets
-    /// `Deferred`: nothing read, nothing cleared, no clock started, nothing closed. It cuts both
-    /// ways because canon's griefing note prices a forced termination at withdrawing real TVL
-    /// through a public tau-long queue (`core-maths.md:540`), and a round trip is not that. It
-    /// returns rather than reverts, so polling stays safe; the next clean transaction reads as
-    /// before. The marker is per currency, so an unrelated venue's trade defers nothing here. A
-    /// keeper should call this in a transaction of its own and read `Deferred` as "retry": a
-    /// shared transaction (a 4337 bundle, a third-party multicall) can carry someone else's swap.
-    /// @dev THE MARKER STOPS AT THE TRANSACTION, NOT THE BLOCK. The same skew, read and unwind sent
-    /// as three transactions in one block is outside it, and costs real FT rather than a flash
-    /// loan; see D114 for that residual.
     /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
     /// @param id The VFE whose promise came due.
-    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing`, `Closed`, or `Deferred`
-    /// when the transaction already moved this currency's theta.
+    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
     /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
     function enforceTermination(bytes32 id)
         external
@@ -2529,39 +2451,15 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         onlyKeeper
         returns (ThetaOutcome outcome, uint256 vaultTake)
     {
-        // ARM 0: theta was moved earlier in this transaction, so the read proves nothing.
-        if (_thetaMoved(id)) return (ThetaOutcome.Deferred, 0);
+        outcome = _syncTheta(id);
+        if (outcome == ThetaOutcome.Closed) vaultTake = _runTermination(id);
+    }
 
-        uint256 breachedAt = thetaBreachedAtOf[id];
-
-        // ARM 1: the promise holds. A standing record is cleared outright, toll included -- a cure
-        // ends the window rather than pausing it, so the next breach starts a fresh one.
-        if (theta(id) >= thetaMinOf[id]) {
-            if (breachedAt != 0) {
-                thetaBreachedAtOf[id] = 0;
-                pausedForOf[id] = 0;
-                pauseStartedAtOf[id] = 0;
-            }
-            return (ThetaOutcome.Sound, 0);
-        }
-
-        // ARM 2: broken, and nobody has said so yet. The clock starts HERE, at a measurement this
-        // call commits. A pause already running is re-based to now, so the part of it that overlaps
-        // this window tolls while the time before the breach does not.
-        if (breachedAt == 0) {
-            thetaBreachedAtOf[id] = block.timestamp;
-            pausedForOf[id] = 0;
-            pauseStartedAtOf[id] = block.timestamp < pausedUntilOf[id] ? block.timestamp : 0;
-            return (ThetaOutcome.Checkpointed, 0);
-        }
-
-        // ARM 3: broken, on record, and still inside the cure period. The settle runs first so a
-        // pause window that ended since the last one is counted before the comparison -- and it can
-        // only be a FINISHED window, since `whenNotPaused` refuses this call while one is running.
-        _settlePause(id);
-        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) return (ThetaOutcome.Curing, 0);
-
-        return (ThetaOutcome.Closed, _runTermination(id));
+    /// @notice Moves `id`'s theta breach clock after a swap on its ssAMM book.
+    /// @dev Only that currency's ssAMM hook may call it.
+    function syncTheta(bytes32 id) external {
+        if (msg.sender != address(_currency(id).ssammKey.hooks)) revert NotAuthorized(msg.sender, msg.sig);
+        _syncTheta(id);
     }
 
     /// @notice Canon's collateral door, which has no entry point of its own (D93): the
@@ -3346,20 +3244,16 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// Solidity has no storage pointer to a value type, so the field is selected by this enum
     /// rather than handed to the loop.
     /// @notice Which arm of `enforceTermination` ran, returned rather than logged -- see that
-    /// function for why. `Sound` is theta at or above the floor, with any standing record cleared;
-    /// `Checkpointed` started the clock; `Curing` is a breach still inside its window; `Closed` ran
-    /// the touch; `Deferred` read nothing, because something earlier in the same transaction moved
-    /// the currency's theta (#234).
+    /// function for why. `Sound` is no breach record; `Checkpointed` opened one; `Curing` is a
+    /// record not yet due; `Closed` ran the touch.
     /// @dev IT IS AN OUTCOME AND NOT A STATUS. A caller reading `Curing` learns what THIS call did,
     /// not what the venue is: the venue's state is `thetaBreachedAtOf(id)` and `theta(id)`, both
     /// public and both readable without sending anything.
-    /// @dev APPEND-ONLY: `Deferred` came last so the existing four keep their ordinals.
     enum ThetaOutcome {
         Sound,
         Checkpointed,
         Curing,
-        Closed,
-        Deferred
+        Closed
     }
 
     enum VaultStage {
@@ -3417,7 +3311,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
 
     /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually
     /// reach, over the claim that may come at it. Below `theta_min` the convertibility promise is
-    /// broken, and the first `enforceTermination` call to see that starts the cure window.
+    /// broken, and the write that pushes it there opens a breach record.
     /// @dev THE BODY IS `TerminationLib.theta`, DELEGATECALLED, and the whole derivation -- which
     /// leg is the numerator, why `W_F` and not the supply, and why a currency with nothing
     /// circulating answers with the maximum -- is there with it. It moved for EIP-170 headroom, the
@@ -3425,6 +3319,11 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// against a margin the claim paths still have to fit inside.
     function theta(bytes32 id) public view returns (uint256) {
         return TerminationLib.theta(currencies, poolManager, id);
+    }
+
+    /// @notice When `id`'s open theta breach record started. Zero means no record.
+    function thetaBreachedAtOf(bytes32 id) external view returns (uint256) {
+        return thetaClockOf[id].breachedAt;
     }
 
     /// @inheritdoc IAYCRegistry
