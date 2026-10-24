@@ -19,6 +19,7 @@ VAULT = "0x" + "1" * 40
 CORE = "0x" + "2" * 40
 ASSET = "0x" + "3" * 40
 OTHER = "0x" + "4" * 40
+SET_VAULT = "0x" + "a" * 64
 
 
 def record():
@@ -26,12 +27,14 @@ def record():
         {"contractName": "VifiUSDC", "contractAddress": VAULT, "transactionType": "CREATE",
          "arguments": [CORE, ASSET, "86400", "172800"], "transaction": {"chainId": "0x14a34"}},
         {"contractName": "MetaVifi", "contractAddress": CORE, "transactionType": "CREATE"},
-    ]}
+        {"contractName": "MetaVifi", "contractAddress": CORE, "transactionType": "CALL",
+         "function": "setVault(address)", "arguments": [VAULT], "hash": SET_VAULT},
+    ], "receipts": [{"transactionHash": SET_VAULT, "status": "0x1"}]}
 
 
 def chain_call(*args):
-    values = {("chain-id",): "84532", ("call", CORE, "vault()(address)"): VAULT,
-              ("call", VAULT, "asset()(address)"): ASSET, ("call", CORE, "usdc()(address)"): ASSET}
+    values = {("chain-id",): "84532", ("call", VAULT, "asset()(address)"): ASSET,
+              ("call", CORE, "usdc()(address)"): ASSET}
     return "0x6000" if args[0] == "code" else values[args]
 
 
@@ -67,9 +70,25 @@ class FundingGuardTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recorded MetaVifi"):
             deployment(wrong, VAULT, 84532)
 
-    def test_wrong_rpc_chain_binding_asset_and_code(self):
+    def test_source_path_before_a_contract_name_is_ignored(self):
+        windows = record()
+        windows["transactions"][0]["contractName"] = "VifiUSDC.sol\\VifiUSDC"
+        windows["transactions"][1]["contractName"] = "src/MetaVifi.sol:MetaVifi"
+        self.assertEqual(verify(windows, VAULT, 84532, chain_call), VAULT)
+
+    def test_vault_must_be_bound_by_a_successful_set_vault(self):
+        missing, failed, unreceipted, other = record(), record(), record(), record()
+        del missing["transactions"][2]
+        failed["receipts"][0]["status"] = "0x0"
+        unreceipted["receipts"] = []
+        other["transactions"][2]["arguments"] = [OTHER]
+        for label, bad in (("missing", missing), ("failed", failed), ("no receipt", unreceipted), ("other vault", other)):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, "no successful setVault"):
+                    deployment(bad, VAULT, 84532)
+
+    def test_wrong_rpc_chain_asset_and_code(self):
         cases = [(('chain-id',), "8453", "RPC chain"),
-                 (("call", CORE, "vault()(address)"), OTHER, "another LP vault"),
                  (("call", VAULT, "asset()(address)"), OTHER, "asset does not match"),
                  (("call", CORE, "usdc()(address)"), OTHER, "core asset"),
                  (("code", VAULT), "0x", "no code")]

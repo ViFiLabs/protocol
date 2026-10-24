@@ -15,10 +15,27 @@ def address(value):
     return value.lower()
 
 
+def name(tx):
+    """The contract's name, without the source path forge may write ahead of it (`VifiUSDC.sol\\VifiUSDC`)."""
+    return re.split(r"[\\/:]", tx.get("contractName") or "")[-1]
+
+
+def bound(record, core, vault):
+    """True when the record holds a successful `setVault(vault)` call on the core. It is write-once."""
+    receipts = {item["transactionHash"]: item for item in record.get("receipts", [])}
+    for tx in record["transactions"]:
+        if (tx.get("function") or "").startswith("setVault(") and address(tx["contractAddress"]) == core \
+                and [address(arg) for arg in tx.get("arguments") or []] == [vault]:
+            receipt = receipts.get(tx.get("hash"))
+            if receipt and int(receipt["status"], 0) == 1:
+                return True
+    return False
+
+
 def deployment(record, supplied, chain):
     """Return the recorded vault, core, and asset. Refuse old or ambiguous records."""
     candidates = [tx for tx in record["transactions"]
-                  if tx.get("contractName") == "VifiUSDC" and tx.get("transactionType") in {"CREATE", "CREATE2"}]
+                  if name(tx) == "VifiUSDC" and tx.get("transactionType") in {"CREATE", "CREATE2"}]
     if len(candidates) != 1:
         raise ValueError("record must contain exactly one VifiUSDC deployment; deploy the new vault first")
     tx = candidates[0]
@@ -31,9 +48,11 @@ def deployment(record, supplied, chain):
         raise ValueError("deployment record belongs to another chain")
     core, asset = map(address, tx["arguments"][:2])
     cores = [address(item["contractAddress"]) for item in record["transactions"]
-             if item.get("contractName") == "MetaVifi" and item.get("transactionType") in {"CREATE", "CREATE2"}]
+             if name(item) == "MetaVifi" and item.get("transactionType") in {"CREATE", "CREATE2"}]
     if cores != [core]:
         raise ValueError("vault constructor does not name the recorded MetaVifi")
+    if not bound(record, core, vault):
+        raise ValueError("record has no successful setVault for this vault")
     return vault, core, asset
 
 
@@ -41,8 +60,6 @@ def verify(record, supplied, chain, call):
     vault, core, asset = deployment(record, supplied, chain)
     if int(call("chain-id")) != chain:
         raise ValueError("RPC chain does not match CHAIN_ID")
-    if address(call("call", core, "vault()(address)")) != vault:
-        raise ValueError("MetaVifi is bound to another LP vault")
     if address(call("call", vault, "asset()(address)")) != asset:
         raise ValueError("LP vault asset does not match its deployment")
     if address(call("call", core, "usdc()(address)")) != asset:
