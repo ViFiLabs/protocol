@@ -438,7 +438,9 @@ propose-list-adapter: check-rpc check-core
 # Checks that the listed ADAPTER is fully unwound and writes the Curator's delisting batch, in the
 # same shapes as propose-list-adapter. The simulation fails for a venue that still holds value.
 propose-delist-adapter: check-rpc check-core
-	@$(FORGE) script script/propose/ProposeDelistAdapter.s.sol:ProposeDelistAdapter \n		--sig "run(address,address)" $(CORE) $(ADAPTER) \n		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+	@$(FORGE) script script/propose/ProposeDelistAdapter.s.sol:ProposeDelistAdapter \
+		--sig "run(address,address)" $(CORE) $(ADAPTER) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).
 # The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
