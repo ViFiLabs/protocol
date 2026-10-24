@@ -349,6 +349,23 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), CAP);
     }
 
+    /// @dev `withdrawExact` floors the principal, so a pull below the whole value can still empty
+    /// a dust position: principal 10, value 11 and a pull of 10 leave `floor(10 * 1 / 11) = 0`.
+    /// The watermark (12, above the value after a booked gain and a loss nobody booked) must go to
+    /// zero, though the pull is not the whole live value.
+    function test_fund_zeroesTheWatermarkWhenTheFlooredPrincipalReachesZero() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), 10);
+        asset.mint(address(first), 1);
+        core.setMarked(address(first), 12);
+        assertEq(first.valuationInUSDC(), 11);
+
+        core.fund(asset.balanceOf(address(core)) + 10);
+
+        assertEq(first.principal(), 0);
+        assertEq(core.aycMarked(address(first)), 0);
+    }
+
     /// @dev A loss nobody booked leaves the watermark above the value. A pull that empties the
     /// venue zeroes it, so the empty venue can leave and a later silence counts nothing.
     function test_fund_zeroesTheWatermarkOfAVenueItEmpties() public {
