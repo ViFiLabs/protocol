@@ -7,6 +7,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
@@ -122,7 +123,7 @@ abstract contract AycFixture is ForkFixture {
     /// `Q_U`/`B_U`.
     function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma_) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -604,9 +605,9 @@ contract AycTest is AycFixture {
     }
 
     /// @dev Genesis draws against `A_U`, not against the idle balance, so a currency can be
-    /// registered with every dollar in the core already earning. The USDC does not move at
-    /// genesis at all -- `A_U` falls and `S_U` and `H_U` rise between them -- which is
-    /// exactly why it does not care where the assets sit.
+    /// registered with every dollar in the core already earning. The float's USDC does not move at
+    /// genesis -- `A_U` falls and `S_U` and `H_U` rise between them -- which is exactly why it
+    /// does not care where the assets sit. Only the Issuer's stake arrives, idle.
     function test_registerCurrency_succeedsWithEveryDollarDeployed() public {
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(address(adapter), _idle());
@@ -617,7 +618,7 @@ contract AycTest is AycFixture {
         assertEq(meta.currency(id).sU, PROVISION, "the whole provision was booked as escrow, Definition 10");
         assertEq(_cU(meta, id), PROVISION / 2, "of which the zeta buffer is the purse, out of the same deployed float");
         assertEq(meta.currency(id).hU, 0, "and the hub is empty, having only been passed through");
-        assertEq(_idle(), 0, "and no USDC moved to do it");
+        assertEq(_idle(), GenesisMath.issuerUsdc(PROVISION), "and the only USDC that moved is the Issuer's stake");
         _assertBackingCoversBuckets(_ids(id), "after a genesis funded entirely out of AYC");
     }
 

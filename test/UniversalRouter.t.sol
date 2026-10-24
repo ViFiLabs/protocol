@@ -108,7 +108,7 @@ contract UniversalRouterTest is ForkFixture {
         vm.stopPrank();
 
         varqHook = _deployVARQHookFor(core);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

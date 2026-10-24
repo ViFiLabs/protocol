@@ -111,7 +111,7 @@ contract RouteTest is ForkFixture {
     function _createNgnWith(uint256 float, uint256 provision) internal returns (bytes32 id) {
         _fillFloat(float);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

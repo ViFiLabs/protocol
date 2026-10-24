@@ -418,7 +418,7 @@ contract TerminationTest is ForkFixture {
     function _openCurrency(uint256 buffer, string memory currencyName, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -995,7 +995,9 @@ contract TerminationTest is ForkFixture {
 
     function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
         bytes32 id = _atTheDoor();
-        assertEq(_mU(id) - _valueAum(), 100935368421, "the gap the fixture opens");
+        assertEq(
+            _mU(id) - _valueAum(), 110935368421, "the gap the fixture opens, 10,000 wider: the Issuer's tenth is float"
+        );
 
         keeper.realizeForLoss();
 
@@ -1296,12 +1298,13 @@ contract TerminationTest is ForkFixture {
     function test_claimRent_isPermissionlessAndCreditsTheHolder() public {
         bytes32 id = _terminable();
         _accrueRent(id, MINT_IN);
+        uint256 before = IERC20(Addresses.USDC).balanceOf(issuer);
 
         vm.prank(address(0xBEEF));
         uint256 out = meta.claimRent(id, issuer);
 
         assertGt(out, 0, "nothing was paid");
-        assertEq(IERC20(Addresses.USDC).balanceOf(issuer), out, "the payout was redirected");
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer) - before, out, "the payout was redirected");
     }
 
     /// @dev It does not pay twice: the settlement zeroes the pending balance and re-bases the debt,
@@ -2224,7 +2227,7 @@ contract TerminationTest is ForkFixture {
                 MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
             )
         );
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

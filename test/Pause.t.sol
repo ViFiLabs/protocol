@@ -447,13 +447,13 @@ contract PauseTest is ForkFixture {
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(_params("NGN"));
+        return _admit(_params("NGN"));
     }
 
     function _createSecondCurrency() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(_params("NGN2"));
+        return _admit(_params("NGN2"));
     }
 
     function _params(string memory currencyName) internal returns (ViFiFactory.CurrencyParams memory) {

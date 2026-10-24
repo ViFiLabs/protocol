@@ -119,7 +119,7 @@ contract LambdaTest is ForkFixture {
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "CTL",
                 rwaFiat: Addresses.CNGN,
