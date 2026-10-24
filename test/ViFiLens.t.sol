@@ -54,8 +54,8 @@ contract ViFiLensTest is ForkFixture {
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
 
-        // The whole provision is drawn out of the float at genesis, so the
-        // float is funded one dollar more to leave a non-zero remainder.
+        // The float's 90% of the provision is drawn at genesis, so the float is funded
+        // one dollar more to leave a non-zero remainder (and the Issuer's tenth, already paid in).
         fundUSDC(lp, FLOAT_SIZE);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(metaVifi), FLOAT_SIZE);
@@ -81,7 +81,7 @@ contract ViFiLensTest is ForkFixture {
             vpammTickSpacing: VPAMM_TICK_SPACING,
             thetaMin: THETA_MIN
         });
-        ccy = keeper.createCurrency(p);
+        ccy = _admit(p);
         lens = new ViFiLens(metaVifi);
     }
 
@@ -109,9 +109,9 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_float_matchesTheCoreAfterGenesis() public view {
-        // The whole provision is drawn at genesis, so the float holds the
-        // funded remainder and nothing else.
-        assertEq(lens.float(), FLOAT_SIZE - PROVISION, "float after genesis");
+        // The float's leg of the provision is drawn at genesis, so the float holds the funded
+        // remainder and the Issuer's tenth (issue #336), which the Issuer paid in.
+        assertEq(lens.float(), FLOAT_SIZE - PROVISION + PROVISION / 10, "float after genesis");
         assertEq(lens.float(), metaVifi.maxDraw(), "the float IS the draw ceiling");
     }
 

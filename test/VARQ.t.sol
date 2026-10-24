@@ -174,7 +174,7 @@ contract VARQTest is ForkFixture {
         vm.stopPrank();
 
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -789,7 +789,7 @@ contract VARQFloatReentryTest is ForkFixture {
         strategy.deposit(200_000e6, lp);
         vm.stopPrank();
         ssAMMHook hook = _deployHookFor(1_000);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

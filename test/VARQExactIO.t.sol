@@ -69,8 +69,8 @@ abstract contract VARQExactIOBase is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(_params("NGN", 0));
-        idFee = keeper.createCurrency(_params("TKN", FEE));
+        id = _admit(_params("NGN", 0));
+        idFee = _admit(_params("TKN", FEE));
 
         caller = new CallbackCaller(Addresses.POOL_MANAGER, address(core));
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(core));
@@ -785,7 +785,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         for (uint256 i = 0; i < 16 && (rtFirst == bytes32(0) || ftBeforeUsdc == bytes32(0)); i++) {
             ViFiFactory.CurrencyParams memory p = _params(string.concat("P", vm.toString(i)), FEE);
             p.provision = 1_000e6;
-            bytes32 cid = keeper.createCurrency(p);
+            bytes32 cid = _admit(p);
             MetaVifi.Currency memory c = core.currency(cid);
             if (!c.ftIsCurrency0 && rtFirst == bytes32(0)) rtFirst = cid;
             if (V4Currency.unwrap(c.varqKey.currency0) == address(c.ft) && ftBeforeUsdc == bytes32(0)) {
@@ -959,7 +959,7 @@ contract VARQExactOutStressTest is VARQExactIOBase {
         external
         returns (bytes32)
     {
-        return keeper.createCurrency(_params(code, gamma, source, SMALL_PROVISION, premium));
+        return _admit(_params(code, gamma, source, SMALL_PROVISION, premium));
     }
 
     /// @dev One of the three stressed markets, with or without a fee: its id, its own rate source,
