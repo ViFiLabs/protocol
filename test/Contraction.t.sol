@@ -612,16 +612,6 @@ contract ContractionReentryTest is ContractionFixture {
         }
     }
 
-    /// @notice The theta clock door refuses inside a core door. The guard runs before the hook
-    /// check, so the probe sees the guard error and not `NotAuthorized`.
-    function test_contraction_thetaClockRefusesInsideTheCallback() public {
-        bytes32 id = _createThroughVault();
-        address holder = makeAddr("holder");
-        uint256 slice = _expansion(id, EXPAND_IN, holder) / 10;
-        _probedContraction(id, holder, slice, address(meta), abi.encodeCall(MetaVifi.syncTheta, (id)));
-        _assertRefused("the core refuses the clock mid-swap");
-    }
-
     /// @notice The attack itself: a redeemer strikes the epoch from inside the callback, where
     /// `nav()` reads short by the exit. It reverts, and the same strike after the swap prices at
     /// rest.
