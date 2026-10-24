@@ -24,7 +24,6 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
@@ -94,6 +93,14 @@ abstract contract ContractionFixture is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
+        return _createCurrency(currencyName, provision, PREMIUM);
+    }
+
+    /// @dev Genesis opens the vpAMM at `rho = I_R`, so `premium` sets the pool's opening price.
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 premium)
+        internal
+        returns (bytes32)
+    {
         hook = _deployHookFor(SSAMM_A);
         return _admit(
             ViFiFactory.CurrencyParams({
@@ -102,7 +109,7 @@ abstract contract ContractionFixture is ForkFixture {
                 rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
-                premium: PREMIUM,
+                premium: premium,
                 buffer: BUFFER,
                 gamma: GAMMA,
                 thetaMin: THETA_MIN,
@@ -143,11 +150,10 @@ abstract contract ContractionFixture is ForkFixture {
         return IERC20(Addresses.USDC).balanceOf(address(meta));
     }
 
-    /// @dev Independent of `MetaVifi._reserves`: reads the vpAMM position's own live
-    /// amounts the same way production does (full-range `LiquidityAmounts` off the pool's
-    /// own `slot0` and the position's liquidity), so a test predicting `contraction`'s output
-    /// off this is checking the contract's arithmetic against the pool's real state, not
-    /// against a mocked stand-in for it.
+    /// @dev Independent of `CoreLib.curveReserves`: reads the vpAMM position's virtual reserves
+    /// (`L/sqrtP`, `L*sqrtP`) off the pool's own `slot0` and the position's liquidity, so a test
+    /// predicting `contraction`'s output off this is checking the contract's arithmetic against
+    /// the pool's real state, not against a mocked stand-in for it.
     function _reserves(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
         MetaVifi.Currency memory c = meta.currency(id);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
@@ -156,9 +162,8 @@ abstract contract ContractionFixture is ForkFixture {
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
         (uint128 liq,,) = pm.getPositionInfo(pid, address(meta), lower, upper, bytes32(0));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
+        uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtPriceX96);
+        uint256 amt1 = Math.mulDiv(liq, sqrtPriceX96, 1 << 96);
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }
 
@@ -248,6 +253,28 @@ contract ContractionTest is ContractionFixture {
         assertEq(c.ft.balanceOf(to), 0, "no FT refund to the recipient");
         assertEq(c.ft.balanceOf(address(meta)), meta.currency(id).zF, "the core holds exactly the book it claims");
         assertEq(c.ft.balanceOf(address(router)), 0, "and the swapper paid all of it");
+    }
+
+    /// @notice An exact-in exit clears its exercise whichever side of one F the vpAMM prices R.
+    /// @dev Regression for Base Sepolia TTD (2026-10-23): the quadratic was solved on the
+    /// position's real amounts while the swap priced on its virtual reserves, so below
+    /// `rho = 1` the buy-back cost a few wei more than predicted and the exit reverted
+    /// `ExerciseShortfall`. Genesis opens at `rho = I_R`, so the premium sets the side. Before
+    /// the fix, the three sub-one premiums revert on a scattering of these sizes.
+    function test_contraction_exactInClearsTheExerciseAtAnyRho() public {
+        uint256[4] memory premiums = [uint256(0.25e18), 0.5e18, 0.9e18, 1.5e18];
+        address holder = makeAddr("holder");
+        for (uint256 i = 0; i < premiums.length; i++) {
+            _fillFloat(GENESIS_FLOAT);
+            bytes32 id = _createCurrency(string.concat("RHO", vm.toString(i)), PROVISION, premiums[i]);
+            uint256 ftOut;
+            for (uint256 k = 0; k < 8; k++) {
+                ftOut += _expansion(id, 20_000e6, holder);
+            }
+            for (uint256 j = 1; j <= 60; j++) {
+                assertGt(_contraction(id, holder, ftOut * j / 2_000 + j * 1e15, holder), 0, "the exit pays");
+            }
+        }
     }
 
     /// @notice The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted
