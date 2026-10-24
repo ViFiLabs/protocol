@@ -5,6 +5,7 @@ import {Script} from "@forge-std/Script.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The file paths and pre-broadcast checks that every deploy script repeats.
 /// @dev Scripts inherit this instead of `Script`. What a deploy builds stays in `Deploy.sol`;
@@ -13,6 +14,7 @@ abstract contract ScriptUtils is Script {
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
     string internal constant SAFE_DIR = "output/safe/";
+    string internal constant PERMIT_DIR = "output/permits/";
 
     /// @dev The protocol-level config file.
     function _config() internal view returns (string memory) {
@@ -96,5 +98,48 @@ abstract contract ScriptUtils is Script {
         vm.createDir(dir, true);
         path = string.concat(dir, fileName, ".json");
         vm.writeFile(path, SafeBatch.toJson(block.chainid, safe, block.timestamp * 1000, name, description, calls));
+    }
+
+    /// @dev Where `sign-issuer-permit` leaves `currencyName`'s seed permit on this chain, and
+    /// where `propose-currency-admission` looks for it: `output/permits/<chainId>/<currency>.json`.
+    function _issuerPermitPath(string memory currencyName) internal view returns (string memory) {
+        return string.concat(PERMIT_DIR, vm.toString(block.chainid), "/", vm.toLowercase(currencyName), ".json");
+    }
+
+    /// @dev Writes the Issuer's stake and seed permit, with the digest it signs, for the Curator's proposal.
+    /// The keeper and hooks are recorded for the operator to read; the proposal checks the
+    /// signature against its own params, so a stale file is refused, not trusted.
+    function _writeIssuerPermit(
+        address keeper,
+        string memory currencyName,
+        address ssammHook,
+        address varqHook,
+        VifiKeeper.IssuerPermit memory permit,
+        bytes32 digest
+    ) internal returns (string memory path) {
+        vm.createDir(string.concat(PERMIT_DIR, vm.toString(block.chainid), "/"), true);
+        path = _issuerPermitPath(currencyName);
+        string memory k = "issuerPermit";
+        vm.serializeAddress(k, "keeper", keeper);
+        vm.serializeString(k, "currencyName", currencyName);
+        vm.serializeAddress(k, "ssammHook", ssammHook);
+        vm.serializeAddress(k, "varqHook", varqHook);
+        vm.serializeString(k, "usdcAmount", vm.toString(permit.usdcAmount));
+        vm.serializeString(k, "rwaAmount", vm.toString(permit.rwaAmount));
+        vm.serializeString(k, "nonce", vm.toString(permit.nonce));
+        vm.serializeString(k, "deadline", vm.toString(permit.deadline));
+        vm.serializeBytes32(k, "digest", digest);
+        vm.writeJson(vm.serializeBytes(k, "signature", permit.signature), path);
+    }
+
+    /// @dev The Issuer's seed permit `_writeIssuerPermit` left at `path`.
+    function _readIssuerPermit(string memory path) internal view returns (VifiKeeper.IssuerPermit memory permit) {
+        require(vm.exists(path), "issuer permit: run sign-issuer-permit");
+        string memory json = vm.readFile(path);
+        permit.usdcAmount = vm.parseUint(vm.parseJsonString(json, ".usdcAmount"));
+        permit.rwaAmount = vm.parseUint(vm.parseJsonString(json, ".rwaAmount"));
+        permit.nonce = vm.parseUint(vm.parseJsonString(json, ".nonce"));
+        permit.deadline = vm.parseUint(vm.parseJsonString(json, ".deadline"));
+        permit.signature = vm.parseJsonBytes(json, ".signature");
     }
 }
