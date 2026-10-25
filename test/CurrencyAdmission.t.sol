@@ -124,6 +124,7 @@ contract CurrencyAdmissionTest is Test {
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
+        p.ramp = Deploy.resolveRamp(config);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }

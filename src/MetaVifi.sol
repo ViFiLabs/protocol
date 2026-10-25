@@ -535,6 +535,13 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
 
+    /// @notice The compiled exposure-cap ramp that `[ayc.ramp]` may only tighten: shares of AUM in
+    /// bps, and a floor under the window between two raises.
+    uint256 internal constant RAMP_INITIAL_MAX_BPS = 500;
+    uint256 internal constant RAMP_STEP_MAX_BPS = 500;
+    uint256 internal constant RAMP_CEILING_MAX_BPS = 4_000;
+    uint256 internal constant RAMP_WINDOW_MIN = 1 days;
+
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
     /// @dev IT IS A PROFIT-HARVEST THRESHOLD, NOT A SAFETY PARAMETER, and canon says so in
@@ -1058,7 +1065,8 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        TerminationParams memory _termination
+        TerminationParams memory _termination,
+        DataTypes.RampParams memory _ramp
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -1083,6 +1091,15 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         ) {
             revert GraceWindowOutOfRange(_termination.graceWindow);
         }
+        // Config may only tighten the compiled ramp. Zero is what a missing key parses to: a zero
+        // window would let every step raise again at once, and a zero bps value freezes the ramp.
+        if (
+            _ramp.initialBps == 0 || _ramp.initialBps > RAMP_INITIAL_MAX_BPS || _ramp.stepBps == 0
+                || _ramp.stepBps > RAMP_STEP_MAX_BPS || _ramp.ceilingBps < _ramp.initialBps
+                || _ramp.ceilingBps > RAMP_CEILING_MAX_BPS || _ramp.window < RAMP_WINDOW_MIN
+        ) {
+            revert Errors.AYC__RampOutOfRange(_ramp.initialBps, _ramp.stepBps, _ramp.ceilingBps, _ramp.window);
+        }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         i_governance = governance_;
@@ -1095,6 +1112,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         i_graceWindowFloor = _termination.graceWindowFloor;
         i_graceWindowCeiling = _termination.graceWindowCeiling;
         rrMax = rrMax_;
+        ayc.ramp = _ramp;
     }
 
     /// @dev Moves `id`'s theta breach clock to now. Called at the end of every write that can move
@@ -1232,7 +1250,12 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// A listed venue may custody real dollars the core must be able to pay back out, so only
     /// `delistAdapter` removes it, and only when it holds none.
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
-        AycLib.listAdapter(ayc, usdc, venue, params, i_pauseMax);
+        AycLib.listAdapter(ayc, aycMarked, venue, params, i_pauseMax);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function stepAdapterCap(address venue, uint256 newCap) external onlyGovernance {
+        AycLib.stepAdapterCap(ayc, aycMarked, venue, newCap);
     }
 
     /// @inheritdoc IAYCRegistry

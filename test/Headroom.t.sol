@@ -189,7 +189,8 @@ contract HeadroomTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -840,7 +841,15 @@ contract HeadroomTest is ForkFixture {
     /// cap is a constructor immutable, so a tightened one cannot be reached by moving state.
     function _coreAtDefendCap(address gov, uint256 capBps) internal returns (MetaVifi) {
         return new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, RR_MAX, gov, PAUSE_MAX, DEFEND_WINDOW, capBps, _terminationParams()
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            capBps,
+            _terminationParams(),
+            _rampParams()
         );
     }
 

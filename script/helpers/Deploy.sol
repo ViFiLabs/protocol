@@ -91,6 +91,7 @@ library Deploy {
         uint256 defendCapBps;
         uint256 maxGamma;
         TerminationBounds termination;
+        DataTypes.RampParams ramp;
         uint64 cooldown;
         uint64 epochLength;
         uint16 entryBps;
@@ -332,6 +333,16 @@ library Deploy {
         b.graceWindow = _tolerantUint(toml, ".termination.grace_window");
         b.graceWindowFloor = _tolerantUint(toml, ".termination.grace_window_floor");
         b.graceWindowCeiling = _tolerantUint(toml, ".termination.grace_window_ceiling");
+    }
+
+    /// @dev `[ayc.ramp]`, the exposure-cap ramp. Unguarded here for `resolveMaxGamma`'s reason:
+    /// `MetaVifi`'s constructor refuses zero and anything outside the compiled ramp by name
+    /// (`AYC__RampOutOfRange`).
+    function resolveRamp(string memory toml) internal pure returns (DataTypes.RampParams memory r) {
+        r.initialBps = _tolerantUint(toml, ".ayc.ramp.initial_bps");
+        r.stepBps = _tolerantUint(toml, ".ayc.ramp.step_bps");
+        r.ceilingBps = _tolerantUint(toml, ".ayc.ramp.ceiling_bps");
+        r.window = _tolerantUint(toml, ".ayc.ramp.window");
     }
 
     function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
@@ -792,8 +803,9 @@ library Deploy {
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
         checkDeployerIsNotHolder(p.appointment, deployer);
         g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
-        g.metaVifi =
-            metaVifi(p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination);
+        g.metaVifi = metaVifi(
+            p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination, p.ramp
+        );
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
         g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
@@ -841,7 +853,8 @@ library Deploy {
         uint256 pauseMax,
         uint256 defendWindow,
         uint256 defendCapBps,
-        TerminationBounds memory termination
+        TerminationBounds memory termination,
+        DataTypes.RampParams memory ramp
     ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
         return new MetaVifi(
@@ -858,7 +871,8 @@ library Deploy {
                 graceWindow: termination.graceWindow,
                 graceWindowFloor: termination.graceWindowFloor,
                 graceWindowCeiling: termination.graceWindowCeiling
-            })
+            }),
+            ramp
         );
     }
 
@@ -1052,8 +1066,10 @@ library Deploy {
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
-    /// @dev No re-point: `exposureCap`, `maxGainBps`, `maxAge` and `freezeWindow` are fixed at
-    /// listing, and a venue leaves only through `delistAdapterCall`. Cap changes belong to issue #113.
+    /// @dev No re-point: `maxGainBps`, `maxAge` and `freezeWindow` are fixed at listing, and a venue
+    /// leaves only through `delistAdapterCall`. `exposureCap` moves only through `stepAdapterCap`,
+    /// inside the ramp. The first listing in the core's life skips the ramp's initial bound, so give
+    /// it its intended cap.
     function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
         internal
         pure

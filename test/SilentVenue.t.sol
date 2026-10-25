@@ -35,7 +35,7 @@ contract SilentVenueTest is AycFixture {
     function setUp() public override {
         super.setUp();
         silent = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(silent), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(silent), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
@@ -281,7 +281,9 @@ contract SilentVenueTest is AycFixture {
         // so `fund` tries the silent venue first.
         DataTypes.AdmissionParams memory healthyParams = meta.admissionParams(address(adapter));
         meta.delistAdapter(address(adapter));
-        meta.listAdapter(address(adapter), healthyParams);
+        // A relisting meets the ramp's initial bound, so the unbounded cap becomes a finite one.
+        healthyParams.exposureCap = OPEN_CAP;
+        _listAboveTheRamp(meta, address(adapter), healthyParams);
 
         _createNgn();
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
@@ -376,7 +378,7 @@ contract SilentVenueTest is AycFixture {
 
     function test_freezeWindowZero_neverFreezes() public {
         FaultyAYCAdapter open = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(open), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0));
+        _listAboveTheRamp(meta, address(open), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0));
         _createNgn();
         meta.deployIdle(address(open), VENUE_DEPOSIT);
         open.setUnreadable(true);
@@ -392,7 +394,7 @@ contract SilentVenueTest is AycFixture {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
         meta.listAdapter(address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1));
 
-        meta.listAdapter(address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
         assertEq(meta.admissionParams(address(venue)).freezeWindow, 7 days);
     }
 }
