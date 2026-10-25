@@ -159,7 +159,7 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 
 No paid external audit yet. The team runs PR reviews routinely.
 
-Outside review: ZerodriftSec ran a pre-audit of the code. Its findings, issue #350 and issue #351, were filed on 2026-10-24. Both are Low and accepted for the audit (section 8). This is a pre-audit, not the paid audit.
+ZerodriftSec ran an AI-only pre-audit of the code. It raised potential areas of concern, and two became valid issues: issue #350 and issue #351, filed on 2026-10-24. Both are Low and accepted for the audit (section 8). It is not a review by a human outside the team, and it is not the paid audit.
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist
@@ -174,7 +174,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Not done (issue #56). The team waives it until after the audit (section 8). The FREI-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec did an outside pre-audit review (section 11). |
+| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec ran an AI-only pre-audit (section 11). No review by a human outside the team is recorded. The checklist lists it as bare minimum (section 15). |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
@@ -220,4 +220,5 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
+| Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit. The ZerodriftSec AI pre-audit does not close this item (section 11). | issue #314 |
 | Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |
