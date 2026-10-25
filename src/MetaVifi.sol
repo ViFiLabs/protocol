@@ -1163,7 +1163,6 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         // every clock, and the clock counts time that both scopes cover once.
         TerminationLib.repause(thetaClockOf, currencyIds, pausedUntilOf, ccy, until);
         if (isGlobal) pausedUntil = until;
-        else pausedUntilOf[ccy] = until;
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
     }
@@ -1437,13 +1436,21 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// still counts the dollars it is being paid. What follows the pull is an invariant
     /// restoration: the venue kept a raw unit or so of the position beyond what it paid out,
     /// and that shortfall is booked against the float or the whole draw is refused.
-    /// @dev A DRAW OF THE WHOLE FLOAT IS REFUSED WHILE THE DOLLARS ARE DEPLOYED, by
-    /// `FrictionExceedsFloat` rather than by an underflow, and that is the right answer
-    /// rather than an inconvenience. `aU` is zero by then, so the friction has nowhere left
-    /// to go but a currency's escrow -- canon's impairment waterfall, which this path
-    /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
-    /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
+    /// @dev A DRAW THAT THE FREE FLOAT CANNOT FUND PAYS LESS INSTEAD OF REVERTING. The friction
+    /// comes out of the free float first. What it cannot cover is withheld from the payout, and the
+    /// return value is what the vault must pass on. The vault bounds the amount withheld
+    /// (`VifiUSDC.MAX_CLAIM_FRICTION`). The books stay square: `aU` fell by `amount` plus what it absorbed, and the assets fell by the same,
+    /// because the withheld dollars stay in this contract. `aU` is zero by then, so the friction
+    /// has nowhere else to go but a currency's escrow -- canon's impairment waterfall, which this
+    /// path deliberately does not reach into.
+    /// @return delivered The USDC sent to the vault, `amount` less the withheld friction.
+    function drawFloat(uint256 amount)
+        external
+        nonReentrant
+        onlyVault
+        whenNotPausedGlobally
+        returns (uint256 delivered)
+    {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -1454,9 +1461,13 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         // float is long, and an unguarded `-=` would underflow on exactly that ordinary case.
         uint256 release = amount < aResU ? amount : aResU;
         if (release != 0) aResU -= release;
-        _bookFriction(_makeDeliverable(amount));
+        uint256 friction = _makeDeliverable(amount);
+        uint256 free = _freeFloat();
+        uint256 absorbed = friction < free ? friction : free;
+        aU -= absorbed;
 
-        usdc.safeTransfer(msg.sender, amount);
+        delivered = amount - (friction - absorbed);
+        usdc.safeTransfer(msg.sender, delivered);
     }
 
     /// @notice Books a vifiUSDC fee accrual as canon's `A_U -> T_U` reclassification
@@ -2975,9 +2986,14 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// Read only the float and reserve balances here; do not scan the currency registry.
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
-        uint256 free = aU > aResU ? aU - aResU : 0;
+        uint256 free = _freeFloat();
         if (friction > free) revert FrictionExceedsFloat(friction, free);
         aU -= friction;
+    }
+
+    /// @dev The float that no reservation holds.
+    function _freeFloat() internal view returns (uint256) {
+        return aU > aResU ? aU - aResU : 0;
     }
 
     /// @dev Tops the idle USDC balance up to `amount` out of listed AYC venues, so a path that

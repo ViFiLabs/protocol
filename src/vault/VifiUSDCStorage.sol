@@ -74,6 +74,10 @@ abstract contract VifiUSDCStorage {
     /// stays inside a block however many dust requests sit at a controller's head.
     uint256 internal constant MAX_DUST_CLEAR = 32;
 
+    /// @notice The most venue rounding, in raw USDC units, that one claim may lose when the free float
+    /// cannot absorb it. A venue that costs more is misreporting, and the claim reverts.
+    uint256 internal constant MAX_CLAIM_FRICTION = 10;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Storage Variables                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

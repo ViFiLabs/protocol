@@ -50,8 +50,9 @@ interface IMetaVifiFloat {
     function putFloat(uint256 amount) external;
 
     /// @dev USDC out of `A_U`, to pay a claim. The one privileged asset-moving call on this
-    /// boundary, and the reason the boundary is auditable at all.
-    function drawFloat(uint256 amount) external;
+    /// boundary, and the reason the boundary is auditable at all. It returns what it sent, which is
+    /// `amount` less a few units of venue rounding when the free float cannot absorb them.
+    function drawFloat(uint256 amount) external returns (uint256 delivered);
 
     /// @dev Books up to `amount` of fees as an `A_U -> psi_U` reclassification, as much as the
     /// unreserved float covers, and returns what it booked. Never called while every fee is zero.
@@ -161,6 +162,9 @@ contract VifiUSDC is
     error FeeAboveCap(uint16 given, uint16 cap);
 
     error ZeroAssets();
+
+    /// @dev A claim lost more than `MAX_CLAIM_FRICTION` to venue rounding, so it is refused.
+    error ClaimFrictionTooHigh(uint256 lost);
 
     error ZeroShares();
 
@@ -676,10 +680,12 @@ contract VifiUSDC is
         uint256 release = _closeEpoch(epoch);
 
         if (release != 0) IMetaVifiFloat(i_metaVifi).releaseFloat(release);
-        IMetaVifiFloat(i_metaVifi).drawFloat(assets);
-        IERC20(i_usdc).safeTransfer(receiver, assets);
+        uint256 paid = IMetaVifiFloat(i_metaVifi).drawFloat(assets);
+        if (paid == 0) revert ZeroAssets();
+        if (assets - paid > MAX_CLAIM_FRICTION) revert ClaimFrictionTooHigh(assets - paid);
+        IERC20(i_usdc).safeTransfer(receiver, paid);
 
-        emit Withdraw(msg.sender, receiver, controller, assets, shares);
+        emit Withdraw(msg.sender, receiver, controller, paid, shares);
     }
 
     /// @dev A controller's earliest epoch that still owes it something, advancing the cursor past

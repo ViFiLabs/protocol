@@ -171,7 +171,8 @@ library TerminationLib {
     /// zero) settles every currency's clock, because each clock reads the global deadline lazily.
     /// @dev The global deadline also lives in `pausedUntilOf[0]`, which no currency uses, so a theta
     /// write reads it only when a stretch below the floor starts or ends. `MetaVifi.pausedUntil` is
-    /// the copy that the pause gates read. This function writes the first copy.
+    /// the copy that the pause gates read. This function writes `pausedUntilOf[ccy]`, which is the
+    /// first copy when `ccy` is zero.
     /// @param until The deadline that `pause` writes.
     function repause(
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
@@ -181,11 +182,14 @@ library TerminationLib {
         uint256 until
     ) external {
         uint256 gUntil = pausedUntilOf[bytes32(0)];
-        if (ccy != bytes32(0)) return _repause(clocks, ccy, pausedUntilOf[ccy], gUntil);
-        for (uint256 i; i < ids.length; ++i) {
-            _repause(clocks, ids[i], pausedUntilOf[ids[i]], gUntil);
+        if (ccy != bytes32(0)) {
+            _repause(clocks, ccy, pausedUntilOf[ccy], gUntil);
+        } else {
+            for (uint256 i; i < ids.length; ++i) {
+                _repause(clocks, ids[i], pausedUntilOf[ids[i]], gUntil);
+            }
         }
-        pausedUntilOf[bytes32(0)] = until;
+        pausedUntilOf[ccy] = until;
     }
 
     function _repause(mapping(bytes32 => DataTypes.ThetaClock) storage clocks, bytes32 id, uint256 cOld, uint256 gOld)

@@ -8,6 +8,8 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -178,6 +180,74 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(vault.fund(), 0, "no subtraction panic after a loss");
         assertEq(lens.unreservedFloat(), 0);
         assertEq(core.deployableFloat(), 0);
+    }
+
+    /// @dev The last claim, with the float wholly reserved and the dollars in the PSM3 venue, used to
+    /// revert with `FrictionExceedsFloat` (issue #333). It now pays the claim less the venue's
+    /// rounding, and the books stay square. 5,000e6 is a measured 1-unit PSM3 rounding on this fixture.
+    function test_redeem_theLastClaimPaysLessTheVenueFrictionInsteadOfReverting() public {
+        SusdsAdapter susds = new SusdsAdapter(address(core), 2_000);
+        _listAboveTheRamp(core, address(susds), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
+        core.setVault(address(vault));
+        fundUSDC(lp, 5_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
+        uint256 shares = vault.deposit(5_000e6, lp);
+        vm.stopPrank();
+        core.deployIdle(address(susds), core.deployableFloat());
+
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        assertEq(core.aResU(), core.aU(), "the claim reserves the whole float");
+
+        uint256 owed = vault.maxWithdraw(lp);
+        uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
+        vm.prank(lp);
+        vault.redeem(shares, lp, lp);
+
+        uint256 received = IERC20(Addresses.USDC).balanceOf(lp) - before;
+        assertLt(received, owed, "not vacuous: the venue's rounding was withheld");
+        assertGe(received, owed - 10, "and it stays within the cap");
+        assertEq(core.aU(), 0, "the float is empty");
+    }
+
+    /// @dev A venue that costs more than `MAX_CLAIM_FRICTION` is misreporting. The claim reverts
+    /// instead of charging the claimant, and a loss at the cap is withheld.
+    function test_redeem_refusesAClaimThatLosesMoreThanTheFrictionCap() public {
+        FaultyAYCAdapter lossy = new FaultyAYCAdapter(address(core), Addresses.USDC);
+        _listAboveTheRamp(core, address(lossy), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
+        core.setVault(address(vault));
+        fundUSDC(lp, 5_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
+        uint256 shares = vault.deposit(5_000e6, lp);
+        vm.stopPrank();
+        core.deployIdle(address(lossy), core.deployableFloat());
+
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+
+        // A donation to the core makes it pull less, which leaves the venue dollars to burn the loss from.
+        deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + 100);
+        lossy.setWithdrawalLoss(11);
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, 11));
+        vault.redeem(shares, lp, lp);
+
+        lossy.setWithdrawalLoss(10);
+        uint256 owed = vault.maxWithdraw(lp);
+        uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
+        vm.prank(lp);
+        vault.redeem(shares, lp, lp);
+        assertEq(owed - (IERC20(Addresses.USDC).balanceOf(lp) - before), 10, "a loss at the cap is withheld");
     }
 
     /// @dev #231 review, point 4: a whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
