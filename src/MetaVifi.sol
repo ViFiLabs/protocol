@@ -674,19 +674,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     BaseAYCAdapter public adapter;
 
     /// @inheritdoc IRealizer
-    /// @dev Every deposit and withdrawal moves it by what the venue realized, not only markYield, so
-    /// the next mark never books principal as gain. Kept per venue so a gain in one cannot hide a
-    /// loss in another
+    /// @dev Moved by more than markYield, so the next mark never books principal as gain: a deposit
+    /// raises it by what the venue realized, and a withdrawal or a raise write-down lowers it. A failed
+    /// read leaves it unchanged. Kept per venue so a gain in one cannot hide a loss in another.
     mapping(address => uint256) public aycMarked;
 
     /// @inheritdoc ICircuitBreaker
     /// @dev Local storage rather than AccessManager: the pause is read on every swap and must expire
-    /// on its own without a keeper
+    /// on its own without a keeper.
     uint256 public pausedUntil;
 
     /// @inheritdoc ICircuitBreaker
-    /// @dev A mapping, not a Currency field. A swap caller copies Currency whole, so every field costs
-    /// each swap a cold read; per-currency state that no swap path reads belongs in a mapping
+    /// @dev A mapping, not a Currency field: currency(id) returns the struct by value, so every field
+    /// adds a cold read for each caller that copies it. Add new per-currency state as a mapping.
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @inheritdoc ITerminator
@@ -702,20 +702,20 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the Curator's
     /// two parked-book floors.
-    /// @dev A mapping and not Currency fields, by the rule on pausedUntilOf: no swap path reads it.
-    /// The three fields take two slots.
+    /// @dev A mapping by the rule on pausedUntilOf. The three fields take two slots.
     mapping(bytes32 => DataTypes.OtcState) internal otcOf;
 
     /// @notice The rent accumulator for one currency: the Guarantors' fee share per live Guarantor
     /// share, scaled by 1e18. Live shares exclude the hook's locked minimum-liquidity row.
     /// @dev A mapping by the rule on pausedUntilOf. Each Guarantor's debt against it lives in
     /// ssAMMHook, where share balances change; the index lives here because it moves on the core's
-    /// fee path
+    /// fee path.
     mapping(bytes32 => uint256) internal rentPerShare;
 
     /// @inheritdoc ITerminator
     /// @dev A mapping by the rule on pausedUntilOf. Never zero for a registered currency, since
-    /// registerCurrency refuses a floor outside [i_thetaMinFloor, i_thetaMinCeiling]
+    /// registerCurrency refuses a floor outside [i_thetaMinFloor, i_thetaMinCeiling] and the floor is
+    /// positive, so zero means an unregistered id.
     mapping(bytes32 => uint256) public thetaMinOf;
 
     /// @dev Retired: the breach clock `thetaClockOf` replaced these three. The slots stay in place
@@ -2786,7 +2786,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IAYCRegistry
     /// @dev Body in AycLib.status. One view returns all three values because each wrapper of a
-    /// library call costs the core bytecode it has little of
+    /// library call costs the core bytecode it has little of.
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
         return AycLib.status(ayc, aycMarked);
     }
