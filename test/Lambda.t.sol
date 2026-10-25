@@ -293,7 +293,7 @@ contract LambdaTest is ForkFixture {
         assertEq(lam, 0.5e18, "the fixture is throttled to half an R per dollar");
 
         fundUSDC(address(this), EXPAND_IN);
-        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
+        IERC20(Addresses.USDC).transfer(address(meta), EXPAND_IN);
         (uint256 ftOut, uint256 rtOut) = meta.exposed_mint(id, EXPAND_IN);
 
         uint256 deltaU = EXPAND_IN * 1e12;
@@ -520,7 +520,7 @@ contract LambdaTest is ForkFixture {
         uint256 usdcIn = cap * 2;
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         (, uint256 rtOut) = meta.exposed_mint(id, usdcIn);
 
         uint256 capDeltaU = cap * 1e12;
@@ -554,7 +554,7 @@ contract LambdaTest is ForkFixture {
         uint256 usdcIn = _cap(id) * 3;
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
         assertGt(meta.navL(), 0, "navL() still answers after an over-budget issuance");
@@ -614,7 +614,7 @@ contract LambdaTest is ForkFixture {
         usdcIn = bound(usdcIn, 1, cap * 3);
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
         uint256 purseAfter = _cU(meta, id); // reverts HeadroomNegative if the subsidy overdrew
@@ -640,7 +640,7 @@ contract LambdaTest is ForkFixture {
         uint256 usdcIn = _cap(id) * 2;
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
         assertEq(_cU(meta, id), 0, "the purse is spent");
@@ -680,7 +680,7 @@ contract LambdaTest is ForkFixture {
         src.setRate(SUBSIDY_RATE);
         uint256 spend = _cap(id) * 2;
         fundUSDC(address(this), spend);
-        IERC20(Addresses.USDC).approve(address(meta), spend);
+        IERC20(Addresses.USDC).transfer(address(meta), spend);
         meta.exposed_mint(id, spend);
         assertEq(_cU(meta, id), 0, "s4 reached through the split, not constructed");
 
@@ -707,7 +707,7 @@ contract LambdaTest is ForkFixture {
     /// above own the `Delta_U(1-lambda)` claim.
     function _refill(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
     }
 }

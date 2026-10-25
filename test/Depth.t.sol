@@ -407,7 +407,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         uint256 parked = 4_000e6;
         fundUSDC(address(this), parked);
-        IERC20(Addresses.USDC).approve(address(meta), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
         meta.exposed_mint(id, parked);
 
         uint256 zRBefore = meta.currency(id).zR;
@@ -578,7 +578,7 @@ contract DepthTest is ForkFixture {
 
         uint256 parked = 4_000e6;
         fundUSDC(address(this), parked);
-        IERC20(Addresses.USDC).approve(address(meta), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
         meta.exposed_mint(id, parked);
 
         assertEq(meta.currency(id).zR - zRBefore, parked * 1e12, "the bare mint parked R and pooled none");

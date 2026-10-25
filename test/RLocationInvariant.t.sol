@@ -90,7 +90,7 @@ contract RLocationHandler is Test {
     function mint(uint256 usdcSeed) external {
         uint256 usdcIn = bound(usdcSeed, 1e6, 10_000e6);
         deal(Addresses.USDC, address(this), usdcIn, true);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         try meta.exposed_mint(id, usdcIn) {
             ghost_landed[this.mint.selector]++;
         } catch (bytes memory reason) {
