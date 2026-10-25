@@ -674,51 +674,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     BaseAYCAdapter public adapter;
 
     /// @inheritdoc IRealizer
-    /// @dev MOVED BY EVERY DEPOSIT AND WITHDRAWAL, not only by `markYield`. A deposit raises
-    /// `AycLib.value` by roughly what it sent, and if this did not follow it the next mark
-    /// would recognize the principal as income and credit the purses with money that was
-    /// already booked. The two writers below adjust it by what the venue ACTUALLY
-    /// realized and consumed, which are the same numbers they book friction from.
-    /// @dev KEYED BY VENUE, not a single number. With one aggregate watermark a gain in one
-    /// venue would net against an impairment in another, `markYield` would never enter its `y < 0` branch, and the
-    /// seniority waterfall would be bypassed by arithmetic. `univifi`'s `AycLib` keeps
-    /// `booked[adapter]` for the same reason. Global slack may absorb a loss, but the offset
-    /// gain cannot then be booked again. A failed preview holds this venue's watermark until
-    /// a later successful read.
+    /// @dev Every deposit and withdrawal moves it by what the venue realized, not only markYield, so
+    /// the next mark never books principal as gain. Kept per venue so a gain in one cannot hide a
+    /// loss in another
     mapping(address => uint256) public aycMarked;
 
     /// @inheritdoc ICircuitBreaker
-    /// @dev IT IS A DEADLINE AND NOT A FLAG, which is what removes the keeper. Expiry is
-    /// computed at READ time, so a Guardian that goes dark after pausing cannot leave the
-    /// protocol stopped: the deadline passes and every gate opens by itself. A boolean would
-    /// have needed someone to come back and clear it, and "someone" is the role most likely to
-    /// be unavailable during the incident that set it.
-    /// @dev IT IS LOCAL STORAGE AND IT IS THE ONE THING M11 DID NOT RENT (D71). `AccessManager`
-    /// can express a stop -- `setTargetClosed` -- but only per CONTRACT, so it cannot say "this
-    /// VFE and no other", and it never expires. Renting it would also put an external call on
-    /// `expansion` and `contraction`, measured at +1,211 gas and +3.1% per user operation. The
-    /// role checks sit on rare governance calls and can afford a cross-contract read; this
-    /// sits on every issuance and every exit and cannot.
-    /// @dev APPENDED AFTER EVERY EXISTING DECLARATION, per AGENTS.md section 2: storage here is
-    /// append-only, so a new variable goes at the end rather than beside the immutables it
-    /// reads with.
+    /// @dev Local storage rather than AccessManager: the pause is read on every swap and must expire
+    /// on its own without a keeper
     uint256 public pausedUntil;
 
     /// @inheritdoc ICircuitBreaker
-    /// @dev THESE FOUR ARE MAPPINGS AND NOT `Currency` FIELDS, AND THAT IS A MEASUREMENT
-    /// RATHER THAN A PREFERENCE. When it was measured, `expansion` handed its swap leg to a
-    /// router that opened with `MetaVifi.Currency memory c = currency(id)`, a full struct copy
-    /// on every issuance and every exit. The core swaps the vpAMM itself now (D105), but a swap
-    /// caller that reads the entry still pays a cold SLOAD per field whether or not the swap
-    /// path reads it.
-    /// @dev MEASURED, AND IT IS NOT SMALL. Carrying these four as struct fields cost 6,744 gas
-    /// on `expansion` and 6,678 on `contraction` -- about 2,200 per field, bisected one commit at
-    /// a time against a ~271,000 baseline. As mappings that cost is zero, because no swap path
-    /// reads any of them: the pause is read by `whenNotPaused`, the co-sign by `terminate`, and
-    /// the two defend ledgers by `deployHubToHeadroom`.
-    /// @dev SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
-    /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
-    /// currency. It is a payload a swap caller copies.
+    /// @dev A mapping, not a Currency field. A swap caller copies Currency whole, so every field costs
+    /// each swap a cold read; per-currency state that no swap path reads belongs in a mapping
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @inheritdoc ITerminator
@@ -733,32 +701,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     mapping(bytes32 => uint256) internal defendWindowStartOf;
 
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the Curator's
-    /// two parked-book floors (canon `otc.md` section 5).
-    /// @dev A mapping and not `Currency` fields, by the rule the block above states: no swap path
-    /// reads it. The three fields pack into one slot.
+    /// two parked-book floors.
+    /// @dev A mapping and not Currency fields, by the rule on pausedUntilOf: no swap path reads it.
+    /// The three fields take two slots.
     mapping(bytes32 => DataTypes.OtcState) internal otcOf;
 
-    /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
-    /// fees per live Guarantor share (`S_G`: the hook's `totalShares` less its unowned
-    /// `SSAMM_MINIMUM_LIQUIDITY` row), scaled by 1e18. The per-holder halves of that formula -- the debt
-    /// `d_i` and the shares `g_i` -- live in `ssAMMHook`, which is where a share balance changes.
-    /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
-    /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
-    /// already writing: this one moves on the fee path, which is the core's, and `d_i` moves when a
-    /// share balance moves, which is the hook's. Putting the debts here instead would mean the hook
-    /// calling the core on every mint and burn, the writes landing in this contract's storage, and
-    /// this contract carrying a hook-to-id reverse mapping it does not have.
+    /// @notice The rent accumulator for one currency: the Guarantors' fee share per live Guarantor
+    /// share, scaled by 1e18. Live shares exclude the hook's locked minimum-liquidity row.
+    /// @dev A mapping by the rule on pausedUntilOf. Each Guarantor's debt against it lives in
+    /// ssAMMHook, where share balances change; the index lives here because it moves on the core's
+    /// fee path
     mapping(bytes32 => uint256) internal rentPerShare;
 
     /// @inheritdoc ITerminator
-    /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82). `MetaVifi.currency(id)` returns the
-    /// struct by value and a swap caller copies it, so a field costs every swap
-    /// about 2,200 gas whether or not the swap reads it -- and no swap path reads theta. The rule
-    /// that follows is the one D82 states: if a swap path does not read it, it does not belong in
-    /// that struct.
-    /// @dev ZERO IS NOT REACHABLE FOR A REGISTERED CURRENCY. `registerCurrency` refuses a floor
-    /// outside `[i_thetaMinFloor, i_thetaMinCeiling]`, and the floor is positive, so a zero here
-    /// means an id nothing was ever registered at -- which `_currency` answers first.
+    /// @dev A mapping by the rule on pausedUntilOf. Never zero for a registered currency, since
+    /// registerCurrency refuses a floor outside [i_thetaMinFloor, i_thetaMinCeiling]
     mapping(bytes32 => uint256) public thetaMinOf;
 
     /// @dev Retired: the breach clock `thetaClockOf` replaced these three. The slots stay in place
@@ -2828,9 +2785,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    /// @dev Body in `AycLib.status`. `total` is the second term of canon's backing bound
-    /// (`core-maths.md:154`), the same sum `AycLib.value` gives `WaterfallLib`. One view serves
-    /// all three numbers because each wrapper of a library call costs the core about 108 bytes.
+    /// @dev Body in AycLib.status. One view returns all three values because each wrapper of a
+    /// library call costs the core bytecode it has little of
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
         return AycLib.status(ayc, aycMarked);
     }
