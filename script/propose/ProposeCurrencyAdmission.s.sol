@@ -34,6 +34,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         ViFiFactory.CurrencyParams params;
         VifiKeeper.IssuerPermit permit;
         uint256 seed;
+        string stamp;
     }
 
     function run(
@@ -59,6 +60,8 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         _simulateCuratorBatch(c.governance, c.curator, calls, delay);
         console.log("simulated as the Curator: all %s calls succeed", calls.length);
         bytes32 configHash = keccak256(abi.encode(_config(), c.toml));
+        // In the batch description, so a signer can tell a regenerated proposal from an older import.
+        c.stamp = string.concat(". Source commit ", sourceCommit, ", config hash ", vm.toString(configHash));
         _writeProposal(c, calls, delay);
         console.log("source commit:    %s", sourceCommit);
         console.log("config hash:      %s", vm.toString(configHash));
@@ -109,7 +112,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
                 c.curator,
                 string.concat(name, "-admission.curator"),
                 string.concat(c.params.currencyName, ": register, bind proof request, create"),
-                "Curator admits a currency in one transaction",
+                string.concat("Curator admits a currency in one transaction", c.stamp),
                 calls
             );
             console.log("Curator batch: %s", path);
@@ -118,14 +121,14 @@ contract ProposeCurrencyAdmission is ScriptUtils {
                 c.curator,
                 string.concat(name, "-admission.schedule.curator"),
                 string.concat(c.params.currencyName, ": schedule admission"),
-                "Curator schedules the admission calls",
+                string.concat("Curator schedules the admission calls", c.stamp),
                 Deploy.scheduleCalls(c.governance, calls)
             );
             string memory executePath = _writeSafeBatch(
                 c.curator,
                 string.concat(name, "-admission.execute.curator"),
                 string.concat(c.params.currencyName, ": execute admission"),
-                "The same Curator Safe executes admission after the delay",
+                string.concat("The same Curator Safe executes admission after the delay", c.stamp),
                 Deploy.executeCalls(c.governance, calls)
             );
             console.log("schedule batch: %s", schedulePath);
