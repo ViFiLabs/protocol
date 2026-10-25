@@ -1926,6 +1926,89 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
     }
 
+    /// @dev A GLOBAL PAUSE TOLLS THE WINDOW TOO (issue #350). Five of the seven days are spent under
+    /// a global stop, so at seven days and one second the issuer still has two days of cure left.
+    /// Before the fix only a currency pause tolled, and this call closed the currency.
+    function test_enforceTermination_globalPauseTollsTheWindow() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two days of cure are still owed");
+        assertFalse(meta.currency(id).terminated, "so the venue is still open");
+    }
+
+    /// @dev AND THE TOLLED WINDOW RUNS OUT: the same breach and the same global pause, five days
+    /// further on, and the door opens. An expired global pause keeps the time it tolled.
+    function test_enforceTermination_opensOnceTheGlobalTolledWindowHasRun() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
+
+        keeper.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
+    }
+
+    /// @dev A global pause and a currency pause over the same five days toll five days, not ten.
+    function test_enforceTermination_overlappingPausesTollOnce() public {
+        bytes32 id = _belowTheta();
+
+        vm.startPrank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        meta.pause(false, id, 5 days);
+        vm.stopPrank();
+        vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
+
+        keeper.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "ten days would have counted twice and left the cure open");
+    }
+
+    /// @dev A global pause released early tolls only the day it ran.
+    function test_enforceTermination_anEarlyReleasedGlobalPauseTollsOnlyWhatRan() public {
+        bytes32 id = _belowTheta();
+
+        vm.startPrank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        vm.warp(block.timestamp + 1 days);
+        meta.pause(true, bytes32(0), 0);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + GRACE_WINDOW - 1 days - 1);
+        (MetaVifi.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(MetaVifi.ThetaOutcome.Curing), "one second of the toll is left");
+
+        vm.warp(block.timestamp + 1 days + 1);
+        keeper.enforceTermination(id);
+        assertTrue(meta.currency(id).terminated, "the four unspent days did not toll");
+    }
+
+    /// @dev A renewed global pause counts the time of both windows once: 3 days, then 2 more days
+    /// into it a window of 3 days, so 5 days stopped in all.
+    function test_enforceTermination_aRenewedGlobalPauseKeepsTheTimeAlreadyTolled() public {
+        bytes32 id = _belowTheta();
+
+        vm.startPrank(_appointGuardian());
+        meta.pause(true, bytes32(0), 3 days);
+        vm.warp(block.timestamp + 2 days);
+        meta.pause(true, bytes32(0), 3 days);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + GRACE_WINDOW + 3 days - 1);
+        (MetaVifi.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(MetaVifi.ThetaOutcome.Curing), "five days tolled, one second short");
+
+        vm.warp(block.timestamp + 1);
+        keeper.enforceTermination(id);
+        assertTrue(meta.currency(id).terminated, "and due on the second the toll ends");
+    }
+
     /// @dev IT MARKS FIRST AND THE MARK NO LONGER REFUSES (D98 as amended by #180). The door used to
     /// inherit the mark's revert, so a protocol carrying an unbookable loss could not close a venue
     /// whose promise was already broken -- the two facts are unrelated, and tying them meant the

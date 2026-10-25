@@ -713,6 +713,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @notice SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
     /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
     /// currency. It is a payload a swap caller copies.
+    /// @dev KEY ZERO HOLDS A COPY OF THE GLOBAL DEADLINE, for `TerminationLib` (issue #350). The gates
+    /// read `pausedUntil`. The theta clock reads the copy, and only when a stretch below the floor starts
+    /// or ends. `pause` writes both through `TerminationLib.repause`.
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @notice The Guardian's co-sign for the governance termination door, as a timestamp. Zero
@@ -1148,18 +1151,19 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
         uint256 until = block.timestamp + duration;
         if (isGlobal) {
             if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
-            pausedUntil = until;
         } else {
             // `_currency` for the existence check alone -- the write lands in the mapping beside
             // the registry rather than in the entry, for the reason `pausedUntilOf` states.
             _currency(ccy);
-            // The previous window is settled before this one replaces it, so a Guardian that
-            // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
-            // new window then starts here. An early release (`duration == 0`) starts nothing,
-            // because `until` is now and there is no time left in it to toll.
-            TerminationLib.repause(thetaClockOf, ccy, pausedUntilOf[ccy], until);
-            pausedUntilOf[ccy] = until;
         }
+        // The previous window is settled before this one replaces it, so a Guardian that
+        // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
+        // new window then starts here. An early release (`duration == 0`) starts nothing,
+        // because `until` is now and there is no time left in it to toll. A global window settles
+        // every clock, and the clock counts time that both scopes cover once.
+        TerminationLib.repause(thetaClockOf, currencyIds, pausedUntilOf, ccy, until);
+        if (isGlobal) pausedUntil = until;
+        else pausedUntilOf[ccy] = until;
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
     }

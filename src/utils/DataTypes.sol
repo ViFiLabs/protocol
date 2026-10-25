@@ -103,7 +103,7 @@ library DataTypes {
         uint40 heldSince; // Start of the recovery that the current stretch below interrupted.
         uint40 belowFor; // Seconds below the floor in the stretches that ended, paused time included.
         uint40 pausedFor; // Paused seconds inside stretches below the floor.
-        uint40 pauseStartedAt; // Start of a pause not yet settled against the stretch below; zero = none.
+        uint40 pauseStartedAt; // Start of the pauses not yet settled against the stretch below; zero = none.
         bool below; // True while theta is below the floor.
     }
 }

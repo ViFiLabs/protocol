@@ -160,20 +160,40 @@ library TerminationLib {
             _syncTheta(currencies, clocks, thetaMinOf, pausedUntilOf, poolManager, id, grace);
         if (k.breachedAt == 0) return MetaVifi.ThetaOutcome.Sound;
         if (opened) return MetaVifi.ThetaOutcome.Checkpointed;
-        if (!k.due(block.timestamp, pausedUntilOf[id], grace)) return MetaVifi.ThetaOutcome.Curing;
+        if (!k.due(block.timestamp, pausedUntilOf[id], pausedUntilOf[bytes32(0)], grace)) {
+            return MetaVifi.ThetaOutcome.Curing;
+        }
         return MetaVifi.ThetaOutcome.Closed;
     }
 
-    /// @notice Settles the pause that `pause` replaces against `id`'s breach clock, and starts the
-    /// new one.
+    /// @notice Settles the pause that `pause` replaces against the breach clocks, and starts the new
+    /// one. A currency pause (`ccy` not zero) settles the clock of `ccy`. The global pause (`ccy`
+    /// zero) settles every currency's clock, because each clock reads the global deadline lazily.
+    /// @dev The global deadline also lives in `pausedUntilOf[0]`, which no currency uses, so a theta
+    /// write reads it only when a stretch below the floor starts or ends. `MetaVifi.pausedUntil` is
+    /// the copy that the pause gates read. This function writes the first copy.
+    /// @param until The deadline that `pause` writes.
     function repause(
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
-        bytes32 id,
-        uint256 oldUntil,
-        uint256 newUntil
+        bytes32[] storage ids,
+        mapping(bytes32 => uint256) storage pausedUntilOf,
+        bytes32 ccy,
+        uint256 until
     ) external {
+        uint256 gUntil = pausedUntilOf[bytes32(0)];
+        if (ccy != bytes32(0)) return _repause(clocks, ccy, pausedUntilOf[ccy], gUntil);
+        for (uint256 i; i < ids.length; ++i) {
+            _repause(clocks, ids[i], pausedUntilOf[ids[i]], gUntil);
+        }
+        pausedUntilOf[bytes32(0)] = until;
+    }
+
+    function _repause(mapping(bytes32 => DataTypes.ThetaClock) storage clocks, bytes32 id, uint256 cOld, uint256 gOld)
+        private
+    {
         DataTypes.ThetaClock memory k = clocks[id];
-        k.repause(block.timestamp, oldUntil, newUntil);
+        if (!k.below) return;
+        k.repause(block.timestamp, cOld, gOld);
         clocks[id] = k;
     }
 
@@ -192,8 +212,10 @@ library TerminationLib {
 
         bool below = _theta(c, poolManager) < thetaMinOf[id];
         (uint40 breachedAt, uint40 since, bool wasBelow) = (k.breachedAt, k.since, k.below);
-        // The pause deadline matters only when a stretch below the floor starts or ends.
-        opened = k.step(below, block.timestamp, below != wasBelow ? pausedUntilOf[id] : 0, grace);
+        // The pause deadlines matter only when a stretch below the floor starts or ends.
+        bool flips = below != wasBelow;
+        opened =
+            k.step(below, block.timestamp, flips ? pausedUntilOf[id] : 0, flips ? pausedUntilOf[bytes32(0)] : 0, grace);
         if (k.breachedAt != breachedAt || k.since != since || k.below != wasBelow) clocks[id] = k;
     }
 
