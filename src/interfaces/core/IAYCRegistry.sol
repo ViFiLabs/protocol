@@ -79,10 +79,11 @@ interface IAYCRegistry {
     /// @return venue The venue's adapter
     function adapters(uint256 index) external view returns (address venue);
 
-    /// @notice Returns what the core's AYC venues are worth, the silent venues, and the held value
-    /// that closes the vault's price doors
+    /// @notice Returns what the core's AYC venues are worth, which venues cannot be read, and the value
+    /// held in silent venues still inside their freeze window
     /// @dev Reads each venue's own valuation, which can be manipulated; never use it as a settlement
-    /// price. A silent venue counts at its last mark
+    /// price. A silent venue counts at its last mark. The vault takes no deposits while frozenHeld is
+    /// nonzero
     /// @return total The value, in USDC 6 dp
     /// @return unreadable The unreadable or stale venues, in payment order
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp

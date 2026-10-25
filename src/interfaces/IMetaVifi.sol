@@ -15,24 +15,24 @@ import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 /// @dev Events not yet moved to a slice are still declared here
 interface IMetaVifi is IRent, IVARQ, IOTCDesk, ICircuitBreaker, ITerminator, IRealizer, IAYCRegistry, ICustodian {
     /**
-     * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
-     * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
-     *         the float `A_U` rather than the purse; 0 when idle USDC covered the payment.
-     * @param  to       The recipient the Owner named, which need not be the caller (#239).
-     * @param  amount   The dollars paid out of `T_U`, USDC 6 dp.
+     * @notice The Owner collected `amount` of the manager fees.
+     * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered; the float bears
+     *         it, not the fees. 0 when idle USDC covered the payment.
+     * @param  to       The recipient the Owner named, which need not be the caller.
+     * @param  amount   The fees paid out, USDC 6 dp.
      * @param  friction The venue friction the float bore, USDC 6 dp.
      */
     event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
 
     /**
      * @notice Announces a sweep of `ccy`'s ssAMM: value in the pool that no live or pending share
-     *         owns left it, the FT into the core's parked book and the rwaFiat to the Issuer (#81).
+     *         owns left it, the FT into the core's parked book and the rwaFiat to the Issuer.
      * @dev    TWO SOURCES, ONE EVENT. Tokens and ERC-6909 claims sent straight to the hook sit above
      *         its reserve ledger and are swept whenever they exist. The reserves themselves are
      *         swept only once the locked `address(0)` row is their sole owner, after the last
      *         Guarantor has left, and that sweep also resets the row so the pool reopens empty.
      * @param  ccy          The currency whose ssAMM was swept.
-     * @param  ftToZF       The FT credited to `Z_F`, WAD.
+     * @param  ftToZF       The FT credited to the core's parked FT book, WAD.
      * @param  fiatToIssuer The rwaFiat paid to the currency's Issuer, in the token's own decimals.
      */
     event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);

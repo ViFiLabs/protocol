@@ -60,7 +60,7 @@ library DataTypes {
         uint64 publishedAt; // Signed observation time, Unix seconds.
     }
 
-    /// @notice The Curator-tunable guard for one currency (core-maths Definition 9).
+    /// @notice The Curator-tunable guard for one currency.
     /// @dev Each value moves only inside the gate's compiled bounds, and tauStale must exceed tauO.
     struct OracleGuardParams {
         uint64 bandBps; // Maximum move of one print against the accepted rate, bps.
@@ -113,9 +113,9 @@ library DataTypes {
 
     /// @notice One currency's OTC desk state: the Allocator's premium limit and the Curator's floors
     struct OtcState {
-        uint128 premiumLimit; // fiat per USD, WAD, above O_R; zero means no facility
-        uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
-        uint128 floorZR; // fraction of genesis Z_R, WAD; genesis Z_R = 0 and no fill moves Z_R, so it cannot bind
+        uint128 premiumLimit; // fiat per USD, WAD, over the oracle rate; zero means the desk does not fill
+        uint128 floorZF; // share of the parked FT book at genesis a forward fill may not sell below, WAD
+        uint128 floorZR; // share of the parked redemption book at genesis, WAD; recorded but never binds
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -12,8 +12,8 @@ interface IOTCDesk {
 
     /// @notice Emitted when the Curator sets a currency's parked-book floors
     /// @param ccy The currency
-    /// @param floorZF The fraction of genesis Z_F a forward fill may not sell below, WAD
-    /// @param floorZR The fraction of genesis Z_R, WAD; recorded but does not bind
+    /// @param floorZF The share of the parked FT book at genesis that a forward fill may not sell below, WAD
+    /// @param floorZR The share of the parked redemption book at genesis, WAD; recorded but does not bind
     event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
 
     /// @notice Emitted when an expansion or contraction is filled, wholly or in part, by the OTC desk
@@ -46,8 +46,8 @@ interface IOTCDesk {
     /// @notice Sets the floors below which OTC fills for ccy may not drain the parked books
     /// @dev Curator only. Only floorZF binds today
     /// @param ccy The currency
-    /// @param floorZF The fraction of genesis Z_F, WAD
-    /// @param floorZR The fraction of genesis Z_R, WAD
+    /// @param floorZF The share of the parked FT book at genesis, WAD
+    /// @param floorZR The share of the parked redemption book at genesis, WAD
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external;
 
     /// @notice Returns the OTC desk's state for ccy
