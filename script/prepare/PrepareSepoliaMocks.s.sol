@@ -13,14 +13,15 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// These mocks let the rest of the sequence bind its testnet dependencies.
 /// something real to bind. Everything else it rents is live on 84532 (`docs/sepolia-recon.md`).
 /// @dev TESTNET-ONLY BY CONSTRUCTION: it refuses any chain whose `Deploy.networkConfig` rents a
-/// real USDC or AYC vault, and every mint is open. The vault holds no strategy, so its yield is donated USDC. It mints starter
+/// real USDC or AYC venue, and every mint is open. The vault holds no strategy, so its yield is donated USDC. It mints starter
 /// balances to the deployer: USDC so the float can be funded at the mainnet-sized provision,
 /// and cNGN so the Issuer leg can be seeded.
 ///
 ///   make prepare-sepolia-mocks-simulate CHAIN_ID=84532 CURRENCY=ngn
 ///   make prepare-sepolia-mocks          CHAIN_ID=84532 CURRENCY=ngn
 ///
-/// then pass the printed USDC and vault to `deploy-vifi` (`USDC=`, `VAULT=`), and record the fiat
+/// then pass the printed USDC to `deploy-vifi` (`USDC=`) and the printed venue to `deploy-ayc-adapter`
+/// (`VENUE=`), and record the fiat
 /// as `rwa` in that currency file's `[currency.<chainId>]` table, which `approve-issuer` and
 /// `propose-currency-admission` read.
 contract PrepareSepoliaMocks is ScriptUtils {
@@ -46,10 +47,10 @@ contract PrepareSepoliaMocks is ScriptUtils {
         (string memory name, string memory symbol, uint8 decimals) = Deploy.resolveRwaFiatMeta(currencyToml);
 
         // Mocks stand in only where the network config leaves a dependency to the operator: a
-        // chain that rents a real USDC or AYC vault is refused rather than handed an open-mint
+        // chain that rents a real USDC or AYC venue is refused rather than handed an open-mint
         // double.
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
-        require(network.usdc == address(0) && network.aycVault == address(0), "chain rents the real dependencies");
+        require(network.usdc == address(0) && network.aycVenue == address(0), "chain rents the real dependencies");
 
         console.log("chain:            %s", block.chainid);
         console.log("deployer:         %s", deployer);
@@ -70,11 +71,12 @@ contract PrepareSepoliaMocks is ScriptUtils {
         console.log("MockFIAT (cNGN):  %s", address(fiat));
         console.log("  decimals:       %s", fiat.decimals());
         console.log("  deployer holds: %s", fiat.balanceOf(deployer));
-        console.log("MockVAULT:        %s", address(vault));
+        console.log("MockVENUE:        %s", address(vault));
         console.log("  asset:          %s", vault.asset());
         console.log("");
         console.log("Next:");
-        console.log("  make deploy-vifi CHAIN_ID=84532 USDC=%s VAULT=%s", address(usdc), address(vault));
+        console.log("  make deploy-vifi CHAIN_ID=84532 USDC=%s", address(usdc));
+        console.log("  make deploy-ayc-adapter CHAIN_ID=84532 CORE=<MetaVifi> VENUE=%s", address(vault));
         console.log("  %s [currency.%s]:", currencyConfigPath, block.chainid);
         console.log("    rwa    = \"%s\"", address(fiat));
         console.log("  then fund-float, approve-issuer, deploy-currency-hooks and propose-currency-admission");

@@ -31,13 +31,16 @@ contract ProposeRebindProofRequest is ScriptUtils {
         _simulateCuratorBatch(gov, curator, calls, delay);
 
         string memory name = toml.readString(".currency.currency_name");
+        string memory stamp = string.concat(
+            ". Source commit ", sourceCommit, ", config hash ", vm.toString(keccak256(abi.encode(_config(), toml)))
+        );
         string memory path;
         if (delay == 0) {
             path = _writeSafeBatch(
                 curator,
                 string.concat(vm.toLowercase(name), "-rebind-proof-request.curator"),
                 string.concat(name, ": rebind proof request"),
-                "Curator rebinds the proof request",
+                string.concat("Curator rebinds the proof request", stamp),
                 calls
             );
         } else {
@@ -45,14 +48,14 @@ contract ProposeRebindProofRequest is ScriptUtils {
                 curator,
                 string.concat(vm.toLowercase(name), "-rebind-proof-request.schedule.curator"),
                 string.concat(name, ": schedule rebind"),
-                "Curator schedules the proof request rebind",
+                string.concat("Curator schedules the proof request rebind", stamp),
                 Deploy.scheduleCalls(gov, calls)
             );
             string memory executePath = _writeSafeBatch(
                 curator,
                 string.concat(vm.toLowercase(name), "-rebind-proof-request.execute.curator"),
                 string.concat(name, ": execute rebind"),
-                "The same Curator Safe executes the rebind",
+                string.concat("The same Curator Safe executes the rebind", stamp),
                 Deploy.executeCalls(gov, calls)
             );
             console.log("execute:    %s", executePath);

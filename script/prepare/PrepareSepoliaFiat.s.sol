@@ -10,7 +10,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// `PrepareSepoliaMocks` deploys the NGN fiat leg once; each further currency needs its own.
 /// @dev TESTNET-ONLY BY CONSTRUCTION, for `PrepareSepoliaMocks`' reason: the mint is open and the
 /// mint is open. It refuses any chain whose `Deploy.networkConfig` rents a real USDC
-/// or AYC vault, so Base mainnet cannot run it.
+/// or AYC venue, so Base mainnet cannot run it.
 /// @dev What it prints goes straight into the currency's `[currency.<chainId>]` table, which is
 /// what `approve-issuer` and `propose-currency-admission` read. Nothing here writes that
 /// file: it is hand-edited and read-only to scripts.
@@ -30,7 +30,7 @@ contract PrepareSepoliaFiat is ScriptUtils {
         // A mock stands in only where the network leaves the fiat to the operator. A chain that
         // rents real dependencies is refused rather than handed an open-mint double.
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
-        require(network.usdc == address(0) && network.aycVault == address(0), "chain rents the real dependencies");
+        require(network.usdc == address(0) && network.aycVenue == address(0), "chain rents the real dependencies");
 
         console.log("chain:            %s", block.chainid);
         console.log("deployer:         %s", deployer);
