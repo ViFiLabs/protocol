@@ -166,14 +166,16 @@ library TerminationLib {
         return MetaVifi.ThetaOutcome.Closed;
     }
 
-    /// @notice Settles the pause that `pause` replaces against the breach clocks, and starts the new
-    /// one. A currency pause (`ccy` not zero) settles the clock of `ccy`. The global pause (`ccy`
-    /// zero) settles every currency's clock, because each clock reads the global deadline lazily.
-    /// @dev The global deadline also lives in `pausedUntilOf[0]`, which no currency uses, so a theta
-    /// write reads it only when a stretch below the floor starts or ends. `MetaVifi.pausedUntil` is
-    /// the copy that the pause gates read. This function writes `pausedUntilOf[ccy]`, which is the
-    /// first copy when `ccy` is zero.
-    /// @param until The deadline that `pause` writes.
+    /// @notice Stores a new pause deadline and updates the breach clocks that the change touches.
+    /// @dev A breach clock counts the time a currency stays below its theta floor, minus the paused
+    /// time. When a pause changes, each clock first adds the paused time it has earned so far. Then
+    /// it counts again from now, under the new deadline.
+    /// @dev A currency pause (`ccy` not zero) updates the clock of that currency. The global pause
+    /// (`ccy` zero) updates the clock of every currency, because it stops all of them.
+    /// @dev The global deadline has two copies: `MetaVifi.pausedUntil`, which the pause gates read, and
+    /// `pausedUntilOf[0]`, which the clocks read. No currency uses key zero. This function writes
+    /// `pausedUntilOf[ccy]`, so for the global pause it writes the second copy.
+    /// @param until The new deadline.
     function repause(
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
         bytes32[] storage ids,

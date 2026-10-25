@@ -44,9 +44,9 @@ library ThetaClockLib {
         }
     }
 
-    /// @notice Settles the pauses at time `t`, a change of the currency pause or of the global one,
-    /// and restarts both from `t`. A pause that has ended by `t` adds nothing after it, because it
-    /// clips to its deadline.
+    /// @notice Adds the paused time earned so far, then restarts the pause count from `t`.
+    /// @dev Call it when the currency pause or the global pause changes. A pause that ended before
+    /// `t` adds nothing more, because it counts only up to its deadline.
     /// @param cOld The currency pause deadline before the change.
     /// @param gOld The global pause deadline before the change.
     function repause(DataTypes.ThetaClock memory k, uint256 t, uint256 cOld, uint256 gOld) internal pure {
