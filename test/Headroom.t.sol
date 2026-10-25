@@ -102,9 +102,8 @@ contract HeadroomTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
     function _createCurrency(ViFiFactory f, string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return keeperOf[address(
-                f
-            )].createCurrency(
+        return _admit(
+            keeperOf[address(f)],
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,

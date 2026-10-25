@@ -337,6 +337,24 @@ contract SilentVenueTest is AycFixture {
         assertEq(unreadable[0], address(silent));
     }
 
+    /// @dev A venue that recovers and goes silent again with no mark in between would reuse the
+    /// expired stamp and get no freeze. A trusted read in `deployIdle` clears it, as a mark does.
+    function test_deployIdle_trustedReadClearsAnExpiredClock() public {
+        _createNgn();
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        uint256 start = vm.getBlockTimestamp();
+        _makeStale();
+        keeper.markYield();
+        vm.warp(start + 7 days);
+        assertEq(aycFrozenHeldOf(meta), 0, "the first window is over");
+
+        silent.setPriceUpdatedAt(start + 7 days);
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        uint256 held = meta.aycMarked(address(silent));
+        silent.setPriceUpdatedAt(start + 7 days - 21 days - 1);
+        assertEq(aycFrozenHeldOf(meta), held, "the new silence freezes");
+    }
+
     /// @dev Times come from `vm.getBlockTimestamp()`: under `via_ir`, `block.timestamp` read after
     /// `vm.warp` in the same test can return the time before the warp.
     function test_freshRead_clearsTheClockAndANewSilenceStartsAgain() public {

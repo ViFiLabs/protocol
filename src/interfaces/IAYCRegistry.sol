@@ -25,7 +25,7 @@ interface IAYCRegistry {
      * @notice Steps a listed venue's principal cap inside the exposure-cap ramp.
      * @dev    Curator-gated through governance, including its execution delay. A cut is always
      *         allowed and moves no ledger; a cap below the live position liquidates nothing. A
-     *         step to zero closes the venue for good: it takes no deposit and books no gain, but
+     *         step to zero from a nonzero cap closes the venue for good: it takes no deposit and books no gain, but
      *         still pays out and marks its losses, and no later step raises its cap. It returns
      *         only by emptying, delisting and listing again. A raise waits the ramp window after
      *         the listing or the last raise, adds at most the step share of AUM, and reaches at

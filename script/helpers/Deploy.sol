@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -30,6 +31,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
@@ -39,6 +41,8 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
+import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -394,7 +398,7 @@ library Deploy {
         p.vpammTickSpacing = SafeCast.toInt24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream checks by name: it
-        // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
+        // funds the genesis USDC stake and rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
     }
 
@@ -415,8 +419,8 @@ library Deploy {
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
     /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
-    /// to read an `id` off. Lets the currency scripts check the Issuer's allowance of the keeper
-    /// before broadcasting the registration.
+    /// to read an `id` off. Lets the currency scripts size the Issuer's Permit2 approval and
+    /// signed permit before broadcasting the registration.
     /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
     /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
     /// should be the rate the registration itself will read (the gate's current rate for the
@@ -432,10 +436,11 @@ library Deploy {
     {
         uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
         uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
-        rwaAmount = wF / scale;
+        rwaAmount = Math.ceilDiv(wF, scale);
     }
 
-    /// @notice The rwaFiat the Issuer must approve `VifiKeeper` for, at the file's `genesis_rate`.
+    /// @notice The rwaFiat the Issuer's genesis seed pulls, at the file's `genesis_rate`: what it
+    /// approves Permit2 for and caps its signed permit at.
     /// @dev EXACT, NOT AN ESTIMATE. The Curator's admission batch registers the gate at
     /// `genesis_rate`, binds the proof request and creates the currency in one transaction, and no
     /// proof can publish before its request is bound, so the rate `createCurrency` reads is the
@@ -452,6 +457,101 @@ library Deploy {
     /// "mock" from an absent mapping would mint real supply.
     function mockMintChain(uint256 chainId) internal pure returns (bool) {
         return chainId == Addresses.BASE_SEPOLIA;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The Issuer's seed permit (#235)             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The Permit2 nonce an Issuer signs its seed for `currencyName` under, through
+    /// `keeper_` on `chainId`.
+    /// @dev DETERMINISTIC, SO AT MOST ONE VERSION SEEDS. Permit2's nonces are unordered bits, and
+    /// every `sign-issuer-permit` run for the currency (a later deadline, re-mined hooks) signs the
+    /// same bit. A re-sign does not revoke an earlier version: each stays redeemable until one is
+    /// redeemed, which spends the bit for all of them, or until its own deadline passes. Never
+    /// invalidate the bit by hand: that also refuses every later re-sign through this keeper.
+    /// @dev PER KEEPER, BECAUSE PERMIT2 OUTLIVES A GENESIS. Every genesis deploys a new keeper but
+    /// reuses the chain's Permit2, where the bit an earlier keeper's admission spent stays spent;
+    /// without the keeper, the same Issuer could never re-sign that currency after a redeploy.
+    function issuerPermitNonce(VifiKeeper keeper_, string memory currencyName, uint256 chainId)
+        internal
+        pure
+        returns (uint256)
+    {
+        return uint256(keccak256(abi.encode("vifi.issuer-permit", address(keeper_), currencyName, chainId)));
+    }
+
+    /// @notice The digest the Issuer signs to consent to funding exactly `p` at `genesisRate`
+    /// through `keeper_`: the USDC stake, then the rwaFiat seed, in `VifiKeeper`'s order.
+    function issuerPermitDigest(
+        VifiKeeper keeper_,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        VifiKeeper.IssuerPermit memory permit
+    ) internal view returns (bytes32) {
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: keeper_.usdc(), amount: permit.usdcAmount});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.rwaAmount});
+        return Permit2Digest.seedDigest(
+            block.chainid, Addresses.PERMIT2, address(keeper_), p, genesisRate, permitted, permit.nonce, permit.deadline
+        );
+    }
+
+    /// @notice Refuses an admission whose Issuer permit `createCurrency` would refuse, naming the
+    /// step that fixes it, before a Curator batch is written.
+    /// @dev `genesisRate` is the rate the batch registers on the gate. `seed` is the rwaFiat seed;
+    /// the USDC stake is `GenesisMath.issuerUsdc`. `delay` is the Curator's execution delay: a
+    /// scheduled admission redeems the permit only after it, so the deadline must fall later.
+    function checkIssuerPermit(
+        VifiKeeper keeper_,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        VifiKeeper.IssuerPermit memory permit,
+        uint256 seed,
+        uint32 delay
+    ) internal view {
+        uint256 stake = GenesisMath.issuerUsdc(p.provision);
+        IERC20 usdc = IERC20(keeper_.usdc());
+        require(p.rwaFiat != address(usdc), "rwaFiat is the core USDC");
+        require(usdc.balanceOf(p.issuer) >= stake, "issuer USDC balance: run approve-issuer");
+        require(usdc.allowance(p.issuer, Addresses.PERMIT2) >= stake, "issuer USDC approval: run approve-issuer");
+        require(IERC20(p.rwaFiat).balanceOf(p.issuer) >= seed, "issuer rwa balance: run approve-issuer");
+        require(IERC20(p.rwaFiat).allowance(p.issuer, Addresses.PERMIT2) >= seed, "issuer approval: run approve-issuer");
+        require(permit.usdcAmount >= stake, "issuer permit below the USDC stake: run sign-issuer-permit");
+        require(permit.rwaAmount >= seed, "issuer permit below the seed: run sign-issuer-permit");
+        require(
+            permit.deadline > block.timestamp + delay, "issuer permit expires before admission: re-sign it later-dated"
+        );
+        uint256 bitmap = ISignatureTransfer(Addresses.PERMIT2).nonceBitmap(p.issuer, permit.nonce >> 8);
+        require(bitmap & (1 << (permit.nonce & 0xff)) == 0, "issuer permit nonce spent: run sign-issuer-permit");
+        require(
+            permit2Accepts(p.issuer, issuerPermitDigest(keeper_, p, genesisRate, permit), permit.signature),
+            "issuer permit signature: run sign-issuer-permit"
+        );
+    }
+
+    /// @notice Whether Permit2 accepts `signature` from `signer` over `digest`.
+    /// @dev RESTATES PERMIT2'S `SignatureVerification.verify`, which OpenZeppelin's checker does
+    /// not match: a signer with code is asked through EIP-1271 only, and an ECDSA signature may be
+    /// 65 bytes or the 64-byte EIP-2098 form.
+    function permit2Accepts(address signer, bytes32 digest, bytes memory signature) internal view returns (bool) {
+        if (signer.code.length != 0) return SignatureChecker.isValidERC1271SignatureNow(signer, digest, signature);
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
+        if (signature.length == 65) {
+            (r, s) = abi.decode(signature, (bytes32, bytes32));
+            v = uint8(signature[64]);
+        } else if (signature.length == 64) {
+            bytes32 vs;
+            (r, vs) = abi.decode(signature, (bytes32, bytes32));
+            s = vs & bytes32(type(uint256).max >> 1);
+            v = uint8(uint256(vs >> 255)) + 27;
+        } else {
+            return false;
+        }
+        address recovered = ecrecover(digest, v, r, s);
+        return recovered != address(0) && recovered == signer;
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -808,11 +908,14 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The lock opener for genesis, depth and termination (D104), bound to the core's own
-    /// PoolManager and governance.
-    /// @dev NO `code.length` GUARD, for `factory`'s reason: `meta.poolManager()` and
+    /// PoolManager and governance, and to the chain's canonical Permit2 (#235).
+    /// @dev NO `code.length` GUARD ON THE CORE, for `factory`'s reason: `meta.poolManager()` and
     /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
+    /// @dev PERMIT2 IS GUARDED: the constructor only stores it, so on a chain without Permit2 the
+    /// keeper would deploy and every admission would fail later.
     function keeper(MetaVifi meta, ViFiFactory f) internal returns (VifiKeeper) {
-        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f);
+        require(Addresses.PERMIT2.code.length != 0, "permit2");
+        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f, ISignatureTransfer(Addresses.PERMIT2));
     }
 
     /// @notice Maps the keeper's gated entries (D112) and binds it to the core, one-shot and
@@ -1281,13 +1384,17 @@ library Deploy {
     /// @dev ONE TRANSACTION, SO NO STALENESS RACE AND AN EXACT SEED. Registration starts the gate's
     /// staleness clock and the factory's freshness check reads it in the same block; no proof can
     /// publish before the request is bound, so `createCurrency` reads `genesis_rate`, which is what
-    /// `seedAmountAtGenesis` priced the Issuer's approval at.
+    /// `seedAmountAtGenesis` priced the Issuer's permit at.
+    /// @dev `permit` is the Issuer's signed consent to seed exactly `p` (#235), from
+    /// `sign-issuer-permit`. It rides in the batch's calldata, which is harmless: only the
+    /// Curator-gated `createCurrency` can redeem it, for `p`, once.
     function admissionCalls(
         OracleGate gate,
         VifiKeeper keeper_,
         ZkOracleParams memory oracle,
         DataTypes.RateProofRequestParams memory request,
-        ViFiFactory.CurrencyParams memory p
+        ViFiFactory.CurrencyParams memory p,
+        VifiKeeper.IssuerPermit memory permit
     ) internal pure returns (SafeBatch.Call[] memory calls) {
         calls = new SafeBatch.Call[](3);
         calls[0] = SafeBatch.Call({
@@ -1300,8 +1407,9 @@ library Deploy {
             value: 0,
             data: abi.encodeCall(IOracleGate.bindProofRequest, (oracle.currencyId, request))
         });
-        calls[2] =
-            SafeBatch.Call({to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p))});
+        calls[2] = SafeBatch.Call({
+            to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p, permit))
+        });
     }
 
     /// @notice The Curator's rebind of a registered currency's proof request, for when its source

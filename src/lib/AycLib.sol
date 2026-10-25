@@ -73,7 +73,7 @@ library AycLib {
     /// @dev A cut always passes and keeps the raise clock. A raise waits a full window after the
     /// listing or the last raise, and both of its bounds read AUM now. AUM counts each venue at its
     /// priced value, so a donation to a venue lifts the bounds by the bound's share of it. A step to
-    /// zero closes the venue for good: its cap is never raised again until it is delisted.
+    /// zero from a nonzero cap closes the venue for good: its cap is never raised again until it is delisted.
     function stepAdapterCap(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -96,7 +96,7 @@ library AycLib {
             registry.capRaisedAt[venue] = block.timestamp;
         }
         registry.params[venue].exposureCap = newCap;
-        if (newCap == 0) registry.closed[venue] = true;
+        if (newCap == 0 && oldCap != 0) registry.closed[venue] = true;
         emit IMetaVifi.AdapterCapStepped(venue, newCap);
     }
 
@@ -149,6 +149,8 @@ library AycLib {
                 revert Errors.AYC__StaleVenue(venue, updatedAt, registry.params[venue].maxAge);
             }
             require(state == DataTypes.VenueState.Trusted, Errors.AYC__UnreadableVenue(venue));
+            // A trusted read ends a silence, as a mark does, so a later silence gets a fresh window.
+            if (registry.silentSince[venue] != 0) delete registry.silentSince[venue];
         }
         BaseAYCAdapter adapter = BaseAYCAdapter(venue);
         uint256 principal = adapter.principal();
@@ -199,10 +201,10 @@ library AycLib {
             try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
                 // An emptied venue is worth zero, so what is left of its watermark is a loss the
                 // slack absorbed and nobody booked. Keeping it would block delisting and count as
-                // backing if the venue went silent. A pull of the whole `live` empties it:
-                // `withdrawExact` zeroes the principal when the payout reaches the value it reads,
-                // and that value is `live` in this transaction.
-                marked[venue] = consumed >= marked[venue] || pull == live ? 0 : marked[venue] - consumed;
+                // backing if the venue went silent. The principal decides, not `pull == live`:
+                // `withdrawExact` floors it, so a dust principal can reach zero on a smaller pull.
+                marked[venue] =
+                    consumed >= marked[venue] || BaseAYCAdapter(venue).principal() == 0 ? 0 : marked[venue] - consumed;
                 if (consumed > pull) friction += consumed - pull;
             } catch (bytes memory reason) {
                 lastReason = reason;

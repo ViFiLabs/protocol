@@ -181,7 +181,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

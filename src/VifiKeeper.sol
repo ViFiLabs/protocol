@@ -6,8 +6,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
@@ -27,8 +30,14 @@ __      ___  __ _ _  __
 /// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the swapper's own router.
 /// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
 /// lock this contract opens, so nothing passes through here but calldata and return values. The
-/// Guarantor deposits move their legs straight from the depositor to the core with
-/// `transferFrom`, never through this contract's own balance.
+/// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core,
+/// never through this contract's own balance.
+/// @dev THE ISSUER CONSENTS BY SIGNATURE, A GUARANTOR BY ITS OWN CALL (issue #235). The Issuer's
+/// USDC stake and seed are one Permit2 batch signature transfer whose witness is the whole
+/// `CurrencyParams` it funds and the genesis rate, so naming an address as the Issuer moves nothing
+/// it did not sign for. The one allowance this contract spends is a Guarantor's, and only from that
+/// Guarantor's own `addLiquidity`, so a standing approval to this contract can never be spent for
+/// anyone else.
 /// @dev THE GUARANTOR DOORS NAME THEIR CALLER AS THE OWNER (D115). `addLiquidity`,
 /// `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` are ungated here and pass
 /// `msg.sender` as the owner to the core, which admits only this contract, so an account can move
@@ -63,12 +72,53 @@ contract VifiKeeper is IUnlockCallback {
         SweepssAMM
     }
 
+    /// @notice The Issuer's signed consent to fund one currency's genesis (issue #235, issue #336): a
+    /// Permit2 `PermitBatchWitnessTransferFrom` of USDC then rwaFiat, whose witness is the whole
+    /// `CurrencyParams` and the genesis rate.
+    /// @dev Both amounts are caps. The USDC stake pulls exactly `GenesisMath.issuerUsdc` and the
+    /// seed exactly `ViFiFactory.seedAmounts`, and neither may exceed its cap. `signature` is the
+    /// Issuer's ECDSA signature, or whatever its EIP-1271 `isValidSignature` accepts (empty for a
+    /// Safe that approved the digest on-chain).
+    struct IssuerPermit {
+        uint256 usdcAmount;
+        uint256 rwaAmount;
+        uint256 nonce;
+        uint256 deadline;
+        bytes signature;
+    }
+
     /// @notice `unlockCallback` was called by something other than the PoolManager.
     error NotPoolManager();
     /// @notice `VifiGovernance` does not admit `caller` at `selector` right now.
     error NotAuthorized(address caller, bytes4 selector);
     /// @notice `declareTermination` was called by an address that is not a Curator.
     error NotCurator(address caller);
+    /// @notice A genesis lowered `navL()` by more than the rounding allows.
+    error GenesisDilutesVault(uint256 navBefore, uint256 navAfter);
+    /// @notice The core's USDC rose by less than the Issuer's stake.
+    error IssuerStakeShort(uint256 expected, uint256 received);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Constant Variables                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The EIP-712 type of the Issuer's witness: every field of `ViFiFactory.CurrencyParams`,
+    /// in order, so a wallet shows the Issuer each parameter it consents to.
+    string internal constant CURRENCY_PARAMS_TYPE =
+        "CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)";
+    bytes32 internal constant CURRENCY_PARAMS_TYPEHASH = keccak256(bytes(CURRENCY_PARAMS_TYPE));
+    /// @dev The witness: the params, and the `O_R` the genesis is built at. The rate is not a
+    /// param, because the Curator's batch sets it on the gate, so the Issuer signs it here.
+    string internal constant SEED_CONSENT_TYPE = "SeedConsent(CurrencyParams params,uint256 genesisRate)";
+    bytes32 internal constant SEED_CONSENT_TYPEHASH =
+        keccak256(abi.encodePacked(SEED_CONSENT_TYPE, CURRENCY_PARAMS_TYPE));
+    /// @dev The most `navL()` may fall across a genesis: 1 raw USDC unit (0.000001 USDC), from the
+    /// floor `navL()` takes. The Airlock fixture falls by exactly this.
+    uint256 internal constant GENESIS_NAV_TOLERANCE = 1;
+    /// @dev Permit2's witness type string: the witness's type, then its nested types in EIP-712
+    /// alphabetical order.
+    string internal constant SEED_WITNESS_TYPESTRING =
+        "SeedConsent witness)CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)SeedConsent(CurrencyParams params,uint256 genesisRate)TokenPermissions(address token,uint256 amount)";
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
@@ -77,6 +127,10 @@ contract VifiKeeper is IUnlockCallback {
     IPoolManager public immutable poolManager;
     MetaVifi public immutable metaVifi;
     ViFiFactory public immutable factory;
+    /// @notice Uniswap's canonical Permit2, through which the Issuer's stake and seed are pulled.
+    ISignatureTransfer public immutable permit2;
+    /// @notice The core's USDC, the Issuer's genesis stake.
+    address public immutable usdc;
     address internal immutable i_governance;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -88,11 +142,19 @@ contract VifiKeeper is IUnlockCallback {
         _;
     }
 
-    constructor(address _governance, IPoolManager _poolManager, MetaVifi _metaVifi, ViFiFactory _factory) {
+    constructor(
+        address _governance,
+        IPoolManager _poolManager,
+        MetaVifi _metaVifi,
+        ViFiFactory _factory,
+        ISignatureTransfer _permit2
+    ) {
         i_governance = _governance;
         poolManager = _poolManager;
         metaVifi = _metaVifi;
         factory = _factory;
+        permit2 = _permit2;
+        usdc = address(_metaVifi.usdc());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -102,18 +164,30 @@ contract VifiKeeper is IUnlockCallback {
     /// @notice Canon's admission: registers a currency through the factory and seeds its ssAMM
     /// inside one lock, so the core can mint its vpAMM position directly and `S_G > 0` from birth
     /// (D116, `core-maths.md:534`). Curator-gated.
-    /// @dev THE ISSUER FUNDS THE rwaFiat LEG AND MUST HAVE APPROVED THIS CONTRACT FOR IT. The amount
-    /// is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal scale, so it is known
-    /// only once `createCurrency` has initialized the pool: the pull runs inside the lock, after
-    /// registration, straight from `p.issuer` to the core. The `W_F` leg is the one
-    /// `registerCurrency` minted and kept on the core. Both go in through the ordinary
-    /// `MetaVifi.addLiquidity`, with the Issuer as owner, so the genesis shares are ordinary
-    /// shares and subject to `tau` like any other.
-    /// @dev THE ISSUER SHOULD APPROVE EXACTLY THE GENESIS rwaFiat AMOUNT, `W_F / 10^(18 - decimals)`
-    /// (what `ViFiFactory.seedAmounts` reports once registered). Any Curator's `createCurrency` that
-    /// names the same issuer can spend a standing approval, so a larger one is a larger exposure.
-    function createCurrency(ViFiFactory.CurrencyParams calldata p) external onlyGovernance returns (bytes32 id) {
-        id = abi.decode(_run(Op.CreateCurrency, abi.encode(p)), (bytes32));
+    /// @dev THE ISSUER CONSENTS BY SIGNATURE, NEVER BY ALLOWANCE (#235). `permit` is the Issuer's
+    /// Permit2 `PermitBatchWitnessTransferFrom` of USDC and `p.rwaFiat` to this contract, whose
+    /// witness is the EIP-712 hash of `p` itself and the genesis rate: it funds this currency, with these
+    /// parameters, at this rate, once, before its deadline. A Curator who names an address that
+    /// did not sign, changes any field after it did, or registers the gate at another rate, is
+    /// refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
+    /// Issuer signs the same typed data as an EOA.
+    /// @dev THE ISSUER ALSO PAYS `U_issuer`, 10% OF THE PROVISION IN USDC (issue #336): see
+    /// `MetaVifi.registerCurrency`. The lock reverts `IssuerStakeShort` if the core's USDC rose by
+    /// less than that, and `GenesisDilutesVault` if `navL()` fell across the genesis.
+    /// @dev The rwaFiat amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal
+    /// scale, so it is known only once `createCurrency` has initialized the pool: both pulls run
+    /// inside the lock, after registration, straight from `p.issuer` to the core. The `W_F` leg is
+    /// the one `registerCurrency` minted and kept on the core.
+    /// Both go in through the ordinary `MetaVifi.addLiquidity`, with the Issuer as owner, so the
+    /// genesis shares are ordinary shares and subject to `tau` like any other.
+    /// @dev A SCHEDULED ADMISSION MUST OUTLIVE ITS DELAY: through `VifiGovernance.execute`, the
+    /// permit's deadline has to fall after the Curator's execution delay.
+    function createCurrency(ViFiFactory.CurrencyParams calldata p, IssuerPermit calldata permit)
+        external
+        onlyGovernance
+        returns (bytes32 id)
+    {
+        id = abi.decode(_run(Op.CreateCurrency, abi.encode(p, permit)), (bytes32));
     }
 
     /// @notice Canon's P7 (`MetaVifi.addDepth`) inside one lock. Allocator-gated.
@@ -227,7 +301,9 @@ contract VifiKeeper is IUnlockCallback {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
         if (op == Op.CreateCurrency) {
-            return abi.encode(_createCurrency(abi.decode(args, (ViFiFactory.CurrencyParams))));
+            (ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit) =
+                abi.decode(args, (ViFiFactory.CurrencyParams, IssuerPermit));
+            return abi.encode(_createCurrency(p, permit));
         }
         if (op == Op.AddLiquidity) {
             (bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares) =
@@ -277,14 +353,77 @@ contract VifiKeeper is IUnlockCallback {
     /*                    Internal functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Registration, then the genesis seed, in the one lock `createCurrency` opened (D116).
-    /// `minShares` is 1: the Issuer is the book's first depositor, so the deposit mints `D` less the
-    /// hook's `SSAMM_MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
-    function _createCurrency(ViFiFactory.CurrencyParams memory p) internal returns (bytes32 id) {
+    /// @dev Registration, then the Issuer's stake and genesis seed, in the one lock `createCurrency`
+    /// opened (D116). `minShares` is 1: the Issuer is the book's first depositor, so the deposit
+    /// mints `D` less the hook's `SSAMM_MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
+    function _createCurrency(ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit)
+        internal
+        returns (bytes32 id)
+    {
+        uint256 navBefore = metaVifi.navL();
         id = factory.createCurrency(p);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(id);
-        IERC20(p.rwaFiat).safeTransferFrom(p.issuer, address(metaVifi), rwaAmount);
+        _pullIssuer(p, permit, id, rwaAmount);
         metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1);
+        uint256 navAfter = metaVifi.navL();
+        if (navAfter + GENESIS_NAV_TOLERANCE < navBefore) revert GenesisDilutesVault(navBefore, navAfter);
+    }
+
+    /// @dev Pulls the Issuer's USDC stake, then its rwaFiat seed, in one Permit2 batch. USDC goes
+    /// first so it is on the core before the untrusted token's `transferFrom` runs.
+    /// `registerCurrency` netted the stake out of the float's debit, so the core's USDC must rise by
+    /// at least the stake: `navL()` reads no balance and would not notice a short pull.
+    function _pullIssuer(ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit, bytes32 id, uint256 rwaAmount)
+        internal
+    {
+        uint256 stake = GenesisMath.issuerUsdc(p.provision);
+        uint256 usdcBefore = IERC20(usdc).balanceOf(address(metaVifi));
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: usdc, amount: permit.usdcAmount});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.rwaAmount});
+        ISignatureTransfer.SignatureTransferDetails[] memory details =
+            new ISignatureTransfer.SignatureTransferDetails[](2);
+        details[0] = ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: stake});
+        details[1] = ISignatureTransfer.SignatureTransferDetails({to: address(metaVifi), requestedAmount: rwaAmount});
+        permit2.permitWitnessTransferFrom(
+            ISignatureTransfer.PermitBatchTransferFrom({
+                permitted: permitted, nonce: permit.nonce, deadline: permit.deadline
+            }),
+            details,
+            p.issuer,
+            _seedConsentHash(p, id),
+            SEED_WITNESS_TYPESTRING,
+            permit.signature
+        );
+        uint256 received = IERC20(usdc).balanceOf(address(metaVifi)) - usdcBefore;
+        if (received < stake) revert IssuerStakeShort(stake, received);
+    }
+
+    /// @dev The EIP-712 struct hash of the Issuer's witness for `p`. The rate is the gate's for
+    /// `id`, which `factory.createCurrency` read in this same call to build the genesis.
+    function _seedConsentHash(ViFiFactory.CurrencyParams memory p, bytes32 id) internal view returns (bytes32) {
+        return keccak256(abi.encode(SEED_CONSENT_TYPEHASH, _currencyParamsHash(p), IRateSource(p.rateSource).rate(id)));
+    }
+
+    /// @dev The EIP-712 struct hash of `p`. Encoded in two halves because sixteen fields and the
+    /// type hash exceed the stack; every field is one static word, so the concatenation is the
+    /// same bytes as one `abi.encode`.
+    function _currencyParamsHash(ViFiFactory.CurrencyParams memory p) internal pure returns (bytes32) {
+        bytes memory head = abi.encode(
+            CURRENCY_PARAMS_TYPEHASH,
+            keccak256(bytes(p.currencyName)),
+            p.rwaFiat,
+            p.rateSource,
+            p.issuer,
+            p.provision,
+            p.premium,
+            p.buffer,
+            p.gamma
+        );
+        bytes memory tail = abi.encode(
+            p.thetaMin, p.alphaBps, p.ssammA, p.ssammFee, p.ssammHook, p.varqHook, p.vpammFee, p.vpammTickSpacing
+        );
+        return keccak256(bytes.concat(head, tail));
     }
 
     function _run(Op op, bytes memory args) internal returns (bytes memory) {

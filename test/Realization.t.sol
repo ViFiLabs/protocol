@@ -181,7 +181,7 @@ contract RealizationTest is ForkFixture {
     function _openCurrency(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,

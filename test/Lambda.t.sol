@@ -6,7 +6,7 @@ import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, EPSILON} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -119,7 +119,7 @@ contract LambdaTest is ForkFixture {
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "CTL",
                 rwaFiat: Addresses.CNGN,
@@ -170,7 +170,7 @@ contract LambdaTest is ForkFixture {
     /// boundary therefore moves with the book.
     function _pauseAt(bytes32 id) internal view returns (uint256) {
         uint256 sR = meta.currency(id).rt.totalSupply();
-        return Math.mulDiv(sR, meta.exposed_epsilon(), 1e18) / 1e12;
+        return Math.mulDiv(sR, EPSILON, 1e18) / 1e12;
     }
 
     /// @notice I1's equality case (`core-maths.md:229`): `lambda = 1` EXACTLY at `FR = 1`.

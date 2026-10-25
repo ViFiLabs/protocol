@@ -65,7 +65,7 @@ contract vpAMMHookTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -357,7 +357,7 @@ contract vpAMMHookTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
-        bytes32 ghs = keeper.createCurrency(
+        bytes32 ghs = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "GHS",
                 rwaFiat: Addresses.CNGN,

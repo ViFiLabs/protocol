@@ -200,7 +200,8 @@ rr_max = "1500000000000000000"
 # per venue - a money-market vault and a peg module do not earn alike - which is
 # exactly what belongs in this file.
 #
-# Each row is fixed at listing. exposure_cap limits remaining principal in USDC6.
+# Each row is set at listing, except exposure_cap, which the Curator later changes with
+# stepAdapterCap inside the [ayc.ramp] bounds. exposure_cap limits remaining principal in USDC6.
 # Set it for each venue before enrollment. The default zero admits the venue with
 # deposits disabled. max_gain_bps accepts 0..10_000 bps; zero disables gain recognition.
 # Above 10_000 the "plausibility" ceiling would admit a position worth more than
@@ -238,12 +239,15 @@ rr_max = "1500000000000000000"
 # refused above ramp.initial_bps of AUM.
 exposure_cap = "0"
 max_gain_bps = 2_000
-# Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days. The sUSDS
-# age is the time since the last relay, and anyone can relay with the mainnet refresh().
+# Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
+# ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.
 max_age = 2_592_000
 # How long a silent venue closes the vault's price doors, seconds, at most pause_max.
-# Zero is no silent-venue freeze: a silent sUSDS can hide only a small gain.
-freeze_window = 0
+# A lending venue that reverts can hide bad debt, so this is the full window (7 days).
+# The window is fixed at listing and does not follow a later rise of the cap. The ramp can take
+# a venue from 0 to the ceiling while this value stays as listed, so set it for the venue's
+# final size, not for its first cap.
+freeze_window = 604_800
 susds_max_premium_bps = 2_000
 
 # The exposure-cap ramp, as shares of AUM (idle USDC plus the priced AYC total) when a cap is

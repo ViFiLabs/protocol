@@ -100,7 +100,7 @@ contract FeesTest is RouteTest {
     function _createFeeNgn(string memory currencyName, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -515,11 +515,10 @@ contract FeesTest is RouteTest {
     /// adapter before the entry, so `aycValue()` is nonzero and the right-hand side is a claim
     /// about backing rather than about an idle balance -- `Ayc.t.sol`'s own non-vacuity
     /// discipline, kept here.
-    /// @dev A SECOND `_fillFloat` IS WHAT MAKES THAT POSSIBLE. This suite's `GENESIS_FLOAT`
-    /// equals its `PROVISION`, so `registerCurrency` commits the entire float and leaves
-    /// `A_U = 0` -- `deployIdle(aU / 2)` would deploy nothing and the venue term would be
-    /// vacuously zero. `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` hits the same wall
-    /// and sizes around it the other way, by shrinking the provision.
+    /// @dev A SECOND `_fillFloat` MAKES THE VENUE TERM LARGE. This suite's `GENESIS_FLOAT` equals its
+    /// `PROVISION`, so the float keeps only a tenth after genesis.
+    /// `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` sizes around the same limit the other
+    /// way, by shrinking the provision.
     function test_fees_backingBoundCoversBothFeeBuckets() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _fillFloat(GENESIS_FLOAT);
@@ -555,7 +554,7 @@ contract FeesTest is RouteTest {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AlphaShareOutOfRange.selector, tooLarge));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -592,7 +591,7 @@ contract FeesTest is RouteTest {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.FeeRateOutOfRange.selector, tooLarge));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

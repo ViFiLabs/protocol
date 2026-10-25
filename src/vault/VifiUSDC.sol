@@ -605,8 +605,8 @@ contract VifiUSDC is
         return net == 0 ? 0 : Math.mulDiv(net - 1, BPS, BPS - entryFeeBps) + 1;
     }
 
-    /// @dev Whether a deposit or mint can go through: not paused, no unbooked loss (the mark would
-    /// refuse), and a defined price (`_priceDefined`).
+    /// @dev Whether a deposit or mint can go through: not paused, no frozen silent venue, no
+    /// unbooked loss (the mark would refuse), and a defined price (`_priceDefined`).
     function _depositOpen() internal view returns (bool) {
         if (_isPaused()) return false;
         (,, uint256 frozenHeld) = IMetaVifiFloat(i_metaVifi).aycStatus();

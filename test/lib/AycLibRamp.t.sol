@@ -253,6 +253,15 @@ contract AycLibRampTest is Test {
         assertEq(core.aycValue(), DEPLOYED, "the donation is never booked");
     }
 
+    /// @dev A venue listed at zero is open: a zero step on it closes nothing, so it can still ramp.
+    function test_stepAdapterCap_zeroStepOnAVenueListedAtZeroDoesNotClose() public {
+        _list(core, venue, 0);
+        core.stepAdapterCap(address(venue), 0);
+        vm.warp(vm.getBlockTimestamp() + WINDOW);
+        core.stepAdapterCap(address(venue), STEP);
+        assertEq(_cap(venue), STEP);
+    }
+
     /// @dev A closed venue returns only as a fresh listing, after it has emptied.
     function test_listAdapter_relistingAClosedVenueOpensItAgain() public {
         _deployed();
@@ -289,7 +298,7 @@ contract AycLibRampTest is Test {
 
     /// @dev Any sequence of steps and waits: a step succeeds exactly when the model allows it. A cut
     /// always passes. A raise needs an open venue, a full window, at most one step, and at most the
-    /// ceiling; a step to zero closes the venue.
+    /// ceiling; a step to zero from a nonzero cap closes the venue.
     function test_fuzz_stepAdapterCap_noSequenceOutrunsTheRamp(uint256[12] calldata caps, uint256[12] calldata gaps)
         public
     {
@@ -306,7 +315,7 @@ contract AycLibRampTest is Test {
             try core.stepAdapterCap(address(venue), newCap) {
                 assertTrue(allowed, "a step the ramp forbids passed");
                 if (newCap > cap) raisedAt = vm.getBlockTimestamp();
-                if (newCap == 0) closed = true;
+                if (newCap == 0 && cap != 0) closed = true;
                 cap = newCap;
             } catch {
                 assertFalse(allowed, "a step the ramp allows failed");
