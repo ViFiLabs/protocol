@@ -1284,7 +1284,7 @@ library Deploy {
     }
 
     /// @notice Deploy through the canonical CREATE2 proxy, or reuse what is already there.
-    /// @devAnyone who sees this call's calldata in the mempool can copy it and land
+    /// @dev Anyone who sees this call's calldata in the mempool can copy it and land
     /// at the mined address first. CREATE2 ties an address to `(deployer, salt, initcode)`, so
     /// code already sitting at the exact address this salt and initcode produce can only have
     /// gotten there by that same salt and initcode: it is byte-identical to what this call would

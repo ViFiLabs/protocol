@@ -180,7 +180,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(core.deployableFloat(), 0);
     }
 
-    /// @devA whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
+    /// @dev A whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
     /// core. Both fees land in the purse at exactly their rate of what they were charged on, the
     /// claimant receives the net, and the singleton backing bound holds at every step.
     function test_committedFeeRow_lifecycleBooksBothFeesAndPaysTheNet() public {

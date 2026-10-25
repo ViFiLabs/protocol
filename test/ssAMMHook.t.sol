@@ -368,7 +368,7 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(address(ssAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
     }
 
-    /// @devA front-runner who copies this call's calldata from the mempool can land
+    /// @dev A front-runner who copies this call's calldata from the mempool can land
     /// at the mined address first. Simulated here by deploying to it directly through the same
     /// proxy before the "legitimate" call runs; that call must reuse the address rather than
     /// revert, since CREATE2 guarantees whatever is already there is byte-identical to what it

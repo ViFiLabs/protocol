@@ -258,7 +258,7 @@ contract GovernanceGatesTest is ForkFixture {
         }
     }
 
-    /// @devPer canon's G-50 and D-I: the fees are the Owner's and the epoch timing the
+    /// @dev Per canon's G-50 and D-I: the fees are the Owner's and the epoch timing the
     /// Curator's. This is the Owner's only door in the protocol.
     function test_roleMatrix_theVaultFeesAreTheOwnersAndItsTimingTheCurators() public view {
         assertEq(

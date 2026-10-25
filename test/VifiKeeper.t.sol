@@ -290,7 +290,7 @@ contract VifiKeeperTest is ForkFixture {
         assertEq(IERC20(Addresses.CNGN).balanceOf(issuer), before - rwaAmount, "paid from its own cNGN");
     }
 
-    /// @devA Guarantor who left a standing allowance on the keeper, and on
+    /// @dev A Guarantor who left a standing allowance on the keeper, and on
     /// Permit2 for good measure, is named the Issuer of a currency they never signed for. The
     /// Curator holds no signature of theirs, so the seed is refused and their cNGN stays put.
     function test_createCurrency_refusesAGuarantorsStandingAllowance() public {

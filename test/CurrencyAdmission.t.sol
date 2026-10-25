@@ -279,7 +279,7 @@ contract CurrencyAdmissionTest is Test {
         assertEq(p.varqHook.code.length, varqSize, "varq code unchanged");
     }
 
-    /// @devA hook contract reports its own settings through plain view calls -
+    /// @dev A hook contract reports its own settings through plain view calls -
     /// amplification, commitment lock, pool manager - so a counterfeit contract could return
     /// whatever a proposal expects. The address a real hook can only reach by CREATE2 is a
     /// function of its exact creation code and constructor arguments, so a mismatched salt (the

@@ -482,7 +482,7 @@ contract AycTest is AycFixture {
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
-    /// @devCollecting the manager purse pays out of the venue when idle is short, in exact
+    /// @dev Collecting the manager purse pays out of the venue when idle is short, in exact
     /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
     function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
@@ -594,7 +594,7 @@ contract AycTest is AycFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
     }
 
-    /// @devUse real donated sUSDS and leave the watermark unchanged.
+    /// @dev Use real donated sUSDS and leave the watermark unchanged.
     function test_drawFloat_preservesUnmarkedYieldAfterALargeWithdrawal() public {
         _drawWithUnmarkedYield(9_900, 1_800);
     }

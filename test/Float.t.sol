@@ -352,7 +352,7 @@ contract BufferFloorTest is ForkFixture {
     }
 }
 
-/// @noticeThe Owner collects the manager purse `T_U`, and nothing else moves.
+/// @notice The Owner collects the manager purse `T_U`, and nothing else moves.
 contract ManagerPurseTest is ForkFixture {
     MetaVifi internal metaVifi;
 
