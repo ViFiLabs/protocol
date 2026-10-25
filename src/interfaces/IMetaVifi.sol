@@ -81,7 +81,7 @@ interface IMetaVifi {
      * @dev    `floorZR` CANNOT BIND TODAY. Its level is `floorZR x genesis Z_R`, canon's genesis
      *         has `Z_R = 0`, so the level is zero, and no fill moves `Z_R`. Canon keeps the dial,
      *         so it is recorded, but it bounds nothing until canon gives it a basis (`otc.md`
-     *         section 8.3, docs#152).
+     *         section 8.3).
      * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`.
      * @param  floorZF  The `Z_F` retention fraction, WAD.
      * @param  floorZR  The `Z_R` retention fraction, WAD. Inert, as above.
@@ -256,10 +256,10 @@ interface IMetaVifi {
     event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
     /**
-     * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
+     * @notice The Owner collected `amount` of the manager purse `T_U`.
      * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
      *         the float `A_U` rather than the purse; 0 when idle USDC covered the payment.
-     * @param  to       The recipient the Owner named, which need not be the caller (#239).
+     * @param  to       The recipient the Owner named, which need not be the caller.
      * @param  amount   The dollars paid out of `T_U`, USDC 6 dp.
      * @param  friction The venue friction the float bore, USDC 6 dp.
      */
@@ -267,7 +267,7 @@ interface IMetaVifi {
 
     /**
      * @notice Announces a sweep of `ccy`'s ssAMM: value in the pool that no live or pending share
-     *         owns left it, the FT into the core's parked book and the rwaFiat to the Issuer (#81).
+     *         owns left it, the FT into the core's parked book and the rwaFiat to the Issuer.
      * @dev    TWO SOURCES, ONE EVENT. Tokens and ERC-6909 claims sent straight to the hook sit above
      *         its reserve ledger and are swept whenever they exist. The reserves themselves are
      *         swept only once the locked `address(0)` row is their sole owner, after the last

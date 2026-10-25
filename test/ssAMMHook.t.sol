@@ -368,7 +368,7 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(address(ssAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
     }
 
-    /// @dev vifi#249: a front-runner who copies this call's calldata from the mempool can land
+    /// @devA front-runner who copies this call's calldata from the mempool can land
     /// at the mined address first. Simulated here by deploying to it directly through the same
     /// proxy before the "legitimate" call runs; that call must reuse the address rather than
     /// revert, since CREATE2 guarantees whatever is already there is byte-identical to what it
@@ -387,7 +387,7 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(mined.code.length, sizeAfterFrontRun, "same code, nothing deployed twice");
     }
 
-    /// @dev vifi#249 review: `_beforeInitialize` is permissionless (`ssAMMHook.sol:73-90`), so a
+    /// @dev `_beforeInitialize` is permissionless (`ssAMMHook.sol:73-90`), so a
     /// front-runner who deploys this exact salt can also bind it, in the same transaction, to a
     /// key of their own choosing. Simulated here by front-running the deploy, then initializing
     /// a pool naming the mined address before the "legitimate" call runs. That call must refuse
@@ -1170,7 +1170,7 @@ contract ssAMMHookTest is ForkFixture {
     /// @notice An exact input the curve prices at nothing settles at zero rather than reverting:
     /// the pool keeps the input, pays nothing, and its reserves rise by exactly that input.
     /// @dev The core and the pools protect the protocol; the swapper's floor is its router's
-    /// `amountOutMinimum` (#101). A millionth of the fiat leg's smallest unit is the cliff.
+    /// `amountOutMinimum`. A millionth of the fiat leg's smallest unit is the cliff.
     function test_swap_exactInputThatPricesToNothingSettlesAtZero() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
         ssAMMSwapRouter router = _router();

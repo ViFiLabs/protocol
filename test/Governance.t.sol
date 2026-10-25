@@ -22,7 +22,7 @@ contract VifiGovernanceTest is Test {
     address internal guardian = makeAddr("guardian");
     address internal stranger = makeAddr("stranger");
 
-    uint32 internal constant EXPIRATION = 1 days; // canon's execution window (#149)
+    uint32 internal constant EXPIRATION = 1 days; // canon's execution window
 
     /// @dev OpenZeppelin's `minSetback()`, inherited rather than overridden. Named here because
     /// the grant-delay tests have to wait it out, and the premise is pinned where it is used.
@@ -593,7 +593,7 @@ contract VifiGovernanceTest is Test {
     /*                    The deploy role sweep                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The #172 limitation and its fix in one test: a deploy seats the signing key in all
+    /// @dev The limitation and its fix in one test: a deploy seats the signing key in all
     /// five roles so the Admin-gated binders work, then hands the whole table over. The
     /// assertion that matters is the second half -- the deploy key holds NOTHING afterwards,
     /// including Admin. A sweep that granted correctly and forgot to stand down would leave a
@@ -616,7 +616,7 @@ contract VifiGovernanceTest is Test {
     /// @dev The Curator's execution delay is a property of the member, not of the role, so a
     /// re-grant that dropped it would hand the configured Curator an instant door and no test
     /// keyed on membership alone would notice.
-    /// @dev #230 through the deploy path: the deploy key binds the vault and applies the configured
+    /// @dev Through the deploy path: the deploy key binds the vault and applies the configured
     /// fees as the Owner it still is, and after the sweep only the configured Owner reaches the fee
     /// door. The vault's core is never called by `setFees` on an empty ledger, so any address does.
     function test_sweepRoles_leavesTheVaultFeeDoorWithTheConfiguredOwner() public {
@@ -640,8 +640,8 @@ contract VifiGovernanceTest is Test {
         assertEq(entry, 0, "the configured Owner reset the fee");
     }
 
-    /// @dev The deployability gate for governance (AGENTS section 11), which #231 changes by
-    /// adding `bindVault` (#231 review).
+    /// @dev The deployability gate for governance (AGENTS section 11), which this change alters by
+    /// adding `bindVault`.
     function test_bytecodeSize_belowEip170() public {
         VifiGovernance gov = _deploy(_appointment(), _delays(), EXPIRATION);
         uint256 size = address(gov).code.length;

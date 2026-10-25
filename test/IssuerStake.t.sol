@@ -10,8 +10,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 
-/// @notice The Issuer pays the 10% genesis USDC leg and the float pays the other 90% (issue #336,
-/// vificore section 7.1: `U_vifi = (1 - iota) * Delta^gen_U`, `U_issuer = iota * Delta^gen_U`).
+/// @notice The Issuer pays the 10% genesis USDC leg and the float pays the other 90% (vificore section 7.1: `U_vifi = (1 - iota) * Delta^gen_U`, `U_issuer = iota * Delta^gen_U`).
 contract IssuerStakeTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;

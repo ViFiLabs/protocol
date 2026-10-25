@@ -32,7 +32,7 @@ __      ___  __ _ _  __
 /// lock this contract opens, so nothing passes through here but calldata and return values. The
 /// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core,
 /// never through this contract's own balance.
-/// @dev THE ISSUER CONSENTS BY SIGNATURE, A GUARANTOR BY ITS OWN CALL (issue #235). The Issuer's
+/// @dev THE ISSUER CONSENTS BY SIGNATURE, A GUARANTOR BY ITS OWN CALL. The Issuer's
 /// USDC stake and seed are one Permit2 batch signature transfer whose witness is the whole
 /// `CurrencyParams` it funds and the genesis rate, so naming an address as the Issuer moves nothing
 /// it did not sign for. The one allowance this contract spends is a Guarantor's, and only from that
@@ -72,7 +72,7 @@ contract VifiKeeper is IUnlockCallback {
         SweepssAMM
     }
 
-    /// @notice The Issuer's signed consent to fund one currency's genesis (issue #235, issue #336): a
+    /// @notice The Issuer's signed consent to fund one currency's genesis: a
     /// Permit2 `PermitBatchWitnessTransferFrom` of USDC then rwaFiat, whose witness is the whole
     /// `CurrencyParams` and the genesis rate.
     /// @dev Both amounts are caps. The USDC stake pulls exactly `GenesisMath.issuerUsdc` and the
@@ -164,14 +164,14 @@ contract VifiKeeper is IUnlockCallback {
     /// @notice Canon's admission: registers a currency through the factory and seeds its ssAMM
     /// inside one lock, so the core can mint its vpAMM position directly and `S_G > 0` from birth
     /// (D116, `core-maths.md:534`). Curator-gated.
-    /// @dev THE ISSUER CONSENTS BY SIGNATURE, NEVER BY ALLOWANCE (#235). `permit` is the Issuer's
+    /// @dev THE ISSUER CONSENTS BY SIGNATURE, NEVER BY ALLOWANCE. `permit` is the Issuer's
     /// Permit2 `PermitBatchWitnessTransferFrom` of USDC and `p.rwaFiat` to this contract, whose
     /// witness is the EIP-712 hash of `p` itself and the genesis rate: it funds this currency, with these
     /// parameters, at this rate, once, before its deadline. A Curator who names an address that
     /// did not sign, changes any field after it did, or registers the gate at another rate, is
     /// refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
     /// Issuer signs the same typed data as an EOA.
-    /// @dev THE ISSUER ALSO PAYS `U_issuer`, 10% OF THE PROVISION IN USDC (issue #336): see
+    /// @dev THE ISSUER ALSO PAYS `U_issuer`, 10% OF THE PROVISION IN USDC: see
     /// `MetaVifi.registerCurrency`. The lock reverts `IssuerStakeShort` if the core's USDC rose by
     /// less than that, and `GenesisDilutesVault` if `navL()` fell across the genesis.
     /// @dev The rwaFiat amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal
@@ -215,7 +215,7 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice `MetaVifi.markYield` inside a fresh lock. Permissionless.
-    /// @dev An escalating mark runs the raise (#180), which unwinds depth and prices the collateral
+    /// @dev An escalating mark runs the raise, which unwinds depth and prices the collateral
     /// door off live reserves, so the core admits it only from this contract and this entry opens
     /// a fresh lock for it: nothing can move the vpAMM ahead of the reads in the same lock (D114).
     function markYield() external returns (uint256 y) {
@@ -235,7 +235,7 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice The rule door (D114), permissionless. It opens a FRESH lock for the one call, and
     /// `PoolManager.unlock` refuses to open inside another lock, so nothing can swap the vpAMM
-    /// ahead of the theta read in the same lock (#189).
+    /// ahead of the theta read in the same lock.
     function enforceTermination(bytes32 id) external returns (MetaVifi.ThetaOutcome outcome, uint256 vaultTake) {
         (outcome, vaultTake) = abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (MetaVifi.ThetaOutcome, uint256));
     }
@@ -287,7 +287,7 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the
-    /// core's parked book, the rwaFiat to the Issuer (#81). Permissionless.
+    /// core's parked book, the rwaFiat to the Issuer. Permissionless.
     /// @return ftToZF The FT credited to `Z_F`, WAD.
     /// @return fiatToIssuer The rwaFiat paid to the Issuer.
     function sweepssAMM(bytes32 id) external returns (uint256 ftToZF, uint256 fiatToIssuer) {

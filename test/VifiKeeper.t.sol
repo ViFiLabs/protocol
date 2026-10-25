@@ -165,7 +165,7 @@ contract VifiKeeperTest is ForkFixture {
 
     /// @dev An outsider that already holds a lock calls `keeper.enforceTermination`;
     /// `PoolManager.unlock` refuses to nest, so the theta read can never follow a swap in the same
-    /// lock (D114, #189).
+    /// lock (D114).
     function test_enforceTermination_cannotRunInsideAnotherLock() public {
         bytes32 id = _admit(_params("NGN"));
         LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
@@ -273,7 +273,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              The Issuer's consent to seed (#235)           */
+    /*              The Issuer's consent to seed           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     bytes4 internal constant SIGNATURE_EXPIRED = bytes4(keccak256("SignatureExpired(uint256)"));
@@ -290,7 +290,7 @@ contract VifiKeeperTest is ForkFixture {
         assertEq(IERC20(Addresses.CNGN).balanceOf(issuer), before - rwaAmount, "paid from its own cNGN");
     }
 
-    /// @dev #235's finding: a Guarantor who left a standing allowance on the keeper, and on
+    /// @devA Guarantor who left a standing allowance on the keeper, and on
     /// Permit2 for good measure, is named the Issuer of a currency they never signed for. The
     /// Curator holds no signature of theirs, so the seed is refused and their cNGN stays put.
     function test_createCurrency_refusesAGuarantorsStandingAllowance() public {

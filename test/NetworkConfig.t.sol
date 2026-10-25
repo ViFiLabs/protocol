@@ -170,7 +170,7 @@ contract NetworkConfigTest is Test {
         wrapper.resolveCurrency(currencyToml, 31_337);
     }
 
-    /// @dev vifi#250: a plain `uint24(...)` cast wraps instead of reverting, so a fee of
+    /// @devA plain `uint24(...)` cast wraps instead of reverting, so a fee of
     /// `2**24` silently became `0` (an accepted configuration) rather than a refusal.
     function test_resolveCurrency_refusesAnOversizedVpammFee() public {
         vm.expectRevert();

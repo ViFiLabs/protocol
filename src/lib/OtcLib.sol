@@ -52,7 +52,7 @@ library OtcLib {
     /// @dev `floorZR` IS STORED BUT CANNOT BIND. Its level is `floorZR x genesis Z_R`, and canon's
     /// genesis has `Z_R = 0`, so the level is zero; and no fill moves `Z_R`. Canon keeps the dial,
     /// so the setter records it, but it bounds nothing until canon gives it a basis (`otc.md`
-    /// section 8.3, docs#152).
+    /// section 8.3).
     function setFloors(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
@@ -334,7 +334,7 @@ library OtcLib {
     /// fiat balance moved by exactly its fiat leg, but the leg now moves at the core's single
     /// transfer, and a whole-swap balance check in `MetaVifi` costs about 800 B that EIP-170 does
     /// not leave. What stays checkable here is that the fill issued nothing; that the parked book
-    /// is backed is the door's own P step (`CoreLib.assertLocations`, #81).
+    /// is backed is the door's own P step (`CoreLib.assertLocations`).
     function _assertSupplyUnchanged(MetaVifi.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
         if (c.ft.totalSupply() != supplyBefore) revert MetaVifi.OtcFiatLocationInvariantViolated(ccy);
     }

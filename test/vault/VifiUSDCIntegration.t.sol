@@ -91,7 +91,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
 
     /// @dev Ruled 2026-10-06: the reservation is the Vault's last stage. Stage 1 takes only the
     /// 100 of unreserved float; with no currency registered that is the whole Vault claim, so the
-    /// other 200 is past it, stays unbooked (#184), and holds the reservation's draw back until
+    /// other 200 is past it, stays unbooked, and holds the reservation's draw back until
     /// custody returns. A top-up restores the backing; the impairment stays on the books as
     /// unbooked, so fulfilment stays shut until stages 4 and 5 exist.
     function test_reserveFloat_lossAndRecoveryKeepNominalPromise() public {
@@ -180,7 +180,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(core.deployableFloat(), 0);
     }
 
-    /// @dev #231 review, point 4: a whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
+    /// @devA whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
     /// core. Both fees land in the purse at exactly their rate of what they were charged on, the
     /// claimant receives the net, and the singleton backing bound holds at every step.
     function test_committedFeeRow_lifecycleBooksBothFeesAndPaysTheNet() public {

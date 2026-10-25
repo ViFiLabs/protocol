@@ -200,7 +200,7 @@ contract ssAMMHandler is Test {
         _check(hook.totalShares() + hook.totalPending() >= SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
     }
 
-    /// @notice Tokens sent straight to the hook, then the sweep (#81). While a Guarantor share is
+    /// @notice Tokens sent straight to the hook, then the sweep. While a Guarantor share is
     /// live or pending, the sweep pays out exactly the donation and leaves the reserves and the
     /// supply alone; once only the locked row is left, it empties the pool and resets the row.
     function donateAndSweep(uint256 ftSeed, uint256 fiatSeed) external {
@@ -465,7 +465,7 @@ contract ssAMMInvariantTest is ForkFixture {
 
     /// @notice The supply never returns to zero while the pool holds anything: the hook's own
     /// `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)` is the floor, seeded at genesis and spent
-    /// only by the last-exit sweep, which empties the reserves in the same call (#81).
+    /// only by the last-exit sweep, which empties the reserves in the same call.
     function invariant_supplyNeverBelowMinimum() public view {
         (uint256 r0, uint256 r1) = hook.reserves();
         if (r0 == 0 && r1 == 0 && hook.totalShares() == 0) return;

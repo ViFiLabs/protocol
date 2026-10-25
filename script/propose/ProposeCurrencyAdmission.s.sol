@@ -18,7 +18,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// the same hook addresses when the float, Issuer approval, or governance state changes.
 /// The proposal simulates every call as the configured Curator Safe before writing the batch.
 /// The Issuer's stake and seed permit comes from `sign-issuer-permit`'s file for this currency and chain,
-/// and is checked against these exact params before anything is written (#235).
+/// and is checked against these exact params before anything is written.
 /// An immediate Curator receives one direct batch. A delayed Curator receives schedule and
 /// execute batches for the same Safe; the execute batch keeps admission atomic.
 contract ProposeCurrencyAdmission is ScriptUtils {

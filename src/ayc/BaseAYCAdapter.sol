@@ -53,7 +53,7 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     /// has to land on the venue rather than leave the core a unit short of paying someone.
     /// It is also why ERC-5115 was declined as this surface: its `redeem` is
     /// exact-shares-in, with no exact-token-out form.
-    /// @dev Reduce basis in proportion to the admitted value withdrawn (#257). Subtracting
+    /// @dev Reduce basis in proportion to the admitted value withdrawn. Subtracting
     /// the nominal payout from basis would also remove the gain allowance on that payout,
     /// and hide real remaining yield. With V <= P * (1 + g), this uses
     /// P' = floor(P * (V - payout) / V). For a payout below V, the ceiling falls by at least

@@ -380,7 +380,7 @@ library VARQLib {
     }
 
     /// @dev The exact-in size of a negative `amountSpecified`. It refuses `type(int256).min`, whose
-    /// negation would overflow into `Panic(0x11)` (PR #226 audit, finding 2).
+    /// negation would overflow into `Panic(0x11)`.
     function _exactIn(int256 amountSpecified) private pure returns (uint256) {
         if (amountSpecified == type(int256).min) revert AmountSpecifiedOutOfRange();
         // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative and above type(int256).min here, so -amountSpecified is positive
@@ -431,7 +431,7 @@ library VARQLib {
     /// control. `Pool.swap`'s `amountSpecified == 0` early return sits before either price-limit
     /// check, so a route that leaned on it would have no bound at all. The contraction's real bound
     /// on this leg is `maxFIn`; a composed route's is its own minimum on the final output.
-    /// @dev THE EXTREME LIMIT IS DELIBERATE, NOT AN UNSET DEFAULT (D130, #178). A tighter bound would
+    /// @dev THE EXTREME LIMIT IS DELIBERATE, NOT AN UNSET DEFAULT (D130). A tighter bound would
     /// guard against a price someone else moved before this leg runs, and since D108 only the core
     /// can move this pool: `vpAMMHook` refuses every other swapper, liquidity add and donation.
     /// `IncompleteFill` already refuses a fill the pool cuts short.

@@ -524,7 +524,7 @@ contract VifiUSDC is
     }
 
     /// @dev Books the queued fees, as much as the unreserved float covers, AFTER the settlement
-    /// epoch has taken what it can. That ordering is the whole point (#231 review): a fee is the
+    /// epoch has taken what it can. That ordering is the whole point: a fee is the
     /// manager's claim and ranks behind redeemers whose shares have burned, so it may never take
     /// float an epoch is waiting on, and a fee the float cannot cover waits instead of reverting.
     function _settleFees() internal {
@@ -625,7 +625,7 @@ contract VifiUSDC is
     /// it passes what the epoch still owes as a CEILING and takes back what the core actually
     /// held aside, so the float never crosses this boundary as a number and section 4's crossing
     /// table gains no read.
-    /// @dev `epochs[E].paid` THEREFORE BINDS THE CORE, which is docs#139's ruling. A reservation
+    /// @dev `epochs[E].paid` THEREFORE BINDS THE CORE, which is the docs ruling. A reservation
     /// is not a relocation: the dollars stay fungible in `A_U` where later deposits keep
     /// replenishing them, and what changes is only that every NON-vault consumer now queues
     /// behind cash this contract has already published as claimable.

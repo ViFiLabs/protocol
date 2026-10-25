@@ -482,7 +482,7 @@ contract AycTest is AycFixture {
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
-    /// @dev #239: collecting the manager purse pays out of the venue when idle is short, in exact
+    /// @devCollecting the manager purse pays out of the venue when idle is short, in exact
     /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
     function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
@@ -541,7 +541,7 @@ contract AycTest is AycFixture {
     }
 
     /// @dev `T_U` is a booked USD claim that does not ride vault risk, so a stale venue that holds
-    /// value does not close its collection (PR #297 review, A3).
+    /// value does not close its collection.
     function test_collectManagerFee_paysWhileAStaleVenueHoldsValue() public {
         _createNgn();
         vm.prank(lp);
@@ -594,7 +594,7 @@ contract AycTest is AycFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
     }
 
-    /// @dev #257: use real donated sUSDS and leave the watermark unchanged.
+    /// @devUse real donated sUSDS and leave the watermark unchanged.
     function test_drawFloat_preservesUnmarkedYieldAfterALargeWithdrawal() public {
         _drawWithUnmarkedYield(9_900, 1_800);
     }

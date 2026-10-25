@@ -55,7 +55,7 @@ contract vpAMMOutsiderHandler is Test {
     }
 }
 
-/// @notice #178's property as an invariant: across any sequence of outsider pool operations on a
+/// @notice The outsider-swap property as an invariant: across any sequence of outsider pool operations on a
 /// currency's vpAMM, `navL()`, which the vifiUSDC strategy reports, never moves.
 /// @dev The only ways left to move the vpAMM price are the core's own swaps, inside a paid
 /// `expansion` or `contraction`, and those are the live-mark brackets the 2026-09-27 no-gate ruling

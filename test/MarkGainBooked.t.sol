@@ -10,7 +10,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice A gain books only from slack above every booked claim, including the manager purse
-/// (PR #297 review). The purse moves dollars from `A_U` to `T_U` and no USDC, so the backing still
+///. The purse moves dollars from `A_U` to `T_U` and no USDC, so the backing still
 /// covers every booked claim and the slack these tests measure is the true slack.
 contract MarkGainBookedTest is AycFixture {
     uint256 internal constant VENUE_DEPOSIT = 10_000e6;
