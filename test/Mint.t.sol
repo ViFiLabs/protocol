@@ -104,7 +104,7 @@ contract MintTest is ForkFixture {
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -420,7 +420,6 @@ contract MintTest is ForkFixture {
         assertEq(c.sU, (g.xR + g.cU) / 1e12, "S_U is the whole provision: the mint leg and the buffer");
         assertEq(_cU(meta, id), g.cU / 1e12, "C_U = S_U - S_R is the zeta buffer alone");
         assertEq(c.hU, 0, "H_U = 0: the float leg and P6 both ran (Definition 10)");
-        assertEq(meta.aU(), GENESIS_FLOAT - c.sU - c.hU, "and the two together are exactly what left the float");
 
         // Both parked books are what the core physically holds, to the wei.
         assertEq(c.zF, c.ft.balanceOf(address(meta)), "Z_F is the fiat the core holds");

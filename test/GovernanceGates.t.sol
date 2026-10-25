@@ -12,6 +12,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The gates `VifiGovernance` opens on a real core and factory: which role reaches which
@@ -58,7 +59,13 @@ contract GovernanceGatesTest is ForkFixture {
         vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
 
         // The binders are the ADMIN's: structure, not appointment.
-        keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
+        keeper = new VifiKeeper(
+            address(governance),
+            IPoolManager(Addresses.POOL_MANAGER),
+            metaVifi,
+            factory,
+            ISignatureTransfer(Addresses.PERMIT2)
+        );
 
         vm.startPrank(admin);
         governance.bindMetaVifi(address(metaVifi));
@@ -318,12 +325,12 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.listAdapter.selector));
-        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
 
         address listed = _testAdapter();
         vm.startPrank(owner);
         governance.grantRole(governance.CURATOR_ROLE(), owner, 0);
-        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         vm.stopPrank();
 
         assertEq(metaVifi.adapters(0), listed, "the Owner appointed itself, then acted");
@@ -438,7 +445,7 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_admitsTheCuratorAtTheAdapterDoor() public {
         address adapter = _testAdapter();
         vm.prank(curator);
-        metaVifi.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         assertEq(metaVifi.adapters(0), adapter, "the Curator listed the adapter");
     }
 
@@ -632,11 +639,11 @@ contract GovernanceGatesTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
 
         address listed = _testAdapter();
         vm.prank(newCurator);
-        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         assertEq(metaVifi.adapters(0), listed, "the new Curator holds the door");
     }
 
@@ -828,6 +835,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// `VifiKeeper`, which opens a fresh lock for each; the Curator's half of the governance door
     /// and the Allocator's gate on the depth pair are checked there too. The four Guarantor doors
     /// are permissionless on `VifiKeeper`, which names its caller as the owner, and so is the sweep.
+    /// `syncTheta` admits only the currency's own ssAMM hook, by address.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
@@ -839,7 +847,8 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.addLiquidity.selector || selector == MetaVifi.requestRemoveLiquidity.selector
             || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
             || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
-            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector;
+            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
+            || selector == MetaVifi.syncTheta.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

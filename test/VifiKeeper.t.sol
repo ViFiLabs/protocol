@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
@@ -14,6 +15,11 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
+import {SignatureVerification} from "v4-periphery/lib/permit2/src/libraries/SignatureVerification.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
+import {ContractIssuer} from "test/utils/ContractSigners.sol";
 
 /// @notice VifiKeeper, the one lock opener for non-swap work (D104, D109, D112-D114): each entry
 /// opens one lock and makes one call inside it, the core admits only the keeper at the doors it
@@ -85,7 +91,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     function test_createCurrency_opensOneLockAndMintsThePositionAsTheCore() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         assertGt(_liquidity(id), 0, "MetaVifi owns the vpAMM position");
     }
 
@@ -96,7 +102,7 @@ contract VifiKeeperTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, stranger, VifiKeeper.createCurrency.selector)
         );
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     /// @dev The factory's admission is the bound keeper's now: this test holds every role,
@@ -110,7 +116,7 @@ contract VifiKeeperTest is ForkFixture {
     /// @dev Six of the ten keeper doors refuse a caller holding every role (D112): the core admits the
     /// bound keeper by address, and no role reaches them.
     function test_coreKeeperDoorsRefuseAnyoneButTheKeeper() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         core.cosignTermination(id); // so `declareTermination`'s refusal is the gate, not the co-sign
         vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.addDepth(id, 1e6);
@@ -127,7 +133,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     function test_addDepth_throughTheKeeperMovesHubIntoThePosition() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         core.pushToHub(id, HUB);
         uint128 liqBefore = _liquidity(id);
         uint256 hubBefore = core.currency(id).hU;
@@ -141,7 +147,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     function test_removeDepth_throughTheKeeperPaysTheHub() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         core.pushToHub(id, HUB);
         (uint256 rPooled,) = keeper.addDepth(id, ADD);
         uint256 hubBefore = core.currency(id).hU;
@@ -161,27 +167,27 @@ contract VifiKeeperTest is ForkFixture {
     /// `PoolManager.unlock` refuses to nest, so the theta read can never follow a swap in the same
     /// lock (D114, #189).
     function test_enforceTermination_cannotRunInsideAnotherLock() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
         vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
         holder.run(address(keeper), abi.encodeCall(VifiKeeper.enforceTermination, (id)));
     }
 
     /// @dev Once the Issuer has walked its genesis book out of the ssAMM (D116, D117), the book
-    /// holds no rwa depth to speak of, so theta reads under the floor and the door's measuring arm
-    /// runs: the unappointed call reached the core and committed a checkpoint.
+    /// holds no rwa depth to speak of, so the withdrawal opens a breach record. The unappointed
+    /// call reaches the core and reads the clock.
     function test_enforceTermination_isPermissionlessThroughTheKeeper() public {
         hookTau = 1 days; // inside the gate's `tauStale`
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         _exitGenesisBook(core, id);
         vm.prank(makeAddr("nobody"));
         (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach was measured");
-        assertEq(core.thetaBreachedAtOf(id), block.timestamp, "and the clock started");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the breach is on record");
+        assertEq(core.thetaBreachedAtOf(id), block.timestamp, "from the withdrawal");
     }
 
     function test_declareTermination_namesTheCurator() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         core.cosignTermination(id); // this test holds Guardian
         vm.expectEmit(address(keeper));
         emit IMetaVifi.TerminationDeclared(id, address(this));
@@ -190,7 +196,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     function test_declareTermination_refusesANonCurator() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         core.cosignTermination(id);
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
@@ -201,7 +207,7 @@ contract VifiKeeperTest is ForkFixture {
     /// @dev The realization pair admits only the keeper on the core (D114): an ungated core door
     /// could be called by any lock holder after it had moved the vpAMM in the same lock.
     function test_coreRealizationPairRefusesAnyoneButTheKeeper() public {
-        keeper.createCurrency(_params("NGN"));
+        _admit(_params("NGN"));
         address nobody = makeAddr("nobody");
 
         vm.prank(nobody);
@@ -220,7 +226,7 @@ contract VifiKeeperTest is ForkFixture {
     /// is also what takes theta under the floor for the rule door to measure (D116, D117).
     function test_closingTheKeeperTargetLeavesItsPermissionlessEntriesOpen() public {
         hookTau = 1 days; // inside the gate's `tauStale`
-        bytes32 id = keeper.createCurrency(_params("NGN"));
+        bytes32 id = _admit(_params("NGN"));
         governance.setTargetClosed(address(keeper), true); // this test holds Admin
         _exitGenesisBook(core, id);
 
@@ -232,14 +238,14 @@ contract VifiKeeperTest is ForkFixture {
         vm.startPrank(makeAddr("nobody"));
         assertEq(keeper.markYield(), 0, "the mark still runs");
         (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "and the rule door still measures");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "and the rule door still reads the clock");
         vm.stopPrank();
     }
 
     /// @dev And a lock holder cannot reach them through the keeper either: the keeper's fresh lock
     /// is refused inside another one, so nothing can move the pool ahead of the reads.
     function test_realizationPairCannotRunInsideAnotherLock() public {
-        keeper.createCurrency(_params("NGN"));
+        _admit(_params("NGN"));
         LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
 
         vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
@@ -252,7 +258,7 @@ contract VifiKeeperTest is ForkFixture {
     /// @dev The mark opens a lock for its escalation and stays permissionless; with no venue bound
     /// and no loss it books nothing.
     function test_markYield_isPermissionlessThroughTheKeeper() public {
-        keeper.createCurrency(_params("NGN"));
+        _admit(_params("NGN"));
         vm.prank(makeAddr("nobody"));
         assertEq(keeper.markYield(), 0, "nothing to mark");
     }
@@ -260,9 +266,216 @@ contract VifiKeeperTest is ForkFixture {
     /// @dev A solvent protocol refuses the raise by name, and an unappointed caller meets that
     /// refusal from inside the keeper's lock rather than a gate: the keeper adds no role.
     function test_realizeForLoss_isPermissionlessThroughTheKeeper() public {
-        keeper.createCurrency(_params("NGN"));
+        _admit(_params("NGN"));
         vm.prank(makeAddr("nobody"));
         vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
         keeper.realizeForLoss();
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              The Issuer's consent to seed (#235)           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    bytes4 internal constant SIGNATURE_EXPIRED = bytes4(keccak256("SignatureExpired(uint256)"));
+    bytes4 internal constant INVALID_NONCE = bytes4(keccak256("InvalidNonce()"));
+
+    /// @dev The consenting Issuer's registration seeds as it always did: the genesis shares are
+    /// the Issuer's, and the seed came out of the Issuer's own cNGN.
+    function test_createCurrency_seedsFromTheIssuersSignedPermit() public {
+        uint256 before = IERC20(Addresses.CNGN).balanceOf(issuer);
+        bytes32 id = _admit(_params("NGN"));
+        (, uint256 rwaAmount) = factory.seedAmounts(id);
+        ssAMMHook hook = ssAMMHook(address(core.currency(id).ssammKey.hooks));
+        assertGt(hook.shares(issuer), 0, "the Issuer owns the genesis shares");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(issuer), before - rwaAmount, "paid from its own cNGN");
+    }
+
+    /// @dev #235's finding: a Guarantor who left a standing allowance on the keeper, and on
+    /// Permit2 for good measure, is named the Issuer of a currency they never signed for. The
+    /// Curator holds no signature of theirs, so the seed is refused and their cNGN stays put.
+    function test_createCurrency_refusesAGuarantorsStandingAllowance() public {
+        address guarantor = makeAddr("guarantor");
+        fundCNGN(guarantor, 1e30);
+        vm.prank(guarantor);
+        IERC20(Addresses.CNGN).approve(address(keeper), type(uint256).max);
+        _approvePermit2(guarantor, Addresses.CNGN);
+
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        p.issuer = guarantor;
+        VifiKeeper.IssuerPermit memory noConsent = VifiKeeper.IssuerPermit({
+            usdcAmount: type(uint256).max,
+            rwaAmount: type(uint256).max,
+            nonce: 0,
+            deadline: block.timestamp,
+            signature: ""
+        });
+        vm.expectRevert(SignatureVerification.InvalidSignatureLength.selector);
+        keeper.createCurrency(p, noConsent);
+
+        // Nor does the real Issuer's signature move it: it signed for itself, not the Guarantor.
+        p.issuer = issuer;
+        VifiKeeper.IssuerPermit memory issuers = _seedPermit(p, type(uint256).max, type(uint256).max);
+        p.issuer = guarantor;
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, issuers);
+
+        assertEq(IERC20(Addresses.CNGN).balanceOf(guarantor), 1e30, "the Guarantor's cNGN never moved");
+    }
+
+    /// @dev The witness is the whole `CurrencyParams`: a Curator who changes any field after the
+    /// Issuer signed, here the premium, presents a permit for a currency the Issuer never saw.
+    function test_createCurrency_refusesParamsTheIssuerDidNotSign() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        p.premium += 1;
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev The witness carries the genesis rate, which is not a param: the Issuer signed for a
+    /// higher rate than the gate holds, so the smaller seed the gate's rate needs is refused.
+    function test_createCurrency_refusesARateTheIssuerDidNotSign() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        permit.signature = _sign(
+            keyOf[issuer],
+            Permit2Digest.seedDigest(
+                block.chainid,
+                Addresses.PERMIT2,
+                address(keeper),
+                p,
+                _genesisRate(p) * 2,
+                _permitted(Addresses.USDC, permit.usdcAmount, p.rwaFiat, permit.rwaAmount),
+                permit.nonce,
+                permit.deadline
+            )
+        );
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev Permit2 spends the nonce on the first seed: a second currency signed under the same
+    /// nonce is refused even though its own signature is good.
+    function test_createCurrency_refusesAReplayedNonce() public {
+        uint256 nonce = permitNonce;
+        _admit(_params("NGN"));
+        // The second admission must reach the nonce check, so the float covers its provision too.
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+        core.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
+        ViFiFactory.CurrencyParams memory p = _params("GHS");
+        permitNonce = nonce;
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        vm.expectRevert(INVALID_NONCE);
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev A permit past its deadline seeds nothing, so a consent cannot be held for later.
+    function test_createCurrency_refusesAnExpiredPermit() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        permit.deadline = block.timestamp - 1;
+        permit.signature =
+            _signSeed(keeper, p, _permitted(Addresses.USDC, permit.usdcAmount, p.rwaFiat, permit.rwaAmount), permit);
+        vm.expectRevert(abi.encodeWithSelector(SIGNATURE_EXPIRED, permit.deadline));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev The Issuer's `rwaAmount` is a cap on the seed: a genesis that needs more is refused.
+    function test_createCurrency_refusesASeedAboveTheIssuersCap() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, 1);
+        vm.expectRevert(abi.encodeWithSelector(ISignatureTransfer.InvalidAmount.selector, 1));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev The Issuer's `usdcAmount` is a cap on the stake: a genesis that needs more is refused.
+    /// The lock reverts whole, so the float's draw goes with it.
+    function test_createCurrency_refusesAStakeAboveTheIssuersCap() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        uint256 uIssuer = GenesisMath.issuerUsdc(p.provision);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, uIssuer - 1, type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(ISignatureTransfer.InvalidAmount.selector, uIssuer - 1));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev An Issuer short of the stake by one unit cannot fund the genesis. Permit2 reports the
+    /// USDC token's own refusal as `TRANSFER_FROM_FAILED`.
+    function test_createCurrency_refusesAnIssuerShortOfTheStake() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        uint256 uIssuer = GenesisMath.issuerUsdc(p.provision);
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        deal(Addresses.USDC, issuer, uIssuer - 1, true);
+        vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev An Issuer that never approved Permit2 for USDC cannot fund the genesis, whatever it signed.
+    function test_createCurrency_refusesAnIssuerWithNoUsdcApproval() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        vm.prank(issuer);
+        IERC20(Addresses.USDC).approve(Addresses.PERMIT2, 0);
+        vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev A signature over a batch that names another token than USDC first does not cover the
+    /// stake: the keeper rebuilds the batch with USDC at index 0, so the digests differ.
+    function test_createCurrency_refusesAPermitThatOmitsUsdc() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        permit.signature =
+            _signSeed(keeper, p, _permitted(Addresses.CNGN, type(uint256).max, p.rwaFiat, type(uint256).max), permit);
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev The batch order is part of what the Issuer signs: rwaFiat first and USDC second is refused,
+    /// so the keeper's order (USDC before the untrusted token) cannot be flipped by a Curator.
+    function test_createCurrency_refusesASwappedBatchOrder() public {
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
+        permit.signature =
+            _signSeed(keeper, p, _permitted(p.rwaFiat, type(uint256).max, Addresses.USDC, type(uint256).max), permit);
+        vm.expectRevert(SignatureVerification.InvalidSigner.selector);
+        keeper.createCurrency(p, permit);
+    }
+
+    /// @dev A contract Issuer, as a Safe would, consents by approving the digest: Permit2 asks
+    /// it through EIP-1271 and the seed runs with an empty signature.
+    function test_createCurrency_seedsAContractIssuerByEip1271() public {
+        ContractIssuer safe = new ContractIssuer(address(this));
+        fundCNGN(address(safe), 1e30);
+        safe.approvePermit2(Addresses.CNGN);
+        fundUSDC(address(safe), ISSUER_USDC);
+        safe.approvePermit2(Addresses.USDC);
+        ViFiFactory.CurrencyParams memory p = _params("NGN");
+        p.issuer = address(safe);
+        VifiKeeper.IssuerPermit memory permit = VifiKeeper.IssuerPermit({
+            usdcAmount: type(uint256).max,
+            rwaAmount: type(uint256).max,
+            nonce: 7,
+            deadline: block.timestamp,
+            signature: ""
+        });
+        safe.approveDigest(
+            Permit2Digest.seedDigest(
+                block.chainid,
+                Addresses.PERMIT2,
+                address(keeper),
+                p,
+                _genesisRate(p),
+                _permitted(Addresses.USDC, permit.usdcAmount, p.rwaFiat, permit.rwaAmount),
+                permit.nonce,
+                permit.deadline
+            )
+        );
+
+        bytes32 id = keeper.createCurrency(p, permit);
+
+        assertGt(ssAMMHook(address(core.currency(id).ssammKey.hooks)).shares(address(safe)), 0, "the Safe was seeded");
     }
 }

@@ -138,6 +138,8 @@ contract MockMetaVifi {
     /// @notice Venue yield earned but not yet marked, USDC-6. `markYield` books it into the book.
     uint256 public unmarkedGain;
 
+    uint256 public aycFrozenHeld;
+
     /// @notice How many marks the vault ran, so a test can see it marked before pricing.
     uint256 public marks;
 
@@ -151,8 +153,8 @@ contract MockMetaVifi {
         return address(this);
     }
 
-    function aycValue() external view returns (uint256) {
-        return unmarkedGain;
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
+        return (unmarkedGain, unreadable, aycFrozenHeld);
     }
 
     function aycMarked(address) external pure returns (uint256) {
@@ -172,6 +174,10 @@ contract MockMetaVifi {
 
     function setUnmarkedGain(uint256 amount) external {
         unmarkedGain = amount;
+    }
+
+    function setAycFrozenHeld(uint256 held) external {
+        aycFrozenHeld = held;
     }
 
     /// @dev A pause with no end, or none, which is all the vault's gate distinguishes.

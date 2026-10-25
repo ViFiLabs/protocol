@@ -14,7 +14,8 @@ interface IMetaVifi {
     /**
      * @notice Records a venue's admission and fixed risk row.
      * @param  adapter The admitted synchronous USDC adapter.
-     * @param  params  The principal cap [USDC 6d] and gain ceiling [bps].
+     * @param  params  The principal cap [USDC 6d], gain ceiling [bps], fixed maximum price age
+     *                 [seconds, 1 day..30 days], and freeze window [seconds, 0..pauseMax].
      */
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 
@@ -25,11 +26,21 @@ interface IMetaVifi {
     event AdapterDelisted(address indexed adapter);
 
     /**
-     * @notice Reports a failed valuation read during marking or ordered funding.
-     * @param  adapter The unreadable venue; its withdrawal is skipped.
+     * @notice Reports an unreadable or stale venue during marking, or an unreadable venue during funding.
+     * @param  adapter The unreadable or stale venue.
      * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
      */
     event AdapterUnreadable(address indexed adapter, uint256 heldValue);
+
+    /**
+     * @notice Reports that a trusted venue's price is old.
+     * @dev Emitted by every mark while `age` is at least 70% of `maxAge` and no greater than
+     *      `maxAge`. Past `maxAge`, the venue is silent and `AdapterUnreadable` is emitted instead.
+     * @param  adapter The trusted venue.
+     * @param  age The price age in seconds.
+     * @param  maxAge The venue's maximum trusted price age in seconds.
+     */
+    event AdapterPriceAging(address indexed adapter, uint256 age, uint256 maxAge);
 
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
     ///         parked-book floor dials the Curator sets.

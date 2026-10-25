@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {VmSafe} from "@forge-std/Vm.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -18,13 +19,16 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
 /// inherits this - 49 of the suite's 55. The exception is `test/Tokens.t.sol`, which is
@@ -101,6 +105,14 @@ abstract contract ForkFixture is Test {
     /// @dev Canon's commitment lock `tau` (D117), seconds, for every ssAMM hook the suite mines:
     /// canon's default, "default 7d, min 1d" (`core-maths.md:514`).
     uint256 internal constant SSAMM_TAU = 7 days;
+
+    /// @dev Every actor's private key, recorded by the `makeAddrAndKey` override below, so any
+    /// address a suite makes can sign the Permit2 permits the keeper redeems.
+    mapping(address who => uint256 key) internal keyOf;
+
+    /// @dev The next Permit2 nonce the fixture signs with. Permit2's nonces are unordered, so
+    /// one counter serves every signer.
+    uint256 internal permitNonce;
 
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
@@ -204,23 +216,140 @@ abstract contract ForkFixture is Test {
     /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
     /// @dev IT BINDS THE KEEPER TO THE CORE TOO, with the one-shot `setKeeper` a deployment sends:
     /// the core's keeper doors and the factory's `createCurrency` admit that address alone.
-    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS SEED (D116). `createCurrency` pulls the rwaFiat that
-    /// pairs `W_F` from the Issuer inside its lock, so the fixture's Issuer holds `ISSUER_CNGN` of
-    /// cNGN and has approved this keeper for all of it. A suite that registers against another
-    /// rwaFiat, or names another Issuer, funds and approves that pair itself.
+    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS STAKE AND SEED (D116). `createCurrency` pulls both
+    /// from the Issuer inside its lock, through the Issuer's signed Permit2 consent (`_admit`), so
+    /// the fixture's Issuer holds `ISSUER_USDC` of USDC and `ISSUER_CNGN` of cNGN and has approved
+    /// Permit2 for all of both. A suite that registers against another rwaFiat, or names another
+    /// Issuer, funds and approves that pair itself.
     function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
-        k = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), core, factory);
+        k = new VifiKeeper(
+            address(governance),
+            IPoolManager(Addresses.POOL_MANAGER),
+            core,
+            factory,
+            ISignatureTransfer(Addresses.PERMIT2)
+        );
         governance.bindKeeper(address(k));
         core.setKeeper(address(k));
         keeper = k;
+        fundUSDC(issuer, ISSUER_USDC);
+        _approvePermit2(issuer, Addresses.USDC);
         fundCNGN(issuer, ISSUER_CNGN);
-        vm.prank(issuer);
-        IERC20(Addresses.CNGN).approve(address(k), type(uint256).max);
+        _approvePermit2(issuer, Addresses.CNGN);
+    }
+
+    /// @dev Records each actor's key, so `_seedPermit` can sign as anyone
+    /// `makeAddr` made.
+    function makeAddrAndKey(string memory name) internal override returns (address addr, uint256 key) {
+        (addr, key) = super.makeAddrAndKey(name);
+        keyOf[addr] = key;
+    }
+
+    /// @dev What a wallet does once per token: approve Permit2 for everything.
+    function _approvePermit2(address who, address token) internal {
+        vm.prank(who);
+        IERC20(token).approve(Addresses.PERMIT2, type(uint256).max);
+    }
+
+    /// @notice `p.issuer`'s signed consent to fund `p` through the current keeper, with at most
+    /// `usdcAmount` of USDC and `rwaAmount` of `p.rwaFiat`, valid for an hour.
+    function _seedPermit(ViFiFactory.CurrencyParams memory p, uint256 usdcAmount, uint256 rwaAmount)
+        internal
+        returns (VifiKeeper.IssuerPermit memory)
+    {
+        return _seedPermit(keeper, p, usdcAmount, rwaAmount);
+    }
+
+    /// @notice The same consent, for a keeper other than the most recent.
+    function _seedPermit(VifiKeeper k, ViFiFactory.CurrencyParams memory p, uint256 usdcAmount, uint256 rwaAmount)
+        internal
+        returns (VifiKeeper.IssuerPermit memory permit)
+    {
+        permit = VifiKeeper.IssuerPermit({
+            usdcAmount: usdcAmount,
+            rwaAmount: rwaAmount,
+            nonce: permitNonce++,
+            deadline: block.timestamp + 1 hours,
+            signature: ""
+        });
+        permit.signature = _signSeed(k, p, _permitted(Addresses.USDC, usdcAmount, p.rwaFiat, rwaAmount), permit);
+    }
+
+    /// @notice `p.issuer`'s signature over `permitted` under `permit`'s nonce and deadline. The
+    /// keeper redeems USDC then rwaFiat; a test that signs another batch passes it here.
+    function _signSeed(
+        VifiKeeper k,
+        ViFiFactory.CurrencyParams memory p,
+        ISignatureTransfer.TokenPermissions[] memory permitted,
+        VifiKeeper.IssuerPermit memory permit
+    ) internal returns (bytes memory) {
+        return _sign(
+            keyOf[p.issuer],
+            Permit2Digest.seedDigest(
+                block.chainid,
+                Addresses.PERMIT2,
+                address(k),
+                p,
+                _genesisRate(p),
+                permitted,
+                permit.nonce,
+                permit.deadline
+            )
+        );
+    }
+
+    /// @notice A two-entry Permit2 batch, in the order given.
+    function _permitted(address token0, uint256 amount0, address token1, uint256 amount1)
+        internal
+        pure
+        returns (ISignatureTransfer.TokenPermissions[] memory permitted)
+    {
+        permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: token0, amount: amount0});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: token1, amount: amount1});
+    }
+
+    /// @notice The rate `p`'s gate holds for it, which the genesis is built at and the Issuer signs.
+    /// @dev Zero for a source with no code, which the factory refuses before the permit matters.
+    /// The read is a call, so it sets a pending one-time `vm.prank` again for the keeper's call.
+    function _genesisRate(ViFiFactory.CurrencyParams memory p) internal returns (uint256 rate) {
+        if (p.rateSource.code.length == 0) return 0;
+        (VmSafe.CallerMode mode, address sender, address origin) = vm.readCallers();
+        rate = IRateSource(p.rateSource).rate(keccak256(bytes(p.currencyName)));
+        if (mode == VmSafe.CallerMode.Prank) vm.prank(sender, origin);
+    }
+
+    /// @notice Admits `p` through the current keeper, seeded by the Issuer's own signed permit.
+    /// @dev A test's `vm.prank` or `vm.expectRevert` still lands on `createCurrency` itself. The
+    /// one call before it, `_genesisRate`'s view, sets the prank again and cannot revert.
+    function _admit(ViFiFactory.CurrencyParams memory p) internal returns (bytes32) {
+        return _admit(keeper, p);
+    }
+
+    /// @notice The same admission, through a keeper other than the most recent.
+    function _admit(VifiKeeper k, ViFiFactory.CurrencyParams memory p) internal returns (bytes32) {
+        // A local, not an argument: the call's ABI encoder is out of stack inside `Mint.t.sol` otherwise.
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(k, p, type(uint256).max, type(uint256).max);
+        return k.createCurrency(p, permit);
+    }
+
+    /// @dev REFUSES A SIGNER WITH CODE ON THE FORK. A `makeAddr` label's key is public, and some
+    /// (`bob`, `alice`) are EIP-7702 delegated on Base, so Permit2 would check the signature through
+    /// the delegate's EIP-1271 instead of `ecrecover`. Pick another label.
+    function _sign(uint256 key, bytes32 digest) internal view returns (bytes memory) {
+        require(key != 0, "no key for this signer: make it with makeAddr");
+        require(vm.addr(key).code.length == 0, "signer has code on the fork: pick another makeAddr label");
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
+        return abi.encodePacked(r, s, v);
     }
 
     /// @dev The cNGN `_deployKeeper` gives the fixture's Issuer for genesis seeds, 6 dp: far more
     /// than any suite's `W_F` pairs with.
     uint256 internal constant ISSUER_CNGN = 1e30;
+
+    /// @dev The USDC `_deployKeeper` gives the fixture's Issuer for genesis stakes, 6 dp: a
+    /// billion dollars, far more than any suite's `iota * Delta^gen_U`.
+    uint256 internal constant ISSUER_USDC = 1e15;
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts
     /// totalSupply, which keeps a token's own invariants intact.
@@ -468,9 +597,10 @@ abstract contract ForkFixture is Test {
     }
 }
 
-/// @notice A stand-in core for hook fixtures that have no core at all. It answers the one question
+/// @notice A stand-in core for hook fixtures that have no core at all. It answers the question
 /// `ssAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no fee history has an
-/// accumulator of zero. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
+/// accumulator of zero. It takes the hook's theta sync after a swap and does nothing, because a
+/// hook with no core has no breach clock. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
 /// and calls the hook from inside it, as `MetaVifi` does inside VifiKeeper's lock, bubbling any
 /// revert unchanged.
 /// @dev It pays deposits out of its own balance, so a test moves the legs onto it and has it
@@ -485,6 +615,8 @@ contract HookCoreStub is IUnlockCallback {
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;
     }
+
+    function syncTheta(bytes32) external {}
 
     function approve(address token, address spender, uint256 amount) external {
         IERC20(token).approve(spender, amount);

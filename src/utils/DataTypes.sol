@@ -6,15 +6,26 @@ library DataTypes {
     /*                         AYC types                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev How a venue read ends: a trusted value, an answer with a stale or future price time,
+    /// or no answer.
+    enum VenueState {
+        Trusted,
+        Stale,
+        Unreadable
+    }
+
     struct AdmissionParams {
         uint256 exposureCap; // Remaining principal, USDC 6 decimals.
         uint256 maxGainBps; // Maximum admitted gain over principal, bps.
+        uint256 maxAge; // Maximum price age, seconds.
+        uint256 freezeWindow; // How long a silent venue closes the vault's price doors, seconds.
     }
 
     struct AycRegistry {
         address[] venues;
         mapping(address venue => bool listed) listed;
         mapping(address venue => AdmissionParams params) params;
+        mapping(address venue => uint256 since) silentSince; // First mark that saw it silent.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -66,5 +77,21 @@ library DataTypes {
         STALE_PUBLICATION,
         DEVIATION,
         MOVE_BUDGET
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Termination types                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's theta breach clock, packed into one slot.
+    /// @dev `ThetaClockLib` moves it. All times are Unix seconds.
+    struct ThetaClock {
+        uint40 breachedAt; // Start of the open breach record; zero means no record.
+        uint40 since; // Start of the current stretch: below the floor if `below`, else a recovery.
+        uint40 heldSince; // Start of the recovery that the current stretch below interrupted.
+        uint40 belowFor; // Seconds below the floor in the stretches that ended, paused time included.
+        uint40 pausedFor; // Paused seconds inside stretches below the floor.
+        uint40 pauseStartedAt; // Start of a pause not yet settled against the stretch below; zero = none.
+        bool below; // True while theta is below the floor.
     }
 }

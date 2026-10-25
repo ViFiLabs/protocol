@@ -177,7 +177,7 @@ library WaterfallLib {
     /// multi-venue form of this identity, below); every path here keeps the bound — genesis,
     /// `putFloat`/`drawFloat`, `deployIdle` and `_makeDeliverable` (which book their friction),
     /// the fee skims, and this mark, which advances the watermark by what it BOOKED. Subtract
-    /// it and `slack >= aycValue() - aycMarked[venue]`, which is negative exactly when this
+    /// it and `slack >= AycLib.value - aycMarked[venue]`, which is negative exactly when this
     /// branch is entered. So the only backing stage 1 can spend is backing the marked venue
     /// does not account for: a bare USDC donation today (`_makeDeliverable` says why a donation books
     /// nothing), and in the general shape a SECOND venue's unrecognized gain.
@@ -198,6 +198,7 @@ library WaterfallLib {
         uint256 backing;
         uint256[] values;
         bool[] readable;
+        uint256[] updatedAt;
     }
 
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
@@ -338,8 +339,8 @@ library WaterfallLib {
     /// exists for, so `test/Impairment.t.sol` binds the ERC-4626 venue and pins the identity
     /// across every path that moves money, plus the absorption at and either side of the
     /// boundary.
-    /// @dev Read every venue once. Total backing and each venue's value use that snapshot.
-    /// A failed read holds its watermark and does not enter either booking branch.
+    /// @dev Read every venue once under AycLib's silent-venue posture. Total backing and each
+    /// venue's value use that snapshot.
     function markYield(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -353,9 +354,13 @@ library WaterfallLib {
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
             if (!snapshot.readable[i]) {
+                // The freeze window counts from the first mark that sees the silence.
+                if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
                 emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
                 continue;
             }
+            if (registry.silentSince[ctx.venue] != 0) delete registry.silentSince[ctx.venue];
+            AycLib.warnAging(ctx.venue, snapshot.updatedAt[i], registry.params[ctx.venue].maxAge);
             ctx.marked = aycMarked[ctx.venue];
             ctx.live = snapshot.values[i];
             if (ctx.live < ctx.marked) {
@@ -384,15 +389,14 @@ library WaterfallLib {
         DataTypes.AycRegistry storage registry
     ) private returns (MarkContext memory ctx, MarkSnapshot memory snapshot) {
         uint256 total;
-        (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
+        (total, snapshot.values, snapshot.readable, snapshot.updatedAt) = AycLib.snapshot(registry, aycMarked);
         uint256 idle = usdc.balanceOf(address(this));
         snapshot.backing = idle + total;
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
-        // A loss keeps an unreadable venue at its held mark: a failed read is not evidence of a
-        // loss. A gain pays out of `sU`, so it may only draw on backing this pass confirmed, never
-        // on an unreadable venue's held mark.
+        // AycLib's silent-venue posture keeps an untrusted venue at its held mark. A gain may
+        // only draw on backing this pass actually confirmed.
         ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
     }
 
@@ -446,7 +450,9 @@ library WaterfallLib {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
-        uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // `tU` carries the purse and the reserved float, so it counts here for `_markLoss`'s reason.
+        uint256 booked =
+            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         // `booked` still counts every venue, unreadable ones included (`ctx.aU` and the escrow
         // total do not know which venues read this pass), so while any venue is unreadable
         // `gainBacking <= backing <= booked` keeps this at zero -- no gain books until every
@@ -586,7 +592,7 @@ library WaterfallLib {
     /// about which side of the ladder the protocol is on.
     /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT. The mark already holds the
     /// venue's live valuation in hand -- it is what decided the branch -- so it forms `backing`
-    /// from that rather than paying `aycValue()` a second time, and it needs the residual before
+    /// from that rather than paying `AycLib.value` a second time, and it needs the residual before
     /// it has spent anything. The quantity is the same; the read is not free there.
     /// @dev `residual` CLAMPS AT ZERO RATHER THAN UNDERFLOWING, because the bound is an
     /// inequality and the slack side of it is the ordinary state: `value(AUM) >= M_U` is what

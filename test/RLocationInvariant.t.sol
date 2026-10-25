@@ -169,7 +169,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.setVault(lp);
         meta.listAdapter(
             address(new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
         );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -181,7 +181,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

@@ -50,7 +50,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Path | Scope | Note |
 |------|-------|------|
-| `src/` except `src/mocks/` | IN | `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, nine libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/`, `utils/`, `interfaces/` |
+| `src/` except `src/mocks/` | IN | `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, ten libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/`, `utils/`, `interfaces/` |
 | `script/`, `src/mocks/`, `test/` | OUT | Deploy scripts are out of scope for now. Mocks are testnet code. |
 | `lib/` | OUT | Vendored: v4-core, v4-periphery, OpenZeppelin, uniswap-hooks, spark-psm, erc20-helpers. `reclaim-contracts` is a 7-file copy committed here. `openzeppelin-contracts-upgradeable` stays for planned hook upgradeability. No file imports it today. |
 
@@ -59,7 +59,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | None today: no proxy. The team may add upgradeability to the hooks. Seven libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib` (`Deploy.checkLibraryLinks`). |
 | Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core owns its vpAMM position in the PoolManager directly (salt 0, `AirlockLib`), not as an NFT. The ssAMM has no v4 position: its hook keeps an internal reserve ledger and a `shares` row for each Guarantor. Core maths uses 18 decimals and rounds in favour of the protocol. |
-| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,099 B of 24,576 B: 477 B spare, so a fix that adds code can break deployability. |
+| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,407 B of 24,576 B: 169 B spare, so a fix that adds code can break deployability. |
 
 ## 6. Actors & Roles
 
@@ -74,7 +74,7 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
 | **Anyone** | `expansion`, `contraction`, `markYield`, `realizeForLoss`, `enforceTermination`, `convertExcessHeadroom`, `publishRate` (with a Reclaim proof), Guarantor liquidity, vifiUSDC deposits and redemptions. | n/a |
-| **Issuer** | Named by the Curator. Funds the genesis rwaFiat leg. Must approve `VifiKeeper` first. | n/a |
+| **Issuer** | Named by the Curator. Funds the genesis USDC stake (10% of the provision) and the rwaFiat seed. Consents with one Permit2 batch signature. | n/a |
 
 `pause(isGlobal, ccy, duration)` is Guardian only. It stops the core or one currency. The duration is capped by the immutable `pauseMax()` (canon: 7 days). It ends by itself. There is no `unpause`.
 

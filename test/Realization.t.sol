@@ -161,7 +161,7 @@ contract RealizationTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -181,7 +181,7 @@ contract RealizationTest is ForkFixture {
     function _openCurrency(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -995,7 +995,7 @@ contract RealizationTest is ForkFixture {
     function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
         (,, bytes32[] memory ids) = _twoLive();
         FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(healthy), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(healthy), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         _fillFloat(10_000e6);
         meta.deployIdle(address(healthy), 10_000e6);
 

@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
@@ -145,11 +146,10 @@ contract RwaFiatAdversarialTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        // The Issuer holds the mock and has approved the keeper, as `_deployKeeper` does for cNGN.
+        // The Issuer holds the mock and has approved Permit2, as `_deployKeeper` does for cNGN.
         fiat = new MisbehavingFiat();
         fiat.mint(issuer, 1e30);
-        vm.prank(issuer);
-        fiat.approve(address(keeper), type(uint256).max);
+        _approvePermit2(issuer, address(fiat));
     }
 
     /// @dev A token that takes a fee from the first transfer cannot seed a currency: the core
@@ -157,9 +157,10 @@ contract RwaFiatAdversarialTest is ForkFixture {
     function test_createCurrency_revertsForAFeeOnTransferRwaFiat() public {
         fiat.setFeeBps(100);
         ViFiFactory.CurrencyParams memory p = _params(_deployHookFor(SSAMM_A));
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
 
         vm.expectPartialRevert(IERC20Errors.ERC20InsufficientBalance.selector);
-        keeper.createCurrency(p);
+        keeper.createCurrency(p, permit);
     }
 
     /// @dev The control: with no fee the same genesis call books the seed.
@@ -234,7 +235,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
     }
 
     function _admit() internal returns (bytes32) {
-        return keeper.createCurrency(_params(_deployHookFor(SSAMM_A)));
+        return _admit(_params(_deployHookFor(SSAMM_A)));
     }
 
     function _params(ssAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {

@@ -28,7 +28,7 @@ PoolManager and AYC venue a network rents, with zero where it rents none, and
 
 Either mismatch is refused before a transaction is sent, and the result must hold code. Base
 mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager,
-so it takes both, which are the step 0 mocks. Circle's Sepolia USDC is deliberately
+so it takes both, which are the step 0 mocks (`approve-issuer` takes `USDC=` too). Circle's Sepolia USDC is deliberately
 unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
 
@@ -47,12 +47,12 @@ one more table.
 |---|---|---|
 | `prepare/` | Testnet operator or Issuer | Provide external assets and feeds. |
 | `deploy/` | Any deploy key | Deploy genesis, lens, per-currency hooks, and per-venue AYC adapters. Genesis hands every role to its holder. |
-| `interactions/` | LP or Issuer | Fund the float or approve the exact currency seed with separate accounts. |
+| `interactions/` | LP or Issuer | Fund the float, approve Permit2 for the exact USDC stake and currency seed, or sign the Issuer's permit, with separate accounts. |
 | `propose/` | Anyone | Check state and write a Curator Safe batch without sending a transaction. |
 
 The operator order is: prepare assets, deploy genesis and lens, fund the float, approve the
-Issuer seed, deploy hooks, propose admission, and execute the Curator Safe batch. Repeat the
-last five steps for each added currency.
+Issuer's USDC stake and seed to Permit2, deploy hooks, sign the Issuer's permit, propose admission, and
+execute the Curator Safe batch. Repeat the last six steps for each added currency.
 
 The old commands `deploy-mocks`, `deploy-currency-mocks` and `bind-proof-request` remain as aliases
 for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, then
@@ -76,18 +76,20 @@ Signing recipes hand the keystore password to forge by file (`tooling/with_passw
 sender lookup takes it inline, because make before 4.4 does not pass exported variables to `$(shell)`. make
 reads `.env` as code before any check runs, so a hostile `.env` is outside what these checks can stop.
 
-The shipped currencies, their provisions and the Issuer's exact seed at each `genesis_rate`:
+The shipped currencies, their provisions, the split of each provision, and the Issuer's exact
+seed at each `genesis_rate`. The float pays 90% of the provision's USDC (`U_vifi`), and the Issuer
+pays the other 10% (`U_issuer`, rounded up) and all of the rwaFiat seed (issue #336):
 
-| Currency | File | Provision | `O_R` → `O_R + I_R` | Seed (`approve-issuer`) |
-|---|---|---|---|---|
-| NGN | `config/ngn.config.toml` | 100,000 USDC | 1,329 → 1,395.45 | 13,954,500 cNGN (`13954500e6`, 6 dp) |
-| COP | `config/cop.config.toml` | 185,000 USDC | 3,306 → 3,471.3 | 64,219,050 cCOP (`64219050e6`, 6 dp) |
-| TTD | `config/ttd.config.toml` | 250,000 USDC | 6.8 → 8.3 | 207,500 cTTD (`207500e18`) |
-| ARS | `config/ars.config.toml` | 100,000 USDC | 1,540 → 1,600 | 16,000,000 cARS (`16000000e18`) |
+| Currency | File | Provision | Float USDC (90%) | Issuer USDC (10%) | `O_R` → `O_R + I_R` | Seed (`approve-issuer`, `sign-issuer-permit`) |
+|---|---|---|---|---|---|---|
+| NGN | `config/ngn.config.toml` | 100,000 USDC | 90,000 | 10,000 | 1,329 → 1,395.45 | 13,954,500 cNGN (`13954500e6`, 6 dp) |
+| COP | `config/cop.config.toml` | 185,000 USDC | 166,500 | 18,500 | 3,306 → 3,471.3 | 64,219,050 cCOP (`64219050e6`, 6 dp) |
+| TTD | `config/ttd.config.toml` | 250,000 USDC | 225,000 | 25,000 | 6.8 → 8.3 | 207,500 cTTD (`207500e18`) |
+| ARS | `config/ars.config.toml` | 100,000 USDC | 90,000 | 10,000 | 1,540 → 1,600 | 16,000,000 cARS (`16000000e18`) |
 
-Together they draw **635,000 USDC** from the float. The seed is `W_F = 0.1 * provision * (O_R + I_R)`
-at the rwaFiat's own decimals; `test/CurrencyAdmission.t.sol` pins every figure against what
-genesis actually pulls. ARS's oracle request is a provisional draft against BCRA's API (see its
+Together they draw **571,500 USDC** from the float. The seed is `W_F = 0.1 * provision * (O_R + I_R)` at the rwaFiat's own
+decimals, rounded up; `test/CurrencyAdmission.t.sol` pins every figure against what genesis
+actually pulls. ARS's oracle request is a provisional draft against BCRA's API (see its
 file); it must match what the zk feeder prints before ARS is admitted.
 
 ## Prerequisites
@@ -95,7 +97,8 @@ file); it must match what the zk feeder prints before ARS is admitted.
 1. Foundry at the pinned version, and `git submodule update --init --recursive`.
 2. A deploy keystore account (`vifi` by default). Set `LP_ACCOUNT` and `ISSUER_ACCOUNT` to
    their own keystore names. Set `LP_PASSWORD` and `ISSUER_PASSWORD` explicitly, even if they
-   equal `PASSWORD`. The Issuer account address must match the currency file.
+   equal `PASSWORD`. The Issuer account address must match the currency file. A Safe Issuer has
+   no keystore: leave `ISSUER_PASSWORD` unset (steps 5 and 6b).
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
    table, a zero holder, and an Admin or Owner with no code (they are expected to be multisigs).
 4. `[governance.<chainId>.delays]` sets the Curator and grant delays. An immediate Curator
@@ -236,9 +239,11 @@ goes out straight after genesis.
 
 ## Step 3, enroll each AYC venue
 
-Set `[ayc].exposure_cap` in USDC6 and `[ayc].max_gain_bps` for this venue before the run. The
-default cap is zero and disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables
-gain recognition. Listing fixes both values for that venue. Cap changes belong to issue #113.
+Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
+`[ayc].freeze_window` in seconds for this venue before the run. The default cap is zero and
+disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
+maximum age accepts 1..30 days. The freeze window accepts 0..`pause_max`; zero means a silent venue
+closes no door. Listing fixes all four values for that venue. Cap changes belong to issue #113.
 
 ```
 make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VENUE=<venue>
@@ -279,8 +284,8 @@ Payments visit every listed venue in listing order.
 ## Step 4, fund the float
 
 ```
-make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=<raw 6 dp> LP_ACCOUNT=<lp>
-make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=<raw 6 dp> LP_ACCOUNT=<lp>
+make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=580000000000 LP_ACCOUNT=<lp>
+make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=580000000000 LP_ACCOUNT=<lp>
 ```
 
 `FLOAT_AMOUNT` has no default, and the sum of the provisions is not enough. The vault's entry fee
@@ -292,38 +297,89 @@ left 100,727. `test/CurrencyAdmission.t.sol` funds 700,000 USDC for the four cur
 
 `FundFloat.s.sol` checks the LP balance and `maxDeposit`, approves the strategy for the exact
 amount, and deposits. It gives the shares to the LP. The simulate form
-sends no transaction. Each admission draws its provision from this float.
+sends no transaction. Each admission draws 90% of its provision's USDC from this float (`U_vifi`).
+The float must also stay above the buffer floor (`navL() / 100`) and the vault takes its entry fee
+(`entry_bps` in `config.toml`, 25 bps) out of the deposit, so the four shipped currencies need at
+least 571,500 / 0.99 / 0.9975 = 578,720 USDC. `580000000000` is the figure above, and
+`test/CurrencyAdmission.t.sol` admits all four from it.
 
-## Step 5, the Issuer's approval
+## Step 5, the Issuer's approvals to Permit2
 
 ```
-make approve-issuer-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd ISSUER_ACCOUNT=<issuer>
-make approve-issuer          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd ISSUER_ACCOUNT=<issuer>
+make approve-issuer-simulate CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC> ISSUER_ACCOUNT=<issuer>
+make approve-issuer          CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC> ISSUER_ACCOUNT=<issuer>
 ```
 
-Signed by the file's `issuer`; anyone else is refused. It approves `VifiKeeper` for exactly the
-seed at `genesis_rate` (`Deploy.seedAmountAtGenesis`), which is exact because the admission batch
-registers the gate and creates the currency in one transaction. On a chain whose network config maps
-no USDC (the testnet mocks) a short balance is minted first; anywhere else it is refused.
+Signed by the file's `issuer`; anyone else is refused. It approves Uniswap's canonical Permit2
+(`0x000000000022D473030F116dDEE9F6B43aC78BA3`) for two exact amounts: the USDC stake
+(`GenesisMath.issuerUsdc`, 10% of the provision) and the rwaFiat seed at `genesis_rate`
+(`Deploy.seedAmountAtGenesis`). Both are exact because the admission batch registers the gate and
+creates the currency in one transaction. On a chain whose network config maps no USDC (the testnet
+mocks) a short balance of either token is minted first, and `USDC=` names the mock; anywhere else
+a short balance is refused and `USDC=` is refused. It needs no hooks, so it can run any time before
+admission.
 
-**Never approve more.** `createCurrency` pulls from whichever address the Curator names as the
-Issuer, so a surplus allowance can seed a currency its owner did not choose (#235, which replaces
-the allowance with the Issuer's direct consent).
+**A Safe Issuer** runs the same command with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The
+script sends nothing. It writes the same calls (the mock top-ups when short, then the two exact
+approvals) to `output/safe/<chainId>/<currency>-approve-permit2.issuer.json`. The Safe's owners
+import that batch in the Transaction Builder and execute it before the proposal runs.
 
-## Step 6, deploy hooks and propose admission
+**One USDC allowance serves every currency of an Issuer.** `approve` sets the allowance, it does
+not add to it, so approving a second currency before the first is admitted lowers the first's
+allowance to the second's stake. Admit a currency before running `approve-issuer` for the next one
+of the same Issuer, or approve the sum yourself. `propose-currency-admission` checks the allowance
+at proposal time only.
+
+**The approvals alone move nothing** (#235). `VifiKeeper.createCurrency` pulls the stake and the
+seed only through Permit2, against the Issuer's own signature over the exact currency (step 6b). A
+Curator who names an address that never signed, or changes any parameter after it did, is refused.
+
+## Step 6, deploy hooks, sign the permit and propose admission
 
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
+make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
 make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
+
+**6b, the Issuer's permit** (issue #235, issue #336). The Issuer signs one Permit2
+`PermitBatchWitnessTransferFrom` for the USDC stake and the rwaFiat seed, in that order. Its
+witness is the whole `CurrencyParams` the admission registers, hook addresses included, and
+the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no transaction and
+writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads.
+
+- **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
+  `GenesisMath.issuerUsdc` of USDC and `ViFiFactory.seedAmounts` of rwaFiat. The USDC is first, so
+  it is on the core before the rwaFiat token's `transferFrom` runs.
+- **The genesis rate** is signed because the batch, not the params, sets it on the gate. A batch
+  that registers another rate is refused, even when its seed fits the cap.
+- **The nonce** is derived from the keeper, currency and chain (`Deploy.issuerPermitNonce`), so
+  every version of the permit signs the same bit, and at most one version can seed the currency.
+  A fresh genesis's keeper signs under a bit no earlier admission spent.
+- **Re-signing does not revoke.** After a re-sign (a later deadline, re-mined hooks), the earlier
+  version stays valid until one version is redeemed or the earlier deadline passes. Keep
+  `PERMIT_DEADLINE` short. Do not invalidate the nonce in Permit2 by hand: that also blocks
+  every later re-sign through this keeper.
+- **`PERMIT_DEADLINE`** must outlast the Curator's delay: a delayed Curator redeems the permit only
+  when the execute batch runs. The proposal refuses a deadline inside the delay.
+- **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script,
+  so it runs with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The script writes the file with
+  an empty `signature` and prints the digest. The Safe's owners sign that digest as a Safe message,
+  and the operator pastes the Safe's signature into the file, or leaves it empty if the Safe
+  approved the digest on-chain (`SignMessageLib`). Permit2 checks either through EIP-1271.
+
+The signature then rides in the Curator batch's calldata. That is harmless: only the Curator-gated
+`createCurrency` can redeem it, for exactly these parameters and this rate, once.
 
 Record both hook addresses and both salts from the broadcast; the proposal recomputes each
 hook's CREATE2 address from its salt and refuses a mismatch (vifi#245), so the salt is as
 required as the address. The proposal also checks the hooks' code, permission bits and unused
-pool binding, the float, the Issuer allowance, fiat code, the gate, and Curator permission. It
-simulates every Safe call and writes the batch in `output/safe/<chainId>/`. The proposal sends
-no transaction. Run it again with the same hook addresses and salts when state changes.
+pool binding, the float, the Issuer's Permit2 approvals and balances for both tokens and its
+permit (signature over these params and `genesis_rate`, both caps, unspent nonce, deadline past the
+Curator delay), fiat code, the gate, and
+Curator permission. It simulates every Safe call and writes the batch in `output/safe/<chainId>/`.
+The proposal sends no transaction. Run it again with the same hook addresses and salts when state changes.
 The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
 of the protocol and currency config text. The batch description carries the same source commit and
 config hash: signers compare them with this output, so an older import is not executed by mistake.
@@ -355,12 +411,13 @@ The batch is three calls, executed as one Safe transaction:
    starts its staleness clock;
 2. `OracleGate.bindProofRequest(id, request)`: the Reclaim verifier, `trusted_url_prefix` and the
    hash of `request_parameters`, so only a proof of that exact request can move the rate;
-3. `VifiKeeper.createCurrency(params)`: registers the currency through the factory, deploys FT and
+3. `VifiKeeper.createCurrency(params, permit)`: registers the currency through the factory, deploys FT and
    RT, opens the ssAMM, VARQ and vpAMM pools, mints the core's vpAMM position (D109), draws the
-   provision from the float, and seeds the Issuer's genesis Guarantor shares from its approval (D116).
+   vault leg of the provision from the float, pulls the Issuer's USDC stake and seeds its genesis
+   Guarantor shares through its one signed Permit2 batch permit (D116, issue #235, issue #336).
 
 One transaction, so there is no window between registration and creation for the gate to go stale,
-and the seed is exactly what step 5 approved.
+and the seed is exactly what step 5 approved and step 6b signed for.
 
 **Importing a batch.** In Safe{Wallet}, open the Curator Safe → Apps → Transaction Builder → drag in
 the JSON. Check each decoded call against the list above: the direct targets are `OracleGate` and
@@ -380,7 +437,9 @@ The hook addresses are public for the whole delay: if anyone initializes a pool 
 first, the hook is stranded, the execute batch reverts, and admission restarts with new hooks.
 Record both Safe and on-chain transaction hashes, the chain ID,
 each target, created addresses, and the observed result in `deployments/<chainId>.md`.
-`MetaVifi.navLP(id)` is non-zero once admission has executed.
+`MetaVifi.navLP(id)` is non-zero once admission has executed. Check the money too: `aU()` fell by the
+currency's float USDC in the table above, the core's USDC balance rose by its Issuer USDC, and
+`navL()` did not change.
 
 ## Rebinding a proof request
 
@@ -484,13 +543,13 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps` | step 3 | fixed principal cap in USDC6 and gain ceiling in bps for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | fixed principal cap in USDC6, gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
 | `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |
 | `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |
-| `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK` | recipes | addresses from the genesis and hook records, and per-run values |
+| `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK`, `PERMIT_DEADLINE` | recipes | addresses from the genesis and hook records, and per-run values |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `CHECK_RPC_URL_<chainId>`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`
