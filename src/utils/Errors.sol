@@ -21,6 +21,12 @@ library Errors {
     error AYC__StaleVenue(address venue, uint256 updatedAt, uint256 maxAge);
     error AYC__VenueFrozen(uint256 held);
     error AYC__VenueNotEmpty(address venue, uint256 principal, uint256 marked, uint256 value);
+    error AYC__RampOutOfRange(uint256 initialBps, uint256 stepBps, uint256 ceilingBps, uint256 window);
+    error AYC__CapAboveInitial(address venue, uint256 cap, uint256 bound);
+    error AYC__CapAboveCeiling(address venue, uint256 cap, uint256 bound);
+    error AYC__CapStepTooLarge(address venue, uint256 raise, uint256 bound);
+    error AYC__CapStepTooSoon(address venue, uint256 nextAt);
+    error AYC__VenueClosed(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

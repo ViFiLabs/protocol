@@ -26,6 +26,13 @@ interface IMetaVifi {
     event AdapterDelisted(address indexed adapter);
 
     /**
+     * @notice Records one step of a venue's exposure cap.
+     * @param  adapter The listed adapter.
+     * @param  newCap  The new principal cap [USDC 6d].
+     */
+    event AdapterCapStepped(address indexed adapter, uint256 newCap);
+
+    /**
      * @notice Reports an unreadable or stale venue during marking, or an unreadable venue during funding.
      * @param  adapter The unreadable or stale venue.
      * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].

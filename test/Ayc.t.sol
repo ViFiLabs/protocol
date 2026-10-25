@@ -249,7 +249,7 @@ contract AycTest is AycFixture {
     /// @dev A new listing keeps the first venue reachable and preserves listing order.
     function test_listAdapter_acceptsASecondVenue() public {
         SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
-        meta.listAdapter(address(second), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        meta.listAdapter(address(second), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days));
         assertEq(meta.adapterCount(), 2);
         assertEq(meta.adapters(1), address(second));
     }
@@ -547,7 +547,7 @@ contract AycTest is AycFixture {
         vm.prank(lp);
         meta.accrueManagerFee(1_000e6);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(sibling), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);

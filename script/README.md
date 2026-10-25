@@ -174,7 +174,9 @@ Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
 `[ayc].freeze_window` in seconds for this venue before the run. The default cap is zero and
 disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
 maximum age accepts 1..30 days. The freeze window accepts 0..`pause_max`; zero means a silent venue
-closes no door. Listing fixes all four values for that venue. Cap changes belong to issue #113.
+closes no door. Listing fixes the gain ceiling, the maximum age and the freeze window for that
+venue. The Curator changes the cap later with `stepAdapterCap`, inside the `[ayc.ramp]` bounds
+(see Config keys). The ramp does not change the freeze window, so set it for the venue's final size.
 
 ```
 make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VAULT=<vault>
@@ -457,7 +459,8 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | fixed principal cap in USDC6, gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
+| `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |

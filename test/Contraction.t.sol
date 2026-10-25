@@ -536,7 +536,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
-        meta.listAdapter(address(sky), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(sky), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 1e6);
         meta.deployIdle(address(sky), _idle());
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
@@ -551,7 +551,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(sibling), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 1_000e6);
         meta.deployIdle(address(sibling), _idle());
         uint256 held = meta.aycMarked(address(adapter));
@@ -574,7 +574,7 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(sibling), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);

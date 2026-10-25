@@ -21,11 +21,23 @@ library DataTypes {
         uint256 freezeWindow; // How long a silent venue closes the vault's price doors, seconds.
     }
 
+    /// @dev The exposure-cap ramp, fixed at construction. Each bound is a share of AUM when the cap is written.
+    struct RampParams {
+        uint256 initialBps; // Largest cap at listing, bps.
+        uint256 stepBps; // Largest raise in one step, bps.
+        uint256 ceilingBps; // Largest cap, bps.
+        uint256 window; // Shortest time between two raises, seconds.
+    }
+
     struct AycRegistry {
         address[] venues;
         mapping(address venue => bool listed) listed;
         mapping(address venue => AdmissionParams params) params;
         mapping(address venue => uint256 since) silentSince; // First mark that saw it silent.
+        RampParams ramp;
+        mapping(address venue => uint256 raisedAt) capRaisedAt; // Listing or last cap raise.
+        bool exemptionSpent; // The first listing in the core's life skips the ramp, once.
+        mapping(address venue => bool closed) closed; // A step to zero closed it until it is delisted.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

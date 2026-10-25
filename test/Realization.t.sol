@@ -995,7 +995,7 @@ contract RealizationTest is ForkFixture {
     function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
         (,, bytes32[] memory ids) = _twoLive();
         FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(healthy), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(meta, address(healthy), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         _fillFloat(10_000e6);
         meta.deployIdle(address(healthy), 10_000e6);
 

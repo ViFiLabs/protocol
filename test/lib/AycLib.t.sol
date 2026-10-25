@@ -20,7 +20,8 @@ contract AycLibTest is Test {
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)));
+        // An open ramp: this suite is about the registry and its reads, not the cap ramp.
+        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
         first = new FaultyAYCAdapter(address(core), address(asset));
         second = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 200e6);
