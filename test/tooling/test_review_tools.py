@@ -70,6 +70,21 @@ class LayoutTest(unittest.TestCase):
             "src/MetaVifi.sol": "contract MetaVifi {\n event Forbidden();\n}\n",
         }), 1)
 
+    def test_event_in_a_library_under_the_interfaces_is_rejected(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/EventsLib.sol": "library EventsLib {\n event Stray();\n}\n",
+        }), 1)
+
+    def test_event_in_the_umbrella_interface_is_rejected(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/IMetaVifi.sol": "interface IMetaVifi is IRent {\n event Unowned();\n}\n",
+        }), 1)
+
+    def test_event_in_an_interface_after_a_library_is_admitted(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/IX.sol": "library L {}\ninterface IX {\n event Owned();\n}\n",
+        }), 0)
+
     def test_event_in_a_mock_is_ignored(self):
         self.assertEqual(self._event_surface({
             "src/mocks/MockX.sol": "contract MockX {\n event Anything();\n}\n",

@@ -31,7 +31,6 @@ import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
-import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -41,6 +40,7 @@ import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
+import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -1267,26 +1267,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         tU += booked;
     }
 
-    /// @notice Pays `amount` of the manager purse `T_U` to `to`, named by the Owner (#239).
-    /// @dev Canon's G-50 withdrawal, in the `B_U`-rent `collect()` pattern: `T_U` falls by exactly
-    /// what leaves, so `M_U = A_U + T_U + Sum E_U` falls by the same and no other bucket moves.
-    /// The dollars may be at the venue, so the payout is funded the way `claimRent` funds its own,
-    /// with the round-trip friction booked against the float.
-    /// @dev THE FLOAT BEARS THE FRICTION, NOT THE PURSE. The Vault directs the AYC and captures its
-    /// return, so it bears its costs ahead of every other claimant (core-maths E-9, "junior by
-    /// control and by reward"). `T_U` is a fixed USD claim that earns none of the venue's yield, so
-    /// charging it the venue's rounding would charge a cost without the return that pays for it.
-    /// @dev IT PAYS `to`, NOT THE CALLER. Ruled 2026-10-08, amending 2026-09-29's "the Owner collects
-    /// to itself": the caller is not always the Owner. A call relayed through
-    /// `VifiGovernance.execute` -- the only path once `OWNER_ROLE` carries an execution delay --
-    /// arrives with `msg.sender` the manager itself, which `canCall` admits mid-`execute`, and
-    /// paying the caller would strand the purse there. `AccessManager` does not expose who called
-    /// `execute`, so the Owner names the recipient. The gate still says who may collect; `to` only
-    /// says where the dollars land.
-    /// @dev Pause-gated for `claimRent`'s reason: it is a USDC outflow, and the Guardian's stop is a
-    /// stop on custodied dollars leaving.
-    /// @param to The recipient, normally the Owner itself. Never zero.
-    /// @param amount The dollars to collect, USDC 6 dp, at most `tU`.
+    /// @inheritdoc ICustodian
     function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
         if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
@@ -1294,7 +1275,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 friction = _makeDeliverable(amount);
         _bookFriction(friction);
         usdc.safeTransfer(to, amount);
-        emit ManagerFeeCollected(to, amount, friction);
+        emit ICustodian.ManagerFeeCollected(to, amount, friction);
     }
 
     /// @inheritdoc ICustodian
@@ -1906,26 +1887,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         usdc.safeTransfer(holder, usdcOut);
     }
 
-    /// @notice A Guarantor's deposit into `id`'s G-book (D115, D116): approves the ssAMM hook for
-    /// exactly `ftAmount` FT and `fiatAmount` rwaFiat held here and credits the shares to `owner`.
-    /// Returns the shares minted.
-    /// @dev IT ADMITS ONLY THE BOUND KEEPER. `VifiKeeper.addLiquidity` moves both legs from its caller
-    /// onto this contract, names that caller as `owner` and calls this inside its lock;
-    /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
-    /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
-    /// @dev `nonReentrant` WITH THE SWAP DOORS AND THE FLOAT AND CLAIM DOORS (D105), since the hook
-    /// pulls both legs from this contract. VifiKeeper's own lock already keeps it out of a swap's
-    /// callback; the guard is defense in depth.
-    /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
-    /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
-    /// @dev The body is `GuarantorLib.addLiquidity`, this contract's own logic linked as an
-    /// external library for EIP-170.
-    /// @param id The currency whose G-book receives the deposit.
-    /// @param owner The account the shares are credited to.
-    /// @param ftAmount The FT leg, WAD.
-    /// @param fiatAmount The rwaFiat leg, in the token's own decimals.
-    /// @param minShares The fewest shares the deposit may mint.
-    /// @return shares The shares minted to `owner`.
+    /// @inheritdoc IGuarantor
     function addLiquidity(bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
         external
         nonReentrant
@@ -1936,15 +1898,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _syncTheta(id);
     }
 
-    /// @notice Canon's Guarantor cooldown (`core-maths.md:514`) for `owner`: settles their rent into
-    /// the hook's pending balance and moves `shares` out of `S_G`, which starts `tau`. Returns when
-    /// the pending shares unlock.
-    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the keeper names its own caller as `owner`, so only a
-    /// Guarantor can start their own exit. Exit is a right (`:538`): no pause or lifecycle gate.
-    /// @param id The currency whose G-book the shares are in.
-    /// @param owner The Guarantor leaving.
-    /// @param shares The active shares to move to pending.
-    /// @return unlockAt The first timestamp `removeLiquidity` pays them.
+    /// @inheritdoc IGuarantor
     function requestRemoveLiquidity(bytes32 id, address owner, uint256 shares)
         external
         onlyKeeper
@@ -1953,16 +1907,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return GuarantorLib.requestRemoveLiquidity(currencies, id, owner, shares);
     }
 
-    /// @notice Canon's release (`core-maths.md:515`): pays `owner` the pro-rata slice of both ssAMM
-    /// reserves their pending shares own, once `tau` has run. The hook pays `owner` directly.
-    /// @dev IT ADMITS ONLY THE BOUND KEEPER, with no pause or lifecycle gate, for
-    /// `requestRemoveLiquidity`'s reason. `nonReentrant` with the other balance-moving doors.
-    /// @param id The currency whose G-book the shares are in.
-    /// @param owner The Guarantor being paid.
-    /// @param minFt The least FT the payout may carry, WAD.
-    /// @param minFiat The least rwaFiat the payout may carry.
-    /// @return ftOut The FT paid, WAD.
-    /// @return fiatOut The rwaFiat paid.
+    /// @inheritdoc IGuarantor
     function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
         external
         nonReentrant
@@ -1973,14 +1918,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _syncTheta(id);
     }
 
-    /// @notice The Guarantor's in-kind claim on a TERMINATED currency's G-book (D97, D117): pays
-    /// `owner` the pro-rata slice of both reserves for all their shares, active and pending, with no
-    /// `tau`. Refuses `NotTerminated` on a live currency, where it would be a way round `tau`.
-    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.claimBook`.
-    /// @param id The terminated currency.
-    /// @param owner The Guarantor being paid.
-    /// @return ftOut The FT paid, WAD.
-    /// @return fiatOut The rwaFiat paid.
+    /// @inheritdoc IGuarantor
     function claimBook(bytes32 id, address owner)
         external
         nonReentrant
@@ -1990,14 +1928,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return GuarantorLib.claimBook(currencies, id, owner);
     }
 
-    /// @notice Sweeps `id`'s ssAMM of the value no Guarantor share owns (#81): the FT books into
-    /// `Z_F` and the rwaFiat goes to the Issuer. Permissionless through VifiKeeper.
-    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.sweep`. Not pause-gated:
-    /// the FT leg is an inflow to custody, and the rwaFiat leg was never the protocol's.
-    /// @dev THE P STEP is the location pair, since the sweep writes `zF`.
-    /// @param id The currency whose ssAMM is swept.
-    /// @return ftToZF The FT credited to `Z_F`, WAD.
-    /// @return fiatToIssuer The rwaFiat paid to the Issuer.
+    /// @inheritdoc IGuarantor
     function sweepssAMM(bytes32 id) external nonReentrant onlyKeeper returns (uint256 ftToZF, uint256 fiatToIssuer) {
         (ftToZF, fiatToIssuer) = GuarantorLib.sweep(currencies, id);
         _syncTheta(id);

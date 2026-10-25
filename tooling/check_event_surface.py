@@ -1,4 +1,4 @@
-"""Enforce that protocol events are declared only in interfaces under src/interfaces/."""
+"""Enforce that protocol events are declared in interface slices under src/interfaces/."""
 
 from pathlib import Path
 import re
@@ -10,6 +10,15 @@ SRC_ROOT = REPO_ROOT / "src"
 # v4-core does (`IProtocolFees` declares the fee events, `IERC6909Claims` the claim events).
 EVENT_SURFACE_ROOT = Path("src/interfaces")
 EVENT_DECLARATION = re.compile(r"^[ \t]*event\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
+UNIT_DECLARATION = re.compile(r"\b(interface|library|contract)\s+[A-Za-z_]\w*")
+# The core's umbrella interface only assembles the slices, so it declares no event of its own.
+UMBRELLA = Path("src/interfaces/IMetaVifi.sol")
+
+
+def enclosing_unit(source, offset):
+    """The kind of the last interface, library or contract declared before offset."""
+    kinds = [match.group(1) for match in UNIT_DECLARATION.finditer(source, 0, offset)]
+    return kinds[-1] if kinds else None
 
 
 def strip_comments(source):
@@ -81,7 +90,11 @@ def main():
         for match in EVENT_DECLARATION.finditer(source):
             declaration_count += 1
             line_number = source.count("\n", 0, match.start()) + 1
-            if not relative_path.is_relative_to(EVENT_SURFACE_ROOT):
+            if (
+                not relative_path.is_relative_to(EVENT_SURFACE_ROOT)
+                or relative_path == UMBRELLA
+                or enclosing_unit(source, match.start()) != "interface"
+            ):
                 offenders.append((relative_path, line_number, match.group(1)))
 
     if offenders:

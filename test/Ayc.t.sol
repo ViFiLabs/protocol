@@ -9,7 +9,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -514,7 +514,7 @@ contract AycTest is AycFixture {
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
         vm.expectEmit(address(meta));
-        emit IMetaVifi.ManagerFeeCollected(address(this), 2_500e6, 1);
+        emit ICustodian.ManagerFeeCollected(address(this), 2_500e6, 1);
         meta.collectManagerFee(address(this), 2_500e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");

@@ -3,6 +3,13 @@ pragma solidity 0.8.30;
 
 /// @notice Interface for the core as custodian of the vifiUSDC vault's float
 interface ICustodian {
+    /// @notice Emitted when the Owner collects the manager fees
+    /// @param to The recipient the Owner named, which need not be the caller
+    /// @param amount The fees paid out, in USDC 6 dp
+    /// @param friction What the AYC venue kept beyond the dollars it delivered, in USDC 6 dp; the float bears
+    /// it, not the fees. Zero when idle USDC covered the payment
+    event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
+
     /// @notice Pulls USDC from the vault into the float
     /// @dev Vault only; the vault approves the core first. Reverts while the core is paused
     /// @param amount The USDC to pull, in USDC 6 dp
@@ -29,6 +36,14 @@ interface ICustodian {
     /// @param amount The fees to book, in USDC 6 dp
     /// @return booked The amount booked, in USDC 6 dp
     function accrueManagerFee(uint256 amount) external returns (uint256 booked);
+
+    /// @notice Pays amount of the booked manager fees to to
+    /// @dev Owner only, through governance. Reverts while the core is globally paused. It pays to rather than
+    /// the caller because a call relayed through VifiGovernance.execute arrives from the governance contract
+    /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the float bears the friction
+    /// @param to The recipient, normally the Owner itself. Never zero
+    /// @param amount The fees to collect, in USDC 6 dp, at most the booked fees
+    function collectManagerFee(address to, uint256 amount) external;
 
     /// @notice Returns the vault's net asset value
     /// @dev Reverts when called from inside another core call. Reads each currency's vpAMM price, which

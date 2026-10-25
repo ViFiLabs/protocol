@@ -8,7 +8,6 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
