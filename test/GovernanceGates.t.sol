@@ -12,6 +12,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The gates `VifiGovernance` opens on a real core and factory: which role reaches which
@@ -52,13 +53,20 @@ contract GovernanceGatesTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
         factory = _deployFactory(metaVifi);
         vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
 
         // The binders are the ADMIN's: structure, not appointment.
-        keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
+        keeper = new VifiKeeper(
+            address(governance),
+            IPoolManager(Addresses.POOL_MANAGER),
+            metaVifi,
+            factory,
+            ISignatureTransfer(Addresses.PERMIT2)
+        );
 
         vm.startPrank(admin);
         governance.bindMetaVifi(address(metaVifi));
@@ -83,8 +91,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[14] memory selectors = _gatedSelectors();
-        uint64[14] memory expected = _expectedRoles();
+        bytes4[15] memory selectors = _gatedSelectors();
+        uint64[15] memory expected = _expectedRoles();
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -318,12 +326,12 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.listAdapter.selector));
-        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
 
         address listed = _testAdapter();
         vm.startPrank(owner);
         governance.grantRole(governance.CURATOR_ROLE(), owner, 0);
-        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         vm.stopPrank();
 
         assertEq(metaVifi.adapters(0), listed, "the Owner appointed itself, then acted");
@@ -438,7 +446,7 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_admitsTheCuratorAtTheAdapterDoor() public {
         address adapter = _testAdapter();
         vm.prank(curator);
-        metaVifi.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         assertEq(metaVifi.adapters(0), adapter, "the Curator listed the adapter");
     }
 
@@ -632,11 +640,11 @@ contract GovernanceGatesTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
 
         address listed = _testAdapter();
         vm.prank(newCurator);
-        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         assertEq(metaVifi.adapters(0), listed, "the new Curator holds the door");
     }
 
@@ -757,7 +765,8 @@ contract GovernanceGatesTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -776,19 +785,21 @@ contract GovernanceGatesTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
     }
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[14] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[15] memory) {
         return [
             MetaVifi.setVault.selector,
             MetaVifi.setFactory.selector,
             MetaVifi.setKeeper.selector,
             MetaVifi.listAdapter.selector,
             MetaVifi.delistAdapter.selector,
+            MetaVifi.stepAdapterCap.selector,
             MetaVifi.pushToHub.selector,
             MetaVifi.pullFromHub.selector,
             IAYCRegistry.deployIdle.selector,
@@ -828,6 +839,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// `VifiKeeper`, which opens a fresh lock for each; the Curator's half of the governance door
     /// and the Allocator's gate on the depth pair are checked there too. The four Guarantor doors
     /// are permissionless on `VifiKeeper`, which names its caller as the owner, and so is the sweep.
+    /// `syncTheta` admits only the currency's own ssAMM hook, by address.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
@@ -839,11 +851,12 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.addLiquidity.selector || selector == MetaVifi.requestRemoveLiquidity.selector
             || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
             || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
-            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector;
+            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
+            || selector == MetaVifi.syncTheta.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[14] memory gated = _gatedSelectors();
+        bytes4[15] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
@@ -851,13 +864,13 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
-    function _expectedRoles() internal view returns (uint64[14] memory) {
+    function _expectedRoles() internal view returns (uint64[15] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
         uint64 o = governance.OWNER_ROLE();
-        return [ad, ad, ad, c, c, a, a, a, a, g, g, a, c, o];
+        return [ad, ad, ad, c, c, c, a, a, a, a, g, g, a, c, o];
     }
 
     function _testAdapter() internal returns (address) {

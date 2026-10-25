@@ -410,7 +410,8 @@ contract PauseTest is ForkFixture {
             tooLong,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -422,7 +423,15 @@ contract PauseTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
         new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, RR_MAX, gov, 0, DEFEND_WINDOW, DEFEND_CAP_BPS, _terminationParams()
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            0,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -448,13 +457,13 @@ contract PauseTest is ForkFixture {
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(_params("NGN"));
+        return _admit(_params("NGN"));
     }
 
     function _createSecondCurrency() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(_params("NGN2"));
+        return _admit(_params("NGN2"));
     }
 
     function _params(string memory currencyName) internal returns (ViFiFactory.CurrencyParams memory) {

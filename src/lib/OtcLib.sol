@@ -178,9 +178,9 @@ library OtcLib {
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (0, 0);
 
-            // One raw USDC unit's worth of fiat is held back. It was needed while the fee floored,
-            // whose residue of up to one raw unit could land the leg past the floor; the fee now
-            // rounds up (#101), so the net never exceeds `cap*(1-gamma)` and this is spare margin.
+            // One raw USDC unit's worth of fiat is held back. The fee once floored, and its residue
+            // could land the leg past the floor. The fee now rounds up, so the net never exceeds
+            // `cap*(1-gamma)` and this is spare margin.
             uint256 held = _floorZF(c, o.floorZF) + f.p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
             uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, f.p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;

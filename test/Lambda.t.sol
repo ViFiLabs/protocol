@@ -6,7 +6,7 @@ import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, EPSILON} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -119,7 +119,7 @@ contract LambdaTest is ForkFixture {
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "CTL",
                 rwaFiat: Addresses.CNGN,
@@ -170,7 +170,7 @@ contract LambdaTest is ForkFixture {
     /// boundary therefore moves with the book.
     function _pauseAt(bytes32 id) internal view returns (uint256) {
         uint256 sR = meta.currency(id).rt.totalSupply();
-        return Math.mulDiv(sR, meta.exposed_epsilon(), 1e18) / 1e12;
+        return Math.mulDiv(sR, EPSILON, 1e18) / 1e12;
     }
 
     /// @notice I1's equality case (`core-maths.md:229`): `lambda = 1` EXACTLY at `FR = 1`.
@@ -293,7 +293,7 @@ contract LambdaTest is ForkFixture {
         assertEq(lam, 0.5e18, "the fixture is throttled to half an R per dollar");
 
         fundUSDC(address(this), EXPAND_IN);
-        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
+        IERC20(Addresses.USDC).transfer(address(meta), EXPAND_IN);
         (uint256 ftOut, uint256 rtOut) = meta.exposed_mint(id, EXPAND_IN);
 
         uint256 deltaU = EXPAND_IN * 1e12;
@@ -520,7 +520,7 @@ contract LambdaTest is ForkFixture {
         uint256 usdcIn = cap * 2;
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         (, uint256 rtOut) = meta.exposed_mint(id, usdcIn);
 
         uint256 capDeltaU = cap * 1e12;
@@ -554,7 +554,7 @@ contract LambdaTest is ForkFixture {
         uint256 usdcIn = _cap(id) * 3;
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
         assertGt(meta.navL(), 0, "navL() still answers after an over-budget issuance");
@@ -614,7 +614,7 @@ contract LambdaTest is ForkFixture {
         usdcIn = bound(usdcIn, 1, cap * 3);
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
         uint256 purseAfter = _cU(meta, id); // reverts HeadroomNegative if the subsidy overdrew
@@ -640,7 +640,7 @@ contract LambdaTest is ForkFixture {
         uint256 usdcIn = _cap(id) * 2;
 
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
         assertEq(_cU(meta, id), 0, "the purse is spent");
@@ -680,7 +680,7 @@ contract LambdaTest is ForkFixture {
         src.setRate(SUBSIDY_RATE);
         uint256 spend = _cap(id) * 2;
         fundUSDC(address(this), spend);
-        IERC20(Addresses.USDC).approve(address(meta), spend);
+        IERC20(Addresses.USDC).transfer(address(meta), spend);
         meta.exposed_mint(id, spend);
         assertEq(_cU(meta, id), 0, "s4 reached through the split, not constructed");
 
@@ -707,7 +707,7 @@ contract LambdaTest is ForkFixture {
     /// above own the `Delta_U(1-lambda)` claim.
     function _refill(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
     }
 }

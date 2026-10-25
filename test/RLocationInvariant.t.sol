@@ -90,7 +90,7 @@ contract RLocationHandler is Test {
     function mint(uint256 usdcSeed) external {
         uint256 usdcIn = bound(usdcSeed, 1e6, 10_000e6);
         deal(Addresses.USDC, address(this), usdcIn, true);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         try meta.exposed_mint(id, usdcIn) {
             ghost_landed[this.mint.selector]++;
         } catch (bytes memory reason) {
@@ -169,7 +169,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.setVault(lp);
         meta.listAdapter(
             address(new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
         );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -181,7 +181,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -205,6 +205,9 @@ contract RLocationInvariantTest is ForkFixture {
         TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         handler = new RLocationHandler(meta, keeper, router, id, address(this), makeAddr("holder"));
 
+        // One fixed sender: a random one per call is an uncached archive read each time on
+        // the fork. See ssAMMInvariantTest.setUp.
+        targetSender(makeAddr("invariantSender"));
         targetContract(address(handler));
         bytes4[] memory selectors = new bytes4[](5);
         selectors[0] = RLocationHandler.expansion.selector;

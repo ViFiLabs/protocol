@@ -79,7 +79,7 @@ contract vpAMMHookInvariantTest is ForkFixture {
         core.setVault(lp);
         core.listAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
         );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -91,7 +91,7 @@ contract vpAMMHookInvariantTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        bytes32 id = keeper.createCurrency(
+        bytes32 id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -120,6 +120,9 @@ contract vpAMMHookInvariantTest is ForkFixture {
         handler = new vpAMMOutsiderHandler(outsider, c.vpammKey);
         navAtGenesis = core.navL();
 
+        // One fixed sender: a random one per call is an uncached archive read each time on
+        // the fork. See ssAMMInvariantTest.setUp.
+        targetSender(makeAddr("invariantSender"));
         targetContract(address(handler));
         bytes4[] memory selectors = new bytes4[](3);
         selectors[0] = vpAMMOutsiderHandler.swap.selector;

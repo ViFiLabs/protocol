@@ -13,14 +13,9 @@ pragma solidity 0.8.30;
 interface IVifiUSDC {
     /*························ ERC-4626 / ERC-7540 lifecycle ··························*/
 
-    // `Deposit` and `Withdraw` are NOT declared here. They are `IERC4626`'s, and `VifiUSDC`
-    // inherits them by extending `ERC4626` -- redeclaring them would be a second definition of
-    // the same signature, and the event-surface gate only governs FIRST-PARTY declarations under
-    // `src/`, so inheriting them from a dependency is outside its remit by construction.
-    //
-    // `RedeemRequest` below IS declared here, and the asymmetry is the whole shape of this build:
-    // ERC-7540 is ERC-4626 plus an async request layer, we have an audited 4626 base and no 7540
-    // base, so the synchronous half is inherited and the asynchronous half is ours.
+    // `Deposit` and `Withdraw` are `IERC4626`'s, inherited through `ERC4626`; redeclaring them
+    // would duplicate the signature. `RedeemRequest` is declared here: the async half of
+    // ERC-7540 is ours, the synchronous half is inherited.
 
     /**
      * @notice A redemption request joined epoch `requestId`, escrowing `shares`.
@@ -277,7 +272,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the deposit limit.
-     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
+     * @dev    Zero during a global pause, while a silent AYC venue is frozen (the `frozenHeld` return of `aycStatus` is non-zero), while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return assets Raw USDC limit.
      */
@@ -285,7 +280,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the mint limit.
-     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
+     * @dev    Zero during a global pause, while a silent AYC venue is frozen (the `frozenHeld` return of `aycStatus` is non-zero), while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return shares 18-decimal share limit.
      */

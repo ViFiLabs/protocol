@@ -64,11 +64,17 @@ library GenesisMath {
         g.wF = Math.mulDiv(Math.mulDiv(IOTA, provisionWad, WAD), oR + iR, WAD);
         g.cU = Math.mulDiv(zeta, provisionWad, WAD);
 
-        // Z_F >= 0 is Proposition 7(iii) stated directly, with no division.
+        // `Z_F >= 0` is checked directly as `yF + wF <= f0`, with no division.
         uint256 claims = g.yF + g.wF;
         if (claims > g.f0) {
             revert Infeasible(oR + iR, Math.mulDiv(2 * oR, oneMinusZeta, oneMinusZeta + IOTA));
         }
         g.zF = g.f0 - claims;
+    }
+
+    /// @notice The Issuer's genesis USDC stake `U_issuer = iota * Delta^gen_U` (canon's `U_user`), USDC
+    /// 6 dp, rounded up so the Issuer pays at least `iota * Delta^gen_U`.
+    function issuerUsdc(uint256 provision) internal pure returns (uint256) {
+        return Math.mulDiv(IOTA, provision, WAD, Math.Rounding.Ceil);
     }
 }

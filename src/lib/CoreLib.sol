@@ -114,13 +114,13 @@ library CoreLib {
     /// here so `VARQLib` sizes an exact-out mint with the one rule the mint executes.
     function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        // Definition 9: hold the fiat rate but stop both subsidy and throttle on stale data.
+        // On stale data, hold the fiat rate and stop both subsidy and throttle.
         if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
-        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
-        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
+        // Funding clamp: a strengthening with no purse behind it is not quoted a subsidy. It is
+        // one-sided in `RR`, so it cannot release below par.
         if (fr > 1e18 && headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
         return fr;
     }
@@ -366,9 +366,9 @@ library CoreLib {
     }
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the raw
-    /// amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports -- and THE
-    /// POSITION'S OWN READ, in one place: `residualDepth`, the exit in `VARQLib`, `TerminationLib` and
-    /// `WaterfallLib._marks` all take the position through here.
+    /// amounts, not the ratio `rho(id)` reports -- and THE POSITION'S OWN READ, in one place:
+    /// `residualDepth`, `TerminationLib` and `WaterfallLib._marks` all take the position through
+    /// here. The exit in `VARQLib` prices against the curve instead (`curveReserves`).
     /// @dev PRINCIPAL ONLY, AND THAT IS THE WHOLE POSITION. The vpAMM position cannot accrue LP
     /// fees: the factory refuses any nonzero `vpammFee`, the vpAMM door refuses every donation
     /// (D108), and a v4 protocol fee on a pool whose LP fee is zero takes the whole swap fee to the
@@ -393,6 +393,27 @@ library CoreLib {
         );
         (uint256 amt0, uint256 amt1) =
             LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, liq);
+        (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+    }
+
+    /// @dev The vpAMM's VIRTUAL reserves `(X_R, Y_F)` -- `L/sqrtP` and `L*sqrtP` -- the curve a
+    /// v4 swap actually prices on. The exit quadratic reads these, not `reserves`.
+    /// @dev A full-range position's real amounts sit `L*sqrtLower` and `L/sqrtUpper` below its
+    /// virtual ones, a few thousand wei. Solved on the real amounts, `ExitMath.optimalR`
+    /// misprices the buy-back by a few wei, and once `rho < 1` the miss falls on the
+    /// exercise's side: `ExerciseShortfall` (Base Sepolia TTD, 2026-10-23).
+    function curveReserves(IPoolManager poolManager, MetaVifi.Currency storage c)
+        internal
+        view
+        returns (uint256 xR, uint256 yF)
+    {
+        PositionLocals memory f;
+        (f.pid, f.lower, f.upper,,, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
+        uint128 liq = poolManager.getPositionLiquidity(
+            f.pid, Position.calculatePositionKey(address(this), f.lower, f.upper, bytes32(0))
+        );
+        uint256 amt0 = Math.mulDiv(liq, 1 << 96, f.sqrtPriceX96);
+        uint256 amt1 = Math.mulDiv(liq, f.sqrtPriceX96, 1 << 96);
         (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
     }
 

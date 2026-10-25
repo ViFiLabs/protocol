@@ -57,7 +57,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(_params("NGN", _deployHookFor(SSAMM_A)));
+        id = _admit(_params("NGN", _deployHookFor(SSAMM_A)));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -90,6 +90,22 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(core)), coreFiat, "and its fiat");
         assertEq(c.ft.allowance(address(core), address(c.ssammKey.hooks)), 0, "the approval was spent");
         assertEq(c.ft.balanceOf(address(keeper)), 0, "the keeper holds nothing");
+    }
+
+    /// @dev The book records the amount it asked for. This pins that the real cNGN delivered all of
+    /// it: the book, the PoolManager's custody and the depositor's loss move by the same amount. A
+    /// fee or a burn on transfer would break the first equality (issue #308).
+    function test_addLiquidity_booksExactlyTheFiatThatReachedThePoolManager() public {
+        IERC20 fiat = IERC20(Addresses.CNGN);
+        uint256 bookBefore = _fiatReserve();
+        uint256 managerBefore = fiat.balanceOf(Addresses.POOL_MANAGER);
+
+        _join(bob, JOIN);
+
+        uint256 booked = _fiatReserve() - bookBefore;
+        assertEq(booked, JOIN / 1e12, "not vacuous: the book took the fiat leg that bob named");
+        assertEq(fiat.balanceOf(Addresses.POOL_MANAGER) - managerBefore, booked, "the PoolManager received it all");
+        assertEq(fiat.balanceOf(bob), 0, "and bob paid exactly that");
     }
 
     function test_addLiquidity_refusesAMintUnderTheCallersFloor() public {
@@ -250,6 +266,25 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(hook.unlockAt(bob), 0, "and the clock");
     }
 
+    /// @dev The mirror of the deposit check: on exit the book, the PoolManager's custody and the
+    /// owner's gain all move by the same fiat amount (issue #308).
+    function test_remove_booksExactlyTheFiatThatLeftThePoolManager() public {
+        IERC20 fiat = IERC20(Addresses.CNGN);
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+        vm.warp(unlockAt);
+        uint256 bookBefore = _fiatReserve();
+        uint256 managerBefore = fiat.balanceOf(Addresses.POOL_MANAGER);
+
+        (, uint256 fiatOut) = _remove(bob);
+
+        assertGt(fiatOut, 0, "not vacuous: the exit paid fiat");
+        assertEq(bookBefore - _fiatReserve(), fiatOut, "the book gave up what was paid");
+        assertEq(managerBefore - fiat.balanceOf(Addresses.POOL_MANAGER), fiatOut, "the PoolManager released that much");
+        assertEq(fiat.balanceOf(bob), fiatOut, "and bob received all of it");
+    }
+
     /// @dev The owner is the keeper's caller, so a removal can only ever reach the caller's own
     /// pending row.
     function test_remove_cannotTakeSomeoneElsesPending() public {
@@ -397,12 +432,12 @@ contract ssAMMLiquidityTest is ForkFixture {
         uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, floor - 1));
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, floor - 1));
-        keeper.createCurrency(p);
+        _admit(p);
     }
 
     function test_factoryAdmitsAHookAtExactlyOneDay() public {
         uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
-        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A, floor)));
+        bytes32 ghs = _admit(_params("GHS", _deployHookFor(SSAMM_A, floor)));
         assertEq(_ssamm(ghs).commitmentLock(), floor, "canon's floor itself is admitted");
     }
 
@@ -411,7 +446,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_createCurrency_seedsThessAMMInTheSameCall() public {
-        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A)));
+        bytes32 ghs = _admit(_params("GHS", _deployHookFor(SSAMM_A)));
         ssAMMHook hook = _ssamm(ghs);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(ghs);
         assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:534)");
@@ -427,14 +462,16 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(fiatLeg, rwaAmount, "paired with the issuer's rwaFiat");
     }
 
-    function test_createCurrency_revertsWithoutTheIssuersApproval() public {
+    /// @dev A signed consent is not enough on its own: Permit2 still moves the seed by
+    /// `transferFrom`, so an Issuer that never approved Permit2 for its rwaFiat is refused there.
+    function test_createCurrency_revertsWithoutTheIssuersPermit2Approval() public {
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A));
         vm.prank(issuer);
-        IERC20(Addresses.CNGN).approve(address(keeper), 0);
-        // cNGN on Base is an OpenZeppelin 4.x ERC-20, which refuses by string rather than by the
-        // 5.x custom error: the pull of the Issuer's rwaFiat leg is what fails.
-        vm.expectRevert(bytes("ERC20: insufficient allowance"));
-        keeper.createCurrency(p);
+        IERC20(Addresses.CNGN).approve(Addresses.PERMIT2, 0);
+        // Permit2 moves tokens through solmate's `SafeTransferLib`, which reports any refused
+        // `transferFrom` by this string.
+        vm.expectRevert(bytes("TRANSFER_FROM_FAILED"));
+        _admit(p);
     }
 
     /// @dev The genesis shares are ordinary shares: the Issuer's exit waits out `tau` too.
@@ -599,6 +636,12 @@ contract ssAMMLiquidityTest is ForkFixture {
     function _ftIs0() internal view returns (bool) {
         MetaVifi.Currency memory c = core.currency(id);
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
+    }
+
+    /// @dev The fiat leg of the hook's reserve ledger.
+    function _fiatReserve() internal view returns (uint256) {
+        (uint256 r0, uint256 r1) = _ssamm(id).reserves();
+        return _ftIs0() ? r1 : r0;
     }
 
     /// @dev A balanced deposit through the keeper: `ftAmount` FT and the same value of cNGN.

@@ -75,6 +75,8 @@ it. *Amended 2026-09-28* (PR #226 audit, finding 1):
   `nonReentrant` and rely on this alone: `requestRemoveLiquidity`, which moves no token, and
   `registerCurrency`, which admits only the bound factory, whose `createCurrency` admits only the
   bound keeper.
+- **The hook check** guards `syncTheta`, which carries no `nonReentrant` and no governance gate.
+  It admits only the currency's own ssAMM hook, moves no token, and writes only the θ clock.
 - **The payment check** binds on every call. Every other mutating door is governance-gated and
   either moves no token (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, the setters) or only
   lowers the core's USDC (`deployIdle`).
@@ -174,8 +176,19 @@ core; a timestamp write needs no lock.
 longer refuse every open lock, because VifiKeeper's own lock is open when it runs. The core admits
 it only from the bound keeper, and `VifiKeeper.enforceTermination` opens a fresh lock for that one
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
-read in the same lock. A swap in an earlier lock of the same transaction still moves the read;
-that residual of #189 is open. With the vpAMM door, outsiders cannot swap the vpAMM directly, but
+read in the same lock. A swap in another lock, in the same transaction or in a later block,
+is handled by the theta breach clock (#276, rulings of 2026-10-19), which replaced the
+per-transaction marker of #234. `expansion`, `contraction`, `addLiquidity`, `removeLiquidity`
+and `sweepssAMM` sync the clock in the core, and every ssAMM swap syncs it through
+`MetaVifi.syncTheta`, which only that currency's hook may call. The depth doors (P7, P8, and the
+raise's P8) leave `W_F` unchanged, so they do not sync. The record opens at the write that
+pushes θ below the floor. The clock adds up the time below the floor, net of paused time that
+overlaps it. A return above the floor stops the clock, and it clears the record only after it
+holds for a full grace window. A dip that starts and ends at one timestamp does not restart that
+hold (ruling 2026-10-21). So a skew that is unwound moves the clock only by the time it
+lasts, whatever transactions carry it. Forcing a close needs θ below the floor for a total of
+one grace window, and keeping a failing currency alive needs a cure that holds for one. With the vpAMM
+door, outsiders cannot swap the vpAMM directly, but
 a VARQ swap still moves it (the core swaps it on the swapper's behalf); the fresh keeper lock is
 what keeps a θ read from following that swap in the same lock.
 `realizeForLoss` and `markYield` take the same route: they can run the raise, which unwinds depth

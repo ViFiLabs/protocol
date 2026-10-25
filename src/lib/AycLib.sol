@@ -10,9 +10,20 @@ import {Errors} from "src/utils/Errors.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
+uint256 constant AYC_MAX_AGE_MIN = 1 days;
+uint256 constant AYC_MAX_AGE_MAX = 30 days;
+uint256 constant AYC_AGE_WARN_BPS = 7_000;
+
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads.
 /// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
-/// and its immutable USDC token. Admission rows are fixed; listing order is payment order.
+/// and its immutable USDC token. Admission rows are fixed except the exposure cap, which steps
+/// inside the ramp. Listing order is payment order.
+/// A venue is silent when its valuation or timestamp read reverts or its price is older than
+/// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. A door
+/// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So `fund`
+/// and `delistAdapter` still use a stale venue that answers, and `deployIdle` refuses one. A venue
+/// that burns its own gas is not handled here.
+/// `warnAging` reports trusted venues approaching the boundary during every mark.
 library AycLib {
     using SafeERC20 for IERC20;
 
@@ -20,27 +31,73 @@ library AycLib {
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev The first listing in the core's life skips the initial bound, once, and a relisting
+    /// does not restore that exemption.
     function listAdapter(
         DataTypes.AycRegistry storage registry,
-        IERC20 usdc,
+        mapping(address => uint256) storage marked,
         address venue,
-        DataTypes.AdmissionParams calldata params
+        DataTypes.AdmissionParams calldata params,
+        uint256 pauseMax
     ) external {
+        IERC20 usdc = _usdc();
         require(venue != address(0), Errors.AYC__ZeroAdapter());
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
         require(params.maxGainBps <= 10_000, Errors.AYC__GainCeilingOutOfRange(params.maxGainBps));
+        require(
+            params.maxAge >= AYC_MAX_AGE_MIN && params.maxAge <= AYC_MAX_AGE_MAX,
+            Errors.AYC__MaxAgeOutOfRange(params.maxAge)
+        );
+        require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
         BaseAYCAdapter candidate = BaseAYCAdapter(venue);
         address core = candidate.metaVifi();
         require(core == address(this), Errors.AYC__WrongCore(address(this), core));
         address asset = address(candidate.usdc());
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
         require(candidate.isSynchronous(), Errors.AYC__AsynchronousAdapter(venue));
+        if (registry.exemptionSpent) {
+            uint256 bound = Math.mulDiv(_aum(registry, marked), registry.ramp.initialBps, 10_000);
+            require(params.exposureCap <= bound, Errors.AYC__CapAboveInitial(venue, params.exposureCap, bound));
+        } else {
+            registry.exemptionSpent = true;
+        }
 
         registry.listed[venue] = true;
         registry.params[venue] = params;
+        registry.capRaisedAt[venue] = block.timestamp;
         registry.venues.push(venue);
         emit IAYCRegistry.AdapterListed(venue, params);
+    }
+
+    /// @dev A cut always passes and keeps the raise clock. A raise waits a full window after the
+    /// listing or the last raise, and both of its bounds read AUM now. AUM counts each venue at its
+    /// priced value, so a donation to a venue lifts the bounds by the bound's share of it. A step to
+    /// zero from a nonzero cap closes the venue for good: its cap is never raised again until it is delisted.
+    function stepAdapterCap(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 newCap
+    ) external {
+        require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        uint256 oldCap = registry.params[venue].exposureCap;
+        if (newCap > oldCap) {
+            // Reopening would book every gain the venue reported while closed, so it never reopens.
+            require(!registry.closed[venue], Errors.AYC__VenueClosed(venue));
+            DataTypes.RampParams memory ramp = registry.ramp;
+            uint256 nextAt = registry.capRaisedAt[venue] + ramp.window;
+            require(block.timestamp >= nextAt, Errors.AYC__CapStepTooSoon(venue, nextAt));
+            uint256 aum = _aum(registry, marked);
+            uint256 ceiling = Math.mulDiv(aum, ramp.ceilingBps, 10_000);
+            require(newCap <= ceiling, Errors.AYC__CapAboveCeiling(venue, newCap, ceiling));
+            uint256 step = Math.mulDiv(aum, ramp.stepBps, 10_000);
+            require(newCap - oldCap <= step, Errors.AYC__CapStepTooLarge(venue, newCap - oldCap, step));
+            registry.capRaisedAt[venue] = block.timestamp;
+        }
+        registry.params[venue].exposureCap = newCap;
+        if (newCap == 0 && oldCap != 0) registry.closed[venue] = true;
+        emit IAYCRegistry.AdapterCapStepped(venue, newCap);
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
@@ -51,9 +108,9 @@ library AycLib {
         address venue
     ) external {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
-        // A failed read cannot prove the venue is empty, so an unreadable venue stays listed.
-        (uint256 live, bool readable) = read(venue, marked[venue]);
-        require(readable, Errors.AYC__UnreadableVenue(venue));
+        // Delisting follows the answering rule stated in the library header.
+        (uint256 live, bool answered) = _answer(venue);
+        require(answered, Errors.AYC__UnreadableVenue(venue));
         uint256 principal = BaseAYCAdapter(venue).principal();
         uint256 watermark = marked[venue];
         require(
@@ -62,6 +119,8 @@ library AycLib {
 
         delete registry.listed[venue];
         delete registry.params[venue];
+        delete registry.silentSince[venue];
+        delete registry.closed[venue];
         uint256 n = registry.venues.length;
         uint256 i = 0;
         while (registry.venues[i] != venue) i++;
@@ -80,6 +139,19 @@ library AycLib {
         uint256 amount
     ) external returns (uint256 friction) {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        uint256 beforeValue;
+        {
+            // A deposit books the venue's own quote as realized, so a silent venue cannot take one.
+            DataTypes.VenueState state;
+            uint256 updatedAt;
+            (beforeValue, state, updatedAt) = readState(registry, marked, venue);
+            if (state == DataTypes.VenueState.Stale) {
+                revert Errors.AYC__StaleVenue(venue, updatedAt, registry.params[venue].maxAge);
+            }
+            require(state == DataTypes.VenueState.Trusted, Errors.AYC__UnreadableVenue(venue));
+            // A trusted read ends a silence, as a mark does, so a later silence gets a fresh window.
+            if (registry.silentSince[venue] != 0) delete registry.silentSince[venue];
+        }
         BaseAYCAdapter adapter = BaseAYCAdapter(venue);
         uint256 principal = adapter.principal();
         uint256 cap = registry.params[venue].exposureCap;
@@ -87,7 +159,6 @@ library AycLib {
             cap != 0 && amount <= cap && principal <= cap - amount,
             Errors.AYC__ExposureCapExceeded(venue, principal, amount, cap)
         );
-        uint256 beforeValue = adapter.valuationInUSDC();
         usdc.forceApprove(venue, amount);
         adapter.deposit(amount);
         uint256 afterValue = adapter.valuationInUSDC();
@@ -114,24 +185,26 @@ library AycLib {
         uint256 n = registry.venues.length;
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (uint256 live, bool readable) = read(venue, marked[venue]);
-            if (!readable) {
+            // Funding follows the answering rule stated in the library header.
+            (uint256 live, bool answered) = _answer(venue);
+            if (!answered) {
                 emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
                 continue;
             }
             uint256 pull = Math.min(amount - idle, live);
-            // Cap by what the venue reports it can pay right now, so a position only partly
-            // liquid pays what it can instead of the whole pull reverting and skipping the
-            // venue entirely (the venue is tried again, for the rest, on a later call). A
-            // reported zero is read as "unknown" rather than "illiquid": some conformant
-            // venues misreport zero while a withdrawal would still succeed
-            // (`ERC4626Adapter.withdrawableNow`'s own docblock measures this on the default
-            // venue), and a failed read is the same "unknown".
+            // Cap by what the venue reports it can pay now, so a partly liquid position pays what
+            // it can instead of the whole pull reverting. A reported zero or a failed read is
+            // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
             uint256 withdrawable = _withdrawableNow(venue);
             if (withdrawable != 0) pull = Math.min(pull, withdrawable);
             if (pull == 0) continue;
             try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
-                marked[venue] = consumed >= marked[venue] ? 0 : marked[venue] - consumed;
+                // An emptied venue is worth zero, so what is left of its watermark is a loss the
+                // slack absorbed and nobody booked. Keeping it would block delisting and count as
+                // backing if the venue went silent. The principal decides, not `pull == live`:
+                // `withdrawExact` floors it, so a dust principal can reach zero on a smaller pull.
+                marked[venue] =
+                    consumed >= marked[venue] || BaseAYCAdapter(venue).principal() == 0 ? 0 : marked[venue] - consumed;
                 if (consumed > pull) friction += consumed - pull;
             } catch (bytes memory reason) {
                 lastReason = reason;
@@ -143,8 +216,15 @@ library AycLib {
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
     }
 
+    /// @dev Warns while a trusted venue's price age is at least 70% of `maxAge`. The caller passes
+    /// the time `snapshot` already read, so this makes no venue call.
+    function warnAging(address venue, uint256 updatedAt, uint256 maxAge) internal {
+        uint256 age = block.timestamp - updatedAt;
+        if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IAYCRegistry.AdapterPriceAging(venue, age, maxAge);
+    }
+
     /// @dev Assign a stage-3 write-down to venues with losses that remain after stages 1 and 2.
-    /// A venue with no readable loss keeps its mark. Any amount caused by another asset stays
+    /// A venue with no trusted loss keeps its mark. Any amount caused by another asset stays
     /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC.
     function lowerWatermarksForRaise(
         DataTypes.AycRegistry storage registry,
@@ -155,8 +235,8 @@ library AycLib {
         for (uint256 i = 0; i < registry.venues.length && remaining != 0; i++) {
             address venue = registry.venues[i];
             uint256 prior = marked[venue];
-            (uint256 live, bool readable) = read(venue, prior);
-            if (!readable || live >= prior) continue;
+            (uint256 live, bool trusted) = read(registry, marked, venue);
+            if (!trusted || live >= prior) continue;
             uint256 reduction = Math.min(remaining, prior - live);
             marked[venue] = prior - reduction;
             remaining -= reduction;
@@ -170,14 +250,17 @@ library AycLib {
     function snapshot(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
-        returns (uint256 total, uint256[] memory values, bool[] memory readable)
+        returns (uint256 total, uint256[] memory values, bool[] memory readable, uint256[] memory updatedAt)
     {
         uint256 n = registry.venues.length;
         values = new uint256[](n);
         readable = new bool[](n);
+        updatedAt = new uint256[](n);
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (values[i], readable[i]) = read(venue, marked[venue]);
+            DataTypes.VenueState state;
+            (values[i], state, updatedAt[i]) = readState(registry, marked, venue);
+            readable[i] = state == DataTypes.VenueState.Trusted;
             total += values[i];
         }
     }
@@ -187,27 +270,27 @@ library AycLib {
         view
         returns (uint256 total)
     {
-        uint256 n = registry.venues.length;
-        for (uint256 i = 0; i < n; i++) {
-            address venue = registry.venues[i];
-            (uint256 live,) = read(venue, marked[venue]);
-            total += live;
-        }
+        return _value(registry, marked);
     }
 
+    /// @dev One sweep for the total, the silent venues, and the frozen sum. A silent venue is frozen
+    /// until its `freezeWindow` ends after the first mark that saw it silent. Before a mark has seen
+    /// it, it is frozen unless its window is zero.
     function status(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
-        returns (uint256 total, address[] memory unreadable)
+        returns (uint256 total, address[] memory unreadable, uint256 frozenHeld)
     {
         uint256 n = registry.venues.length;
         address[] memory failed = new address[](n);
         uint256 count;
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
-            (uint256 live, bool readable) = read(venue, marked[venue]);
+            (uint256 live, bool readable) = read(registry, marked, venue);
             total += live;
-            if (!readable) failed[count++] = venue;
+            if (readable) continue;
+            failed[count++] = venue;
+            if (_frozen(registry, venue)) frozenHeld += live;
         }
         unreadable = new address[](count);
         for (uint256 i = 0; i < count; i++) {
@@ -215,11 +298,79 @@ library AycLib {
         }
     }
 
-    function read(address venue, uint256 fallbackValue) internal view returns (uint256 venueValue, bool readable) {
-        try BaseAYCAdapter(venue).valuationInUSDC() returns (uint256 live) {
-            return (live, true);
+    function read(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked, address venue)
+        internal
+        view
+        returns (uint256 venueValue, bool trusted)
+    {
+        DataTypes.VenueState state;
+        (venueValue, state,) = readState(registry, marked, venue);
+        trusted = state == DataTypes.VenueState.Trusted;
+    }
+
+    /// @dev The silence rule, stated once. A future price time is stale. `updatedAt` is zero when
+    /// the venue does not answer.
+    function readState(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) internal view returns (uint256 venueValue, DataTypes.VenueState state, uint256 updatedAt) {
+        (uint256 live, bool answered) = _answer(venue);
+        if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
+
+        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 time) {
+            if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
+                // A zero-cap venue books losses and no gain. Governance closed it because its value
+                // is in doubt, so a donation of mispriced shares into it must not lift the price.
+                if (registry.params[venue].exposureCap == 0 && live > marked[venue]) live = marked[venue];
+                return (live, DataTypes.VenueState.Trusted, time);
+            }
+            return (marked[venue], DataTypes.VenueState.Stale, time);
         } catch {
-            return (fallbackValue, false);
+            return (marked[venue], DataTypes.VenueState.Unreadable, 0);
+        }
+    }
+
+    function _value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
+        private
+        view
+        returns (uint256 total)
+    {
+        uint256 n = registry.venues.length;
+        for (uint256 i = 0; i < n; i++) {
+            address venue = registry.venues[i];
+            (uint256 live,) = read(registry, marked, venue);
+            total += live;
+        }
+    }
+
+    /// @dev The core's USDC, read from the core and not passed in. The two governance doors that
+    /// need it are rare, so the call costs gas there and saves the core the bytes of an argument.
+    function _usdc() private view returns (IERC20) {
+        return MetaVifi(address(this)).usdc();
+    }
+
+    /// @dev Idle USDC plus every venue at its priced value: the right side of the backing bound.
+    function _aum(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
+        private
+        view
+        returns (uint256)
+    {
+        return _usdc().balanceOf(address(this)) + _value(registry, marked);
+    }
+
+    function _frozen(DataTypes.AycRegistry storage registry, address venue) private view returns (bool) {
+        uint256 window = registry.params[venue].freezeWindow;
+        if (window == 0) return false;
+        uint256 since = registry.silentSince[venue];
+        return since == 0 || block.timestamp < since + window;
+    }
+
+    function _answer(address venue) private view returns (uint256 live, bool answered) {
+        try BaseAYCAdapter(venue).valuationInUSDC() returns (uint256 value) {
+            return (value, true);
+        } catch {
+            return (0, false);
         }
     }
 

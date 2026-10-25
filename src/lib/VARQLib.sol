@@ -89,7 +89,7 @@ library VARQLib {
         returns (uint256 fOut)
     {
         // A one-raw-unit entry at `gamma > 0` is all fee and mints no R; `PoolManager.swap` would
-        // revert `SwapAmountCannotBeZero` on it, so it swaps nothing instead (#101).
+        // revert `SwapAmountCannotBeZero` on it, so it swaps nothing instead.
         if (rIn == 0) return 0;
         // Giving R, taking F: zeroForOne names R's side, true exactly when FT is not currency0.
         bool zeroForOne = !c.ftIsCurrency0;
@@ -256,7 +256,7 @@ library VARQLib {
     ) private returns (uint256 usdcOut) {
         (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
-        // D119: the rest, `ftIn - filled`, runs the ordinary exit
+        // The rest, `ftIn - filled`, runs the ordinary exit
         if (filled < ftIn) usdcOut = _exit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
         else _collect(IERC20(address(c.ft)), id, ftIn, data);
         usdcOut += otcUsdc;
@@ -301,7 +301,7 @@ library VARQLib {
         uint256 rate = CoreLib.pR(c); // P_R = S_F/S_R
         uint256 optR;
         {
-            (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
+            (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
             optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
         }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
@@ -312,14 +312,14 @@ library VARQLib {
 
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
-        // remainder sweeps to `Z_F` below (D111).
+        // remainder sweeps to `Z_F` below.
         uint256 fIn = _swapFForRExactOut(poolManager, c, optR, exitF);
 
         uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is this library's own MaxFInExceeded
         uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
         if (available < required) revert MetaVifi.ExerciseShortfall(available, required);
         CoreLib.burn(c, required, optR); // subtlety 1
-        c.zF += available - required; // subtlety 2, D111: Delta^ref_F sweeps to Z_F
+        c.zF += available - required; // Delta^ref_F sweeps to Z_F
     }
 
     /// @dev D123: the exit that pays exactly `usdcOut`. The target fixes the gross `Delta_U`
@@ -361,7 +361,7 @@ library VARQLib {
         _settleR(poolManager, c, fIn, optR);
 
         CoreLib.burn(c, required, optR); // subtlety 1: the exercised leg alone leaves supply
-        c.zF += charged - required; // D120: the exercise's rounding sweeps to Z_F
+        c.zF += charged - required; // the exercise's rounding sweeps to Z_F
     }
 
     /// @dev P2's ledger terms for one exit: `S_U' = S_U - Delta_U` on the gross, and the fee split

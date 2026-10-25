@@ -91,7 +91,7 @@ contract DepthTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -407,7 +407,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         uint256 parked = 4_000e6;
         fundUSDC(address(this), parked);
-        IERC20(Addresses.USDC).approve(address(meta), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
         meta.exposed_mint(id, parked);
 
         uint256 zRBefore = meta.currency(id).zR;
@@ -486,7 +486,8 @@ contract DepthTest is ForkFixture {
     function _leakOneUnitPastZF(bytes32 id) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
-        meta.exposed_leakFiat(id, makeAddr("sink"), surplus + 1);
+        vm.prank(address(meta));
+        c.ft.transfer(makeAddr("sink"), surplus + 1);
     }
 
     function test_removeDepth_revertsForAnUnappointedCaller() public {
@@ -577,7 +578,7 @@ contract DepthTest is ForkFixture {
 
         uint256 parked = 4_000e6;
         fundUSDC(address(this), parked);
-        IERC20(Addresses.USDC).approve(address(meta), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
         meta.exposed_mint(id, parked);
 
         assertEq(meta.currency(id).zR - zRBefore, parked * 1e12, "the bare mint parked R and pooled none");

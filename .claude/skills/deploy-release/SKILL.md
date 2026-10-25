@@ -11,26 +11,33 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 
 - `git fetch --tags`, and confirm `vX.Y.Z` exists and is on `main`: `git merge-base --is-ancestor vX.Y.Z origin/main`.
 - `git switch -c deploy/vX.Y.Z-<chainId> vX.Y.Z`, then `git submodule update --init --recursive`.
-- **Stop** if `git describe --exact-match --tags HEAD` is not `vX.Y.Z`, or `git status --porcelain` shows anything, dirty submodules included.
+- `make check-release` (every broadcast recipe runs it) stops on anything but this: HEAD on `vX.Y.Z` (or on later commits that change only the deploy records), `origin/main` fetched, a clean tree (dirty submodules and CRLF `.sol` files count), and the forge version `buildspecs` pin. For Base mainnet pass `RELEASE_COMMIT=<hash>`, copied from the release PR and not read from this checkout, and `BUILD_DIGEST=<hex>`, the `build digest:` line from the merge gate log of that commit. Base mainnet also needs `CHECK_RPC_URL_8453` in `.env`, a second RPC from another provider. `make check-inputs` refuses any pasted address or name that is not the shape it claims.
 - **Stop** if the tagged config is missing what the deploy reads: `[governance.<chainId>]` in `config.toml`, and each currency's `[currency.<chainId>]` with a real `rwa` (a zero address means its testnet mock was never recorded). That needs a new release, not an edit here.
 
 ## 2. Phase 1: genesis (deployer, any key)
 
-- `make deploy-vifi-simulate CHAIN_ID=<id> USDC=<..> VAULT=<..>`, read the output, then `make deploy-vifi …`.
-- Read addresses from `broadcast/DeployVifi.s.sol/<id>/run-latest.json`, never from `output/`: `MetaVifi`, `VifiKeeper`, `MetaVifiFloatStrategy` (vifiUSDC), `OracleGate`, `VifiGovernance`.
+- `make deploy-vifi-simulate CHAIN_ID=<id> USDC=<..>`, read the output, then `make deploy-vifi …`. If the run stops part way, use `make deploy-vifi-resume` with the same arguments and never `deploy-vifi` again (`script/README.md`, "If genesis stops part way").
+- **Verify the result before anything is funded.** `make verify-genesis CHAIN_ID=<id>` checks every created contract and library against the build, the pointers, and the five roles (the deploy key must hold none), and replays every governance event (each must come from genesis or a Safe execution, and no account may hold a role the config does not give it). Do not go on if it prints an error.
+- Read addresses from `broadcast/DeployVifi.s.sol/<id>/run-latest.json`, never from `output/`: `MetaVifi`, `VifiKeeper`, `VifiUSDC` (vifiUSDC), `OracleGate`, `VifiGovernance`.
 - **The lens, straight away.** `make deploy-lens-simulate CORE=<MetaVifi>`, then `make deploy-lens …`. It is read-only and needs no currency registered.
-- Confirm on-chain that the deploy key holds no role and each Safe holds its own (role ids: admin 0, curator 1, allocator 2, guardian 3, owner 4): `cast call <governance> "hasRole(uint64,address)(bool,uint32)" <role> <address> --rpc-url <rpc>`.
 
 ## 3. Phase 2: currencies
 
-1. **Float.** `make fund-float STRATEGY=<vifiUSDC> FLOAT_AMOUNT=<sum of provisions, 6 dp> LP_ACCOUNT=<lp>`.
-2. **Per currency, the Issuer's approval.** `make approve-issuer KEEPER=<..> CURRENCY=<c> ISSUER_ACCOUNT=<issuer>`, signed by the file's `issuer`.
-3. **Per currency, deploy hooks.** `make deploy-currency-hooks-simulate KEEPER=<..> CURRENCY=<c>`, then `make deploy-currency-hooks …`. Record both hook addresses *and* both salts from the broadcast - the proposal recomputes each address from its salt and refuses a mismatch. The recipe also archives `run-latest.json` to `<c>.json` in the same directory, since every currency reuses this script; commit that archive, not only the last currency's `run-latest.json`. If it reverts with `"create2 proxy"` (a front-runner copied the calldata), rerun with `SSAMM_SALT=<..> VARQ_SALT=<..>` set to the salts it printed, to reuse that deploy instead of mining past it.
-4. **Propose admission.** `make propose-currency-admission KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c> SSAMM_HOOK=<..> VARQ_HOOK=<..> SSAMM_SALT=<..> VARQ_SALT=<..>`. It sends nothing and checks the hooks, float, Issuer allowance, and Curator calls. Read the source commit and config hash in its output.
-5. **Hand off.** Give the Curator Safe signers the Safe address, the three calls in order (`registerCurrency`, `bindProofRequest`, `createCurrency`), the currency id `keccak256("<CODE>")`, and the Issuer seed amount. An immediate Curator imports `<c>-admission.curator.json`. A delayed Curator imports `<c>-admission.schedule.curator.json`, waits the configured delay, then imports `<c>-admission.execute.curator.json` from the same Safe.
+1. **Float.** `make fund-float LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=<raw 6 dp> LP_ACCOUNT=<lp>`. The float pays 90% of each provision's USDC (`U_vifi`); the Issuer pays the other 10% and all of the rwaFiat. The float must also stay above `navL() / 100`, and the vault takes its entry fee out of the deposit, so the four shipped currencies need at least 578,720 USDC (`578720000000`). The amount has no default (`script/README.md`, Step 4).
+2. **Per currency, the Issuer's approvals.** `make approve-issuer CURRENCY=<c> ISSUER_ACCOUNT=<issuer>`, signed by the file's `issuer`. It approves Permit2 for the exact USDC stake and the exact rwaFiat seed. The USDC allowance is one per Issuer and `approve` sets it, so for several currencies of one Issuer run it for the next currency only after the previous one is admitted.
+3. **Per currency, deploy hooks, then the Issuer's permit.** `make deploy-currency-hooks-simulate KEEPER=<..> CURRENCY=<c>`, then `make deploy-currency-hooks …`. Record both hook addresses *and* both salts from the broadcast - the proposal recomputes each address from its salt and refuses a mismatch. The recipe also archives `run-latest.json` to `<c>.json` in the same directory, since every currency reuses this script; commit that archive, not only the last currency's `run-latest.json`. If it reverts with `"create2 proxy"` (a front-runner copied the calldata), rerun with `SSAMM_SALT=<..> VARQ_SALT=<..>` set to the salts it printed, to reuse that deploy instead of mining past it. The permit signs the hook addresses, so it comes after the hooks: `make sign-issuer-permit KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c> SSAMM_HOOK=<..> VARQ_HOOK=<..> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>`. One Permit2 batch signature covers the USDC stake and the seed. The deadline must outlast the Curator's delay.
+4. **Propose admission.** `make propose-currency-admission KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c> SSAMM_HOOK=<..> VARQ_HOOK=<..> SSAMM_SALT=<..> VARQ_SALT=<..>`. It sends nothing and checks the hooks, float, Issuer approvals, balances and permit, and Curator calls. Read the source commit and config hash in its output.
+5. **Hand off.** Give the Curator Safe signers the Safe address, the three calls in order (`registerCurrency`, `bindProofRequest`, `createCurrency`), the currency id `keccak256("<CODE>")`, and the Issuer's USDC stake and seed amounts. An immediate Curator imports `<c>-admission.curator.json`. A delayed Curator imports `<c>-admission.schedule.curator.json`, waits the configured delay, then imports `<c>-admission.execute.curator.json` from the same Safe. Each signer runs `make safe-tx-hash BATCH=<file> SAFE_NONCE=<nonce>` and signs only if the device shows the same hash.
 6. **Confirm and record.** `cast call <MetaVifi> "navLP(bytes32)(uint256)" <id>` is non-zero once executed. Record the Safe and on-chain transaction hashes for each step, chain ID, targets, created addresses, and observed result.
 
-A batch that sits unexecuted can be regenerated with the same hooks. The proposal run deploys nothing.
+A batch that sits unexecuted can be regenerated with the same hooks. The proposal run deploys nothing. Each batch description carries the source commit and the config hash: tell the signers to compare them with the proposal output, so an older import is not executed by mistake.
+
+Every address you pass (`KEEPER`, `ORACLE_GATE`, `CORE`, `GOVERNANCE`, `LP_VAULT`, `ADAPTER`) is checked against the genesis record and the build. Take it from the record, not from chat or an issue.
+
+## 3b. AYC venues (when the release lists one)
+
+1. `make deploy-ayc-adapter CORE=<MetaVifi> VENUE=<venue>`. The zero address takes the network default. Any other venue must be in `[ayc.venues.<chainId>].approved` in the tagged `config.toml`.
+2. `make propose-list-adapter CORE=<MetaVifi> ADAPTER=<adapter>`, then hand the batch to the Curator Safe.
 
 ## 4. Record
 

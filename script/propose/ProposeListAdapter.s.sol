@@ -6,6 +6,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -20,6 +21,9 @@ contract ProposeListAdapter is ScriptUtils {
     function run(address core, address adapter) external {
         _requireCode(core, "core");
         _requireCode(adapter, "adapter");
+        require(IBaseAYCAdapter(adapter).metaVifi() == core, "adapter core");
+        // `vault()` is the adapter's own getter name for its venue.
+        Deploy.resolveAycVenue(_config(), block.chainid, address(ERC4626Adapter(adapter).vault()));
         MetaVifi meta = MetaVifi(core);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
@@ -59,6 +63,8 @@ contract ProposeListAdapter is ScriptUtils {
         console.log("venue:          %s", adapter);
         console.log("exposureCap:    %s", params.exposureCap);
         console.log("maxGainBps:     %s", params.maxGainBps);
+        console.log("maxAge:         %s", params.maxAge);
+        console.log("freezeWindow:   %s", params.freezeWindow);
         console.log("delay seconds:  %s", delay);
         console.log("batch:          %s", path);
     }

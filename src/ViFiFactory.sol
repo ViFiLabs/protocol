@@ -31,8 +31,8 @@ contract ViFiFactory {
         string currencyName; // "NGN" -- the currency name and both legs' identity
         address rwaFiat; // the ssAMM's counter leg
         address rateSource; // supplies O_R
-        address issuer; // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116)
-        uint256 provision; // Delta^gen_U, USDC 6 dp, drawn from MetaVifi's float
+        address issuer; // funds the genesis USDC stake and rwaFiat leg, owns the genesis Guarantor shares
+        uint256 provision; // Delta^gen_U, USDC 6 dp: 90% from MetaVifi's float, 10% from the Issuer
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
         uint256 gamma; // the fee rate, WAD fraction in [0, 1]
@@ -41,14 +41,13 @@ contract ViFiFactory {
         uint256 ssammA; // A^ss
         uint256 ssammFee; // f^ss
         address ssammHook; // the caller-mined ssAMMHook this currency's ssAMM binds to
-        address varqHook; // the caller-mined VARQHook this currency's VARQ pool binds to (D107)
+        address varqHook; // the caller-mined VARQHook this currency's VARQ pool binds to
         uint24 vpammFee;
         int24 vpammTickSpacing;
     }
 
     /// @notice `createCurrency` was called by an address other than the core's bound keeper.
     error NotKeeper();
-    error ZeroRwaLeg();
     /// @notice The ssAMM hook's commitment lock `tau` is under canon's one-day floor
     /// (`core-maths.md:514`), so its Guarantors would not be committed at all (D117).
     error CommitmentLockTooShort(uint256 commitmentLock);
@@ -77,65 +76,31 @@ contract ViFiFactory {
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
 
-    // A^ss must satisfy `0 < A < MAX_SSAMM_A`, which is the predicate Curve's own
-    // stableswap-ng pool enforces on `ramp_A` -- probed against a pool deployed from the
-    // rented factory on the pinned fork rather than taken from documentation: pranked as
-    // the factory admin, `ramp_A` refuses 0, accepts 1, accepts 999_999 and refuses
-    // 1_000_000. It is the first bound this parameter has ever met. Curve's FACTORY checks
-    // nothing at all (probed the same way, `deploy_plain_pool` accepted A = 0 and
-    // A = 2^256/1e18 alike and stored both verbatim), so while the ssAMM was a Curve pool
-    // an absurd A^ss was simply registered. `ssAMMMath` is asset- and policy-blind by
-    // design and is not the place to fix that; here, where the operator's value enters, is.
-    // The ceiling also keeps `ssAMMMath.d` clear of its own overflow: `Ann*s = 4*A*(x+y)`
-    // panics anonymously once it passes 2^256 -- measured, `d` survives A = 1e46 at
-    // 1e12-token reserves and panics at 1e47. Under this bound the same term needs
-    // `x + y > 2.9e70` WAD, i.e. 2.9e52 whole tokens in the pair, which is orders beyond
-    // anything a genesis drawn from the float can mint.
+    // A^ss must satisfy `0 < A < MAX_SSAMM_A`, the predicate Curve's stableswap-ng pool enforces
+    // on `ramp_A`. Curve's factory checks nothing, so an absurd A^ss would otherwise register.
+    // The bound lives here, where the operator's value enters, and keeps `ssAMMMath.d` in range.
     uint256 internal constant MAX_SSAMM_A = 1_000_000;
 
-    // Canon's gamma_max is 5% (G-48, ratified 2026-07-04), and this is that POLICY bound.
-    //
-    // IT SUBSUMES AN ARITHMETIC ONE AND BOTH RATIONALES HAVE TO SURVIVE HERE, because a later
-    // reader who relaxes this back toward WAD needs to see what else they are holding. The
-    // ARITHMETIC bound was 1e18: canon's `gamma` is a fraction of the entry, so WAD is
-    // `gamma = 1`, the whole input taken as fee. That end is merely useless rather than broken
-    // (nothing mints, the buckets take everything), while one wei PAST it makes
-    // `Delta_U = Delta^in_U(1-gamma)` negative and `MetaVifi._mint`'s `usdcIn - fee` underflows
-    // into an anonymous arithmetic panic on EVERY expansion -- a currency bricked at
-    // registration, by a parameter nothing else would ever check.
-    //
-    // 5e16 is two orders of magnitude inside that wall, so the underflow is unreachable while
-    // this stands. Anyone raising it is re-entering the region where the arithmetic bound is the
-    // only thing left, and must put the 1e18 clause back before passing it.
+    // The policy bound on `gamma`: 5%. `gamma = 1` (WAD) takes the whole input as fee, and one wei
+    // past it makes `usdcIn - fee` in `MetaVifi._mint` underflow into an anonymous panic on every
+    // expansion: a currency bricked at registration. Raising it past WAD needs a clause for that.
     uint256 internal constant MAX_GAMMA = 5e16;
 
-    // `alpha + beta = 1` (`core-maths.md:107`), and `alpha` is quoted in bps, so this is
-    // `alpha = 1`: the whole fee to the vault. `MetaVifi` stores `alphaBps` and takes `beta`
-    // as `BPS - alphaBps`, which is exactly why the ceiling has to hold here -- past it the
-    // complement is a negative share, and the subtraction underflows on every fee split.
+    // `alpha + beta = 1`, and `alpha` is quoted in bps, so this is `alpha = 1`: the whole fee to
+    // the vault. `MetaVifi` stores `alphaBps` and takes `beta` as `BPS - alphaBps`, so the ceiling
+    // has to hold here: past it the complement is a negative share, and the subtraction underflows
+    // on every fee split.
     uint256 internal constant MAX_ALPHA_BPS = 10_000;
 
-    // The ssAMM pool key's two inert fields. The hook custodies both reserves and prices
-    // against them, so the pool carries no tick liquidity for a spacing to quantise, and
-    // v4's own LP fee is never charged -- `beforeSwap` returns a full `BeforeSwapDelta`, so
-    // `amountToSwap` is zero and v4 never reaches its own swap. Constants rather than
-    // registered parameters: neither is a degree of freedom a currency should carry.
+    // The ssAMM pool key's two inert fields: the hook custodies both reserves and `beforeSwap`
+    // returns a full `BeforeSwapDelta`, so v4 never charges its own fee or uses the tick spacing.
+    // They are constants, not registered parameters.
     uint24 internal constant SSAMM_POOL_FEE = 0;
     int24 internal constant SSAMM_TICK_SPACING = 1;
 
-    // The five permission bits a `BaseCustomCurve` hook must encode in its own address, read
-    // straight off `BaseCustomCurve.getHookPermissions` (`BaseCustomCurve.sol:293-310`):
-    // beforeInitialize (bind the pool), beforeAddLiquidity and beforeRemoveLiquidity (refuse a
-    // v4 tick position on both sides), beforeSwap and beforeSwapReturnDelta (price the trade on
-    // the custom curve instead). `ssAMMHook` does not override that function, so this IS its
-    // permission set.
-    //
-    // EXACT equality, not a subset. v4 dispatches purely on these bits, so a spare bit makes it
-    // call a callback `BaseHook` answers with `HookNotImplemented` -- a pool that initializes
-    // and then reverts on the operation the spare bit named. `BaseHook`'s own constructor holds
-    // the hook to the same exact equality (`Hooks.validateHookPermissions`, reached from
-    // `BaseHook.sol:74-76`); this is that check restated at the boundary where the address stops
-    // being one we deployed and starts being one the caller handed us.
+    // The five permission bits a `BaseCustomCurve` hook must encode in its own address, read off
+    // `BaseCustomCurve.getHookPermissions`. Exact equality, not a subset: v4 dispatches on these
+    // bits, so a spare bit calls a callback `BaseHook` answers with `HookNotImplemented`.
     uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
@@ -150,7 +115,7 @@ contract ViFiFactory {
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    // The four bits `vpAMMHook.getHookPermissions` declares (D108): beforeInitialize admits this
+    // The four bits `vpAMMHook.getHookPermissions` declares: beforeInitialize admits this
     // factory alone, beforeAddLiquidity and beforeSwap admit the core alone, and beforeDonate
     // refuses everyone. Exact equality, for the reason given on `SSAMM_HOOK_FLAGS` above.
     uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
@@ -158,8 +123,8 @@ contract ViFiFactory {
             | Hooks.BEFORE_DONATE_FLAG
     );
 
-    // The VARQ pool key's inert fields. Canon's gamma is charged inside expansion and
-    // contraction, so the pool fee is zero, and the pool holds no tick liquidity to quantise.
+    // The VARQ pool key's inert fields. Gamma is charged inside expansion and contraction, so
+    // the pool fee is zero, and the pool holds no tick liquidity to quantise.
     uint24 internal constant VARQ_POOL_FEE = 0;
     int24 internal constant VARQ_TICK_SPACING = 1;
 
@@ -282,6 +247,8 @@ contract ViFiFactory {
     /// and no role the Admin controls can block or open this door.
     /// @dev THE CALLER CHECK IS THE FIRST STATEMENT OF THE BODY, before the parameter checks:
     /// the refusals below it are about the parameters, and canon puts the caller first.
+    /// @dev `p.rwaFiat` IS NOT CHECKED AGAINST USDC, ON PURPOSE. ViFi serves non-US, emerging-market
+    /// currencies that have a parallel market, so USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
@@ -306,18 +273,9 @@ contract ViFiFactory {
         require(IOracleGate(p.rateSource).isBound(id), Errors.Factory__ProofRequestUnbound());
         GenesisMath.Genesis memory g = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer);
 
-        // The registration is assembled in the memory struct it is handed, never in separate
-        // `ft` / `rt` / key locals: the optimizer-off, `viaIR`-off build `forge coverage` compiles
-        // with runs the `new FT`/`new RT` constructor-argument encoder as inline assembly, and it
-        // is one slot too deep with both tokens, the pool keys and `p` live at once. Writing each
-        // value into `c` as it is produced releases the stack slot. The fields left unset -- the
-        // six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
-        // what a literal would have written: `MetaVifi` is their only writer (it mints the
-        // position, draws the whole provision out of the float and fills them from what the
-        // settlement took), and a newborn currency is not a terminated one.
-        //
-        // Minting is gated to MetaVifi, not to this factory: the core is what mints F_0 and
-        // X_R, and the factory is finished with both tokens the moment they exist.
+        // The registration is built in the memory struct it is handed, never in separate locals:
+        // the optimizer-off build `forge coverage` compiles is one stack slot too deep otherwise.
+        // Minting is gated to MetaVifi, not this factory: the core mints F_0 and X_R.
         MetaVifi.Currency memory c;
         c.ft = new FT(string.concat("FT-", p.currencyName), string.concat(p.currencyName, "V"), address(meta));
         c.rt = new RT(string.concat("RT-", p.currencyName), string.concat("r", p.currencyName, "V"), address(meta));
@@ -337,12 +295,9 @@ contract ViFiFactory {
         c.genesisOr = oR;
 
         VARQHook(p.varqHook).bind(id);
-        // THE HOOK LEARNS ITS CORE AND ITS ID HERE, BEFORE ANY SHARE CAN MOVE. It holds canon's
-        // per-holder rent debt `d_i` and checkpoints it whenever a balance changes, which it can
-        // only do against the core's accumulator -- so a hook that is deployed but unbound refuses
-        // a share change outright rather than skipping a checkpoint it cannot take. Binding here
-        // rather than through a constructor argument keeps the hook's mined CREATE2 address a
-        // function of `A^ss` alone.
+        // The hook learns its core and its id here, before any share can move: it checkpoints rent
+        // debt against the core's accumulator, and an unbound hook refuses a share change. Binding
+        // here keeps the mined CREATE2 address a function of `A^ss` alone.
         ssAMMHook(address(p.ssammHook)).bindCurrency(address(meta), id);
 
         _register(id, c, g, p.thetaMin);
@@ -370,10 +325,9 @@ contract ViFiFactory {
     /// one funds a book whose two legs disagree with the price the pool was opened at.
     /// `_ssammParityPriceX96` reads the same row for the same reason. It is nonzero for any id in
     /// the registry, since `registerCurrency` refuses a key whose hook is not bound to it.
-    /// @dev `ZeroRwaLeg` refuses a `W_F` that floors to zero rwaFiat once scaled. `GenesisMath`
-    /// guards only `Y_F` and is asset-blind, so this is one step further down a chain it cannot
-    /// see; without it the seed would reach `ssAMMHook.NoLiquidityToAdd`, which names the symptom
-    /// in the layer that knows nothing about rwaFiat's decimals.
+    /// @dev THE rwaFiat LEG ROUNDS UP, so `rwaAmount * scale >= W_F` and the Issuer never pairs
+    /// `W_F` with less rwaFiat than its value. For any provision of one raw unit or more and an
+    /// emerging-market `O_R` (above 1), `W_F >= 1e11`, so the leg is never zero.
     /// @param id The registered currency.
     /// @return wF The Issuer's genesis fiat, WAD, held by the core until the seed.
     /// @return rwaAmount The rwaFiat that pairs it, in the token's own decimals.
@@ -382,8 +336,7 @@ contract ViFiFactory {
         wF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).wF;
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
         (uint256 scale0, uint256 scale1) = ssAMMHook(address(c.ssammKey.hooks)).wadScales();
-        rwaAmount = wF / (ftIsCurrency0 ? scale1 : scale0);
-        if (rwaAmount == 0) revert ZeroRwaLeg();
+        rwaAmount = Math.ceilDiv(wF, ftIsCurrency0 ? scale1 : scale0);
     }
 
     /// @dev The FT/rwaFiat ssAMM leg as a Uniswap v4 pool priced by `ssammHook`, rather than
@@ -430,11 +383,8 @@ contract ViFiFactory {
         internal
         returns (PoolKey memory key, bool ftIsCurrency0)
     {
-        // v4 requires currency0 < currency1 by address. Both tokens were CREATEd two lines
-        // above this call, so which one sorts first is a property of this factory's nonce:
-        // discovered here, never assumed. Every price read afterwards branches on it, and
-        // getting it backwards yields a pool that works perfectly while quoting the
-        // reciprocal.
+        // v4 requires currency0 < currency1 by address, so which token sorts first is discovered
+        // here, never assumed. Every price read branches on it; backwards quotes the reciprocal.
         (V4Currency c0, V4Currency c1) =
             rt < ft ? (V4Currency.wrap(rt), V4Currency.wrap(ft)) : (V4Currency.wrap(ft), V4Currency.wrap(rt));
         ftIsCurrency0 = V4Currency.unwrap(c0) == ft;

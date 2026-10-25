@@ -209,8 +209,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _setRoleAdmin(ALLOCATOR_ROLE, OWNER_ROLE);
         _setRoleAdmin(GUARDIAN_ROLE, ADMIN_ROLE);
 
-        // Canon's veto, wired literally: the Guardian may `cancel()` anything the Curator or the
-        // Allocator has queued. It reaches neither tier above them -- see the contract header.
+        // The Guardian may `cancel()` anything the Curator or the Allocator has queued. It reaches
+        // neither tier above them; see the contract header.
         _setRoleGuardian(CURATOR_ROLE, GUARDIAN_ROLE);
         _setRoleGuardian(ALLOCATOR_ROLE, GUARDIAN_ROLE);
 
@@ -247,35 +247,31 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
         metaVifiBound = true;
 
-        // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
-        // Owner's. They stay once-only in the
-        // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
-        // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
-        // `expansion` and `contraction` are deliberately absent: they are permissionless (D105),
-        // and a selector left unmapped here would fall to `ADMIN_ROLE`, but the core never asks
-        // governance about them.
+        // The three one-shot pointer doors are structural wiring, so they are the Admin's.
+        // `ADMIN_ROLE` is the default; it is mapped so the event log states it. `expansion` and
+        // `contraction` are absent on purpose: they are permissionless, and the core never asks.
         bytes4[] memory adminSelectors = new bytes4[](3);
         adminSelectors[0] = MetaVifi.setVault.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
-        // The Owner's one door on the core: collecting the manager purse its fees fill (#239,
-        // ruled 2026-09-29; the Owner names the recipient, 2026-10-08, so a collection relayed
-        // through `execute` does not pay this contract). Its other door is vifiUSDC's fees, in
-        // `bindVault`.
+        // The Owner's one door on the core: collecting the manager purse its fees fill. The Owner
+        // names the recipient, so a collection relayed through `execute` does not pay this
+        // contract. Its other door is vifiUSDC's fees, in `bindVault`.
         bytes4[] memory ownerSelectors = new bytes4[](1);
         ownerSelectors[0] = MetaVifi.collectManagerFee.selector;
         _bind(metaVifi, ownerSelectors, OWNER_ROLE);
 
-        // `listAdapter` is canon's delayed Curator admission (`vificore:1595`). `delistAdapter`
-        // is its inverse for a fully unwound venue, with the same delay.
-        bytes4[] memory curatorSelectors = new bytes4[](3);
+        // `listAdapter` is the delayed Curator admission. `delistAdapter` is its inverse for a
+        // fully unwound venue, and `stepAdapterCap` moves a listed venue's cap; both take the same delay.
+        bytes4[] memory curatorSelectors = new bytes4[](4);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
         curatorSelectors[1] = MetaVifi.delistAdapter.selector;
-        // The parked-book floors are risk parameters, which is the Curator's column (owner
-        // follow-up, 2026-09-23); the premium limit below is the Allocator's market view.
+        // The parked-book floors are risk parameters, which is the Curator's column; the premium
+        // limit below is the Allocator's market view.
         curatorSelectors[2] = MetaVifi.setOtcFloors.selector;
+        curatorSelectors[3] = MetaVifi.stepAdapterCap.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy/withdraw surface. Only an Allocator passes these four through this table. The

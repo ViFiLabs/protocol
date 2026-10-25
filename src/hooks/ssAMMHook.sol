@@ -16,29 +16,21 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 
-// Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
-// (`core-maths.md:514`). The one declaration: `ViFiFactory` refuses a hook whose `commitmentLock` is
-// under it, and `Deploy.resolveCommitmentLock` refuses a config under it before mining a hook. It is
-// file-level, not a member of `ssAMMHook`, because Solidity reads a contract's constant by name only
-// from that contract and its heirs, and the factory must compare against this build's number rather
-// than one a hook reports about itself. NatSpec is not valid on a file-level variable (solc 6546),
-// which is why this block is `//` rather than `///`.
+/// @notice The core's entry that moves a currency's theta breach clock after a swap. Declared inline
+/// for the same reason as `IRentIndex`.
+interface IThetaSync {
+    function syncTheta(bytes32 id) external;
+}
+
+// Floor on the ssAMM commitment lock `tau`, seconds: default 7d, min 1d. `ViFiFactory` and
+// `Deploy.resolveCommitmentLock` refuse a lock under it. File level so the factory compares
+// against this build's number, not one a hook reports about itself.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
-// Shares permanently locked out of the pool's first deposit, sized on UniswapV2Pair's own
-// `MINIMUM_LIQUIDITY`. The one declaration: `ssAMMHook` and `CoreLib.splitFee` both read it, the
-// latter to count the live Guarantor shares (`totalShares` less this row). NatSpec is not valid on a
-// file-level variable (solc 6546), which is why this block is `//` rather than `///`.
-//
-// This is NOT a defence against the classic first-depositor donation/inflation attack -- that attack
-// works by moving the share PRICE, and this pool's price is read from its own reserve ledger, never
-// from a token or claim balance, so a bare donation cannot move it here. What this locks is
-// `totalShares` returning to exactly zero: without it, the sole holder right after genesis could
-// burn the entire supply and leave `supply == 0`, and the next `addLiquidity` would take the
-// `supply == 0` branch again, minting a fresh `D` as though the pool had never been funded -- i.e.
-// the pool becomes re-initializable. Locked to `address(0)` rather than to this contract, mirroring
-// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so the credit
-// is unspendable by construction rather than by a convention the hook would have to keep enforcing.
+// Shares permanently locked out of the pool's first deposit, like UniswapV2Pair's
+// `MINIMUM_LIQUIDITY`; `CoreLib.splitFee` subtracts this row to count live Guarantor shares.
+// It is not a first-depositor defence: it keeps `totalShares` from returning to zero, which
+// would let the next `addLiquidity` re-initialize the pool. The credit goes to `address(0)`.
 uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 
 /// @notice The ssAMM as a Uniswap v4 custom curve, derived
@@ -289,8 +281,8 @@ contract ssAMMHook is BaseCustomCurve {
         uint256 a = amplification;
         uint256 dAfter = ssAMMMath.d(_toWad(true, r0 + amount0), _toWad(false, r1 + amount1), a);
         // Pending shares still own reserves, so a joiner is priced against the whole supply that
-        // owns `dBefore`, not against `S_G` alone (D118). Pricing against `S_G` would hand the
-        // joiner a slice of the pending owners' reserves.
+        // owns `dBefore`, not against `S_G` alone. Pricing against `S_G` would hand the joiner a
+        // slice of the pending owners' reserves.
         uint256 supply = totalShares + totalPending;
         if (supply == 0) {
             if (dAfter <= SSAMM_MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
@@ -634,7 +626,7 @@ contract ssAMMHook is BaseCustomCurve {
     {
         (int128 amount0, int128 amount1) = abi.decode(params, (int128, int128));
         callerDelta = _moveLegs(amount0, amount1, msg.sender);
-        // A custom curve carries no v4 range fees, as in the base (`BaseCustomCurve.sol:241`).
+        // A custom curve carries no v4 range fees, as in `BaseCustomCurve`.
         feesAccrued = BalanceDeltaLibrary.ZERO_DELTA;
     }
 
@@ -728,6 +720,8 @@ contract ssAMMHook is BaseCustomCurve {
         // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
         uint128 newOut = uint128(rOut - amountOut);
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
+        // The book's rwa leg is theta's numerator, so the core measures theta again after the swap.
+        IThetaSync(core).syncTheta(currencyId);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }
@@ -835,12 +829,9 @@ contract ssAMMHook is BaseCustomCurve {
         // `InsufficientReserves` to name. Reachable: `y` floors to zero once the input reserve
         // passes `sqrt(D^3 / 4 A n^n)`, which is inside `MAX_SWAP_AMOUNT`.
         if (solved == 0) return 0;
-        // Re-checked after EVERY wei rather than once. One is usually enough and is sometimes
-        // two; a single unverified bump would under-correct silently, which is the same leak
-        // in a smaller size. `d` is asked about the CANDIDATE pair, so it can exhaust its own
-        // budget where that pair is extreme: a trade draining more than ~99.99% of a leg
-        // reverts `DidNotConverge` rather than settling. That is the fail-closed posture
-        // `_getUnspecifiedAmount` documents, reached one level down.
+        // Re-checked after every wei, not once: one bump is usually enough, sometimes two. `d` can
+        // exhaust its budget on an extreme candidate pair, so a trade draining over ~99.99% of a
+        // leg reverts `DidNotConverge` rather than settling.
         for (uint256 added = 0; added <= MAX_RESERVE_CORRECTION; added++) {
             if (ssAMMMath.d(known, solved, a) >= dInvariant) return solved;
             solved++;
