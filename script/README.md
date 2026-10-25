@@ -207,7 +207,20 @@ make propose-delist-adapter      CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 `propose-delist-adapter` simulates `delistAdapter` as the configured `[governance].curator` and
 refuses a venue that still holds principal, a watermark or value, or whose valuation read fails.
 It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
-`.execute.curator.json` pair for a delayed Curator, and sends no transaction. Deposits use `deployIdle(venue, amount)`.
+`.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+
+The Curator moves a listed venue's exposure cap with `stepAdapterCap` (issue #113). A cut always
+passes. A raise must fit the `[ayc.ramp]` bounds:
+
+```
+make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> CAP=<usdc6>
+```
+
+`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the
+ramp forbids. It writes `step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json`
+and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+
+Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.
 
 ## Step 4, fund the float
