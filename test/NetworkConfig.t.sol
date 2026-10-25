@@ -90,7 +90,7 @@ contract NetworkConfigTest is Test {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(Addresses.BASE);
         assertEq(network.usdc, Addresses.USDC, "usdc");
         assertEq(network.poolManager, Addresses.POOL_MANAGER, "poolmanager");
-        assertEq(network.aycVault, Addresses.MORPHO_PRIME_USDC, "ayc vault");
+        assertEq(network.aycVenue, Addresses.MORPHO_PRIME_USDC, "ayc venue");
     }
 
     /// @dev USDC is unmapped although Circle deploys it on Base Sepolia: the testnet float runs
@@ -99,14 +99,14 @@ contract NetworkConfigTest is Test {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(Addresses.BASE_SEPOLIA);
         assertEq(network.poolManager, Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager");
         assertEq(network.usdc, address(0), "usdc is the operator's");
-        assertEq(network.aycVault, address(0), "ayc vault is the operator's");
+        assertEq(network.aycVenue, address(0), "ayc venue is the operator's");
     }
 
     function test_networkConfig_unlistedChainIsEmpty() public view {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(31_337);
         assertEq(network.usdc, address(0), "usdc");
         assertEq(network.poolManager, address(0), "poolmanager");
-        assertEq(network.aycVault, address(0), "ayc vault");
+        assertEq(network.aycVenue, address(0), "ayc venue");
     }
 
     function test_resolve_mappedTakesTheNetworkAddress() public view {

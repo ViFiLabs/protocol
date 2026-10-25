@@ -13,6 +13,8 @@ env:
     # Pinned in lockstep with pr.yml — gas snapshots are meaningless if the
     # toolchain drifts.
     FOUNDRY_VERSION: v1.8.1
+    # sha256 of foundry_<FOUNDRY_VERSION>_linux_amd64.tar.gz from the GitHub release. Change it with the version.
+    FOUNDRY_SHA256: 37b45855232e57624d90113b049ca54f0c92055bb5c1997fcbdc3076c7b89c10
     FOUNDRY_PROFILE: ci
     FORGE_SNAPSHOT_CHECK: "true"
     # Sepolia stays on the public endpoint: only the script layer reads it.
@@ -27,9 +29,10 @@ phases:
   install:
     commands:
       - export PATH="$HOME/.foundry/bin:$PATH"
-      # The toolchain comes back from the S3 cache below; download it only on a
-      # cache miss or a FOUNDRY_VERSION bump.
-      - 'forge --version 2>/dev/null | head -n 1 | grep -qxF "forge Version: ${FOUNDRY_VERSION#v}" || { curl -fsSL https://foundry.paradigm.xyz | bash && foundryup --install "$FOUNDRY_VERSION"; }'
+      # The toolchain comes back from the S3 cache below. On a cache miss or a
+      # FOUNDRY_VERSION bump, install the release tarball, checked against
+      # FOUNDRY_SHA256, instead of an unpinned installer script.
+      - 'forge --version 2>/dev/null | head -n 1 | grep -qxF "forge Version: ${FOUNDRY_VERSION#v}" || { curl -fsSL -o /tmp/foundry.tar.gz "https://github.com/foundry-rs/foundry/releases/download/$FOUNDRY_VERSION/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz" && echo "$FOUNDRY_SHA256  /tmp/foundry.tar.gz" | sha256sum -c - && mkdir -p "$HOME/.foundry/bin" && tar -xzf /tmp/foundry.tar.gz -C "$HOME/.foundry/bin"; }'
       - git submodule update --init --recursive
       # Pinned like the toolchain: the VARQ differential suite shells out to
       # mpmath over FFI (test/differential/optimal_r.py).
@@ -40,6 +43,8 @@ phases:
       # Sizes over deployables only, in lockstep with pr.yml: test/** holds
       # `is ViFiCore` harnesses that legitimately exceed EIP-170.
       - forge build --skip 'test/**' --sizes
+      # A build on a clean machine. For a release commit, this line is the operator's BUILD_DIGEST.
+      - python3 tooling/build_digest.py
       # Fails on formatting drift before the heavier merge-profile tests run.
       - forge fmt --check
       # Keeps first-party event declarations in the admitted contract interfaces.

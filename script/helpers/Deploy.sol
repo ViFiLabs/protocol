@@ -67,7 +67,7 @@ library Deploy {
     struct NetworkConfig {
         address usdc;
         address poolManager;
-        address aycVault;
+        address aycVenue;
     }
 
     /// @notice One currency's gate seed, from its `[zk_oracle]` table. The proof request is separate.
@@ -609,7 +609,7 @@ library Deploy {
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
-                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVault: Addresses.MORPHO_PRIME_USDC
+                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVenue: Addresses.MORPHO_PRIME_USDC
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
             network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
@@ -815,9 +815,10 @@ library Deploy {
         g.keeper = keeper(g.metaVifi, g.factory);
         bindKeeper(g.governance, g.metaVifi, g.keeper);
         g.vault = vault(g.metaVifi, g.governance, p.cooldown, p.epochLength);
+        // Fees go in before the bind: a bound vault takes deposits from anyone.
+        applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
-        applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
         g.oracleGate = oracleGate(address(g.governance));
         bindOracleGate(g.governance, address(g.oracleGate));
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
@@ -835,7 +836,7 @@ library Deploy {
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
     /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
-    /// pools; the AYC vault must be built over the same address, which `ERC4626Adapter` enforces.
+    /// pools; the AYC venue must be built over the same address, which `ERC4626Adapter` enforces.
     /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
     /// `msg.sender` became the core's `deployer` and owned every privileged door forever. Now the
     /// core records `governance` and asks it, so the signing key matters only for the structural
@@ -972,8 +973,8 @@ library Deploy {
 
     /// @notice The epoch machine's two Curator timings from `config.toml`, seconds.
     function vaultEpochs(string memory toml) internal pure returns (uint64 cooldown, uint64 epochLength) {
-        cooldown = uint64(_tolerantUint(toml, ".vault_epochs.cooldown_seconds"));
-        epochLength = uint64(_tolerantUint(toml, ".vault_epochs.epoch_length_seconds"));
+        cooldown = SafeCast.toUint64(_tolerantUint(toml, ".vault_epochs.cooldown_seconds"));
+        epochLength = SafeCast.toUint64(_tolerantUint(toml, ".vault_epochs.epoch_length_seconds"));
     }
 
     /// @notice The four G-50 fee rows from `config.toml`, basis points.
@@ -986,10 +987,10 @@ library Deploy {
         pure
         returns (uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps)
     {
-        entryBps = uint16(_tolerantUint(toml, ".vault_fees.entry_bps"));
-        exitBps = uint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
-        mgmtBps = uint16(_tolerantUint(toml, ".vault_fees.management_bps"));
-        perfBps = uint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
+        entryBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.entry_bps"));
+        exitBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
+        mgmtBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.management_bps"));
+        perfBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
     }
 
     /// @notice Apply the configured fees, and only when at least one is nonzero.
@@ -1025,11 +1026,43 @@ library Deploy {
     /*                        AYC adapter                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
+    /// @notice The venue an AYC adapter wraps: the ERC-4626 contract that earns the yield. Zero takes the
+    /// network's default venue. Any other venue must be that default or sit in
+    /// `[ayc.venues.<chainId>].approved`.
+    /// @dev A VENUE IS CUSTODY. The adapter gives it an unlimited USDC approval, and `asset() == USDC`
+    /// is the only property the adapter checks, so a look-alike venue passes it. The approved list is
+    /// in the tagged config, so adding a venue is a reviewed release.
+    function resolveAycVenue(string memory toml, uint256 chainId, address supplied)
+        internal
+        view
+        returns (address venue)
+    {
+        address mapped = networkConfig(chainId).aycVenue;
+        if (supplied == address(0)) {
+            require(mapped != address(0), "venue: unmapped on this chain, pass it");
+            venue = mapped;
+        } else {
+            require(supplied == mapped || _approvedVenue(toml, chainId, supplied), "venue: not approved for this chain");
+            venue = supplied;
+        }
+        require(venue.code.length > 0, "venue");
+    }
+
+    function _approvedVenue(string memory toml, uint256 chainId, address venue) private view returns (bool) {
+        string memory key = string.concat(".ayc.venues.", StdConstants.VM.toString(chainId), ".approved");
+        if (!StdConstants.VM.keyExistsToml(toml, key)) return false;
+        address[] memory approved = toml.readAddressArray(key);
+        for (uint256 i = 0; i < approved.length; i++) {
+            if (approved[i] == venue) return true;
+        }
+        return false;
+    }
+
+    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `venue`.
     /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
-    /// contract that funds it: `AssetMismatch` is what refuses a vault built over anything else.
-    function aycAdapter(MetaVifi meta, address vault) internal returns (ERC4626Adapter) {
-        return new ERC4626Adapter(address(meta), address(meta.usdc()), vault);
+    /// contract that funds it: `AssetMismatch` is what refuses a venue built over anything else.
+    function aycAdapter(MetaVifi meta, address venue) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), address(meta.usdc()), venue);
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
