@@ -107,11 +107,11 @@ Open GitHub issues on this repository are known issues: https://github.com/ViFiL
 The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - Nothing checks that the Admin or Owner is a contract. Both act with no delay, and the Guardian cannot cancel them. The Admin can remap any door instantly.
 - The effective Curator timelock is at most the grant delay. Grant delays read zero for the first five days.
-- `maxRedeem` and `claimableRedeemRequest` can report more than `drawFloat` can pay. With all float deployed in the sUSDS venue, the last full claim reverts with `FrictionExceedsFloat(1, 0)`: 1 unit of venue rounding has no float left to absorb it. The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`. Accepted for the audit (issue #333).
+- The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`.
+- The last vault claim can pay up to 10 raw USDC units less than `maxRedeem` reports. This happens when the venue rounds against the vault and no free float is left to absorb it (issue #333, fixed in PR #355).
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
-- A global pause does not toll the cure window of a currency. Only a currency pause does. After a global pause, `enforceTermination` can close a currency without a full cure window. Accepted for the audit (issue #350, Low: the Guardian can also pause the currency).
 - `OracleGate` measures freshness from the signed claim time, not from the time the source observed the rate. If the source stalls, new proofs stay fresh and the `tau_stale` fallback does not start. Accepted for the audit (issue #351, Low: it needs the official source to fail without notice).
 - The team waives two High items until after the audit: the CEI and reentrancy review of the direct doors (issue #56) and the stateful invariant suite over the core's money flows (issue #341). The auditors should treat both as not done.
 - A step to zero from a nonzero cap closes a venue for good. A venue listed at zero is open. It books losses and no gain, and no later step raises its cap. Its real yield reaches idle USDC through `fund` and is never booked as yield. It returns only by emptying, delisting and listing again.
@@ -159,7 +159,7 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 
 No paid external audit yet. The team runs PR reviews routinely.
 
-ZerodriftSec ran an AI-only pre-audit of the code. It raised potential areas of concern, and two became valid issues: issue #350 and issue #351, filed on 2026-10-24. Both are Low and accepted for the audit (section 8). It is not a review by a human outside the team, and it is not the paid audit.
+ZerodriftSec ran an AI-only pre-audit of the code. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24. Issue #350 is fixed in PR #355. Issue #351 is Low and accepted for the audit (section 8). It is not a review by a human outside the team, and it is not the paid audit.
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist
