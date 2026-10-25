@@ -122,11 +122,11 @@ library DataTypes {
     /*                      Termination types                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice What a call to enforceTermination did
+    /// @notice Where a currency stands on its theta breach clock, as the clock's sync reports it
     enum ThetaOutcome {
         Sound, // theta is at or above the floor; any breach on record was cleared
         Checkpointed, // a new breach was recorded and the grace window started
         Curing, // a recorded breach is still inside its grace window
-        Closed // the grace window passed and the currency was terminated
+        Closed // the grace window passed; enforceTermination terminates the currency on this outcome
     }
 }

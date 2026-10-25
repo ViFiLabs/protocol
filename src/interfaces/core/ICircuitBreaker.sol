@@ -13,7 +13,7 @@ interface ICircuitBreaker {
     /// @notice Pauses the whole protocol or one currency for duration seconds
     /// @dev Guardian only. The pause expires on its own; a duration of zero releases it early
     /// @param isGlobal True to pause the whole protocol, false to pause one currency
-    /// @param ccy The currency to pause; must be zero when isGlobal
+    /// @param ccy The currency to pause; must be zero when isGlobal, and a registered currency otherwise
     /// @param duration The pause length in seconds, at most pauseMax
     function pause(bool isGlobal, bytes32 ccy, uint256 duration) external;
 

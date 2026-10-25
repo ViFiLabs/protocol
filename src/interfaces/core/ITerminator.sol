@@ -46,7 +46,8 @@ interface ITerminator {
 
     /// @notice Terminates id once its theta has stayed below the floor for the whole grace window
     /// @dev VifiKeeper only. Never reverts on theta: it checkpoints a new breach, reports a breach
-    /// still curing, clears a cured one, or terminates
+    /// still curing, clears a cured one, or terminates. It does revert while the protocol or id is
+    /// paused, and once id is terminated
     /// @param id The currency to check
     /// @return outcome What the call did
     /// @return vaultTake The amount the Vault's share was paid to the float when it terminates, else zero

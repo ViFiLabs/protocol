@@ -16,8 +16,8 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 
-/// @notice The core's entry that moves a currency's theta breach clock after a swap. Declared inline
-/// for the same reason as `IRentIndex`.
+/// @notice The core's entry that moves a currency's theta breach clock after a swap. Declared inline so
+/// the hook does not import MetaVifi, which imports the hook through CoreLib.
 interface IThetaSync {
     function syncTheta(bytes32 id) external;
 }
