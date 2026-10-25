@@ -51,7 +51,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Path | Scope | Note |
 |------|-------|------|
 | `src/` except `src/mocks/` | IN | `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, ten libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/`, `utils/`, `interfaces/` |
-| `script/`, `src/mocks/`, `test/` | OUT | Deploy scripts are out of scope for now. Mocks are testnet code. |
+| `script/`, `src/mocks/`, `test/` | OUT | The team keeps the deploy scripts out of scope by decision (issue #313). PR #304 hardened them, and the Base Sepolia suites rehearse the real deploy library. Mocks are testnet code. |
 | `lib/` | OUT | Vendored: v4-core, v4-periphery, OpenZeppelin, uniswap-hooks, spark-psm, erc20-helpers. `reclaim-contracts` is a 7-file copy committed here. `openzeppelin-contracts-upgradeable` stays for planned hook upgradeability. No file imports it today. |
 
 | Parameter | Value |
@@ -107,10 +107,13 @@ Open GitHub issues on this repository are known issues: https://github.com/ViFiL
 The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - Nothing checks that the Admin or Owner is a contract. Both act with no delay, and the Guardian cannot cancel them. The Admin can remap any door instantly.
 - The effective Curator timelock is at most the grant delay. Grant delays read zero for the first five days.
-- The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`.
+- `maxRedeem` and `claimableRedeemRequest` can report more than `drawFloat` can pay. With all float deployed in the sUSDS venue, the last full claim reverts with `FrictionExceedsFloat(1, 0)`: 1 unit of venue rounding has no float left to absorb it. The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`. Accepted for the audit (issue #333).
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
+- A global pause does not toll the cure window of a currency. Only a currency pause does. After a global pause, `enforceTermination` can close a currency without a full cure window. Accepted for the audit (issue #350, Low: the Guardian can also pause the currency).
+- `OracleGate` measures freshness from the signed claim time, not from the time the source observed the rate. If the source stalls, new proofs stay fresh and the `tau_stale` fallback does not start. Accepted for the audit (issue #351, Low: it needs the official source to fail without notice).
+- The team waives two High items until after the audit: the CEI and reentrancy review of the direct doors (issue #56) and the stateful invariant suite over the core's money flows (issue #341). The auditors should treat both as not done.
 - A step to zero from a nonzero cap closes a venue for good. A venue listed at zero is open. It books losses and no gain, and no later step raises its cap. Its real yield reaches idle USDC through `fund` and is never booked as yield. It returns only by emptying, delisting and listing again.
 
 ## 9. Invariants
@@ -154,7 +157,9 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 
 ## 11. Previous Audits and Resources
 
-No external audit yet. The team runs PR reviews routinely.
+No paid external audit yet. The team runs PR reviews routinely.
+
+Outside review: ZerodriftSec ran a pre-audit of the code. Its findings, issue #350 and issue #351, were filed on 2026-10-24. Both are Low and accepted for the audit (section 8). This is a pre-audit, not the paid audit.
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist
@@ -167,9 +172,9 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan flags 20 of 249 external and public functions with no NatSpec. Eight need it: the six external `AycLib` functions and `SplitLeg.mint` and `burn`. |
 | Compiler warnings | 11: two in `src/`, four in `script/` (out of scope), five in vendored code (below). |
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
-| CEI and reentrancy review of the direct doors | Not done (issue #56). The FREI-PI pattern is a rule in `AGENTS.md`. |
-| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5). The checklist lists them as bare minimum (section 15). The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. No outside sanity check is recorded. The checklist lists it as bare minimum (section 15). |
+| CEI and reentrancy review of the direct doors | Not done (issue #56). The team waives it until after the audit (section 8). The FREI-PI pattern is a rule in `AGENTS.md`. |
+| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
+| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec did an outside pre-audit review (section 11). |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
@@ -211,11 +216,8 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Priority | Item | Issue |
 |----------|------|-------|
 | High | Re-pin the audit commit at code freeze (section 5) | issue #305 |
-| High | Do the CEI and reentrancy review of the direct doors and commit its artifact | issue #56 |
-| High | Fix or accept the open high-priority issues (section 8) | issue #306 |
+| High | Waived until after the audit (section 8): the CEI and reentrancy review of the direct doors, with its committed artifact | issue #56 |
 | High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
-| Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. | issue #313 |
-| Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit | issue #314 |
 | Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |
