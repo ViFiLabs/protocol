@@ -217,33 +217,33 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice `MetaVifi.markYield` inside a fresh lock. Permissionless.
-    /// @dev An escalating mark runs the raise (#180), which unwinds depth and prices the collateral
+    /// @dev An escalating mark runs the raise, which unwinds depth and prices the collateral
     /// door off live reserves, so the core admits it only from this contract and this entry opens
-    /// a fresh lock for it: nothing can move the vpAMM ahead of the reads in the same lock (D114).
+    /// a fresh lock for it: nothing can move the vpAMM ahead of the reads in the same lock.
     function markYield() external returns (uint256 y) {
         y = abi.decode(_run(Op.MarkYield, ""), (uint256));
     }
 
-    /// @notice The governance door (D113): the Curator closes a currency the Guardian has
-    /// co-signed. The core requires this contract and the co-sign; this entry requires the Curator
-    /// and names them, so the chain still shows which two roles acted (D74).
-    /// @dev `isCurator` RATHER THAN `canCall`, the core's old reason: canon does not put
-    /// termination in the timelocked set, so the Curator's execution delay does not apply.
+    /// @notice The governance door: the Curator closes a currency the Guardian has co-signed. The
+    /// core requires this contract and the co-sign; this entry requires the Curator and names them,
+    /// so the chain still shows which two roles acted.
+    /// @dev Checks isCurator rather than canCall: termination is not a timelocked action, so the
+    /// Curator's execution delay does not apply.
     function declareTermination(bytes32 id) external returns (uint256 vaultTake) {
         if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert NotCurator(msg.sender);
         emit ITerminator.TerminationDeclared(id, msg.sender);
         vaultTake = abi.decode(_run(Op.DeclareTermination, abi.encode(id)), (uint256));
     }
 
-    /// @notice The rule door (D114), permissionless. It opens a FRESH lock for the one call, and
-    /// `PoolManager.unlock` refuses to open inside another lock, so nothing can swap the vpAMM
-    /// ahead of the theta read in the same lock (#189).
+    /// @notice Runs the termination rule for id. Permissionless. It opens a fresh lock for the one
+    /// call, and PoolManager.unlock refuses to open inside another lock, so nothing can swap the
+    /// vpAMM ahead of the theta read in the same lock.
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake) {
         (outcome, vaultTake) =
             abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (DataTypes.ThetaOutcome, uint256));
     }
 
-    /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller (D115). Pulls
+    /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller. Pulls
     /// both legs from the caller onto the core, then makes the deposit inside one lock. The caller
     /// approves this contract for `ftAmount` FT and `fiatAmount` rwaFiat beforehand. Permissionless.
     /// @dev THE LEGS GO STRAIGHT TO THE CORE, before the lock opens, so this contract never holds
