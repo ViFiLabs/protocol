@@ -511,7 +511,7 @@ contract TerminationTest is ForkFixture {
     /// untouched and only `Z_R`, `Z_F` and `S_U` move.
     function _mintWithFee(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
     }
 

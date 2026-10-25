@@ -132,7 +132,7 @@ contract MintTest is ForkFixture {
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
         fundUSDC(router, usdcIn);
         vm.startPrank(router);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         (ftOut, rtOut) = meta.exposed_mint(id, usdcIn);
         vm.stopPrank();
     }
@@ -482,7 +482,7 @@ contract MintTest is ForkFixture {
         bytes32 id = keccak256("NOPE");
         fundUSDC(router, MINT_IN);
         vm.startPrank(router);
-        IERC20(Addresses.USDC).approve(address(meta), MINT_IN);
+        IERC20(Addresses.USDC).transfer(address(meta), MINT_IN);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.exposed_mint(id, MINT_IN);
         vm.stopPrank();

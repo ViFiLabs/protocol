@@ -426,7 +426,7 @@ contract ContractionTest is ContractionFixture {
         uint256 usdcIn = Math.mulDiv(amount, 1e6, oR) * 2 + 1_000_000;
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
         vm.stopPrank();
     }

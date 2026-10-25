@@ -3,8 +3,6 @@ pragma solidity 0.8.30;
 
 import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
 /// a test can drive it directly, unswapped -- production reaches `_mint` only through
@@ -15,8 +13,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// @dev A wrapper over real production code, NOT a fabricated state -- `_mint` is exercised
 /// exactly as written, only reached from a different caller than production uses.
 contract MetaVifiHarness is MetaVifi {
-    using SafeERC20 for IERC20;
-
     constructor(
         address usdc_,
         address poolManager_,
@@ -47,11 +43,9 @@ contract MetaVifiHarness is MetaVifi {
     /// marking convention needs one.
     /// @dev It needs no lock and no callback: it exists to reach `_mint`'s bare value math, not
     /// to stand in for the production route. `_mint` moves no USDC (`expansion` collects it
-    /// through its caller's callback), so this pulls the input from `msg.sender` itself, which
-    /// must hold and approve it. It is `payable` only to save the call-value check, which keeps the
-    /// harness under EIP-170.
-    function exposed_mint(bytes32 id, uint256 usdcIn) external payable returns (uint256 ftOut, uint256 rtOut) {
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+    /// through its caller's callback), so the caller sends the input to the core before this call.
+    /// Pulling it here cost the harness the room under EIP-170.
+    function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
     }
 }
