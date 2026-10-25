@@ -23,6 +23,10 @@ contract ProposeStepAdapterCap is ScriptUtils {
         uint32 delay = Deploy.curatorDelay(gov, curator, calls);
         _simulateCuratorBatch(gov, curator, calls, delay);
         console.log("simulated as the Curator: stepAdapterCap succeeds");
+        if (newCap == 0 && meta.admissionParams(adapter).exposureCap != 0) {
+            console.log("WARNING: a step to zero closes the venue for good. It can reopen only after it is");
+            console.log("emptied, delisted and listed again.");
+        }
 
         string memory fileStem = string.concat("step-adapter-cap.", vm.toLowercase(vm.toString(adapter)));
         string memory path;

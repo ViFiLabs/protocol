@@ -283,7 +283,9 @@ It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.jso
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
 The Curator moves a listed venue's exposure cap with `stepAdapterCap` (issue #113). A cut always
-passes. A raise must fit the `[ayc.ramp]` bounds:
+passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied,
+delisted and listed again, and the proposal prints a warning for it. A raise must fit the
+`[ayc.ramp]` bounds:
 
 ```
 make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> CAP=<usdc6>
