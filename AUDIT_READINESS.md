@@ -63,13 +63,13 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 ## 6. Actors & Roles
 
-Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see its header). The Admin and the Curator are multisigs (Safes). On testnet every role is a Safe.
+Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see its header). The Admin and the Curator are multisigs (Safes). On testnet every role is a Safe. The mainnet Safes do not exist yet. The team creates them and sets the delays before the mainnet deploy (issue #307), and the audit uses the testnet structure.
 
 | Actor | Doors | Delay |
 |-------|-------|-------|
 | **Admin** | Role table, target closure, one-shot pointer doors. Appoints the Owner and the Guardian. | None |
 | **Owner** | Appoints the Curator and the Allocator. Sets vifiUSDC fees. Collects the manager purse. | None |
-| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet. |
+| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet: the team sets it before the mainnet deploy (issue #307). |
 | **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
@@ -113,6 +113,7 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
 - `OracleGate` measures freshness from the signed claim time, not from the time the source observed the rate. If the source stalls, new proofs stay fresh and the `tau_stale` fallback does not start. Accepted for the audit (issue #351, Low: it needs the official source to fail without notice).
+- The mainnet role holders and delays are not set (issue #307). The team creates the Safes and sets the delays before the mainnet deploy, not before the audit.
 - The team waives two High items until after the audit: the CEI and reentrancy review of the direct doors (issue #56) and the stateful invariant suite over the core's money flows (issue #341). The auditors should treat both as not done.
 - A step to zero from a nonzero cap closes a venue for good. A venue listed at zero is open. It books losses and no gain, and no later step raises its cap. Its real yield reaches idle USDC through `fund` and is never booked as yield. It returns only by emptying, delisting and listing again.
 
@@ -217,7 +218,7 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 |----------|------|-------|
 | High | Re-pin the audit commit at code freeze (section 5) | issue #305 |
 | High | Waived until after the audit (section 8): the CEI and reentrancy review of the direct doors, with its committed artifact | issue #56 |
-| High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
+| Before mainnet deploy | Create the mainnet Safes and set the role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
 | Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit. The ZerodriftSec AI pre-audit does not close this item (section 11). | issue #314 |
