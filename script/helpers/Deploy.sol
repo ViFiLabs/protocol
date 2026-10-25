@@ -1089,6 +1089,19 @@ library Deploy {
             SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.delistAdapter, (venue))});
     }
 
+    /// @notice The Curator's move of one listed AYC venue's exposure cap, as one call for one Safe transaction.
+    /// @dev A cut always passes. A raise must fit the ramp (issue #113), so the proposal simulates it first.
+    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap))
+        });
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

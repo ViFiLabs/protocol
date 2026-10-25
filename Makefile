@@ -149,6 +149,7 @@ COVERAGE_MIN ?= 95
 .PHONY: propose-rebind-proof-request bind-proof-request
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
+.PHONY: propose-step-adapter-cap
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build safe-tx-hash
@@ -162,7 +163,8 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
 	propose-currency-admission propose-rebind-proof-request \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
-	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
+	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
+	propose-step-adapter-cap
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -523,6 +525,14 @@ propose-list-adapter: check-rpc check-core check-adapter
 propose-delist-adapter: check-rpc check-core check-adapter
 	@$(FORGE) script script/propose/ProposeDelistAdapter.s.sol:ProposeDelistAdapter \
 		--sig "run(address,address)" $(CORE) $(ADAPTER) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Simulates the Curator moving the listed ADAPTER's exposure cap to CAP (USDC6) and writes the Safe
+# batch, in the same shapes as propose-list-adapter. A raise outside the ramp fails the simulation.
+propose-step-adapter-cap: check-rpc check-core check-adapter
+	@test -n "$(CAP)" || { echo "error: CAP is unset - the new exposure cap in USDC6"; exit 1; }
+	@$(FORGE) script script/propose/ProposeStepAdapterCap.s.sol:ProposeStepAdapterCap \
+		--sig "run(address,address,uint256)" $(CORE) $(ADAPTER) $(CAP) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a fiat leg for a second currency.
