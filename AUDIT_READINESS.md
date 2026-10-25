@@ -33,7 +33,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | nSLOC | **4,480** in the 49 in-scope files (4,389 in the 38 files without interfaces) |
 | Complexity score | **3,878** (3,688 without interfaces) |
 | Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without `src/mocks/`, the scope in section 5. `script/` is out of scope and not counted. 14,339 lines, 8,163 of them comments. Largest: `MetaVifi` 767, `VifiUSDC` 479. |
-| Security review timeline | Not set. No external audit yet. |
+| Security review timeline | Not set. ZerodriftSec did a paid audit, with AI only (section 11). The Cyfrin audit is the first audit by human auditors. |
 
 ## 4. Setup and Tests
 
@@ -158,9 +158,9 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 
 ## 11. Previous Audits and Resources
 
-No paid external audit yet. The team runs PR reviews routinely.
+ZerodriftSec did one paid external audit, with AI only (below). No audit by human auditors yet. The team runs PR reviews routinely.
 
-ZerodriftSec ran an AI-only pre-audit of the code. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24: issue #350 and issue #351. Issue #351 is Low and accepted for the audit (section 8). Issue #350 has its own fix. It is not a review by a human outside the team, and it is not the paid audit. The Cyfrin audit is the team's first outside review. The team plans no other outside review before it (issue #314).
+ZerodriftSec did a paid audit of the code, with AI only. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24: issue #350 and issue #351. Issue #351 is Low and accepted for the audit (section 8). Issue #350 has its own fix. It was not a review by human auditors. The Cyfrin audit is the team's first audit by human auditors. The team plans no other outside review before it (issue #314).
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist
@@ -175,7 +175,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Done as a plan on the branch `docs/reentrancy-cei-plan` (issue #56, section 8). It found no exploitable bug, and it is not a guarantee. Two paths are tested with a hostile rwaFiat token. The FREI-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec ran an AI-only pre-audit (section 11). The Cyfrin audit is the team's first outside review, and the team plans no other before it. |
+| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec did a paid audit, with AI only (section 11). The Cyfrin audit is the team's first audit by human auditors, and the team plans no other before it. |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
@@ -199,7 +199,7 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | 8 | Key management needs multiple humans and physical steps? | **Partly.** The testnet roles are multisigs (Safes). No mainnet deployment exists yet. |
 | 9 | Key invariants defined and tested on every commit? | **Yes.** Section 9. The PR gate runs the `pr` profile. |
 | 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither ran once and is not a CI gate. |
-| 11 | External audits and a bug bounty? | **No.** No audit and no bounty yet. |
+| 11 | External audits and a bug bounty? | **Partly.** One paid audit, with AI only (ZerodriftSec). No audit by human auditors and no bug bounty yet. |
 | 12 | Avenues for abusing users considered? | **Partly.** Section 8. |
 
 ## 14. Post-Deployment Planning
