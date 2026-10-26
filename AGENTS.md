@@ -329,6 +329,18 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 - **Every code review checks it.** Before approving, the reviewer reads the diff against sections 5 to 10 and 15, and either confirms the doc still holds or asks for the update. A new caveat found in review is filed as an issue or added to section 8.
 - **Status changes only by PR.** The Status line says ready only in a PR that re-pins the commit, re-measures sections 3, 4 and 12, and closes every High item in section 15.
 
+## Remediating audit findings
+
+> The bar for a fix PR that answers an audit or review report. A fix without proof is not closed.
+
+- **One outcome per finding.** Each finding is either fixed, or accepted with the loss bounded. A bounded acceptance states the bound and has a fuzz test that checks the bound.
+- **One regression test per finding.** The test fails on the old code and passes on the fix. The remediation report links each finding to its test.
+- **Commit a remediation report.** The report lists every finding, its outcome, the fix commit and the test. Keep it in the repo, not only in the PR text.
+- **Stress the boundary that the finding touched.** For a token boundary, run an adversarial token matrix: fee on transfer (recipient tax and sender surcharge), blacklist and rebase. For a loop or queue, add a stress case at the stated maximum size (for example 100 items) and record its gas.
+- **Add stateful invariant campaigns** for each property that a finding broke. A campaign must finish with 0 reverts in its handlers.
+- **Redo the gas benchmarks.** Re-run the snapshots after the fixes and commit the new values.
+- **Keep the PR reviewable.** Use small commits, one per finding or per test group. Tests may be most of the diff, but `src/` changes stay minimal.
+
 ---
 
 ## CI
