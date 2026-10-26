@@ -9,7 +9,7 @@ import {TestSwapper} from "./TestSwapper.sol";
 import {CallbackCaller} from "./VARQ.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -623,12 +623,12 @@ contract VARQExactIOTest is VARQExactIOBase {
                 vm.revertToState(snap);
 
                 vm.expectEmit(address(core));
-                emit IMetaVifi.Expansion(cid, alice, usdcIn, ftOut);
+                emit IVARQ.Expansion(cid, alice, usdcIn, ftOut);
                 caller.expandIO(cid, amounts[j], alice);
                 vm.revertToState(snap);
 
                 vm.expectEmit(address(core));
-                emit IMetaVifi.Expansion(cid, hook, usdcIn, ftOut);
+                emit IVARQ.Expansion(cid, hook, usdcIn, ftOut);
                 swapper.expand(cid, amounts[j], address(swapper));
                 vm.revertToState(snap);
             }
@@ -652,12 +652,12 @@ contract VARQExactIOTest is VARQExactIOBase {
                 vm.revertToState(snap);
 
                 vm.expectEmit(address(core));
-                emit IMetaVifi.Contraction(cid, address(caller), ftIn, usdcOut);
+                emit IVARQ.Contraction(cid, address(caller), ftIn, usdcOut);
                 caller.contractIO(cid, amounts[j], alice);
                 vm.revertToState(snap);
 
                 vm.expectEmit(address(core));
-                emit IMetaVifi.Contraction(cid, hook, ftIn, usdcOut);
+                emit IVARQ.Contraction(cid, hook, ftIn, usdcOut);
                 swapper.contract_(cid, amounts[j], alice);
                 vm.revertToState(snap);
             }
@@ -678,7 +678,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         assertGt(filled, 0, "not vacuous: OTC filled part");
 
         vm.expectEmit(address(core));
-        emit IMetaVifi.Expansion(id, alice, usdcIn - filled, want - otcFt);
+        emit IVARQ.Expansion(id, alice, usdcIn - filled, want - otcFt);
         caller.expandIO(id, int256(want), alice);
     }
 
@@ -687,7 +687,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// fills whole emits no `Contraction`.
     function test_otcOnlyFill_emitsOtcFilledAlone() public {
         core.setOtcPremiumLimit(id, 1e21);
-        bytes32 expansionTopic = IMetaVifi.Expansion.selector;
+        bytes32 expansionTopic = IVARQ.Expansion.selector;
         vm.recordLogs();
         caller.expand(id, -int256(1_000e6), alice);
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -700,7 +700,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         _stock(id, 5_000e6);
         core.pushToHub(id, 20_000e6);
         _armReverse(id);
-        bytes32 contractionTopic = IMetaVifi.Contraction.selector;
+        bytes32 contractionTopic = IVARQ.Contraction.selector;
         vm.recordLogs();
         caller.contractIO(id, int256(1_000e6), alice);
         logs = vm.getRecordedLogs();

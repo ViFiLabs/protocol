@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -235,7 +235,7 @@ contract FloatReservationTest is ForkFixture {
     }
 
     /// @dev `accrueManagerFee` is `onlyVault` but is NOT the collection, so a fee queues behind
-    /// committed cash like every other non-collection consumer. Ceiling-shaped (#231 review): it
+    /// committed cash like every other non-collection consumer. Ceiling-shaped: it
     /// books what the unreserved float covers and returns it, and the vault keeps the rest pending.
     function test_managerFee_cannotBePaidOutOfCommittedCash() public {
         vm.prank(lp);
@@ -352,7 +352,7 @@ contract BufferFloorTest is ForkFixture {
     }
 }
 
-/// @notice #239: the Owner collects the manager purse `T_U`, and nothing else moves.
+/// @notice The Owner collects the manager purse `T_U`, and nothing else moves.
 contract ManagerPurseTest is ForkFixture {
     MetaVifi internal metaVifi;
 
@@ -372,7 +372,7 @@ contract ManagerPurseTest is ForkFixture {
     function test_collectManagerFee_paysTheOwnerAndEmptiesThePurse() public {
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
         vm.expectEmit(address(metaVifi));
-        emit IMetaVifi.ManagerFeeCollected(address(this), 100e6, 0);
+        emit ICustodian.ManagerFeeCollected(address(this), 100e6, 0);
         metaVifi.collectManagerFee(address(this), 100e6);
 
         assertEq(metaVifi.tU(), 0, "the purse is empty");
@@ -398,7 +398,7 @@ contract ManagerPurseTest is ForkFixture {
         address treasury = makeAddr("treasury");
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
         vm.expectEmit(address(metaVifi));
-        emit IMetaVifi.ManagerFeeCollected(treasury, 100e6, 0);
+        emit ICustodian.ManagerFeeCollected(treasury, 100e6, 0);
         metaVifi.collectManagerFee(treasury, 100e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(treasury), 100e6, "the named recipient was paid");

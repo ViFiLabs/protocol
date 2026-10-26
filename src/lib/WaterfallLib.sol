@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -86,7 +86,7 @@ library WaterfallLib {
     /// terminated-AWARE instead: both branches apportion over `_escrowTotal({liveOnly: true})`, which is the
     /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
     /// weight rather than as a revert. BOTH branches also step over the entry in their own loops
-    /// now (#190): the gain branch always did, and the impairment stage's debit loop
+    /// now: the gain branch always did, and the impairment stage's debit loop
     /// (`_absorbStage`) had to gain the same skip once a terminated entry's buckets were no
     /// longer provably empty -- and since the touch leaves the escrow at the user claim over a
     /// dust `S_R`, that skip is what keeps the senior claim out of the Purse stage.
@@ -106,13 +106,13 @@ library WaterfallLib {
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
     /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
-    /// Past them this REPORTS a shortfall to its caller and books what it took (#180). It used to
+    /// Past them this REPORTS a shortfall to its caller and books what it took. It used to
     /// revert instead, which threw the absorption away and left the caller to find the handler: the
     /// mark refused, `realizeForLoss` raised, the mark ran again, three transactions with the
     /// impairment unbooked in between. The handler is `MetaVifi`, which owns the raise -- stage 3a
     /// is position equity through `AirlockLib.removeDepth` and stage 3b is the collateral door the
     /// raise fires itself -- and it now runs in the same transaction as the mark that asked for it.
-    /// Stages 4 and 5 are still unbuilt (#184).
+    /// Stages 4 and 5 are still unbuilt.
     /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
@@ -253,13 +253,13 @@ library WaterfallLib {
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
     /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
-    /// Past them this REPORTS a shortfall to its caller and books what it took (#180). It used to
+    /// Past them this REPORTS a shortfall to its caller and books what it took. It used to
     /// revert instead, which threw the absorption away and left the caller to find the handler: the
     /// mark refused, `realizeForLoss` raised, the mark ran again, three transactions with the
     /// impairment unbooked in between. The handler is `MetaVifi`, which owns the raise -- stage 3a
     /// is position equity through `AirlockLib.removeDepth` and stage 3b is the collateral door the
     /// raise fires itself -- and it now runs in the same transaction as the mark that asked for it.
-    /// Stages 4 and 5 are still unbuilt (#184).
+    /// Stages 4 and 5 are still unbuilt.
     /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
@@ -356,7 +356,7 @@ library WaterfallLib {
             if (!snapshot.readable[i]) {
                 // The freeze window counts from the first mark that sees the silence.
                 if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
-                emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
+                emit IAYCRegistry.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
                 continue;
             }
             if (registry.silentSince[ctx.venue] != 0) delete registry.silentSince[ctx.venue];
@@ -684,7 +684,7 @@ library WaterfallLib {
     /// @dev AND IT IS NOT A LOCAL JUDGEMENT CALL: `univifi` reached the identical rule
     /// independently and audited it -- "pooled allocation reads the LIVE eligibility set only --
     /// terminated books' escrow and pots are static (Thm 2 Step 3)" (`univifi/AUDIT.md:159`,
-    /// LIFECYCLE #79). Canon plus prior art, both directions, one sum.
+    /// LIFECYCLE). Canon plus prior art, both directions, one sum.
     /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
     /// with every currency registered. Recorded there rather than restated here.
     function _escrowTotal(

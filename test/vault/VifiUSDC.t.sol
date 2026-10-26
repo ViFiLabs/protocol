@@ -264,7 +264,7 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertEq(metaVifi.aResU(), 0);
     }
 
-    /// @dev Past the whole Vault claim there is no stage to book the rest (#184), so it stays
+    /// @dev Past the whole Vault claim there is no stage to book the rest, so it stays
     /// unbooked and custody holds the reservation's draw back by it, until backing returns.
     function test_loss_pastTheVaultClaimHoldsTheReservationUntilBackingReturns() public {
         _deposit(alice, 100e6);
@@ -402,7 +402,7 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         vm.snapshotGasLastCall("VifiUSDC.rollOpenEpoch");
     }
 
-    /// @dev #231 review, point 1. With the float pushed to a hub, epoch 1's reservation holds
+    /// @dev With the float pushed to a hub, epoch 1's reservation holds
     /// every free dollar, and a fee booked AT the strike reverted epoch 2's fulfilment. Fees now
     /// queue behind the redeemers: the strike always prices, the fee waits as pending, and it
     /// books once new cash has funded the epoch it was charged on.

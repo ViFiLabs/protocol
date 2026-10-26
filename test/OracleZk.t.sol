@@ -4,7 +4,8 @@ pragma solidity 0.8.30;
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IOracleZk} from "src/interfaces/IOracleZk.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -55,7 +56,7 @@ contract OracleZkTest is OracleFixture {
     function test_publishRate_verifiesAndDeliversAtomically() public {
         Reclaim.Proof memory proof = proofFor("129.35", uint32(vm.getBlockTimestamp()));
         vm.expectEmit(true, false, false, true);
-        emit IMetaVifi.RatePublished(CCY, 129.35e18, uint64(vm.getBlockTimestamp()), address(this));
+        emit IOracleZk.RatePublished(CCY, 129.35e18, uint64(vm.getBlockTimestamp()), address(this));
         oracle.publishRate(CCY, abi.encode(proof));
         (uint256 rate, uint64 timestamp) = oracle.latestPrint(CCY);
         assertEq(rate, 129.35e18);
@@ -106,7 +107,7 @@ contract OracleZkTest is OracleFixture {
         uint64 acceptedAt = gate.currencyState(CCY).acceptedAt;
         vm.warp(vm.getBlockTimestamp() + guard.tauStale + 1);
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, 193.5e18);
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, 193.5e18);
         oracle.publishRate(CCY, abi.encode(proofFor("193.50", uint32(vm.getBlockTimestamp()))));
         assertEq(gate.currencyState(CCY).acceptedAt, acceptedAt);
         assertTrue(gate.isStale(CCY));

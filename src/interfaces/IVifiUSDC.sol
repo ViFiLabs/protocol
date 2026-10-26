@@ -167,7 +167,7 @@ interface IVifiUSDC {
      *         supply raises it, so new principal is not a performance gain.
      * @dev    Gated by `VifiGovernance` to `OWNER_ROLE`. Canon's Owner is a DAO timelock, so the
      *         delay is that contract's own. The entry and exit fees are what price a NAV bracket
-     *         around a deposit or a fulfilment (docs#156).
+     *         around a deposit or a fulfilment.
      * @param  entryFeeBps New entry fee, at most 100 (1%).
      * @param  exitFeeBps  New exit fee, at most 100 (1%).
      * @param  mgmtFeeBps  New management fee per year, at most 200 (2%).

@@ -48,17 +48,47 @@ class LayoutTest(unittest.TestCase):
             function deposit() external {}
         }'''))
 
-    def test_old_event_surface_is_rejected(self):
+    def _event_surface(self, files):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            old = root / "src/interfaces/IViFiCore.sol"
-            old.parent.mkdir(parents=True)
-            old.write_text("interface IViFiCore {\n event Forbidden();\n}\n")
+            for relative, text in files.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
             with patch.object(check_event_surface, "REPO_ROOT", root), \
                  patch.object(check_event_surface, "SRC_ROOT", root / "src"), \
                  patch("sys.stdout", new_callable=io.StringIO):
-                self.assertEqual(check_event_surface.main(), 1)
+                return check_event_surface.main()
 
+    def test_event_in_an_interface_slice_is_admitted(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/core/IRent.sol": "interface IRent {\n event RentClaimed();\n}\n",
+        }), 0)
+
+    def test_event_outside_the_interfaces_is_rejected(self):
+        self.assertEqual(self._event_surface({
+            "src/MetaVifi.sol": "contract MetaVifi {\n event Forbidden();\n}\n",
+        }), 1)
+
+    def test_event_in_a_library_under_the_interfaces_is_rejected(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/EventsLib.sol": "library EventsLib {\n event Stray();\n}\n",
+        }), 1)
+
+    def test_event_in_the_umbrella_interface_is_rejected(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/IMetaVifi.sol": "interface IMetaVifi is IRent {\n event Unowned();\n}\n",
+        }), 1)
+
+    def test_event_in_an_interface_after_a_library_is_admitted(self):
+        self.assertEqual(self._event_surface({
+            "src/interfaces/IX.sol": "library L {}\ninterface IX {\n event Owned();\n}\n",
+        }), 0)
+
+    def test_event_in_a_mock_is_ignored(self):
+        self.assertEqual(self._event_surface({
+            "src/mocks/MockX.sol": "contract MockX {\n event Anything();\n}\n",
+        }), 0)
 
 if __name__ == "__main__":
     unittest.main()

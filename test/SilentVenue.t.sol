@@ -6,7 +6,7 @@ import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -115,7 +115,7 @@ contract SilentVenueTest is AycFixture {
         silent.setPriceUpdatedAt(block.timestamp - AGE_WARN);
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterPriceAging(address(silent), AGE_WARN, 21 days);
+        emit IAYCRegistry.AdapterPriceAging(address(silent), AGE_WARN, 21 days);
         keeper.markYield();
 
         assertEq(aycFrozenHeldOf(meta), 0);
@@ -135,7 +135,7 @@ contract SilentVenueTest is AycFixture {
         silent.setPriceUpdatedAt(block.timestamp - 21 days);
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterPriceAging(address(silent), 21 days, 21 days);
+        emit IAYCRegistry.AdapterPriceAging(address(silent), 21 days, 21 days);
         keeper.markYield();
         assertEq(aycFrozenHeldOf(meta), 0);
         (, address[] memory unreadable,) = meta.aycStatus();
@@ -144,7 +144,7 @@ contract SilentVenueTest is AycFixture {
         silent.setPriceUpdatedAt(block.timestamp - 21 days - 1);
         vm.recordLogs();
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterUnreadable(address(silent), 0);
+        emit IAYCRegistry.AdapterUnreadable(address(silent), 0);
         keeper.markYield();
         _assertNoAdapterPriceAging(vm.getRecordedLogs());
     }
@@ -186,7 +186,7 @@ contract SilentVenueTest is AycFixture {
         }
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterUnreadable(address(silent), beforeState.held);
+        emit IAYCRegistry.AdapterUnreadable(address(silent), beforeState.held);
         assertEq(keeper.markYield(), 0);
         assertEq(meta.aycMarked(address(silent)), beforeState.held);
         assertEq(meta.maxDraw(), beforeState.maxDraw);
@@ -262,7 +262,7 @@ contract SilentVenueTest is AycFixture {
 
             assertEq(aycValueOf(meta), expectedValue);
             vm.expectEmit(true, false, false, true, address(meta));
-            emit IMetaVifi.AdapterUnreadable(address(silent), held);
+            emit IAYCRegistry.AdapterUnreadable(address(silent), held);
             assertEq(keeper.markYield(), 0);
             assertEq(meta.aycMarked(address(silent)), held);
             assertEq(meta.aU(), expectedFloat);
@@ -297,7 +297,7 @@ contract SilentVenueTest is AycFixture {
         silent.setUnreadable(true);
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterUnreadable(address(silent), held);
+        emit IAYCRegistry.AdapterUnreadable(address(silent), held);
         vm.prank(lp);
         meta.drawFloat(draw);
 

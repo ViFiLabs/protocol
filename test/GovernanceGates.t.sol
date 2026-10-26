@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -80,7 +80,7 @@ contract GovernanceGatesTest is ForkFixture {
     /*                  The role matrix, generated                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev #39's acceptance criterion: every gated external against every role, asserting that
+    /// @dev The acceptance criterion: every gated external against every role, asserting that
     /// exactly the mapped role reaches it. The table below is the only place a selector's
     /// expected role is written on the test side, and it is a hand-kept mirror of the compiled
     /// one in `VifiGovernance.bindMetaVifi` -- two independently written statements of canon's
@@ -146,7 +146,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// @dev THE HALF THAT ACTUALLY CATCHES A NEW DOOR, and the half a hand-kept array cannot
     /// be: the list of state-changing externals is read OFF THE COMPILED ABI over FFI, not
     /// written down here. Adding an external to `MetaVifi` therefore fails this test until the
-    /// new door is either mapped to a role or named below as deliberately ungated. That is #39's
+    /// new door is either mapped to a role or named below as deliberately ungated. That is the
     /// acceptance criterion in as many words -- "a new ungated external should fail this test by
     /// construction" -- and it is the one property the matrix above cannot supply, because a
     /// selector nobody added to `_gatedSelectors` is simply never iterated.
@@ -258,7 +258,7 @@ contract GovernanceGatesTest is ForkFixture {
         }
     }
 
-    /// @dev #230, per canon's G-50 and D-I: the fees are the Owner's and the epoch timing the
+    /// @dev Per canon's G-50 and D-I: the fees are the Owner's and the epoch timing the
     /// Curator's. This is the Owner's only door in the protocol.
     function test_roleMatrix_theVaultFeesAreTheOwnersAndItsTimingTheCurators() public view {
         assertEq(
@@ -338,7 +338,7 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev The happy path each refusal above protects, plus the clause that survived the move
-    /// off `onlyDeployer`: the Admin binds once and cannot rebind. That is #119 -- the pointer
+    /// off `onlyDeployer`: the Admin binds once and cannot rebind. That is the rule that the pointer
     /// stays once-only in the CORE, so not even the Admin may rotate a bound pointer, whatever it
     /// can do to the role table.
     function test_gate_admitsTheAdminAndKeepsTheOneShotClause() public {

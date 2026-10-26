@@ -110,7 +110,7 @@ contract ViFiLensTest is ForkFixture {
 
     function test_float_matchesTheCoreAfterGenesis() public view {
         // The float's leg of the provision is drawn at genesis, so the float holds the funded
-        // remainder and the Issuer's tenth (issue #336), which the Issuer paid in.
+        // remainder and the Issuer's tenth, which the Issuer paid in.
         assertEq(lens.float(), FLOAT_SIZE - PROVISION + PROVISION / 10, "float after genesis");
         assertEq(lens.float(), metaVifi.maxDraw(), "the float IS the draw ceiling");
     }

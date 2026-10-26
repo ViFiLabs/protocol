@@ -3,13 +3,13 @@ pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -257,7 +257,7 @@ contract AycTest is AycFixture {
     /// @dev Delisting is the Curator's door too, and an empty venue leaves through it.
     function test_delistAdapter_removesAnEmptyVenue() public {
         vm.expectEmit(true, false, false, false, address(meta));
-        emit IMetaVifi.AdapterDelisted(address(adapter));
+        emit IAYCRegistry.AdapterDelisted(address(adapter));
         meta.delistAdapter(address(adapter));
         assertEq(meta.adapterCount(), 0);
         assertEq(aycValueOf(meta), 0);
@@ -482,7 +482,7 @@ contract AycTest is AycFixture {
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
-    /// @dev #239: collecting the manager purse pays out of the venue when idle is short, in exact
+    /// @dev Collecting the manager purse pays out of the venue when idle is short, in exact
     /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
     function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
@@ -514,7 +514,7 @@ contract AycTest is AycFixture {
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
         vm.expectEmit(address(meta));
-        emit IMetaVifi.ManagerFeeCollected(address(this), 2_500e6, 1);
+        emit ICustodian.ManagerFeeCollected(address(this), 2_500e6, 1);
         meta.collectManagerFee(address(this), 2_500e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
@@ -541,7 +541,7 @@ contract AycTest is AycFixture {
     }
 
     /// @dev `T_U` is a booked USD claim that does not ride vault risk, so a stale venue that holds
-    /// value does not close its collection (PR #297 review, A3).
+    /// value does not close its collection.
     function test_collectManagerFee_paysWhileAStaleVenueHoldsValue() public {
         _createNgn();
         vm.prank(lp);
@@ -605,7 +605,7 @@ contract AycTest is AycFixture {
         assertEq(meta.aU(), 0, "the last unit of float paid the friction");
     }
 
-    /// @dev #257: use real donated sUSDS and leave the watermark unchanged.
+    /// @dev Use real donated sUSDS and leave the watermark unchanged.
     function test_drawFloat_preservesUnmarkedYieldAfterALargeWithdrawal() public {
         _drawWithUnmarkedYield(9_900, 1_800);
     }

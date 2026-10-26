@@ -38,7 +38,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// with the queue rented, `cancel()` is available for the whole scheduled period.
     uint32 internal constant CURATOR_DELAY = 2 days;
 
-    /// @dev Canon's execution window (#149): how long a valid operation stays executable.
+    /// @dev Canon's execution window: how long a valid operation stays executable.
     uint32 internal constant EXECUTION_WINDOW = 1 days;
 
     function setUp() public override {

@@ -293,7 +293,7 @@ contract AirlockTest is ForkFixture {
         assertEq(
             meta.aU(),
             GENESIS_FLOAT - PROVISION + GenesisMath.issuerUsdc(PROVISION),
-            "the float fell by U_vifi, both legs; the Issuer paid the other tenth (issue #336)"
+            "the float fell by U_vifi, both legs; the Issuer paid the other tenth"
         );
     }
 

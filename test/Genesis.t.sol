@@ -232,7 +232,7 @@ contract GenesisTest is ForkFixture {
     /// the vault: navL() is readable before any currency exists (the sum over an empty
     /// registry is the float alone), the float falls by exactly the float's leg of the draw, and
     /// what the draw bought is still marked -- as the position and the parked books. The Issuer's
-    /// leg `V_F(W_F)` is outside the L-book and is paid for by the Issuer's USDC (issue #336), so
+    /// leg `V_F(W_F)` is outside the L-book and is paid for by the Issuer's USDC, so
     /// `navL()` is the float again.
     ///
     /// This can fail: navLP(id) is priced off the position's live liquidity, never booked
