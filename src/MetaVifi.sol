@@ -2159,7 +2159,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// already zero here on the reading that canon's stage 2 had drained it; the mark ahead of the
     /// lock absorbs what it can and reports the rest, so the purse is whatever it is at this door.
     /// @dev THE PARKED R IS CANCELLED AND ITS MARK RELEASED AT THE TOUCH (ruling 2026-10-08,
-    /// DESIGN-termination.md). Canon's Step 2 (`:862`): the parked `Z_R` "is protocol-held and
+    /// vificore-tech-spec section 13, D127). Canon's Step 2 (`:862`): the parked `Z_R` "is protocol-held and
     /// cancels in the final partition at its mark `V_R(Z_R)`", and `:407` names "termination
     /// cancellation" as the one way besides exercise-with-fiat that `Z_R` may leave. After the pull
     /// `X_R` is the pool's stranded wei and the exercise has spent the parked fiat, so what stands

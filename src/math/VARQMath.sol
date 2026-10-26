@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-/// @notice The closed forms behind VARQ's exact-out swaps (`DESIGN-varq-exact-io.md`, D121 and
+/// @notice The closed forms behind VARQ's exact-out swaps (vificore-tech-spec section 13, D121 and
 /// D122), and I2's funding rule that both swap modes size the R leg with. WAD in, WAD out; no
 /// Uniswap, no tokens, no storage. `VARQLib` is the caller that turns these into integer amounts,
 /// rounded against the swapper.
