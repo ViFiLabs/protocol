@@ -133,7 +133,7 @@ library GuarantorLib {
 
     /// @dev The sweep's legs land by kind, not by key order: the FT on the core, where it books
     /// into `Z_F`, and the rwaFiat on the Issuer, since the core keeps no rwaFiat book and the
-    /// Issuer seeded the G-book (#81). Live and terminated currencies alike: the last exit that
+    /// Issuer seeded the G-book. Live and terminated currencies alike: the last exit that
     /// leaves the locked row as sole owner is usually a post-termination `claimBook`.
     function sweep(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id)
         external

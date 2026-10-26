@@ -274,7 +274,7 @@ library Deploy {
         d.grant = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".grant")));
     }
 
-    /// @dev Canon's execution window (#149), `expiration()`. Not guarded here: the constructor
+    /// @dev Canon's execution window, `expiration()`. Not guarded here: the constructor
     /// refuses both zero and anything past its compiled 7-day ceiling by name
     /// (`ExpirationOutOfRange`), and forge runs that constructor in simulation before it
     /// broadcasts. The same reasoning as `rr_max`.
@@ -391,7 +391,7 @@ library Deploy {
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
         p.ssammHook = ssammHook_;
         p.varqHook = varqHook_;
-        // vifi#250: a plain narrowing cast does not revert on overflow, so a fee or spacing
+        // A plain narrowing cast does not revert on overflow, so a fee or spacing
         // past the uint24/int24 range silently became a different, smaller value instead of a
         // refusal. SafeCast reverts on the overflow instead.
         p.vpammFee = SafeCast.toUint24(_tolerantUint(toml, ".currency.vpamm.fee"));
@@ -460,7 +460,7 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                The Issuer's seed permit (#235)             */
+    /*                The Issuer's seed permit             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The Permit2 nonce an Issuer signs its seed for `currencyName` under, through
@@ -741,7 +741,7 @@ library Deploy {
     /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
     /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
     /// the configured holders directly would make the deploy work only when the signer happens
-    /// to be one of them (#172). Seating the deploy key
+    /// to be one of them. Seating the deploy key
     /// everywhere makes the binders work by construction and leaves the configured table to the
     /// sweep.
     function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
@@ -793,7 +793,7 @@ library Deploy {
     /// @notice Phase 1 in one call, in the only order the dependencies allow: governance, core,
     /// vpAMM door, factory, the core's role table, every one-shot pointer, the oracle gate, and
     /// last the role sweep. No AYC venue is listed here: listing is the Curator Safe's own
-    /// delayed call, afterward (issue #195, `listAdapterCall`).
+    /// delayed call, afterward (`listAdapterCall`).
     /// @dev `deployer` is the key sending every call. `soloAppointment` seats it in all five roles,
     /// so every binder below passes, including `bindOracleGate` (the Admin's). `sweepRoles` then
     /// hands each role to `p.appointment` and stands the key down. Anything bound here is bound by
@@ -909,7 +909,7 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The lock opener for genesis, depth and termination (D104), bound to the core's own
-    /// PoolManager and governance, and to the chain's canonical Permit2 (#235).
+    /// PoolManager and governance, and to the chain's canonical Permit2.
     /// @dev NO `code.length` GUARD ON THE CORE, for `factory`'s reason: `meta.poolManager()` and
     /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
     /// @dev PERMIT2 IS GUARDED: the constructor only stores it, so on a chain without Permit2 the
@@ -952,7 +952,7 @@ library Deploy {
     }
 
     /// @notice Writes vifiUSDC's two parameter rows onto governance: the fees to the Owner, the
-    /// epoch timing to the Curator (#230). Admin-gated and one-shot, so it has to run inside the
+    /// epoch timing to the Curator. Admin-gated and one-shot, so it has to run inside the
     /// deploy broadcast, before `sweepRoles`.
     function bindVaultGovernance(VifiGovernance gov, VifiUSDC vifiUsdc) internal {
         gov.bindVault(address(vifiUsdc));
@@ -1082,7 +1082,7 @@ library Deploy {
     }
 
     /// @notice The Curator's removal of one fully unwound AYC venue, as one call for one Safe transaction.
-    /// @dev The core refuses a venue with principal, a watermark, value, or an unreadable valuation (issue #263).
+    /// @dev The core refuses a venue with principal, a watermark, value, or an unreadable valuation.
     function delistAdapterCall(MetaVifi meta, address venue) internal pure returns (SafeBatch.Call[] memory calls) {
         calls = new SafeBatch.Call[](1);
         calls[0] =
@@ -1090,7 +1090,7 @@ library Deploy {
     }
 
     /// @notice The Curator's move of one listed AYC venue's exposure cap, as one call for one Safe transaction.
-    /// @dev A cut always passes. A raise must fit the ramp (issue #113), so the proposal simulates it first.
+    /// @dev A cut always passes. A raise must fit the ramp, so the proposal simulates it first.
     function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap)
         internal
         pure
@@ -1183,7 +1183,7 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    /// @dev vifi#249 review: refuses a REUSED address that is already bound. `PoolManager.initialize`
+    /// @dev Refuses a REUSED address that is already bound. `PoolManager.initialize`
     /// is permissionless and `ssAMMHook._beforeInitialize` binds one-shot (`ssAMMHook.sol:87-90`), so
     /// a front-runner who deploys this exact salt can also bind it to a key of their own choosing in
     /// the same transaction. That griefs one salt, never a compromise (the hook's own docs already
@@ -1284,7 +1284,7 @@ library Deploy {
     }
 
     /// @notice Deploy through the canonical CREATE2 proxy, or reuse what is already there.
-    /// @dev vifi#249: anyone who sees this call's calldata in the mempool can copy it and land
+    /// @dev Anyone who sees this call's calldata in the mempool can copy it and land
     /// at the mined address first. CREATE2 ties an address to `(deployer, salt, initcode)`, so
     /// code already sitting at the exact address this salt and initcode produce can only have
     /// gotten there by that same salt and initcode: it is byte-identical to what this call would
@@ -1293,7 +1293,7 @@ library Deploy {
     /// a fresh one: the mine functions skip any salt whose address already has code, which is
     /// correct when searching for a NEW, never-used address but wrong for a retry, since it
     /// walks straight past the front-runner's address instead of reusing it. The deploy scripts'
-    /// own retry inputs (vifi#253 review) are what makes that choice, not this function.
+    /// own retry inputs are what makes that choice, not this function.
     function _deployOrReuse(bytes memory initcode, bytes32 salt) private returns (address deployed) {
         address expected = _create2Address(Addresses.CREATE2_PROXY, uint256(salt), keccak256(initcode));
         if (expected.code.length != 0) return expected;
@@ -1431,7 +1431,7 @@ library Deploy {
     /// staleness clock and the factory's freshness check reads it in the same block; no proof can
     /// publish before the request is bound, so `createCurrency` reads `genesis_rate`, which is what
     /// `seedAmountAtGenesis` priced the Issuer's permit at.
-    /// @dev `permit` is the Issuer's signed consent to seed exactly `p` (#235), from
+    /// @dev `permit` is the Issuer's signed consent to seed exactly `p`, from
     /// `sign-issuer-permit`. It rides in the batch's calldata, which is harmless: only the
     /// Curator-gated `createCurrency` can redeem it, for `p`, once.
     function admissionCalls(
@@ -1515,7 +1515,7 @@ library Deploy {
     /// supersedes the getter checks this function used to run (amplification, commitment lock,
     /// pool manager, core, usdc): once the address matches, those are constructor-set
     /// immutables and cannot disagree, the same reasoning `metaVifi`'s header gives for not
-    /// reading back what `new` already guaranteed. (vifi#245)
+    /// reading back what `new` already guaranteed.
     /// @dev THE UNBOUND CHECKS STAY, because they read MUTABLE state no address proof can touch:
     /// a genuine, correctly-built hook can still already be bound to a pool.
     function checkAdmissionHooks(

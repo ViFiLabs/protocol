@@ -86,7 +86,7 @@ abstract contract VifiUSDCStorage {
 
     /// @notice `VifiGovernance`, the `AccessManager` that answers who may call a gated function.
     /// @dev Canon splits the two parameter surfaces: the Owner (a DAO timelock) sets the fees and
-    /// the Curator (a multisig) sets the epoch timing (architecture-map G-50 and D-I; #230).
+    /// the Curator (a multisig) sets the epoch timing (architecture-map G-50 and D-I).
     /// `VifiGovernance.bindVault` writes both rows, the same way `bindMetaVifi` writes the core's.
     /// The Guardian has no row here because the pause it operates is read from `MetaVifi`.
     address internal immutable i_governance;
@@ -164,7 +164,7 @@ abstract contract VifiUSDCStorage {
     mapping(uint64 epoch => uint256 shares) internal epochClaimedShares;
     mapping(uint64 epoch => uint256 assets) internal epochDelivered;
 
-    /// @notice Fees charged but not yet booked into `MetaVifi`'s purse, USDC-6 (#231 review).
+    /// @notice Fees charged but not yet booked into `MetaVifi`'s purse, USDC-6.
     /// @dev Every fee queues here and books once the settlement epoch is funded, as much as the
     /// unreserved float covers, so a fee ranks behind the redeemers and never reverts a strike.
     /// `liveNav()` nets it, so the share price never counts a fee owed but not yet booked.

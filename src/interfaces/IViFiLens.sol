@@ -70,7 +70,7 @@ interface IViFiLens {
     function core() external view returns (MetaVifi core_);
 
     /**
-     * @notice Lens suite version, recorded per deployment (see #63 posture).
+     * @notice Lens suite version, recorded per deployment.
      * @return version_ Semver string, e.g. "1.0.0".
      */
     function version() external pure returns (string memory version_);

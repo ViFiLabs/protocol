@@ -15,10 +15,10 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @notice The Issuer approves Permit2 for exactly its genesis USDC stake and rwaFiat seed, ahead
 /// of signing the permit (`sign-issuer-permit`). The Issuer's own transaction, signed by the
 /// currency file's `issuer`.
-/// @dev THE APPROVALS ALONE MOVE NOTHING (#235). `VifiKeeper.createCurrency` pulls both only
+/// @dev THE APPROVALS ALONE MOVE NOTHING. `VifiKeeper.createCurrency` pulls both only
 /// through Permit2 against the Issuer's signature over the exact currency, so these allowances can
 /// be spent only by a permit the Issuer signed. They stay exact anyway: the stake is
-/// `GenesisMath.issuerUsdc` (issue #336) and the seed is `Deploy.seedAmountAtGenesis`, exact because the
+/// `GenesisMath.issuerUsdc` and the seed is `Deploy.seedAmountAtGenesis`, exact because the
 /// admission batch creates the currency in the same transaction that registers the gate at
 /// `genesis_rate`.
 /// @dev NEEDS NO HOOKS, so it can run any time before admission; the permit cannot, since it signs

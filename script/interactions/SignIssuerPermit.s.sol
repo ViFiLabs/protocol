@@ -8,7 +8,7 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice The Issuer's consent to fund one currency's genesis (issue #235, issue #336): a Permit2 batch
+/// @notice The Issuer's consent to fund one currency's genesis: a Permit2 batch
 /// signature for the USDC stake and the rwaFiat seed, over the exact
 /// `CurrencyParams` the Curator's admission will register and the file's `genesis_rate`, written
 /// for `propose-currency-admission`.

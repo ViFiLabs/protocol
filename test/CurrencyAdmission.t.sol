@@ -279,7 +279,7 @@ contract CurrencyAdmissionTest is Test {
         assertEq(p.varqHook.code.length, varqSize, "varq code unchanged");
     }
 
-    /// @dev vifi#245: a hook contract reports its own settings through plain view calls -
+    /// @dev A hook contract reports its own settings through plain view calls -
     /// amplification, commitment lock, pool manager - so a counterfeit contract could return
     /// whatever a proposal expects. The address a real hook can only reach by CREATE2 is a
     /// function of its exact creation code and constructor arguments, so a mismatched salt (the
@@ -473,7 +473,7 @@ contract CurrencyAdmissionTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              The Issuer's seed permit (#235)               */
+    /*              The Issuer's seed permit               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev A currency's params with real hooks and a funded, Permit2-approved Issuer, as they
@@ -542,7 +542,7 @@ contract CurrencyAdmissionTest is Test {
         permitCheck.check(g.keeper, p, _ngnRate(), permit, seed, 0);
     }
 
-    /// @dev The USDC stake is the second leg of the one signature (issue #336): each of its checks is
+    /// @dev The USDC stake is the second leg of the one signature: each of its checks is
     /// refused by name before a batch is written.
     function test_checkIssuerPermit_refusesACapBelowTheUsdcStake() public {
         (ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit, uint256 seed) = _signedNgn(0);
