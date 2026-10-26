@@ -6,7 +6,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -122,7 +122,7 @@ contract StepAdapterCapTest is ForkFixture {
         uint256 marked = meta.aycMarked(address(venue));
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IMetaVifi.AdapterCapStepped(address(venue), STEP);
+        emit IAYCRegistry.AdapterCapStepped(address(venue), STEP);
         vm.prank(curator);
         meta.stepAdapterCap(address(venue), STEP);
         vm.snapshotGasLastCall("stepAdapterCap");

@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {OracleZkStorage} from "src/oracle/OracleZkStorage.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
@@ -50,7 +49,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             Errors.OracleZk__InvalidProofRequest()
         );
         s_proofRequests[currencyId] = request;
-        emit IMetaVifi.ProofRequestBound(currencyId, request.verifier, request.trustedUrlPrefix, request.parametersHash);
+        emit IOracleZk.ProofRequestBound(currencyId, request.verifier, request.trustedUrlPrefix, request.parametersHash);
     }
 
     /// @inheritdoc IOracleZk
@@ -81,7 +80,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         // forge-lint: disable-next-line(unsafe-typecast) , parseRate refuses zero and anything above uint128, so the cast is exact
         s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt);
         _verify(request.verifier, proof);
-        emit IMetaVifi.RatePublished(currencyId, rate, publishedAt, msg.sender);
+        emit IOracleZk.RatePublished(currencyId, rate, publishedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
         IOracleGate(i_gate).poke(currencyId);
     }

@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -64,8 +63,8 @@ contract OracleGate is OracleGateStorage {
             windowEnd: uint64(block.timestamp) + limits.tauM,
             moveAccumBps: 0
         });
-        emit IMetaVifi.OracleCurrencyRegistered(currencyId, genesisRate);
-        emit IMetaVifi.GuardTuned(
+        emit IOracleGate.OracleCurrencyRegistered(currencyId, genesisRate);
+        emit IOracleGate.GuardTuned(
             currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale
         );
     }
@@ -112,7 +111,7 @@ contract OracleGate is OracleGateStorage {
         // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
         state.acceptedAt = uint64(block.timestamp);
         state.acceptedPublishedAt = publishedAt;
-        emit IMetaVifi.PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
+        emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
         return (true, printRate, DataTypes.RejectReason.NONE);
     }
 
@@ -200,7 +199,7 @@ contract OracleGate is OracleGateStorage {
             state.moveAccumBps = 0;
         }
         state.guard = limits;
-        emit IMetaVifi.GuardTuned(
+        emit IOracleGate.GuardTuned(
             currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale
         );
     }
@@ -218,7 +217,7 @@ contract OracleGate is OracleGateStorage {
         internal
         returns (bool, uint256, DataTypes.RejectReason)
     {
-        emit IMetaVifi.PrintRejected(currencyId, reason, offeredRate);
+        emit IOracleGate.PrintRejected(currencyId, reason, offeredRate);
         return (false, 0, reason);
     }
 

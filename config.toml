@@ -237,7 +237,7 @@ rr_max = "1500000000000000000"
 # Per-venue principal cap in USDC6; zero disables deposits. The first listing in the core's life
 # skips the ramp below, once, so give that venue its intended cap here. Every later listing is
 # refused above ramp.initial_bps of AUM.
-exposure_cap = "0"
+exposure_cap = "500000000000"
 max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
 # ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.
