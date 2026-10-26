@@ -8,7 +8,7 @@ interface IOracleZk {
     /// @notice Emitted when OracleZk stores a verified print; the gate judges it in the same call
     /// @param currencyId The currency
     /// @param rate The proven rate, fiat per USD, WAD
-    /// @param publishedAt The proof's signed observation time
+    /// @param publishedAt The proof's signed observation time, Unix seconds
     /// @param submitter Whoever submitted the proof
     event RatePublished(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, address indexed submitter);
 

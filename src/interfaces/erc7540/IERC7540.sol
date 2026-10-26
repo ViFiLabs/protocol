@@ -1,75 +1,55 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-/// @notice The ERC-7540 sub-interfaces `vifiUSDC` implements, declared here because the standard
-/// is not vendored. Nested under `interfaces/` per AGENTS.md section 1, which puts third-party
-/// interfaces in a subfolder of their own.
-/// @dev THEY CARRY FUNCTIONS AND DELIBERATELY NOT EVENTS. An interface id is the XOR of its
-/// FUNCTION selectors -- events contribute nothing to it (ERC-165) -- so omitting them costs the
-/// ids nothing. It also keeps this file outside the event-surface gate, which admits two
-/// first-party declaration sites under `src/`; `RedeemRequest` and `OperatorSet` stay in
-/// `IVifiUSDC.sol` where that gate expects them.
-/// @dev THE IDS ARE COMPUTED, NEVER HARDCODED. `type(IERC7540Redeem).interfaceId` derives from the
-/// signatures below, so the value this contract publishes and the surface it actually exposes
-/// cannot drift apart. A pasted 4-byte constant can be wrong in a way nothing catches, and a wrong
-/// id is worse than no id: an integrator branches on it and takes the async path against a vault
-/// that does not implement one.
+/// @notice The ERC-7540 interfaces vifiUSDC implements, declared here because the standard is not vendored
+/// @dev Functions only: events do not change an ERC-165 interface id, and RedeemRequest and OperatorSet are
+/// declared in IVifiUSDC. Interface ids are computed from these signatures, never hardcoded, so a published
+/// id cannot drift from the functions behind it
 
-/// @notice ERC-7540's operator model: a controller may authorise another account to act on its
-/// requests and claims.
+/// @notice ERC-7540's operator model: a controller may authorize another account to act on its requests and
+/// claims
 interface IERC7540Operator {
-    /**
-     * @notice Grant or revoke authority over requests and claims.
-     * @param operator Account to authorize; it cannot be the caller.
-     * @param approved True to grant authority.
-     * @return success True on success.
-     */
+    /// @notice Grants or revokes operator's authority over the caller's requests and claims
+    /// @param operator The account to authorize; cannot be the caller
+    /// @param approved True to grant, false to revoke
+    /// @return success True on success
     function setOperator(address operator, bool approved) external returns (bool);
-    /**
-     * @notice Read an operator approval.
-     * @param controller Claim owner.
-     * @param operator Account to check.
-     * @return status True if approved.
-     */
+    /// @notice Returns whether operator may act for controller
+    /// @param controller The claim owner
+    /// @param operator The account to check
+    /// @return status True if approved
     function isOperator(address controller, address operator) external view returns (bool status);
 }
 
-/// @notice ERC-7540's asynchronous redemption leg.
-/// @dev The three functions that define the async redeem surface. `redeem` and `withdraw` are NOT
-/// here: they keep their ERC-4626 selectors and are claimed under that interface's id, which is
-/// the standard's own arrangement rather than an omission.
+/// @notice ERC-7540's asynchronous redemption functions
+/// @dev redeem and withdraw keep their ERC-4626 selectors and are claimed under that interface's id, as the
+/// standard arranges
 interface IERC7540Redeem {
-    /**
-     * @notice Escrow shares in the current epoch without fixing a price.
-     * @dev The owner or its operator must call. The controller receives the claim and need
-     * not accept it. Epoch indices are request ids; zero is never returned. Shares remain
-     * in total supply until fulfilment and bear live NAV changes. No positive final payout
-     * is guaranteed. A zero-payout request cannot block later payable requests.
-     * @param shares 18-decimal shares to escrow.
-     * @param controller Account that receives the claim.
-     * @param owner Account whose shares enter escrow.
-     * @return requestId Shared nonzero epoch index.
-     */
+    /// @notice Escrows owner's shares into the open epoch's redemption batch; the price is set later, at
+    /// fulfilment
+    /// @dev Caller must be owner or an operator of owner; an ERC-20 allowance is not enough. The controller
+    /// receives the claim. The escrowed shares stay in supply and move with the NAV until the epoch is priced,
+    /// and the payout is not guaranteed to be above zero. Reverts while paused or for zero shares
+    /// @param shares The shares to escrow, 18 dp
+    /// @param controller The account that receives the claim
+    /// @param owner The account whose shares are escrowed
+    /// @return requestId The epoch joined, never zero; every request in one epoch shares it
     function requestRedeem(uint256 shares, address controller, address owner) external returns (uint256 requestId);
 
-    /**
-     * @notice Read shares not yet payable.
-     * @dev Live custody losses can return reserved shares to pending payment until backing
-     * recovers. Final zero-payout requests report zero.
-     * @param requestId Epoch index; invalid indices report zero.
-     * @param controller Claim owner.
-     * @return pendingShares 18-decimal shares not currently claimable.
-     */
+    /// @notice Returns the controller's shares in an epoch that are not yet claimable
+    /// @dev Includes funded shares while claims are suspended because the float cannot cover the vault's
+    /// reservations. Zero for a request too small to pay out
+    /// @param requestId The epoch; an invalid id returns zero
+    /// @param controller The claim owner
+    /// @return pendingShares The shares, 18 dp
     function pendingRedeemRequest(uint256 requestId, address controller) external view returns (uint256 pendingShares);
 
-    /**
-     * @notice Read funded shares that current custody backing can pay.
-     * @dev Reservations are fixed promises. Live loss can delay payment until backing
-     * recovers, without changing the fixed epoch price or obligation.
-     * @param requestId Epoch index; invalid indices report zero.
-     * @param controller Claim owner.
-     * @return claimableShares Currently payable 18-decimal shares.
-     */
+    /// @notice Returns the controller's shares in an epoch that can be claimed now
+    /// @dev A priced epoch's price and obligation never change; a loss can suspend claims until the float
+    /// covers the vault's reservations again
+    /// @param requestId The epoch; an invalid id returns zero
+    /// @param controller The claim owner
+    /// @return claimableShares The shares, 18 dp
     function claimableRedeemRequest(uint256 requestId, address controller)
         external
         view
