@@ -337,21 +337,21 @@ check-lp-sender:
 check-issuer-sender:
 	@test -z "$(ISSUER_PASSWORD)" || test -n "$(ISSUER_SENDER)" || { echo "error: could not read ISSUER_ACCOUNT"; exit 1; }
 
-# Step 0, BASE SEPOLIA ONLY. Deploy mock USDC, the fiat leg, and an AYC venue.
-# The fiat metadata comes from the CURRENCY file. The script prints USDC=, VENUE=,
-# and the rwa address for [currency.$(CHAIN_ID)].
-#   make prepare-sepolia-mocks CHAIN_ID=84532 CURRENCY=ngn
+# Step 0, BASE SEPOLIA ONLY. Deploy mock USDC and an AYC venue, once per chain. They do not
+# depend on a currency, so this takes no CURRENCY. The script prints USDC= for deploy-vifi.
+# Each currency's fiat leg is prepare-sepolia-fiat, below.
+#   make prepare-sepolia-mocks CHAIN_ID=84532
 prepare-sepolia-mocks-simulate: check-password check-sender check-rpc
 	@$(SIGN_VIFI) $(FORGE) script script/prepare/PrepareSepoliaMocks.s.sol:PrepareSepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(string)" $(CURRENCY_CONFIG) \
+		--sig "run()" \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 
 prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 	@$(SIGN_VIFI) $(FORGE) script script/prepare/PrepareSepoliaMocks.s.sol:PrepareSepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(string)" $(CURRENCY_CONFIG) \
+		--sig "run()" \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -537,7 +537,7 @@ propose-step-adapter-cap: check-rpc check-core check-adapter
 		--sig "run(address,address,uint256)" $(CORE) $(ADAPTER) $(CAP) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-# Step 0b, BASE SEPOLIA ONLY: deploy a fiat leg for a second currency.
+# Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).
 # The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
 # into [currency.<chainId>] before currency creation.
 #   make prepare-sepolia-fiat-simulate CHAIN_ID=84532 CURRENCY=cop

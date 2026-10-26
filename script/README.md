@@ -112,14 +112,17 @@ file); it must match what the zk feeder prints before ARS is admitted.
 ## Step 0, mocks (Base Sepolia only)
 
 ```
-make prepare-sepolia-mocks CHAIN_ID=84532 CURRENCY=ngn   # MockUSDC, the cNGN MockFiat, MockERC4626
-make prepare-sepolia-fiat  CHAIN_ID=84532 CURRENCY=cop   # one more MockFiat per further currency
+make prepare-sepolia-mocks CHAIN_ID=84532                 # MockUSDC and MockERC4626, once per chain
+make prepare-sepolia-fiat  CHAIN_ID=84532 CURRENCY=ngn    # one MockFiat per currency, the first too
 ```
 
-Each has a `-simulate` twin. The fiat name, symbol and decimals come from the currency file, so
-cTTD and cARS are 18 dp; cNGN (the real Base cNGN's width) and the reused cCOP are 6 dp. The mints are open, so a
+Each has a `-simulate` twin. The first is chain-level and takes no currency, so run it once: a
+second run only deploys a second, unused USDC and venue. The second is currency-level and runs once
+per currency. The fiat name, symbol and decimals come from the currency file, so cTTD and cARS are
+18 dp; cNGN (the real Base cNGN's width) and the reused cCOP are 6 dp. The mints are open, so a
 chain whose network config maps a real USDC or AYC venue is refused. Record each printed `rwa` in the
-currency file's `[currency.84532]` table. Live on Base Sepolia today: `MockUSDC`
+currency file's `[currency.84532]` table. Each script also writes a report under `output/deployments/`:
+`mocks.chain_84532.json` for the first and `fiat.<symbol>.chain_84532.json` for each currency. Live on Base Sepolia today: `MockUSDC`
 `0x7b0517D2fef353BeD26Dbe012cd7b0F089C48563`, `MockERC4626` `0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5`,
 and 6-dp cNGN `0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2`.
 The mock USDC has an open mint. Give the LP account enough mock USDC before `fund-float`;
