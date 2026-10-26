@@ -78,7 +78,7 @@ issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 theta_min = "50000000000000000"
 
 # The rwaFiat leg's own ERC-20 metadata, read by the testnet mock deploys
-# (`PrepareSepoliaMocks`, `PrepareSepoliaFiat`). A real chain's token carries its own name, symbol and
+# (`PrepareSepoliaFiat`). A real chain's token carries its own name, symbol and
 # decimals; this is what the mock is deployed with, so the deploy takes no metadata arguments.
 #
 # ANY WIDTH UP TO 18 IS VALID. `ssAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
@@ -169,7 +169,7 @@ tick_spacing = 60
 rwa = "0x46C85152bFe9f96829aA94755D9f915F9B10EF5F"
 premium = "66450000000000000000"
 
-# Base Sepolia uses the `MockFiat` from `PrepareSepoliaMocks`.
+# Base Sepolia uses the `MockFiat` from `PrepareSepoliaFiat`.
 # Its premium is 5% of the planned gate genesis rate.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"
