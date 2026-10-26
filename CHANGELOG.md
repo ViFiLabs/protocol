@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1](https://github.com/ViFiLabs/protocol/compare/v0.2.0...v0.2.1) (2026-10-26)
+
+
+### Bug Fixes
+
+* **core:** refactor - split the core interface into per-domain slices ([4d32631](https://github.com/ViFiLabs/protocol/commit/4d3263140227c7734cc2fdc2223d09bc1baf0a02))
+* **core:** toll the cure window on global pause, pay the last claim ([b8254d9](https://github.com/ViFiLabs/protocol/commit/b8254d94ace13d70dfce49b21d19238646b18516))
+* split the Sepolia mocks into a chain step and a currency step ([09ef392](https://github.com/ViFiLabs/protocol/commit/09ef392ae383ba8b941d93cc902be0decfc09db0))
+
 ## [0.2.0](https://github.com/ViFiLabs/protocol/compare/v0.1.0...v0.2.0) (2026-10-25)
 
 
