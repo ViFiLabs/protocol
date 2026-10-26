@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {FT} from "src/tokens/FT.sol";
+import {RT} from "src/tokens/RT.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+
 library DataTypes {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         AYC types                          */
@@ -128,5 +133,40 @@ library DataTypes {
         Checkpointed, // a new breach was recorded and the grace window started
         Curing, // a recorded breach is still inside its grace window
         Closed // the grace window passed; enforceTermination terminates the currency on this outcome
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Registry types                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's full registry entry
+    /// @dev The fields from `provision` to `genesisOr` are the registration parameters the genesis
+    /// was built from. `ssammKey` and `varqKey` are v4 pool keys, not addresses. The fields after
+    /// `qU` were appended to keep the storage layout, so new fields go last.
+    struct Currency {
+        FT ft;
+        RT rt;
+        IRateSource rateSource;
+        PoolKey vpammKey;
+        bool ftIsCurrency0;
+        PoolKey ssammKey;
+        address rwaFiat;
+        address issuer;
+        uint256 provision;
+        uint256 premium;
+        uint256 buffer;
+        uint256 gamma; // the fee rate, WAD
+        uint256 alphaBps; // alpha, the vault's share of it, bps; beta = 1 - alpha is derived
+        uint256 genesisOr;
+        uint256 sU; // S_U, escrowed dollars behind this currency's claims, USDC 6 dp
+        uint256 zF; // Z_F, the parked fiat book, WAD
+        uint256 zR; // Z_R, the parked redemption book, WAD
+        uint256 hU; // H_U, hub USD — allocated to this VFE, not yet deployed, USDC 6 dp
+        uint256 qU; // Q_U, the alpha-share of fees — the vault LPs' income, USDC 6 dp
+        uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
+        bool terminated; // the termination touch has run on this entry; the venue is closed
+        uint256 lockedD; // the terminal rate-lock, `D = P_R + rho` at that moment, WAD
+        PoolKey varqKey; // the VARQ pool, USDC against this FT, priced by its `VARQHook`
+        uint256 xR; // X_R, the RT the core has settled into the vpAMM net of what it took back, WAD
     }
 }

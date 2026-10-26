@@ -9,6 +9,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The airlock's first boundary, canon `core-maths.md` §5.4: `A_U <-> H_U`, the
 /// float leg, and the access invariant it is what makes enforceable.
@@ -127,7 +128,7 @@ contract AirlockTest is ForkFixture {
     /// `E_U` reduced to the two buckets this POC keeps. Written out over the registry rather
     /// than read off the core, so a core that forgot to count a bucket cannot agree with it.
     function _mU(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return meta.aU() + c.sU + c.hU;
     }
 
@@ -153,7 +154,7 @@ contract AirlockTest is ForkFixture {
     /// value was measured in.
     function test_split_doesNotMoveNavL() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         emit log_named_uint("navL() before the split (measured on the pre-split build)", NAV_L_BEFORE_THE_SPLIT);
         emit log_named_uint("navL() after                                            ", meta.navL());
@@ -283,7 +284,7 @@ contract AirlockTest is ForkFixture {
     /// row too, so all four assertions below are Definition 10 read straight off the entry.
     function test_genesis_matchesDefinition10() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
         assertEq(_cU(meta, id), g.cU / 1e12, "C_U is GenesisMath's own buffer, floored to 6 dp");

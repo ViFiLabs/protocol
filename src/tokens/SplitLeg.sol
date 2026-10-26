@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice One leg of a split: an 18-decimal ERC20 that only the core may mint or burn.
 /// @dev 18 decimals regardless of the corridor's fiat convention: the core's maths is
@@ -9,7 +10,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 /// @dev IT IS A BASE, AND `FT`/`RT` REMAIN TWO TYPES, WHICH IS THE POINT. The two legs were
 /// character-for-character identical below their notice line, so one contract deployed twice
 /// would have been shorter still. It would also have deleted a guard no parameter can
-/// replicate, because this one is enforced by the COMPILER: `MetaVifi.Currency` holds them as
+/// replicate, because this one is enforced by the COMPILER: `DataTypes.Currency` holds them as
 /// `FT ft; RT rt;` and the core pairs the two through thirty-odd `ftIsCurrency0` ternaries,
 /// with `ViFiFactory.createCurrency` typing its locals the same way. Under one type every one
 /// of those pairings type-checks when TRANSPOSED. The duplication is therefore collapsed

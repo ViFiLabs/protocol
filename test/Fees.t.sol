@@ -9,6 +9,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Canon's fee on BOTH paths: one rate `gamma`, split `alpha`/`beta` between two
 /// claimants (`core-maths.md:107`, `alpha + beta = 1`) and booked into `Q_U` and `B_U`.
@@ -138,7 +139,7 @@ contract FeesTest is RouteTest {
     /// @dev Drives `contraction` inside the swapper's lock, `Contraction.t.sol`'s own routine:
     /// `exitF` sits on the swapper, which pays it through the callback.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         vm.prank(holder);
         c.ft.transfer(address(router), exitF);
         usdcOut = router.contraction(id, exitF, to);
@@ -155,7 +156,7 @@ contract FeesTest is RouteTest {
         address payee = makeAddr("payee");
         arm.ftOut = _expansion(id, usdcIn, holder);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 sRBefore = c.rt.totalSupply();
         uint256 sFBefore = c.ft.totalSupply();
         uint256 sUBefore = c.sU;
@@ -212,7 +213,7 @@ contract FeesTest is RouteTest {
         emit log_named_uint("alpha share -> Q_U          ", alphaShare);
         emit log_named_uint("beta  share -> B_U          ", betaShare);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(fee, 30e6, "30 bps of a 10,000 USDC entry is 30 USDC");
         assertEq(c.qU, alphaShare, "Q_U took the alpha share");
         assertEq(c.bU, betaShare, "B_U took the beta share");
@@ -232,7 +233,7 @@ contract FeesTest is RouteTest {
     /// struct literal rather than zeroing them in `registerCurrency`.
     function test_fees_genesisBooksNothingIntoEitherBucket() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.gamma, GAMMA_30BPS, "the entry really does carry a live fee rate");
         assertEq(c.qU, 0, "Q_U opens empty");
         assertEq(c.bU, 0, "B_U opens empty");
@@ -290,7 +291,7 @@ contract FeesTest is RouteTest {
         assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "the floor would have charged nothing here");
         assertEq(_expectedFee(cliff - 1, GAMMA_30BPS), 1, "the ceiling charges one unit");
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 eUBefore = c.sU + c.hU + c.qU + c.bU;
         uint256 ftOut = _expansion(id, cliff - 1, makeAddr("user"));
         c = meta.currency(id);
@@ -311,7 +312,7 @@ contract FeesTest is RouteTest {
     /// floor is its router's minimum, not the core's (#101).
     function test_fees_aOneUnitEntryIsAllFee() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 supplyBefore = c.ft.totalSupply();
         uint256 bucketsBefore = c.qU + c.bU;
 
@@ -337,7 +338,7 @@ contract FeesTest is RouteTest {
         _expansion(id, FEE_IN, makeAddr("user"));
         arm.navDelta = int256(meta.navL()) - int256(navBefore);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         arm.qU = c.qU;
         arm.bU = c.bU;
         arm.fee = c.qU + c.bU;
@@ -432,7 +433,7 @@ contract FeesTest is RouteTest {
         _emptyTheBook(empty);
         uint256 indexBefore = meta.rentIndex(empty);
         _expansion(empty, FEE_IN, makeAddr("user"));
-        MetaVifi.Currency memory folded = meta.currency(empty);
+        DataTypes.Currency memory folded = meta.currency(empty);
         assertEq(folded.qU, fee, "the whole fee folded into the vault's share");
         assertEq(folded.bU, 0, "no rent accrued to a book with no holder");
         assertEq(meta.rentIndex(empty), indexBefore, "and the accumulator did not move for the locked row");
@@ -440,7 +441,7 @@ contract FeesTest is RouteTest {
         bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
         assertGt(hook.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "the second currency's Guarantor book is live");
         _expansion(live, FEE_IN, makeAddr("user"));
-        MetaVifi.Currency memory seeded = meta.currency(live);
+        DataTypes.Currency memory seeded = meta.currency(live);
         assertEq(seeded.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "and there the split is honoured");
         assertEq(seeded.bU, fee - Math.mulDiv(fee, ALPHA_60PCT, 10_000), "beta's share really is rent");
         assertGt(seeded.bU, 0, "not vacuous: the unfolded branch books a nonzero B_U");
@@ -494,7 +495,7 @@ contract FeesTest is RouteTest {
 
         _expansion(id, FEE_IN, makeAddr("user"));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.sU - sUBefore, FEE_IN, "S_U rose by the whole input, with no fee taken off it");
         assertEq(c.qU, 0, "Q_U untouched");
         assertEq(c.bU, 0, "B_U untouched");
@@ -527,7 +528,7 @@ contract FeesTest is RouteTest {
 
         _expansion(id, FEE_IN, makeAddr("user"));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertGt(c.qU, 0, "not vacuous: the entry really booked into Q_U");
         assertGt(c.bU, 0, "and into B_U");
 
@@ -626,7 +627,7 @@ contract FeesTest is RouteTest {
     /// asserts a working entry at the boundary and not just the absence of a revert.
     function test_createCurrency_acceptsTheCeilingFeeAndTheWholeAlphaShare() public {
         bytes32 id = _createFeeNgn("NGN", MAX_GAMMA, ALL_ALPHA);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.gamma, MAX_GAMMA, "gamma at canon's 5% ceiling is a legal registration");
         assertEq(c.alphaBps, ALL_ALPHA, "and so is alpha = 1");
     }
@@ -776,7 +777,7 @@ contract FeesTest is RouteTest {
         t.usdcOut = arm.usdcOut;
         t.exitFee = arm.qU + arm.bU;
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         t.qU = c.qU;
         t.bU = c.bU;
         t.entryFee = (c.qU + c.bU) - t.exitFee;

@@ -230,7 +230,7 @@ contract RLocationInvariantTest is ForkFixture {
 
     /// @notice The ledger is the pool's real holding, to the wei, after every call.
     function invariant_xRLedgerIsThePoolsHolding() public view {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), "X_R ledger == the RT the PoolManager holds");
     }
 
@@ -243,7 +243,7 @@ contract RLocationInvariantTest is ForkFixture {
     /// @notice The parked book is the core's real holding, so the two ledgers between them place
     /// every unit of `S_R`.
     function invariant_zRIsTheCoresHolding() public view {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.zR, c.rt.balanceOf(address(meta)), "Z_R == the RT the core holds");
         assertEq(c.rt.totalSupply(), c.xR + c.zR, "S_R = X_R + Z_R");
     }

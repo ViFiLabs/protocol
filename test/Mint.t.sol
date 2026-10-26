@@ -148,7 +148,7 @@ contract MintTest is ForkFixture {
     /// not there, which is over-marking, which inflates the vault's share price. A book
     /// claiming less is a donation the protocol declines to count, and is safe.
     function _assertParkedBooksAreCovered(bytes32 id, string memory when) internal view {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertGe(c.ft.balanceOf(address(meta)), c.zF, string.concat("the core holds at least Z_F ", when));
         assertGe(c.rt.balanceOf(address(meta)), c.zR, string.concat("the core holds at least Z_R ", when));
     }
@@ -192,7 +192,7 @@ contract MintTest is ForkFixture {
     /// besides the pool.
     function test_mint_mintsFtAtTheRate() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         // Snapshotted as numbers, not as a struct: `c.ft` is the live token, so reading a
         // balance off it after the mint would re-read the post-state and net to zero.
         uint256 ftHeld = c.ft.balanceOf(address(meta));
@@ -219,9 +219,9 @@ contract MintTest is ForkFixture {
     /// the dollars in -- is `test_mint_raisesNavLByExactlyTheDollarsIn` below.
     function test_mint_mintsIntoTheParkedBooks() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         _mint(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.zR - before.zR, MINT_IN * 1e12, "the R leg parks, it does not leave");
         assertEq(c.zF - before.zF, Math.mulDiv(MINT_IN * 1e12, _oR(meta, id), 1e18), "and so does the fiat leg");
         _assertParkedBooksAreCovered(id, "after a mint");
@@ -235,7 +235,7 @@ contract MintTest is ForkFixture {
         hookTau = 1 days; // the Issuer walks out of its genesis book below
         bytes32 id = _createNgn();
         _mint(id, MINT_IN);
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         // Not vacuous: both books are non-empty before the donation, so "unchanged" is a
         // real claim about a real number rather than about two zeroes.
         assertGt(before.zF, 0, "Z_F is booked before the donation");
@@ -248,7 +248,7 @@ contract MintTest is ForkFixture {
         vm.prank(issuer);
         IERC20(address(before.ft)).transfer(address(meta), 1_000e18);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.zF, before.zF, "a donation does not move Z_F");
         assertEq(c.zR, before.zR, "nor Z_R");
         assertGt(c.ft.balanceOf(address(meta)), c.zF, "the balance moved and the ledger did not");
@@ -347,13 +347,13 @@ contract MintTest is ForkFixture {
     /// `M_U = A_U + Sum E_U(i)` (`core-maths.md:153`).
     function test_mint_booksTheDollarsAsEscrowNotFloat() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 floatBefore = meta.aU();
         uint256 heldBefore = IERC20(Addresses.USDC).balanceOf(address(meta));
 
         _mint(id, MINT_IN);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.sU - before.sU, MINT_IN, "S_U rises by exactly the dollars in");
         assertEq(meta.aU(), floatBefore, "the float is untouched");
         assertEq(meta.maxDraw(), floatBefore, "so the strategy cannot withdraw the escrow");
@@ -414,7 +414,7 @@ contract MintTest is ForkFixture {
     /// exact arithmetic does not.
     function test_genesis_booksTheParkedLayer() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
         assertEq(c.sU, (g.xR + g.cU) / 1e12, "S_U is the whole provision: the mint leg and the buffer");
@@ -454,7 +454,7 @@ contract MintTest is ForkFixture {
     }
 
     function _assertRLocation(bytes32 id, string memory when) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         emit log_named_string("--- S_R = X_R + Z_R", when);
         emit log_named_uint("S_R (totalSupply)", c.rt.totalSupply());

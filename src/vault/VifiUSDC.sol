@@ -19,12 +19,7 @@ import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
-
-/// @notice The core's bound keeper and legacy venue, read until the admin slice declares them
-interface ICoreBindings {
-    function keeper() external view returns (address);
-    function adapter() external view returns (address);
-}
+import {IBindings} from "src/interfaces/core/IBindings.sol";
 
 /// @notice The one `VifiKeeper` door this vault calls: `MetaVifi.markYield` inside a fresh lock.
 interface IVifiKeeperMark {
@@ -528,7 +523,7 @@ contract VifiUSDC is
     /// a higher nav previews no more shares for a deposit and no fewer assets for a mint.
     function _previewNav() internal view returns (uint256) {
         (uint256 live,,) = IAYCRegistry(i_metaVifi).aycStatus();
-        uint256 marked = IRealizer(i_metaVifi).aycMarked(ICoreBindings(i_metaVifi).adapter());
+        uint256 marked = IRealizer(i_metaVifi).aycMarked(address(IBindings(i_metaVifi).adapter()));
         return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
     }
 
@@ -673,7 +668,7 @@ contract VifiUSDC is
     function _markBeforePricing() internal {
         (,, bool lossMarked) = ICustodian(i_metaVifi).vaultLiquidity();
         if (!lossMarked) revert Errors.Vault__LossNotMarked();
-        IVifiKeeperMark(ICoreBindings(i_metaVifi).keeper()).markYield();
+        IVifiKeeperMark(IBindings(i_metaVifi).keeper()).markYield();
     }
 
     function _checkDeposit(uint256 assets) internal view {

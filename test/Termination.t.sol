@@ -110,7 +110,7 @@ contract ThetaLockProbe is IUnlockCallback {
         require(msg.sender == address(poolManager));
         uint256 notional = abi.decode(data, (uint256));
 
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         PoolKey memory key = c.varqKey;
         bool ftIsCurrency0 = V4Currency.unwrap(key.currency0) == address(c.ft);
         V4Currency usdcLeg = ftIsCurrency0 ? key.currency1 : key.currency0;
@@ -225,7 +225,7 @@ contract ThetaStraddle is IUnlockCallback {
         external
         returns (DataTypes.ThetaOutcome outcome)
     {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         IERC20(address(c.ft)).forceApprove(address(keeper), ftAmount);
         IERC20(c.rwaFiat).forceApprove(address(keeper), fiatAmount);
         keeper.addLiquidity(id, ftAmount, fiatAmount, 0);
@@ -235,7 +235,7 @@ contract ThetaStraddle is IUnlockCallback {
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         require(msg.sender == address(poolManager));
         (bytes32 id, bool rwaIn, uint256 amountIn) = abi.decode(data, (bytes32, bool, uint256));
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (address tokenIn, address tokenOut) = rwaIn ? (c.rwaFiat, address(c.ft)) : (address(c.ft), c.rwaFiat);
         bool zeroForOne = V4Currency.unwrap(c.ssammKey.currency0) == tokenIn;
 
@@ -386,7 +386,7 @@ contract TerminationTest is ForkFixture {
         id = _fundedCurrency(buffer, currencyName, MINT_IN);
         meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertGt(c.qU, 0, "not vacuous: Q_U is a real bucket for the partition to collapse");
         assertGt(c.bU, 0, "not vacuous: B_U is a real bucket for the partition to leave alone");
         assertEq(c.hU, HUB_PUSH, "not vacuous: H_U is non-empty BEFORE the call, not just during it");
@@ -449,7 +449,7 @@ contract TerminationTest is ForkFixture {
     uint256 internal lastAddGas;
 
     function _addGuarantor(bytes32 id, address who, uint256 ftAmount) internal returns (uint256 minted) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 fiatAmount = ftAmount / 1e12;
 
         deal(address(c.ft), who, ftAmount);
@@ -500,7 +500,7 @@ contract TerminationTest is ForkFixture {
     /// @dev `Contraction.t.sol`'s `_contraction`: moves the holder's fiat onto the swapper, which
     /// pays it through the callback inside its lock.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         vm.prank(holder);
         IERC20(address(c.ft)).transfer(address(router), exitF);
         usdcOut = router.contraction(id, exitF, to);
@@ -552,7 +552,7 @@ contract TerminationTest is ForkFixture {
     /// four fields rather than off any contract helper: a test that asked the contract for the
     /// sum it is checking would agree with it however wrong it was.
     function _escrowOf(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return c.sU + c.qU + c.bU + c.hU;
     }
 
@@ -587,7 +587,7 @@ contract TerminationTest is ForkFixture {
     function _vaultClaim(bytes32[] memory ids) internal view returns (uint256 total) {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            DataTypes.Currency memory c = meta.currency(ids[i]);
             if (c.terminated) continue;
             total += c.hU + c.qU + _cU(meta, ids[i]);
         }
@@ -662,7 +662,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminable();
         _cosign(id);
         address curator = _appointCurator();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 leak = c.ft.balanceOf(address(meta)) - c.zF + 1;
         vm.prank(address(meta));
         c.ft.transfer(makeAddr("sink"), leak);
@@ -847,14 +847,14 @@ contract TerminationTest is ForkFixture {
     /// escrow left standing is the ceiled user claim (ruling 2026-10-08).
     function test_terminate_sweepsTheWholePurseIntoTheVaultsTake() public {
         bytes32 id = _terminable();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 purse = _cU(meta, id);
         uint256 lockedD = _dMark(meta, id);
         assertEq(purse, PROVISION / 2, "not vacuous: there is a real purse for the partition to sweep");
 
         (uint256 take, uint256 wF) = _declareReadingWF(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertGt(take, before.qU + before.hU + purse, "the take carries the exercise and the parked mark as well");
         assertEq(
             take, before.qU + before.hU + before.sU - c.sU, "and it is exactly Q_U + H_U + all of S_U above the claim"
@@ -869,12 +869,12 @@ contract TerminationTest is ForkFixture {
     function test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty() public {
         bytes32 id = _genesis(ZETA_NONE, "KES");
         assertEq(_cU(meta, id), 0, "a zeta = 0 genesis opens at RR = 1, so there is no purse");
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 lockedD = _dMark(meta, id);
 
         (uint256 take, uint256 wF) = _declareReadingWF(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(take, before.qU + before.hU + before.sU - c.sU, "with no purse the take is the escrow above the claim");
         assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow lands on the user claim, not below it");
         assertEq(
@@ -1140,8 +1140,8 @@ contract TerminationTest is ForkFixture {
         meta.claimFiat(dead, fiat / 2);
         assertGt(_cU(meta, dead), 0, "not vacuous: the closed escrow reads as headroom to the bare identity");
 
-        MetaVifi.Currency memory deadBefore = meta.currency(dead);
-        MetaVifi.Currency memory liveBefore = meta.currency(live);
+        DataTypes.Currency memory deadBefore = meta.currency(dead);
+        DataTypes.Currency memory liveBefore = meta.currency(live);
         uint256 headroomLiveBefore = _cU(meta, live);
         assertGt(headroomLiveBefore, 0, "not vacuous: the live sibling has a real purse to spend");
 
@@ -1152,7 +1152,7 @@ contract TerminationTest is ForkFixture {
 
         assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
-        MetaVifi.Currency memory deadAfter = meta.currency(dead);
+        DataTypes.Currency memory deadAfter = meta.currency(dead);
         assertEq(deadAfter.sU, deadBefore.sU, "the closed entry's purse did not move");
         assertEq(deadAfter.hU, deadBefore.hU, "nor its hub");
         assertEq(deadAfter.qU, deadBefore.qU, "nor its fees");
@@ -1162,7 +1162,7 @@ contract TerminationTest is ForkFixture {
             "and S_R, which the seniority ordering rests on, did not move either"
         );
 
-        MetaVifi.Currency memory liveAfter = meta.currency(live);
+        DataTypes.Currency memory liveAfter = meta.currency(live);
         assertEq(liveAfter.hU, 0, "the live sibling's hub is gone");
         assertEq(liveAfter.qU, 0, "and its fees");
         assertEq(
@@ -1198,7 +1198,7 @@ contract TerminationTest is ForkFixture {
         uint256 liveCapacity = _capacity(live);
         assertGt(liveCapacity, 0, "not vacuous: the live sibling has real removable depth for stage 3a to raise");
 
-        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+        DataTypes.Currency memory deadBefore = meta.currency(dead);
 
         // Strictly between the real vaultClaim (excludes dead) and what the pre-fix total would
         // have reported (real + dead's whole surfaced headroom) -- the exact window the skip
@@ -1210,7 +1210,7 @@ contract TerminationTest is ForkFixture {
 
         assertGt(realized, 0, "stage 3a actually raised something, rather than the guard wrongly refusing it");
 
-        MetaVifi.Currency memory deadAfter = meta.currency(dead);
+        DataTypes.Currency memory deadAfter = meta.currency(dead);
         assertEq(deadAfter.sU, deadBefore.sU, "the closed entry's purse did not move");
         assertEq(deadAfter.hU, deadBefore.hU, "nor its hub");
         assertEq(deadAfter.qU, deadBefore.qU, "nor its fees");
@@ -1398,7 +1398,7 @@ contract TerminationTest is ForkFixture {
         _addGuarantor(id, g, 1e24);
         _declare(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertTrue(c.terminated, "not vacuous: the venue really is closed");
         ssAMMHook hookOf = ssAMMHook(address(c.ssammKey.hooks));
         uint256 ftBefore = IERC20(address(c.ft)).balanceOf(g);
@@ -1528,7 +1528,7 @@ contract TerminationTest is ForkFixture {
     /// @dev One claim: reads the CURRENT state, asks the reference what it expects, drives the
     /// real claim, and checks `usdcOut`, and that neither the R supply nor the parked book moved.
     function _assertClaimFiatMatchesReference(bytes32 id, address holder, uint256 fiatAmount) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256[3] memory want = _referenceClaimFiat(c.lockedD, c.sU, fiatAmount);
         assertEq(want[2], 0, "not vacuous: the reference admits this claim");
 
@@ -1537,7 +1537,7 @@ contract TerminationTest is ForkFixture {
         uint256 usdcOut = meta.claimFiat(id, fiatAmount);
 
         assertEq(usdcOut, want[0], "usdcOut matches the reference");
-        MetaVifi.Currency memory c2 = meta.currency(id);
+        DataTypes.Currency memory c2 = meta.currency(id);
         assertEq(c2.rt.totalSupply(), supplyBefore - want[1], "the R supply moved by exactly what the reference burns");
         assertEq(c2.zR, 0, "and the parked R book stays empty, as the touch left it");
     }
@@ -1586,7 +1586,7 @@ contract TerminationTest is ForkFixture {
     /// real close, and checks the vault's take, the float, and every ledger field the partition
     /// touches against it.
     function _assertTerminateMatchesReference(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity) =
             _vpammPositionState(c.vpammKey);
 
@@ -1611,7 +1611,7 @@ contract TerminationTest is ForkFixture {
 
         uint256 take = _declare(id);
 
-        MetaVifi.Currency memory c2 = meta.currency(id);
+        DataTypes.Currency memory c2 = meta.currency(id);
         assertEq(take, want[0], "vaultTake matches the reference");
         assertEq(meta.aU(), want[1], "the float landed exactly where the reference predicted");
         assertEq(c2.zR, want[7], "Z_R after matches the reference, through the pull and the exercise");
@@ -1708,7 +1708,7 @@ contract TerminationTest is ForkFixture {
     /// registry-level, not per-currency, so the field here is unused and left zero; it is
     /// passed to the script separately, once, by `_referenceNavL`.
     function _currencyMarkParams(bytes32 id) internal view returns (TerminateReferenceParams memory p) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity) =
             _vpammPositionState(c.vpammKey);
         p = TerminateReferenceParams({
@@ -1784,7 +1784,7 @@ contract TerminationTest is ForkFixture {
         uint256 navBefore = meta.navL();
         assertGt(navBefore, 0, "not vacuous: there is a share price before the collection");
 
-        MetaVifi.Currency memory entry = meta.currency(id);
+        DataTypes.Currency memory entry = meta.currency(id);
         uint256 issuerFiat = entry.ft.balanceOf(issuer);
         // What the two of them hold is everything CLAIMABLE. The remainder is the protocol's own
         // dust: the wei the unwind left in the pool and in the core's own balance, and the ssAMM
@@ -1798,7 +1798,7 @@ contract TerminationTest is ForkFixture {
         vm.prank(issuer);
         meta.claimFiat(id, issuerFiat);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.ft.balanceOf(holder), 0, "the holder collected all of it");
         assertEq(c.ft.balanceOf(issuer), 0, "and so did the issuer");
         assertEq(c.zR, 0, "the parked R book has been empty since the touch");
@@ -2320,7 +2320,7 @@ contract TerminationTest is ForkFixture {
 
         _declare(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(meta.navLP(id), 0, "the position mark is gone");
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R still, which the P step also asserts");
@@ -2342,7 +2342,7 @@ contract TerminationTest is ForkFixture {
 
         (, uint256 wF) = _declareReadingWF(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertLt(c.ft.totalSupply(), sFBefore, "not vacuous: fiat really was burned");
         assertGe(c.ft.totalSupply(), wF, "no holder's fiat was: the circulating claim stands whole");
         assertLt(c.ft.totalSupply() - wF, 1e6, "and what stands beside it is the pool's stranded wei");
@@ -2362,14 +2362,14 @@ contract TerminationTest is ForkFixture {
     /// `ceil(W_F / lockedD)` is what refuses a partition that kept too much or too little.
     function test_terminate_conservesTheEscrowIntoTheThreeClaims() public {
         bytes32 id = _terminable();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 eBefore = before.sU + before.qU + before.bU + before.hU;
         uint256 floatBefore = meta.aU();
         uint256 lockedD = _dMark(meta, id);
 
         (uint256 take, uint256 wF) = _declareReadingWF(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(meta.aU() - floatBefore, take, "the vault's take is what reached the float");
         assertEq(take + c.bU + c.sU, eBefore, "E_U = Delta A_U + B_U + S_U, exactly");
         assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow left standing IS the user claim");
@@ -2383,7 +2383,7 @@ contract TerminationTest is ForkFixture {
     /// Vault -> Beta -> Fiat seniority (`:429`), and it is the quietest thing this code could do.
     function test_terminate_collapsesTheVaultShareAndHoldsTheOthersStatic() public {
         bytes32 id = _terminable();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 betaBefore = before.bU;
         assertGt(before.qU, 0, "not vacuous: there is alpha-share income to collapse");
         assertGt(before.hU, 0, "not vacuous: there is a hub to collapse");
@@ -2391,7 +2391,7 @@ contract TerminationTest is ForkFixture {
 
         _declare(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.qU, 0, "Q_U collapsed");
         assertEq(c.hU, 0, "H_U collapsed: the hub is the corridor, not a resting place");
         assertEq(c.bU, betaBefore, "B_U held static -- the rent awaits collection");
@@ -2432,7 +2432,7 @@ contract TerminationTest is ForkFixture {
 
         _declare(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.zR, 0, "Z_R is cancelled");
         assertEq(c.zF, 0, "and so is the parked fiat dust the exercise floored");
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
@@ -2465,7 +2465,7 @@ contract TerminationTest is ForkFixture {
     /// backing bound does not move, because a relocation of buckets moves no dollars.
     function test_terminate_releasesTheParkedMarkToTheFloat() public {
         bytes32 id = _terminable();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 eBefore = before.sU + before.qU + before.bU + before.hU;
         uint256 floatBefore = meta.aU();
         uint256 mBefore = _mU(id);
@@ -2474,7 +2474,7 @@ contract TerminationTest is ForkFixture {
 
         (uint256 take, uint256 wF) = _declareReadingWF(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(meta.aU() - floatBefore, take, "the take reached the float");
         assertEq(take + c.bU + c.sU, eBefore, "E_U = Delta A_U + B_U + S_U, exactly");
 
@@ -2530,7 +2530,7 @@ contract TerminationTest is ForkFixture {
     /// @dev Killed by: the old rule, which cancelled `d_F / P_R` of parked R on every claim.
     function test_claimFiat_burnsNoR() public {
         (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 supplyBefore = c.rt.totalSupply();
 
         vm.recordLogs();
@@ -2764,7 +2764,7 @@ contract TerminationTest is ForkFixture {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
-        MetaVifi.Currency memory a = meta.currency(drained);
+        DataTypes.Currency memory a = meta.currency(drained);
         uint256 reserveAtGenesis = Math.mulDiv(a.ft.balanceOf(issuer), 1e18, _pR(meta, drained));
         assertGt(reserveAtGenesis, 1e22, "not vacuous: the senior reserve starts at W_F/P_R, ten thousand R");
 
@@ -2783,7 +2783,7 @@ contract TerminationTest is ForkFixture {
 
         _close(drained);
 
-        MetaVifi.Currency memory c = meta.currency(drained);
+        DataTypes.Currency memory c = meta.currency(drained);
         assertEq(c.zR, 0, "the parked R is cancelled, whichever leg bound the exercise");
         assertEq(c.zF, 0, "and so is the parked fiat");
         assertLt(c.rt.totalSupply(), 1e12, "S_R is the pool's wei, under one raw unit");
@@ -2809,7 +2809,7 @@ contract TerminationTest is ForkFixture {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
-        MetaVifi.Currency memory a = meta.currency(drained);
+        DataTypes.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0);
@@ -3102,7 +3102,7 @@ contract TerminationTest is ForkFixture {
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 gain = 500e6;
         _repriceVenue(marked + gain);
-        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+        DataTypes.Currency memory deadBefore = meta.currency(dead);
         uint256 liveBefore = meta.currency(live).sU;
         assertGt(_escrowOf(dead), 0, "not vacuous: the closed entry carries escrow a split could credit");
         assertEq(deadBefore.zR, 0, "and its parked R is cancelled: what it holds is the user claim and the rent");
@@ -3182,7 +3182,7 @@ contract TerminationTest is ForkFixture {
     function test_markYield_leavesTheClosedEscrowAloneWhenThePurseStageRuns() public {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
-        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+        DataTypes.Currency memory deadBefore = meta.currency(dead);
         uint256 betaA = meta.currency(liveA).bU;
         uint256 betaB = meta.currency(liveB).bU;
         uint256 purseA = _cU(meta, liveA);
@@ -3289,7 +3289,7 @@ contract TerminationTest is ForkFixture {
     /// not the exit maths' fee-0 assumption, which is #285's.
     function test_rLocation_survivesAProtocolFeeCollectedOutOfThePoolManager() public {
         bytes32 id = _terminable();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         V4Currency rt = V4Currency.wrap(address(c.rt));
 
         _setvpAMMProtocolFee(c.vpammKey, MAX_PROTOCOL_FEE);
@@ -3320,7 +3320,7 @@ contract TerminationTest is ForkFixture {
         keeper.removeDepth(id, (HUB_PUSH / 4) * 1e12);
         _declare(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertTrue(c.terminated, "terminate completed");
         assertEq(c.rt.totalSupply(), c.xR + c.zR, "S_R = X_R + Z_R over the core's own ledgers");
     }
@@ -3398,7 +3398,7 @@ contract TerminationTest is ForkFixture {
         vm.prank(curator);
         uint256 vaultTake = keeper.declareTermination(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.lockedD, expectedD, "the rate lock is `D` at the moment of the call");
         assertEq(c.qU, 0, "the Vault's fee share collapsed");
         assertEq(c.hU, 0, "and so did the hub");
@@ -3558,7 +3558,7 @@ contract TerminationTest is ForkFixture {
     /// @dev The fiat a sale into `id`'s ssAMM book needs to drain the rwa leg below the floor: the
     /// rwa leg in WAD, plus 10% for the curve.
     function _ftToDrainTheBook(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         ssAMMHook hook = ssAMMHook(address(c.ssammKey.hooks));
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 s0, uint256 s1) = hook.wadScales();

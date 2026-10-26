@@ -84,7 +84,7 @@ library VARQLib {
     /// small-liquidity pool even with `_limit`'s MIN/MAX bound. `expansion` swaps all the R it just
     /// minted, so a short fill would leave unswapped R on the core with no signal; `IncompleteFill`
     /// makes it a revert instead of a silently smaller `fOut`.
-    function swapRForF(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn)
+    function swapRForF(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rIn)
         external
         returns (uint256 fOut)
     {
@@ -123,14 +123,14 @@ library VARQLib {
     /// OTC reverse fill, gives `optimalR` zero, and `PoolManager.swap` reverts
     /// `SwapAmountCannotBeZero` on it. Returning zero instead lets `contraction` burn nothing and
     /// sweep the whole remainder to `Z_F` (D111), so the dust never reverts the swap.
-    function swapFForRExactOut(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rOut, uint256 maxFIn)
+    function swapFForRExactOut(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rOut, uint256 maxFIn)
         external
         returns (uint256 fIn)
     {
         return _swapFForRExactOut(poolManager, c, rOut, maxFIn);
     }
 
-    function _swapFForRExactOut(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rOut, uint256 maxFIn)
+    function _swapFForRExactOut(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rOut, uint256 maxFIn)
         private
         returns (uint256 fIn)
     {
@@ -142,7 +142,7 @@ library VARQLib {
 
     /// @dev The exact-out vpAMM swap alone, `rOut` of R for F, leaving the core owing the F and
     /// owed the R inside the lock. Returns the F the pool charges.
-    function _buyR(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rOut) private returns (uint256 fIn) {
+    function _buyR(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rOut) private returns (uint256 fIn) {
         // Giving F, taking R: zeroForOne names F's side, true exactly when FT is currency0.
         bool zeroForOne = c.ftIsCurrency0;
         BalanceDelta d = poolManager.swap(
@@ -160,7 +160,7 @@ library VARQLib {
     }
 
     /// @dev Closes `_buyR`'s two open deltas: pays the F in, takes the R out to the core.
-    function _settleR(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 fIn, uint256 rOut) private {
+    function _settleR(IPoolManager poolManager, DataTypes.Currency storage c, uint256 fIn, uint256 rOut) private {
         _pay(poolManager, address(c.ft), fIn);
         poolManager.take(V4Currency.wrap(address(c.rt)), address(this), rOut);
         c.xR -= rOut; // the X_R ledger moves by the R the core took out of the pool
@@ -195,7 +195,7 @@ library VARQLib {
     function forward(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id,
         int256 amountSpecified
@@ -224,7 +224,7 @@ library VARQLib {
     function contraction(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id,
         int256 amountSpecified,
@@ -248,14 +248,14 @@ library VARQLib {
     function _contractionExactIn(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id,
         uint256 ftIn,
         bytes calldata data
     ) private returns (uint256 usdcOut) {
         (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         // The rest, `ftIn - filled`, runs the ordinary exit
         if (filled < ftIn) usdcOut = _exit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
         else _collect(IERC20(address(c.ft)), id, ftIn, data);
@@ -267,14 +267,14 @@ library VARQLib {
     function _contractionExactOut(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id,
         uint256 usdcOut,
         bytes calldata data
     ) private returns (uint256 ftIn) {
         (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, id, usdcOut);
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (otcUsdc < usdcOut) {
             ftIn = _exitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);
         } else {
@@ -292,7 +292,7 @@ library VARQLib {
     function _exit(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,
-        MetaVifi.Currency storage c,
+        DataTypes.Currency storage c,
         bytes32 id,
         uint256 exitF,
         bytes calldata data,
@@ -339,7 +339,7 @@ library VARQLib {
     function _exitExactOut(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,
-        MetaVifi.Currency storage c,
+        DataTypes.Currency storage c,
         bytes32 id,
         uint256 usdcOut,
         uint256 otcFiat,
@@ -368,7 +368,7 @@ library VARQLib {
     /// `alpha`/`beta` into `Q_U`/`B_U` and the rent index (`core-maths.md:351`).
     function _book(
         mapping(bytes32 => uint256) storage rentPerShare,
-        MetaVifi.Currency storage c,
+        DataTypes.Currency storage c,
         bytes32 id,
         uint256 redeemed,
         uint256 fee
@@ -392,7 +392,7 @@ library VARQLib {
     /// of the least. The closed form runs on the vpAMM's virtual reserves, which is the curve
     /// `Pool.swap` trades on, and every step rounds against the swapper; `PAD` covers what
     /// execution loses against that curve.
-    function _usdcInForFtOut(IPoolManager poolManager, MetaVifi.Currency storage c, bytes32 id, uint256 ftOut)
+    function _usdcInForFtOut(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 id, uint256 ftOut)
         private
         view
         returns (uint256)

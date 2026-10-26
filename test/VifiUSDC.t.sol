@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
-import {VifiUSDC, ICoreBindings} from "src/vault/VifiUSDC.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiUSDCStorage} from "src/vault/VifiUSDCStorage.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
@@ -732,19 +732,5 @@ contract VifiUSDCIntrospectionTest is VifiUSDCFixture {
         console.log("IERC4626       ", vm.toString(type(IERC4626).interfaceId));
         console.log("IERC7540Operator", vm.toString(type(IERC7540Operator).interfaceId));
         console.log("IERC7540Redeem ", vm.toString(type(IERC7540Redeem).interfaceId));
-    }
-}
-
-/// @notice The boundary itself: every call vifiUSDC makes lands on a function `MetaVifi` has.
-/// @dev THE REST OF THIS FILE CANNOT SEE THIS. It runs against `MockMetaVifi`, so a selector
-/// `MetaVifi` drops passes every test above and reverts in production. That happened once:
-/// `isPaused` moved off `MetaVifi` to `ViFiLens` (`28331fa`) and the vault kept calling it. The
-/// slices the vault calls through are inherited by `MetaVifi`, so the compiler already holds them;
-/// only the inline `ICoreBindings` is checked here. Its two reads are public variables, whose
-/// getter selectors are reachable only through an instance, hence the `address(0)` casts.
-contract VifiUSDCBoundaryTest is Test {
-    function test_boundary_everyCallLandsOnMetaVifi() public view {
-        assertEq(ICoreBindings.keeper.selector, MetaVifi(address(0)).keeper.selector, "keeper");
-        assertEq(ICoreBindings.adapter.selector, MetaVifi(address(0)).adapter.selector, "adapter");
     }
 }

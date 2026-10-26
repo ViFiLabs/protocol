@@ -9,7 +9,6 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -23,6 +22,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
+import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
 
 /// @notice The core's AYC seam: binding the venue, deploying idle dollars into it, paying
 /// exact dollars back out of it, and canon's singleton backing bound over every path that
@@ -514,7 +514,7 @@ contract AycTest is AycFixture {
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
         vm.expectEmit(address(meta));
-        emit ICustodian.ManagerFeeCollected(address(this), 2_500e6, 1);
+        emit IManagerFees.ManagerFeeCollected(address(this), 2_500e6, 1);
         meta.collectManagerFee(address(this), 2_500e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
@@ -657,7 +657,7 @@ contract AycTest is AycFixture {
     function test_backing_coversEveryBucket() public {
         bytes32 id = _createNgn();
         meta.deployIdle(address(adapter), meta.aU() / 2);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 mU = meta.aU() + c.sU + c.hU + c.qU + c.bU;
         // Not vacuous, and the guard is load-bearing: an `aycValue` stuck at zero makes
         // `deployIdle` charge the WHOLE deployment to the float as friction, which drops
@@ -676,7 +676,7 @@ contract AycTest is AycFixture {
     function test_backing_hasNoSlackTheInequalityCouldHideBehind() public {
         bytes32 id = _createNgn();
         meta.deployIdle(address(adapter), _idle());
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(meta.aU() + c.sU + c.hU + c.qU + c.bU, _idle() + aycValueOf(meta), "M_U == value(USDC) + value(AYC)");
         assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
     }
@@ -963,8 +963,8 @@ contract AycTest is AycFixture {
         _mint(a, 40_000e6); // deliberately lopsided, so Q_U/B_U diverge
         _mint(b, 4_000e6);
 
-        MetaVifi.Currency memory ca = meta.currency(a);
-        MetaVifi.Currency memory cb = meta.currency(b);
+        DataTypes.Currency memory ca = meta.currency(a);
+        DataTypes.Currency memory cb = meta.currency(b);
         assertGt(ca.qU + ca.bU, cb.qU + cb.bU, "not vacuous: the fee buckets really differ");
 
         uint256 eA = ca.sU + ca.hU + ca.qU + ca.bU;

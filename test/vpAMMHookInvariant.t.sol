@@ -112,7 +112,7 @@ contract vpAMMHookInvariantTest is ForkFixture {
             })
         );
 
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         OutsiderSwapper outsider = new OutsiderSwapper(IPoolManager(Addresses.POOL_MANAGER));
         // Both legs in depth, so a refusal is the door's and never an unfunded call.
         deal(address(c.ft), address(outsider), 1_000_000e18);

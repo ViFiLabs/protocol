@@ -12,6 +12,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice `MetaVifi.expansion`, canon's P1 entry (`core-maths.md:294-299`) -- the
 /// composed mint-and-swap route. Delivers the
@@ -114,7 +115,7 @@ contract ExpansionTest is ForkFixture {
     function test_expansion_paysBothLegs() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 deltaF = _deltaF(id, EXPAND_IN);
 
         uint256 ftOut = _expansion(id, EXPAND_IN, user);
@@ -132,11 +133,11 @@ contract ExpansionTest is ForkFixture {
     /// `zF` strictly higher than before, failing the equality.
     function test_expansion_leavesTheParkedBooksUnchanged() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.zR, before.zR, "Z_R ends exactly where it started");
         assertEq(c.zF, before.zF, "Z_F ends exactly where it started");
     }
@@ -159,7 +160,7 @@ contract ExpansionTest is ForkFixture {
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R over real balances");
         assertEq(c.xR, pooled, "swapRForF: the X_R ledger is the pool's real holding");
@@ -178,7 +179,7 @@ contract ExpansionTest is ForkFixture {
 
         _expansion(id, EXPAND_IN, user);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.rt.balanceOf(user), 0, "R is never user-held (core-maths.md:87)");
     }
 
@@ -235,14 +236,14 @@ contract ExpansionTest is ForkFixture {
     /// what actually prove the swap ran.
     function test_expansion_raisesNavLByTheDollarsLessTheUserLiability() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 wFBefore = before.ft.totalSupply() - _vpammFt(meta, id) - before.zF;
         uint256 navUBefore = Math.mulDiv(wFBefore, 1e18, _dMark(meta, id)) / 1e12;
         uint256 navBefore = meta.navL();
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 wFAfter = c.ft.totalSupply() - _vpammFt(meta, id) - c.zF;
         uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, _dMark(meta, id)) / 1e12;
         uint256 navAfter = meta.navL();

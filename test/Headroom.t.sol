@@ -10,6 +10,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The airlock's third boundary, canon `core-maths.md` §5.4: `H_U <-> C_U`, the
 /// deploy and convert legs — **P6** `(+d, 0, 0, 0, -d | +d, 0)` and **P5**
@@ -135,7 +136,7 @@ contract HeadroomTest is ForkFixture {
     /// core so a core that dropped a term cannot agree with it — and written WITHOUT `cU`,
     /// which is the whole point: the purse lives inside `S_U`, not beside it.
     function _eU(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return c.sU + c.hU;
     }
 
@@ -150,7 +151,7 @@ contract HeadroomTest is ForkFixture {
     /// this.
     function test_cU_isTheOverCollateralizationIdentity() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         assertEq(_cU(meta, id), c.sU - c.rt.totalSupply() / 1e12, "C_U = S_U - S_R, off the supply itself");
         assertEq(_cU(meta, id), GENESIS_PURSE, "which at this genesis is zeta*Delta^gen_U");
@@ -206,13 +207,13 @@ contract HeadroomTest is ForkFixture {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
 
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 purseBefore = _cU(meta, id);
         uint256 supplyBefore = before.rt.totalSupply();
 
         meta.deployHubToHeadroom(id, DEPLOY);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.hU, before.hU - DEPLOY, "H_U fell by exactly d");
         assertEq(c.sU, before.sU + DEPLOY, "S_U rose by exactly d");
         assertEq(_cU(meta, id), purseBefore + DEPLOY, "and the purse gained it: Delta C_U = +d");
@@ -311,11 +312,11 @@ contract HeadroomTest is ForkFixture {
     /// if `C_U` really is `S_U - S_R`.
     function test_convertExcessHeadroom_harvestsTheExcessOverTheCap() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
 
         uint256 e = meta.convertExcessHeadroom(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(e, EXCESS, "e = C_U - (RR^max - 1) S_R, computed by hand at this fixture");
         assertEq(e, GENESIS_PURSE - (RR_MAX - 1e18) * GENESIS_SR / 1e18, "canon's stated form");
         assertEq(e, before.sU - RR_MAX * GENESIS_SR / 1e18, "and the collapse the source computes");
@@ -436,7 +437,7 @@ contract HeadroomTest is ForkFixture {
     /// rounding anywhere on either path, so this is an equality and not a tolerance.
     function test_convertThenDeploy_returnsToTheStart() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 purseBefore = _cU(meta, id);
         uint256 nav = meta.navL();
 
@@ -444,7 +445,7 @@ contract HeadroomTest is ForkFixture {
         assertGt(e, 0, "not a vacuous round trip: the harvest moved something");
         meta.deployHubToHeadroom(id, e);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.sU, before.sU, "S_U is exactly where it started");
         assertEq(c.hU, before.hU, "as is H_U");
         assertEq(_cU(meta, id), purseBefore, "and the purse");
@@ -736,7 +737,7 @@ contract HeadroomTest is ForkFixture {
     /// (`core-maths.md:147`) and written out here rather than read off a core getter, so a core
     /// that dropped a term cannot agree with it.
     function _defendCap(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return (c.sU + c.qU + c.bU + c.hU) / 4;
     }
 
@@ -806,7 +807,7 @@ contract HeadroomTest is ForkFixture {
 
         // The tightened cap really is half of canon's, computed off THIS core's own `E_U` --
         // `_defendCap` reads the suite's default core, which never held this currency.
-        MetaVifi.Currency memory c = tight.currency(id);
+        DataTypes.Currency memory c = tight.currency(id);
         uint256 eU = c.sU + c.qU + c.bU + c.hU;
         uint256 halfCap = _defendCapOn(tight, id);
         assertEq(tight.defendCapBps(), DEFEND_CAP_BPS / 2, "the core carries the tightened value");
@@ -871,7 +872,7 @@ contract HeadroomTest is ForkFixture {
 
     /// @dev The cap on a NAMED core, since the tightened one is not `meta`.
     function _defendCapOn(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         return ((c.sU + c.qU + c.bU + c.hU) * core.defendCapBps()) / 10_000;
     }
 }

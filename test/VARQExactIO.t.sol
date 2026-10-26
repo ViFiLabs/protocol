@@ -186,10 +186,10 @@ abstract contract VARQExactIOBase is ForkFixture {
     /// payout is exact, `S_U` falls by the ceiling gross, and the fee it books is the rest, which is
     /// exactly `ceil(gross*gamma)`, the fee exact-in books on the same gross.
     function _assertContractionFee(bytes32 cid, uint256 usdcWant) internal {
-        MetaVifi.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = core.currency(cid);
         uint256 aliceBefore = _usdc(alice);
         (, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
-        MetaVifi.Currency memory a = core.currency(cid);
+        DataTypes.Currency memory a = core.currency(cid);
         uint256 gross = c.sU - a.sU;
         uint256 booked = (a.qU + a.bU) - (c.qU + c.bU);
         uint256 ceilFee = Math.mulDiv(gross, c.gamma, 1e18, Math.Rounding.Ceil);
@@ -203,7 +203,7 @@ abstract contract VARQExactIOBase is ForkFixture {
 
     /// @dev `C_U = S_U - S_R`, 6 dp, as `CoreLib.headroom` reads it.
     function _cU(bytes32 cid) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = core.currency(cid);
         return c.sU - c.rt.totalSupply() / USDC_TO_WAD;
     }
 
@@ -293,7 +293,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             bytes32 cid = _pick(i == 1);
             _stock(cid, 10_000e6);
             uint256 usdcWant = 1_000e6;
-            MetaVifi.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = core.currency(cid);
             uint256 gross = VARQMath.grossUp(usdcWant, c.gamma);
             uint256 rtBefore = c.rt.totalSupply();
             uint256 ftBefore = _ft(cid).balanceOf(address(caller));
@@ -301,7 +301,7 @@ contract VARQExactIOTest is VARQExactIOBase {
 
             (uint256 ftIn, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
 
-            MetaVifi.Currency memory a = core.currency(cid);
+            DataTypes.Currency memory a = core.currency(cid);
             assertEq(usdcOut, usdcWant, "reports the target");
             assertEq(_usdc(alice) - aliceBefore, usdcWant, "pays exactly the target");
             assertEq(ftBefore - _ft(cid).balanceOf(address(caller)), ftIn, "collects exactly what it reports");
@@ -575,7 +575,7 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     /// @dev The `Z_F` floor level, `floorZF x genesis Z_F`.
     function _floorZFLevel(bytes32 cid) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = core.currency(cid);
         uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
         return Math.mulDiv(core.otc(cid).floorZF, genesisZF, 1e18);
     }
@@ -735,7 +735,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_pool_exactOutBothDirectionsMatchTheCore() public {
         for (uint256 i = 0; i < 2; i++) {
             bytes32 cid = _pick(i == 1);
-            MetaVifi.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = core.currency(cid);
             address hook = address(c.varqKey.hooks);
 
             uint256 snap = vm.snapshotState();
@@ -786,7 +786,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             ViFiFactory.CurrencyParams memory p = _params(string.concat("P", vm.toString(i)), FEE);
             p.provision = 1_000e6;
             bytes32 cid = _admit(p);
-            MetaVifi.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = core.currency(cid);
             if (!c.ftIsCurrency0 && rtFirst == bytes32(0)) rtFirst = cid;
             if (V4Currency.unwrap(c.varqKey.currency0) == address(c.ft) && ftBeforeUsdc == bytes32(0)) {
                 ftBeforeUsdc = cid;
@@ -870,7 +870,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     }
 
     function _reserves(bytes32 cid) internal view returns (uint256 xR, uint256 yF) {
-        MetaVifi.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = core.currency(cid);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
         int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
@@ -992,7 +992,7 @@ contract VARQExactOutStressTest is VARQExactIOBase {
     ) public {
         (bytes32 cid, address source,) = _market(which, fee);
         _setFrOn(cid, source, bound(pct, 40, 95)); // FR > 1, so lambda > 1 and I2 can bind
-        MetaVifi.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = core.currency(cid);
         uint256 rate = IRateSource(source).rate(cid);
         uint256 lam = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()), 1e18, rate);
         uint256 nC = Math.mulDiv(_cU(cid), 1e18, lam - 1e18); // u_c in raw units, floored

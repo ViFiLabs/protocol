@@ -17,11 +17,12 @@ import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Currency construction: deploys a currency's two
 /// legs, opens and prices both of its pools, then hands the whole thing to `MetaVifi`,
 /// which keeps custody. Nothing here ever holds a token.
-/// @dev v4-core's `Currency` is aliased to `V4Currency` because `MetaVifi.Currency` — the
+/// @dev v4-core's `Currency` is aliased to `V4Currency` because `DataTypes.Currency` — the
 /// registry entry this file builds — is also named in it, the same aliasing `MetaVifi.sol`
 /// uses for the same collision.
 contract ViFiFactory {
@@ -276,7 +277,7 @@ contract ViFiFactory {
         // The registration is built in the memory struct it is handed, never in separate locals:
         // the optimizer-off build `forge coverage` compiles is one stack slot too deep otherwise.
         // Minting is gated to MetaVifi, not this factory: the core mints F_0 and X_R.
-        MetaVifi.Currency memory c;
+        DataTypes.Currency memory c;
         c.ft = new FT(string.concat("FT-", p.currencyName), string.concat(p.currencyName, "V"), address(meta));
         c.rt = new RT(string.concat("RT-", p.currencyName), string.concat("r", p.currencyName, "V"), address(meta));
 
@@ -307,7 +308,9 @@ contract ViFiFactory {
     /// holding the tokens, the three pool keys and the genesis while the call's arguments are
     /// ABI-encoded: in the optimizer-off, `viaIR`-off build `forge coverage` compiles with, that
     /// encoder is inline assembly and needs stack headroom `createCurrency` does not have.
-    function _register(bytes32 id, MetaVifi.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin) private {
+    function _register(bytes32 id, DataTypes.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
+        private
+    {
         meta.registerCurrency(id, c, g, thetaMin);
     }
 
@@ -332,7 +335,7 @@ contract ViFiFactory {
     /// @return wF The Issuer's genesis fiat, WAD, held by the core until the seed.
     /// @return rwaAmount The rwaFiat that pairs it, in the token's own decimals.
     function seedAmounts(bytes32 id) external view returns (uint256 wF, uint256 rwaAmount) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         wF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).wF;
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
         (uint256 scale0, uint256 scale1) = ssAMMHook(address(c.ssammKey.hooks)).wadScales();

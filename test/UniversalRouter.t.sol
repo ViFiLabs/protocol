@@ -307,7 +307,7 @@ contract UniversalRouterTest is ForkFixture {
     }
 
     function test_sizes() public {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         vm.snapshotValue("MetaVifi bytecode size", address(core).code.length);
         vm.snapshotValue("VifiKeeper bytecode size", address(keeper).code.length);
         vm.snapshotValue("VARQHook bytecode size", address(varqHook).code.length);
@@ -331,7 +331,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev USDC to cNGN: the VARQ pool to FT, then the ssAMM to cNGN.
     function _forward() internal view returns (V4Currency cIn, PathKey[] memory path, V4Currency cOut) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(address(c.ft), c.varqKey);
         path[1] = _hop(Addresses.CNGN, c.ssammKey);
@@ -340,7 +340,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev cNGN to USDC: the ssAMM to FT, then the VARQ pool to USDC.
     function _reverse() internal view returns (V4Currency cIn, PathKey[] memory path, V4Currency cOut) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(address(c.ft), c.ssammKey);
         path[1] = _hop(Addresses.USDC, c.varqKey);
@@ -371,7 +371,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev USDC to exact cNGN: from the output end, the ssAMM takes FT, then the VARQ pool takes USDC.
     function _forwardOut() internal view returns (PathKey[] memory path, V4Currency cIn, V4Currency cOut) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(Addresses.USDC, c.varqKey);
         path[1] = _hop(address(c.ft), c.ssammKey);
@@ -380,7 +380,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev cNGN to exact USDC: from the output end, the VARQ pool takes FT, then the ssAMM takes cNGN.
     function _reverseOut() internal view returns (PathKey[] memory path, V4Currency cIn, V4Currency cOut) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(Addresses.CNGN, c.ssammKey);
         path[1] = _hop(address(c.ft), c.varqKey);

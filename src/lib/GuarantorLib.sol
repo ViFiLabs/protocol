@@ -11,6 +11,7 @@ import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The bodies of the core's four Guarantor liquidity doors (D115-D117): a subset of
 /// `MetaVifi`'s own logic, split out so `MetaVifi` carries only one-line forwarders under EIP-170.
@@ -45,14 +46,14 @@ library GuarantorLib {
     /// a core modifier for EIP-170. A pause does NOT refuse it: a deposit adds depth and moves no
     /// custodied dollar, which is what the Guardian's stop is for.
     function addLiquidity(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
         address owner,
         uint256 ftAmount,
         uint256 fiatAmount,
         uint256 minShares
     ) external returns (uint256 shares) {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         PoolKey memory key = c.ssammKey;
         ssAMMHook hook = ssAMMHook(address(key.hooks));
@@ -80,7 +81,7 @@ library GuarantorLib {
 
     /// @dev Moves no token: the request only re-labels shares on the hook.
     function requestRemoveLiquidity(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
         address owner,
         uint256 shares
@@ -91,13 +92,13 @@ library GuarantorLib {
     /// @dev The hook pays the owner directly, so nothing passes through the core. The floors are
     /// mapped to key order before the call and the payout back to `(ft, fiat)` after it.
     function removeLiquidity(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
         address owner,
         uint256 minFt,
         uint256 minFiat
     ) external returns (uint256 ftOut, uint256 fiatOut) {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         PoolKey memory key = c.ssammKey;
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);
         BalanceDelta delta = ssAMMHook(address(key.hooks))
@@ -120,11 +121,11 @@ library GuarantorLib {
     /// @dev THE TERMINATION CHECK IS THE WHOLE REASON THIS DOOR IS SAFE. `claimBook` skips `tau`,
     /// so on a live currency it would be a way round the commitment lock; it opens only once
     /// Theorem 2 has run (D117), and it refuses with the core's own `NotTerminated`.
-    function claimBook(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id, address owner)
+    function claimBook(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address owner)
         external
         returns (uint256 ftOut, uint256 fiatOut)
     {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (!c.terminated) revert MetaVifi.NotTerminated(id);
         PoolKey memory key = c.ssammKey;
         (uint256 out0, uint256 out1) = ssAMMHook(address(key.hooks)).claimBook(owner);
@@ -135,11 +136,11 @@ library GuarantorLib {
     /// into `Z_F`, and the rwaFiat on the Issuer, since the core keeps no rwaFiat book and the
     /// Issuer seeded the G-book (#81). Live and terminated currencies alike: the last exit that
     /// leaves the locked row as sole owner is usually a post-termination `claimBook`.
-    function sweep(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id)
+    function sweep(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id)
         external
         returns (uint256 ftToZF, uint256 fiatToIssuer)
     {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         PoolKey memory key = c.ssammKey;
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);
         (uint256 out0, uint256 out1) =

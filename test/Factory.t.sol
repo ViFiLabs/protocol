@@ -112,7 +112,7 @@ contract TwoFacedFiat is ERC20 {
 /// `rho = I_R`, not at `O_R` — which every assertion in
 /// `test_createCurrency_opensThevpAMMAtTheParallelPrice` exists to pin.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` here for the same reason it is in
-/// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry and both types appear below.
+/// `MetaVifi.sol`: `DataTypes.Currency` is the registry entry and both types appear below.
 contract FactoryTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
@@ -309,7 +309,7 @@ contract FactoryTest is ForkFixture {
 
     /// @dev The registry stores the ssAMM as a full `PoolKey`, mirroring `vpammKey`, so the
     /// `PoolId` the hook's ledger is keyed by is derived here rather than stored.
-    function _ssammId(MetaVifi.Currency memory c) internal pure returns (PoolId) {
+    function _ssammId(DataTypes.Currency memory c) internal pure returns (PoolId) {
         return PoolIdLibrary.toId(c.ssammKey);
     }
 
@@ -495,7 +495,7 @@ contract FactoryTest is ForkFixture {
     /// `1/I_R < 1`, tick < 0, and RT-as-currency0 quotes `I_R > 1`, tick > 0).
     function test_createCurrency_pricesThevpAMMRightWayUp() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         assertEq(c.ftIsCurrency0, address(c.ft) < address(c.rt), "ordering discovered, not assumed");
         assertEq(
@@ -528,7 +528,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_seedsTheIssuerLegAndParksTheRest() public {
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         // v4 is a singleton that custodies every pool's tokens, and this FT was deployed by
         // this call, so its PoolManager balance is this currency's two pools: the vpAMM's leg,
@@ -604,7 +604,7 @@ contract FactoryTest is ForkFixture {
     /// that `Z_F` does not count, would show up here as a ledger that disagrees with a balance.
     function test_createCurrency_booksTheParkedBooksAtTheCoresBalances() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         // Z_R and Z_F are what the core minted minus what settlement actually took, so they
         // must equal what the core physically still holds, to the wei.
@@ -684,7 +684,7 @@ contract FactoryTest is ForkFixture {
     /// WAD and truncates once, so flooring each term separately here would sit up to three
     /// units low.
     function _expectedBook(bytes32 id, uint256 provisionWad) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(provisionWad, c.genesisOr, PREMIUM, BUFFER);
         uint256 d = c.genesisOr + PREMIUM;
         return (Math.mulDiv(2 * g.yF, 1e18, d) + Math.mulDiv(c.zF, 1e18, d) + Math.mulDiv(c.zR, PREMIUM, d)) / 1e12
@@ -702,7 +702,7 @@ contract FactoryTest is ForkFixture {
     /// with this exact id is that configuration, read back.
     function test_createCurrency_opensThessAMMAsAV4Pool() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         ssAMMHook h = _hookOf(id);
         (uint256 r0, uint256 r1) = h.reserves();
         assertGt(r0 * r1, 0, "opened seeded, both legs: createCurrency funds it (D116)");
@@ -723,7 +723,7 @@ contract FactoryTest is ForkFixture {
     /// the wrong pair.
     function test_createCurrency_opensThessAMMPoolOnTheRegisteredCoins() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         PoolKey memory expected = _expectedssAMMKey(address(c.ft), _hookOf(id));
         assertEq(
@@ -751,7 +751,7 @@ contract FactoryTest is ForkFixture {
     /// fact — FT first means the pool quotes far below 1, so the tick is deeply negative.
     function test_createCurrency_opensThessAMMAtValueParity() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         bool ftFirst = address(c.ft) < Addresses.CNGN;
 
         (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
@@ -781,7 +781,7 @@ contract FactoryTest is ForkFixture {
         bool fixtureFtFirst = address(meta.currency(_createNgn()).ft) < Addresses.CNGN;
 
         for (uint256 i = 0; i < 32; i++) {
-            MetaVifi.Currency memory c = meta.currency(this.createMirrorCurrency(i));
+            DataTypes.Currency memory c = meta.currency(this.createMirrorCurrency(i));
             bool ftFirst = address(c.ft) < Addresses.CNGN;
             if (ftFirst == fixtureFtFirst) continue;
             vm.resumeGasMetering();
@@ -817,7 +817,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_opensThessAMMAtUnitParityWhenTheLegsShareDecimals() public {
         address fiat18 = address(new Fiat18());
         _fundIssuer(fiat18);
-        MetaVifi.Currency memory c = meta.currency(_createWithFiat("F18", fiat18));
+        DataTypes.Currency memory c = meta.currency(_createWithFiat("F18", fiat18));
 
         (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
         assertEq(sqrtPriceX96, SQRT_PRICE_1_TO_1, "no decimal gap: value parity is unit parity");
@@ -1035,7 +1035,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_recordsTheRegistrationParameters() public {
         bytes32 id = _createNgn();
         assertEq(meta.currencyIds(0), id, "the id is enumerable");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.provision, PROVISION, "Delta^gen_U recorded");
         assertEq(c.premium, PREMIUM, "I_R recorded");
         assertEq(c.buffer, BUFFER, "zeta recorded");
@@ -1053,7 +1053,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_namesBothLegsFromTheCode() public {
         bytes32 id = _createNgn();
         assertEq(id, keccak256("NGN"), "the id is the currencyName, hashed");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(c.ft.name(), "FT-NGN", "FT name");
         assertEq(c.ft.symbol(), "NGNV", "FT symbol");
         assertEq(c.rt.name(), "RT-NGN", "RT name");
@@ -1133,7 +1133,7 @@ contract FactoryTest is ForkFixture {
     /// bound factory may write the registry, because registerCurrency moves the float and
     /// mints both legs.
     function test_registerCurrency_revertsForAnyoneButTheFactory() public {
-        MetaVifi.Currency memory c;
+        DataTypes.Currency memory c;
         GenesisMath.Genesis memory g;
         vm.prank(issuer);
         vm.expectRevert(MetaVifi.NotFactory.selector);
@@ -1153,7 +1153,7 @@ contract FactoryTest is ForkFixture {
     /// nothing about this guard.
     function test_registerCurrency_refusesAKeyThatNamesOtherTokens() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         // cNGN < USDC by address, so this is a properly sorted, live v4 key in every respect
@@ -1182,7 +1182,7 @@ contract FactoryTest is ForkFixture {
     /// checked against the addresses rather than trusted.
     function test_registerCurrency_refusesAnInvertedCurrencyOrdering() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         c.ftIsCurrency0 = !c.ftIsCurrency0;
@@ -1205,7 +1205,7 @@ contract FactoryTest is ForkFixture {
     /// would have refused it.
     function test_registerCurrency_refusesAnssAMMKeyThatNamesOtherTokens() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         c.ssammKey = PoolKey({
@@ -1229,7 +1229,7 @@ contract FactoryTest is ForkFixture {
     /// a zero here is refused by name rather than reaching a call to an address with no code.
     function test_registerCurrency_refusesAnssAMMKeyWithoutTheHook() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         c.ssammKey.hooks = IHooks(address(0));
@@ -1248,7 +1248,7 @@ contract FactoryTest is ForkFixture {
     /// any field a future key gained.
     function test_registerCurrency_refusesAnssAMMKeyWithTheWrongPoolConstants() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
         bytes32 other = keccak256("GHS");
 
@@ -1296,7 +1296,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_givesTheIssuerGenesisGuarantorShares() public {
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(issuer);
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(id);
 
         ssAMMHook hook = _hookOf(id);
@@ -1350,7 +1350,7 @@ contract FactoryTest is ForkFixture {
         fiat.mint(issuer, 1e30);
         _approvePermit2(issuer, address(fiat));
         bytes32 id = _createWithFiat("FROZE", address(fiat), hook);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         PoolId ssammId = _ssammId(c);
         bool ftFirst = address(c.ft) < address(fiat);
 
@@ -1384,7 +1384,7 @@ contract FactoryTest is ForkFixture {
     function test_seedAmounts_readsTheGenesisRateAfterTheRateFalls() public {
         ControlledRateSource src = new ControlledRateSource("DOWN", 1_000e18);
         bytes32 id = _createWithRate("DOWN", address(src), 50e18);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
@@ -1399,7 +1399,7 @@ contract FactoryTest is ForkFixture {
     function test_seedAmounts_readsTheGenesisRateAfterTheRateRises() public {
         ControlledRateSource src = new ControlledRateSource("UP", 1_000e18);
         bytes32 id = _createWithRate("UP", address(src), 50e18);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
@@ -1417,7 +1417,7 @@ contract FactoryTest is ForkFixture {
         address fiat18 = address(new Fiat18());
         _fundIssuer(fiat18);
         bytes32 id = _createWithFiat("F18", fiat18);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve, uint256 fiatReserve) =

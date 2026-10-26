@@ -14,6 +14,7 @@ import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The Guarantor book's liquidity doors (D115-D118): VifiKeeper is the only way in, the
 /// owner is the keeper's caller, the ssAMM hook never unlocks, and exit is canon's two steps,
@@ -78,7 +79,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /// @dev The legs leave the depositor in full and nothing is left behind on the core or the
     /// keeper: the core's approvals are exact and the hook takes both.
     function test_addLiquidity_leavesNothingOnTheCoreOrTheKeeper() public {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 coreFt = c.ft.balanceOf(address(core));
         uint256 coreFiat = IERC20(Addresses.CNGN).balanceOf(address(core));
 
@@ -109,7 +110,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     }
 
     function test_addLiquidity_refusesAMintUnderTheCallersFloor() public {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
         fundCNGN(bob, JOIN / 1e12);
         vm.startPrank(bob);
@@ -123,7 +124,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /// @dev A closed currency takes no deposit: its book only pays out, through `claimBook`.
     function test_addLiquidity_refusesATerminatedCurrency() public {
         _terminate(id);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         deal(address(c.ft), bob, JOIN);
         fundCNGN(bob, JOIN / 1e12);
         vm.startPrank(bob);
@@ -241,7 +242,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /// @dev After `tau`, the owner is paid both legs pro rata and the pending class clears.
     function test_remove_afterTauPaysProRataToTheOwner() public {
         ssAMMHook hook = _ssamm(id);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
@@ -376,7 +377,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /// @dev After Theorem 2, `claimBook` takes active and pending shares at once with no `tau`.
     function test_claimBook_afterTerminationSkipsTau() public {
         ssAMMHook hook = _ssamm(id);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
         keeper.requestRemoveLiquidity(id, shares / 2);
@@ -505,7 +506,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /// live, or books the FT anywhere but `zF`.
     function test_sweep_paysOutTokensSentStraightToTheHook() public {
         ssAMMHook hook = _ssamm(id);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         (uint256 r0, uint256 r1) = hook.reserves();
         uint256 supply = hook.totalShares();
         uint256 issuerFiat = IERC20(Addresses.CNGN).balanceOf(issuer);
@@ -544,7 +545,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /// locked row, which bricks the next deposit on `dBefore == 0`.
     function test_sweep_afterTheLastExitTakesThePoolAndReopensIt() public {
         ssAMMHook hook = _ssamm(id);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 issued = hook.shares(issuer);
         vm.prank(issuer);
         uint256 unlocksAt = keeper.requestRemoveLiquidity(id, issued);
@@ -634,7 +635,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     }
 
     function _ftIs0() internal view returns (bool) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
     }
 
@@ -646,7 +647,7 @@ contract ssAMMLiquidityTest is ForkFixture {
 
     /// @dev A balanced deposit through the keeper: `ftAmount` FT and the same value of cNGN.
     function _join(address who, uint256 ftAmount) internal returns (uint256 shares) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 fiat = ftAmount / 1e12;
         deal(address(c.ft), who, ftAmount);
         fundCNGN(who, fiat);

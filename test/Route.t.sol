@@ -199,7 +199,7 @@ contract RouteTest is ForkFixture {
     function test_usdcToFiat_deliversFiatToTheRecipient() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         uint256 fiatOut = _usdcToFiat(id, user, ROUTE_IN, 0, user);
 
@@ -260,7 +260,7 @@ contract RouteTest is ForkFixture {
     function test_roundTrip_returnsLessThanItTook() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         uint256 fiatOut = _usdcToFiat(id, user, ROUTE_IN, 0, user);
 
@@ -325,7 +325,7 @@ contract RouteTest is ForkFixture {
     function test_roundTrip_doesNotDrainTheProtocol() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 navBefore = meta.navL();
         uint256 purseBefore = _cU(meta, id);
 
@@ -412,7 +412,7 @@ contract RouteTest is ForkFixture {
     function test_routes_holdNothingAtRest() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         uint256 fiatOut = _usdcToFiat(id, user, ROUTE_IN, 0, user);
         _assertRouterHoldsNothing(c);
@@ -424,7 +424,7 @@ contract RouteTest is ForkFixture {
         _assertRouterHoldsNothing(c);
     }
 
-    function _assertRouterHoldsNothing(MetaVifi.Currency memory c) internal view {
+    function _assertRouterHoldsNothing(DataTypes.Currency memory c) internal view {
         // RT never transits the router's balance on EITHER current route -- it moves only
         // core<->PoolManager, inside expansion/contraction's own gated vpAMM swaps, via
         // `_take(leg, metaVifi)`. This arm cannot fail against today's two routes; it is a guard

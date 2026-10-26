@@ -12,6 +12,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 interface IERC20Decimals {
     function decimals() external view returns (uint8);
@@ -261,7 +262,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
 
     /// @dev Gives `who` a balanced deposit: `ftAmount` FT and the same value of the mock fiat.
     function _fundJoin(bytes32 id, address who, uint256 ftAmount) internal returns (uint256 fiatAmount) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         fiatAmount = ftAmount / 1e12;
         deal(address(c.ft), who, ftAmount);
         fiat.mint(who, fiatAmount);
@@ -277,7 +278,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
 
     /// @dev The fiat leg of the hook's reserve ledger.
     function _fiatReserve(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         (uint256 r0, uint256 r1) = _ssamm(id).reserves();
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? r1 : r0;
     }

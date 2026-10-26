@@ -237,7 +237,7 @@ contract RealizationTest is ForkFixture {
         keeper.addDepth(id, 50_000e6);
         meta.deployIdle(meta.adapters(0), _idle());
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 rate = _pR(meta, id);
         assertLt(rate, _rho(meta, id), "the pool supplies more fiat per R than exercise needs");
         assertGt(c.zR, Math.mulDiv(c.zF, 1e18, rate), "parked fiat limits the parked exercise");
@@ -275,7 +275,7 @@ contract RealizationTest is ForkFixture {
     function _vaultClaim(bytes32[] memory ids) internal view returns (uint256 total) {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            DataTypes.Currency memory c = meta.currency(ids[i]);
             if (c.terminated) continue;
             total += c.hU + c.qU + _cU(meta, ids[i]);
         }
@@ -338,7 +338,7 @@ contract RealizationTest is ForkFixture {
     /// dropping `z*` moves it to 38,947.368421.
     function test_liquidCapacity_isCanonsEffectiveGaugeToTheUnit() public {
         bytes32 id = _funded();
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 rate = _pR(meta, id);
 
         assertApproxEqAbs(c.zR, PARKED_R, 1e6, "the derivation's first input: Z_R is 9,970 R");
@@ -405,7 +405,7 @@ contract RealizationTest is ForkFixture {
     /// Killed by: using min(rOut, Z_R), which skips that pull and reverts ParkedFiatShortfall.
     function test_removeDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
         bytes32 id = _fiatLimitedCurrency();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 gauge = meta.liquidCapacity(id);
         uint256 parkedLimit = Math.mulDiv(before.zF, 1e18, _pR(meta, id));
         uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
@@ -416,7 +416,7 @@ contract RealizationTest is ForkFixture {
         keeper.removeDepth(id, (gauge + 1) * USDC_TO_WAD_T);
 
         (uint256 exercised, uint256 raised) = keeper.removeDepth(id, gauge * USDC_TO_WAD_T);
-        MetaVifi.Currency memory after_ = meta.currency(id);
+        DataTypes.Currency memory after_ = meta.currency(id);
         assertLe(raised, gauge, "the withdrawal does not exceed the quote");
         assertApproxEqAbs(raised, gauge, 1, "the quoted dollars reach the hub, less pool rounding");
         assertEq(after_.hU, before.hU + raised, "the hub receives the realized dollars");
@@ -427,12 +427,12 @@ contract RealizationTest is ForkFixture {
 
     function test_removeDepth_keepsThePoolWhenParkedFiatCoversTheRequest() public {
         bytes32 id = _fiatLimitedCurrency();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 request = Math.mulDiv(before.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
         uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
 
         (uint256 exercised, uint256 raised) = keeper.removeDepth(id, request * USDC_TO_WAD_T);
-        MetaVifi.Currency memory after_ = meta.currency(id);
+        DataTypes.Currency memory after_ = meta.currency(id);
         assertEq(raised, request, "the parked books cover the request exactly");
         assertEq(exercised, request * USDC_TO_WAD_T, "the parked leg has no pool rounding");
         assertEq(after_.zR, before.zR - exercised, "the parked book supplies the whole request");
@@ -445,7 +445,7 @@ contract RealizationTest is ForkFixture {
         bytes32 id = _fiatLimitedCurrency();
         bytes32[] memory ids = new bytes32[](1);
         ids[0] = id;
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 parkedUsd = Math.mulDiv(c.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
         uint256 need = (parkedUsd + meta.liquidCapacity(id)) / 2;
         assertGt(need, parkedUsd, "the raise needs fiat from the pool");
@@ -515,7 +515,7 @@ contract RealizationTest is ForkFixture {
     /// this pins is not capacity: stage 3a must never apportion against a holder's escrow.
     function test_liquidCapacity_isZeroForATerminatedVfe() public {
         (bytes32 dead,,) = _terminatedAmongTwoLive();
-        MetaVifi.Currency memory c = meta.currency(dead);
+        DataTypes.Currency memory c = meta.currency(dead);
 
         assertTrue(c.terminated, "the fixture really closed it");
         assertGt(c.sU, 10_000e6, "not vacuous: over 10,000 dollars of user claim is standing there");
@@ -552,7 +552,7 @@ contract RealizationTest is ForkFixture {
     /// @dev `Contraction.t.sol`'s and `Termination.t.sol`'s `_contraction`: moves the holder's
     /// fiat onto the swapper, which pays it through the callback inside its lock.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         vm.prank(holder);
         IERC20(address(c.ft)).transfer(address(router), exitF);
         router.contraction(id, exitF, to);
@@ -563,7 +563,7 @@ contract RealizationTest is ForkFixture {
     /// non-zero `z*`. The `min` in `liquidCapacity` chooses between THIS and `residualDepth(id)`,
     /// and `_assertBudgetArmBinds` is what pins which one it takes.
     function _budgetArm(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 pr = _pR(meta, id);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, pr));
         return Math.mulDiv(c.zF - Math.mulDiv(zStar, pr, 1e18), 1e18, pr - _rho(meta, id));
@@ -571,7 +571,7 @@ contract RealizationTest is ForkFixture {
 
     /// @dev `z*`, the parked arm both ceilings share.
     function _zStar(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return Math.min(c.zR, Math.mulDiv(c.zF, 1e18, _pR(meta, id)));
     }
 
@@ -585,7 +585,7 @@ contract RealizationTest is ForkFixture {
     /// that PASSES reads a gap of 1,921 wei that is 97% representation error. `RHO_ULP_WAD` is a
     /// round bound covering that state and the `--isolate` one.
     function _armResolutionWei(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
         return Math.mulDiv(xR, RHO_ULP_WAD, _pR(meta, id) - _rho(meta, id));
     }
@@ -692,7 +692,7 @@ contract RealizationTest is ForkFixture {
         hookTau = 1 days;
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
-        MetaVifi.Currency memory a = meta.currency(drained);
+        DataTypes.Currency memory a = meta.currency(drained);
         // The holder keeps back the residue the exit refunded before D111 swept it to `Z_F`
         // (`Termination.t.sol`'s `DRAINED_KEEP`); a full exit would now leave exactly zero.
         _contraction(drained, issuer, a.ft.balanceOf(issuer) - 449_146, issuer);
@@ -771,7 +771,7 @@ contract RealizationTest is ForkFixture {
         // The derivation's inputs for the SECOND VFE, anchored exactly as the header anchors the
         // first: a parked book of 3,988 R against parked fiat that exercises 40,988 R, so the
         // surplus is the same 37,000 R and only `z*` differs.
-        MetaVifi.Currency memory cb = meta.currency(b);
+        DataTypes.Currency memory cb = meta.currency(b);
         assertApproxEqAbs(cb.zR, 3_988e18, 1e6, "GHS's Z_R is 3,988 R");
         assertApproxEqAbs(
             Math.mulDiv(cb.zF, 1e18, _pR(meta, b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R"
@@ -804,7 +804,7 @@ contract RealizationTest is ForkFixture {
     /// step per call; this is what fails if that check is ever removed, and it is the only place
     /// the property is asserted after a MULTI-VFE transaction rather than a single removal.
     function _assertRLocation(bytes32 id, string memory at) internal view {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(
             c.rt.totalSupply(),
             c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR,
@@ -1195,7 +1195,7 @@ contract RealizationTest is ForkFixture {
     function test_realizeForLoss_stepsOverATerminatedVfe() public {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
-        MetaVifi.Currency memory before = meta.currency(dead);
+        DataTypes.Currency memory before = meta.currency(dead);
         assertGt(before.sU, 10_000e6, "not vacuous: the closed entry still holds a 10,000-dollar user claim");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);

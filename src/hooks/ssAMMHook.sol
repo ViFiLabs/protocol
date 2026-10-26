@@ -15,12 +15,8 @@ import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
-
-/// @notice The core's entry that moves a currency's theta breach clock after a swap. Declared inline so
-/// the hook does not import MetaVifi, which imports the hook through CoreLib.
-interface IThetaSync {
-    function syncTheta(bytes32 id) external;
-}
+import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 // Floor on the ssAMM commitment lock `tau`, seconds: default 7d, min 1d. `ViFiFactory` and
 // `Deploy.resolveCommitmentLock` refuse a lock under it. File level so the factory compares
@@ -66,7 +62,7 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// `AlreadyInitialized` on the second binding, so the rival must name a different hook and
 /// therefore cannot reach these reserves, these shares or this price at all. The residual risk
 /// lands on whoever resolves "the pool for this pair" by token addresses alone rather than by
-/// the registered key -- a router or a user, not this contract. `MetaVifi.Currency.ssammKey`
+/// the registered key -- a router or a user, not this contract. `DataTypes.Currency.ssammKey`
 /// is the protocol's own defence against that: every first-party path reads the pool to swap
 /// against from the registry's stored key rather than deriving one from the two token
 /// addresses, so it can never be pointed at the rival pool by construction.

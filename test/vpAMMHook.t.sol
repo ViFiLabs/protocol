@@ -111,7 +111,7 @@ contract vpAMMHookTest is ForkFixture {
 
     /// @dev Gives the outsider both vpAMM legs, as a third party that bought them would hold.
     function _fundOutsider(uint256 amount) internal {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         deal(address(c.ft), address(outsider), amount);
         deal(address(c.rt), address(outsider), amount);
     }
@@ -174,7 +174,7 @@ contract vpAMMHookTest is ForkFixture {
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than
     /// the factory's, even when every other field is right.
     function test_registerCurrencyRefusesAvpAMMKeyOffTheDoor() public {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, _oR(core, id), PREMIUM, BUFFER);
         bytes32 other = keccak256("GHS");
 
