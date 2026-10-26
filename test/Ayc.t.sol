@@ -574,7 +574,7 @@ contract AycTest is AycFixture {
     }
 
     /// @dev The last unit of the float comes with the venue's rounding and no free float to book it
-    /// against, so the draw pays that much less instead of reverting (issue #333). The dollars
+    /// against, so the draw pays that much less instead of reverting. The dollars
     /// withheld stay in the core, which keeps the books square.
     function test_drawFloat_withholdsTheFrictionTheFreeFloatCannotAbsorb() public {
         bytes32 id = _createNgn();

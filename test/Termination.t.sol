@@ -1926,7 +1926,7 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
     }
 
-    /// @dev A GLOBAL PAUSE TOLLS THE WINDOW TOO (issue #350). Five of the seven days are spent under
+    /// @dev A GLOBAL PAUSE TOLLS THE WINDOW TOO. Five of the seven days are spent under
     /// a global stop, so at seven days and one second the issuer still has two days of cure left.
     /// Before the fix only a currency pause tolled, and this call closed the currency.
     function test_enforceTermination_globalPauseTollsTheWindow() public {

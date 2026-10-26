@@ -713,7 +713,7 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @notice SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
     /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
     /// currency. It is a payload a swap caller copies.
-    /// @dev KEY ZERO HOLDS A COPY OF THE GLOBAL DEADLINE, for `TerminationLib` (issue #350). The gates
+    /// @dev KEY ZERO HOLDS A COPY OF THE GLOBAL DEADLINE, for `TerminationLib`. The gates
     /// read `pausedUntil`. The theta clock reads the copy, and only when a stretch below the floor starts
     /// or ends. `pause` writes both through `TerminationLib.repause`.
     mapping(bytes32 => uint256) public pausedUntilOf;
@@ -1435,12 +1435,13 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// have to be the bound vault itself, since the gate is on -- cannot see a float that
     /// still counts the dollars it is being paid. What follows the pull is an invariant
     /// restoration: the venue kept a raw unit or so of the position beyond what it paid out,
-    /// and that shortfall is booked against the float or the whole draw is refused.
+    /// and that shortfall is booked against the float, or withheld from the payout when the free
+    /// float cannot cover it (next paragraph).
     /// @dev A DRAW THAT THE FREE FLOAT CANNOT FUND PAYS LESS INSTEAD OF REVERTING. The friction
     /// comes out of the free float first. What it cannot cover is withheld from the payout, and the
     /// return value is what the vault must pass on. The vault bounds the amount withheld
-    /// (`VifiUSDC.MAX_CLAIM_FRICTION`). The books stay square: `aU` fell by `amount` plus what it absorbed, and the assets fell by the same,
-    /// because the withheld dollars stay in this contract. `aU` is zero by then, so the friction
+    /// (`VifiUSDC.MAX_CLAIM_FRICTION`). The books stay square: `aU` fell by `amount` plus what it
+    /// absorbed, and the assets fell by the same, because the withheld dollars stay in this contract. `aU` is zero by then, so the friction
     /// has nowhere else to go but a currency's escrow -- canon's impairment waterfall, which this
     /// path deliberately does not reach into.
     /// @return delivered The USDC sent to the vault, `amount` less the withheld friction.
@@ -2980,8 +2981,9 @@ contract MetaVifi is IMetaVifi, IAYCRegistry, ReentrancyGuardTransient {
     /// @dev CHARGED TO THE UNRESERVED FLOAT. Friction is a cost of moving dollars, not a claim
     /// anyone holds, so it cannot come out of a slice already committed to a redeemer. Note the
     /// ordering this creates inside `drawFloat`: the reservation is released FIRST, so a draw
-    /// that empties its own reservation leaves the friction to fall on free float -- and a draw
-    /// with no free float behind it is refused by name rather than quietly eating the queue's.
+    /// that empties its own reservation leaves the friction to fall on free float. A draw with no
+    /// free float behind it withholds the friction from its payout, and every other caller refuses
+    /// by name, rather than quietly eating the queue's.
     /// @dev The venue cost has already reduced backing. A custody check would count it twice.
     /// Read only the float and reserve balances here; do not scan the currency registry.
     function _bookFriction(uint256 friction) internal {
