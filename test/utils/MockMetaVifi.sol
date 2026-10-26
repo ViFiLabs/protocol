@@ -74,13 +74,14 @@ contract MockMetaVifi {
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
-    function drawFloat(uint256 amount) external {
+    function drawFloat(uint256 amount) external returns (uint256) {
         require(amount <= maxDraw(), "MockMetaVifi: draw exceeds float");
         aU -= amount;
         // The one consumer that may reach into the reserve, because the reserve is for it.
         uint256 release = amount < aResU ? amount : aResU;
         aResU -= release;
         usdc.safeTransfer(msg.sender, amount);
+        return amount;
     }
 
     /// @dev An `A_U -> psi_U` reclassification, which is what canon's R-2 makes the fees. It is a

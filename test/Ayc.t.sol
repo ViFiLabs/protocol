@@ -573,25 +573,36 @@ contract AycTest is AycFixture {
         assertGt(_idle(), 0, "because the core still held idle dollars to pay from");
     }
 
-    /// @dev The float cannot draw its very last unit while the dollars are deployed, and
-    /// that is correct rather than an inconvenience: the venue's withdrawal friction has to
-    /// come out of some bucket, and with the float exhausted the next one is a currency's
-    /// escrow. `FrictionExceedsFloat(1, 0)` says exactly that -- one unit to place, nothing
-    /// left in the float to place it in -- which is why the guard exists rather than letting
-    /// the subtraction underflow into an unlabelled panic.
-    function test_drawFloat_revertsWhenFrictionEatsTheLastOfTheFloat() public {
+    /// @dev The last unit of the float comes with the venue's rounding and no free float to book it
+    /// against, so the draw pays that much less instead of reverting. The dollars
+    /// withheld stay in the core, which keeps the books square.
+    function test_drawFloat_withholdsTheFrictionTheFreeFloatCannotAbsorb() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(address(adapter), _idle());
+        uint256 max = meta.maxDraw();
+
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(max);
+
+        assertEq(delivered, max - 1, "the claim pays the amount less the 1-unit friction");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "and the vault stand-in received exactly that");
+        assertEq(meta.aU(), 0, "the whole float left the ledger");
+        _assertBackingCoversBuckets(_ids(id), "after a draw that withheld the friction");
+    }
+
+    /// @dev With one unit of free float behind the draw, the friction is absorbed and nothing is
+    /// withheld, so the claimant is paid in full.
+    function test_drawFloat_paysInFullWhenTheFreeFloatAbsorbsTheFriction() public {
         _createNgn();
         meta.deployIdle(address(adapter), _idle());
         uint256 max = meta.maxDraw();
 
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
-        meta.drawFloat(max);
+        uint256 delivered = meta.drawFloat(max - 1);
 
-        // And one unit under it goes through, so this is a boundary and not a wall.
-        vm.prank(lp);
-        meta.drawFloat(max - 1);
-        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
+        assertEq(delivered, max - 1, "paid in full");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1);
+        assertEq(meta.aU(), 0, "the last unit of float paid the friction");
     }
 
     /// @dev Use real donated sUSDS and leave the watermark unchanged.

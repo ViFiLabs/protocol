@@ -59,7 +59,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | None today: no proxy. The team may add upgradeability to the hooks. Seven libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib` (`Deploy.checkLibraryLinks`). |
 | Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core owns its vpAMM position in the PoolManager directly (salt 0, `AirlockLib`), not as an NFT. The ssAMM has no v4 position: its hook keeps an internal reserve ledger and a `shares` row for each Guarantor. Core maths uses 18 decimals and rounds in favour of the protocol. |
-| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,407 B of 24,576 B: 169 B spare, so a fix that adds code can break deployability. |
+| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,537 B of 24,576 B: 39 B spare, and the test harness has 4 B, so a fix that adds code can break deployability. |
 
 ## 6. Actors & Roles
 
@@ -107,7 +107,8 @@ Open GitHub issues on this repository are known issues: https://github.com/ViFiL
 The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - Nothing checks that the Admin or Owner is a contract. Both act with no delay, and the Guardian cannot cancel them. The Admin can remap any door instantly.
 - The effective Curator timelock is at most the grant delay. Grant delays read zero for the first five days.
-- The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`.
+- The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay`. A contraction can also revert with `FrictionExceedsFloat`.
+- The last vault claim can pay up to 10 raw USDC units less than `maxRedeem` reports. This happens when the venue rounds against the vault and no free float is left to absorb it. A claim that loses more than 10 units reverts with `ClaimFrictionTooHigh` (issue #333).
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.

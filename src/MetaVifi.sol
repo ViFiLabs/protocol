@@ -687,6 +687,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc ICircuitBreaker
     /// @dev A mapping, not a Currency field: currency(id) returns the struct by value, so every field
     /// adds a cold read for each caller that copies it. Add new per-currency state as a mapping.
+    /// @dev Key zero holds a copy of the global deadline, which the theta clock reads. `pause` writes both.
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @inheritdoc ITerminator
@@ -1093,18 +1094,18 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 until = block.timestamp + duration;
         if (isGlobal) {
             if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
-            pausedUntil = until;
         } else {
             // `_currency` for the existence check alone -- the write lands in the mapping beside
             // the registry rather than in the entry, for the reason `pausedUntilOf` states.
             _currency(ccy);
-            // The previous window is settled before this one replaces it, so a Guardian that
-            // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
-            // new window then starts here. An early release (`duration == 0`) starts nothing,
-            // because `until` is now and there is no time left in it to toll.
-            TerminationLib.repause(thetaClockOf, ccy, pausedUntilOf[ccy], until);
-            pausedUntilOf[ccy] = until;
         }
+        // The previous window is settled before this one replaces it, so a Guardian that
+        // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
+        // new window then starts here. An early release (`duration == 0`) starts nothing,
+        // because `until` is now and there is no time left in it to toll. A global window settles
+        // every clock, and the clock counts time that both scopes cover once.
+        TerminationLib.repause(thetaClockOf, currencyIds, pausedUntilOf, ccy, until);
+        if (isGlobal) pausedUntil = until;
 
         emit ICircuitBreaker.PauseSet(isGlobal, ccy, until);
     }
@@ -1239,7 +1240,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc ICustodian
-    function drawFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
+    function drawFloat(uint256 amount)
+        external
+        nonReentrant
+        onlyVault
+        whenNotPausedGlobally
+        returns (uint256 delivered)
+    {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -1250,9 +1257,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // float is long, and an unguarded `-=` would underflow on exactly that ordinary case.
         uint256 release = amount < aResU ? amount : aResU;
         if (release != 0) aResU -= release;
-        _bookFriction(_makeDeliverable(amount));
+        uint256 friction = _makeDeliverable(amount);
+        uint256 free = _freeFloat();
+        uint256 absorbed = friction < free ? friction : free;
+        aU -= absorbed;
 
-        usdc.safeTransfer(msg.sender, amount);
+        delivered = amount - (friction - absorbed);
+        usdc.safeTransfer(msg.sender, delivered);
     }
 
     /// @inheritdoc ICustodian
@@ -2435,15 +2446,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev CHARGED TO THE UNRESERVED FLOAT. Friction is a cost of moving dollars, not a claim
     /// anyone holds, so it cannot come out of a slice already committed to a redeemer. Note the
     /// ordering this creates inside `drawFloat`: the reservation is released FIRST, so a draw
-    /// that empties its own reservation leaves the friction to fall on free float -- and a draw
-    /// with no free float behind it is refused by name rather than quietly eating the queue's.
+    /// that empties its own reservation leaves the friction to fall on free float. A draw with no
+    /// free float behind it withholds the friction from its payout, and every other caller refuses
+    /// by name, rather than quietly eating the queue's.
     /// @dev The venue cost has already reduced backing. A custody check would count it twice.
     /// Read only the float and reserve balances here; do not scan the currency registry.
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
-        uint256 free = aU > aResU ? aU - aResU : 0;
+        uint256 free = _freeFloat();
         if (friction > free) revert FrictionExceedsFloat(friction, free);
         aU -= friction;
+    }
+
+    /// @dev The float that no reservation holds.
+    function _freeFloat() internal view returns (uint256) {
+        return aU > aResU ? aU - aResU : 0;
     }
 
     /// @dev Tops the idle USDC balance up to `amount` out of listed AYC venues, so a path that
