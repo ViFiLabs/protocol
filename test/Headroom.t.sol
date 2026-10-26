@@ -102,9 +102,8 @@ contract HeadroomTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
     function _createCurrency(ViFiFactory f, string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return keeperOf[address(
-                f
-            )].createCurrency(
+        return _admit(
+            keeperOf[address(f)],
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -190,7 +189,8 @@ contract HeadroomTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -841,7 +841,15 @@ contract HeadroomTest is ForkFixture {
     /// cap is a constructor immutable, so a tightened one cannot be reached by moving state.
     function _coreAtDefendCap(address gov, uint256 capBps) internal returns (MetaVifi) {
         return new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, RR_MAX, gov, PAUSE_MAX, DEFEND_WINDOW, capBps, _terminationParams()
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            capBps,
+            _terminationParams(),
+            _rampParams()
         );
     }
 

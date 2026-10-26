@@ -2,13 +2,27 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {VmSafe} from "@forge-std/Vm.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice Phase 1 as `DeployVifi` broadcasts it: `Deploy.genesis` on a Base Sepolia fork, signed by
 /// an arbitrary key, handing all five roles to holders that are not that key.
+/// @dev A wrapper exposes `Deploy.keeper`'s refusal to `expectRevert`: inside `Deploy.genesis` it
+/// fires only after the earlier deploys, which the expectation would bind to instead.
+contract KeeperDeployWrapper {
+    function keeper(MetaVifi meta, ViFiFactory f) external returns (VifiKeeper) {
+        return Deploy.keeper(meta, f);
+    }
+}
+
 contract DeployGenesisTest is Test {
     address internal deployer = makeAddr("any deploy key");
     address internal curator = makeAddr("curator");
@@ -47,6 +61,7 @@ contract DeployGenesisTest is Test {
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
+        p.ramp = Deploy.resolveRamp(config);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
@@ -77,8 +92,47 @@ contract DeployGenesisTest is Test {
         assertEq(g.metaVifi.keeper(), address(g.keeper), "keeper");
         // `vault` is internal on the core; its binding is proven by the deposit in
         // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound vault.
-        // No AYC venue is listed here: listing moved out of genesis (issue #195).
+        // No AYC venue is listed here: listing moved out of genesis.
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");
+    }
+
+    /// @dev Once the vault is bound anyone can deposit. If the fees were set after the bind, a deposit
+    /// in the gap between the two transactions would pay no entry fee.
+    function test_genesis_setsTheVaultFeesBeforeBindingIt() public {
+        Deploy.GenesisParams memory p = _params();
+        assertGt(p.entryBps, 0, "config sets an entry fee");
+        address key = makeAddr("fee order deploy key");
+        vm.startStateDiffRecording();
+        vm.startPrank(key);
+        Deploy.Genesis memory fresh = Deploy.genesis(p, key);
+        vm.stopPrank();
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+
+        uint256 feesAt = type(uint256).max;
+        uint256 bindAt = type(uint256).max;
+        for (uint256 i = 0; i < accesses.length; i++) {
+            if (accesses[i].kind != VmSafe.AccountAccessKind.Call || accesses[i].data.length < 4) continue;
+            bytes4 selector = bytes4(accesses[i].data);
+            if (accesses[i].account == address(fresh.vault) && selector == VifiUSDC.setFees.selector) feesAt = i;
+            if (accesses[i].account == address(fresh.metaVifi) && selector == MetaVifi.setVault.selector) bindAt = i;
+        }
+        assertLt(feesAt, type(uint256).max, "setFees was called");
+        assertLt(bindAt, type(uint256).max, "setVault was called");
+        assertLt(feesAt, bindAt, "fees are set before the vault is bound");
+    }
+
+    /// @dev The keeper pulls every seed and deposit through the chain's canonical Permit2.
+    function test_genesis_bindsTheKeeperToPermit2() public view {
+        assertEq(address(g.keeper.permit2()), Addresses.PERMIT2, "the canonical Permit2");
+    }
+
+    /// @dev A chain without Permit2 refuses the deploy by name. The keeper only stores the
+    /// address, so without the guard it would deploy and fail at the first admission.
+    function test_genesis_refusesAChainWithoutPermit2() public {
+        KeeperDeployWrapper wrapper = new KeeperDeployWrapper();
+        vm.etch(Addresses.PERMIT2, "");
+        vm.expectRevert(bytes("permit2"));
+        wrapper.keeper(g.metaVifi, g.factory);
     }
 
     function test_genesis_mapsTheGateToTheCurator() public view {
@@ -95,7 +149,7 @@ contract DeployGenesisTest is Test {
     }
 
     /// @dev A Curator delay is canon's production posture (D72). Genesis calls no Curator door
-    /// itself (AYC listing moved out, issue #195), so a configured delay no longer has to pass
+    /// itself (AYC listing moved out), so a configured delay no longer has to pass
     /// a same-broadcast call; the configured Curator must still end up holding it.
     function test_genesis_carriesAConfiguredCuratorDelay() public {
         Deploy.GenesisParams memory p = _params();

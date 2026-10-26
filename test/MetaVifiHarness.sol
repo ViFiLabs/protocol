@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {MetaVifi, EPSILON} from "src/MetaVifi.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
 /// a test can drive it directly, unswapped -- production reaches `_mint` only through
@@ -14,8 +13,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// @dev A wrapper over real production code, NOT a fabricated state -- `_mint` is exercised
 /// exactly as written, only reached from a different caller than production uses.
 contract MetaVifiHarness is MetaVifi {
-    using SafeERC20 for IERC20;
-
     constructor(
         address usdc_,
         address poolManager_,
@@ -25,7 +22,20 @@ contract MetaVifiHarness is MetaVifi {
         uint256 defendWindow_,
         uint256 defendCapBps_,
         TerminationParams memory _termination
-    ) MetaVifi(usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, _termination) {}
+    )
+        // The committed ramp is fixed here: a ninth argument puts `test/Mint.t.sol` over the Yul stack limit.
+        MetaVifi(
+            usdc_,
+            poolManager_,
+            rrMax_,
+            governance_,
+            pauseMax_,
+            defendWindow_,
+            defendCapBps_,
+            _termination,
+            DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+        )
+    {}
 
     /// @notice Test-only access to the VARQ mint leg, which production reaches only through
     /// `expansion`. Exposed because `expansion` is parked-book-NEUTRAL -- it swaps the minted
@@ -33,21 +43,9 @@ contract MetaVifiHarness is MetaVifi {
     /// marking convention needs one.
     /// @dev It needs no lock and no callback: it exists to reach `_mint`'s bare value math, not
     /// to stand in for the production route. `_mint` moves no USDC (`expansion` collects it
-    /// through its caller's callback), so this pulls the input from `msg.sender` itself, which
-    /// must hold and approve it.
+    /// through its caller's callback), so the caller sends the input to the core before this call.
+    /// Pulling it here cost the harness the room under EIP-170.
     function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
-    }
-
-    /// @notice Test-only read of I2's rounding tolerance `epsilon` (`core-maths.md:231`),
-    /// which production keeps `internal` because no caller needs it: the budget it guards is
-    /// enforced on the issuance path, never requested from anyone.
-    /// @dev EXPOSED SO THE PAUSE TESTS STATE THE BOUNDARY RATHER THAN A FIXTURE CONSTANT.
-    /// `epsilon` is relative to `S_R`, so the purse at which s4 arms moves with the book;
-    /// a test that hardcoded raw units would silently stop straddling the boundary the
-    /// first time the fixture's genesis size changed.
-    function exposed_epsilon() external pure returns (uint256) {
-        return EPSILON;
     }
 }

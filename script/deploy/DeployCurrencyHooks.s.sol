@@ -12,7 +12,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @notice Deploys one currency's two hooks. The addresses can be used for several proposal runs.
 contract DeployCurrencyHooks is ScriptUtils {
     /// @dev `ssammSaltRetry`/`varqSaltRetry` are 0 on a first attempt (mine fresh) or the salt
-    /// this script printed on an earlier, front-run attempt (vifi#249 review): a fresh mine always
+    /// this script printed on an earlier, front-run attempt: a fresh mine always
     /// skips an address that already has code, so it can never find the front-runner's address
     /// again and reuse it, only a genuinely new one. Passing the known salt back in skips the mine
     /// entirely and lets `ssammHookViaProxy`/`varqHookViaProxy` decide whether to reuse it.

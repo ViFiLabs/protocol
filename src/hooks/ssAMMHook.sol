@@ -14,16 +14,10 @@ import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
 
-/// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
-/// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which
-/// imports this file back.
-interface IRentIndex {
-    function rentIndex(bytes32 id) external view returns (uint256);
-}
-
-/// @notice The core's entry that moves a currency's theta breach clock after a swap. Declared inline
-/// for the same reason as `IRentIndex`.
+/// @notice The core's entry that moves a currency's theta breach clock after a swap. Declared inline so
+/// the hook does not import MetaVifi, which imports the hook through CoreLib.
 interface IThetaSync {
     function syncTheta(bytes32 id) external;
 }
@@ -395,7 +389,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev The accumulator, read from the core. It is the only thing this hook asks the core for,
     /// and it is a `view` -- the writes it drives are all local.
     function _rentIndex() internal view returns (uint256) {
-        return IRentIndex(core).rentIndex(currencyId);
+        return IRent(core).rentIndex(currencyId);
     }
 
     /// @dev Canon's `g_i * a_B - d_i` for one holder at a given index: what their CURRENT shares
@@ -579,7 +573,7 @@ contract ssAMMHook is BaseCustomCurve {
         _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
     }
 
-    /// @notice Pays out the value no live or pending share owns (#81): the claims and tokens held
+    /// @notice Pays out the value no live or pending share owns: the claims and tokens held
     /// above the reserve ledger, and, once the locked `address(0)` row is the only owner left, the
     /// reserves too. Only the core may call it, inside a lock that is already open.
     /// @dev THE RESERVES MOVE ONLY WHEN NO GUARANTOR REMAINS. While any share is active or pending
@@ -711,7 +705,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev AN EXACT INPUT THAT PRICES TO NOTHING SETTLES AT ZERO, it is not refused. The pool
     /// keeps the input and pays no output, which costs the pool nothing; whether a trade that
     /// returns nothing is worth sending is the swapper's question, answered by its router's
-    /// `amountOutMinimum` (#101). Only the exact-output cliff below stays refused, because there
+    /// `amountOutMinimum`. Only the exact-output cliff below stays refused, because there
     /// the pool would hand over output for no input.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;

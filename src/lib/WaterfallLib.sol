@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -86,7 +86,7 @@ library WaterfallLib {
     /// terminated-AWARE instead: both branches apportion over `_escrowTotal({liveOnly: true})`, which is the
     /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
     /// weight rather than as a revert. BOTH branches also step over the entry in their own loops
-    /// now (#190): the gain branch always did, and the impairment stage's debit loop
+    /// now: the gain branch always did, and the impairment stage's debit loop
     /// (`_absorbStage`) had to gain the same skip once a terminated entry's buckets were no
     /// longer provably empty -- and since the touch leaves the escrow at the user claim over a
     /// dust `S_R`, that skip is what keeps the senior claim out of the Purse stage.
@@ -106,13 +106,13 @@ library WaterfallLib {
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
     /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
-    /// Past them this REPORTS a shortfall to its caller and books what it took (#180). It used to
+    /// Past them this REPORTS a shortfall to its caller and books what it took. It used to
     /// revert instead, which threw the absorption away and left the caller to find the handler: the
     /// mark refused, `realizeForLoss` raised, the mark ran again, three transactions with the
     /// impairment unbooked in between. The handler is `MetaVifi`, which owns the raise -- stage 3a
     /// is position equity through `AirlockLib.removeDepth` and stage 3b is the collateral door the
     /// raise fires itself -- and it now runs in the same transaction as the mark that asked for it.
-    /// Stages 4 and 5 are still unbuilt (#184).
+    /// Stages 4 and 5 are still unbuilt.
     /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
@@ -177,7 +177,7 @@ library WaterfallLib {
     /// multi-venue form of this identity, below); every path here keeps the bound — genesis,
     /// `putFloat`/`drawFloat`, `deployIdle` and `_makeDeliverable` (which book their friction),
     /// the fee skims, and this mark, which advances the watermark by what it BOOKED. Subtract
-    /// it and `slack >= aycValue() - aycMarked[venue]`, which is negative exactly when this
+    /// it and `slack >= AycLib.value - aycMarked[venue]`, which is negative exactly when this
     /// branch is entered. So the only backing stage 1 can spend is backing the marked venue
     /// does not account for: a bare USDC donation today (`_makeDeliverable` says why a donation books
     /// nothing), and in the general shape a SECOND venue's unrecognized gain.
@@ -198,6 +198,7 @@ library WaterfallLib {
         uint256 backing;
         uint256[] values;
         bool[] readable;
+        uint256[] updatedAt;
     }
 
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
@@ -252,13 +253,13 @@ library WaterfallLib {
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
     /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
-    /// Past them this REPORTS a shortfall to its caller and books what it took (#180). It used to
+    /// Past them this REPORTS a shortfall to its caller and books what it took. It used to
     /// revert instead, which threw the absorption away and left the caller to find the handler: the
     /// mark refused, `realizeForLoss` raised, the mark ran again, three transactions with the
     /// impairment unbooked in between. The handler is `MetaVifi`, which owns the raise -- stage 3a
     /// is position equity through `AirlockLib.removeDepth` and stage 3b is the collateral door the
     /// raise fires itself -- and it now runs in the same transaction as the mark that asked for it.
-    /// Stages 4 and 5 are still unbuilt (#184).
+    /// Stages 4 and 5 are still unbuilt.
     /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
@@ -338,8 +339,8 @@ library WaterfallLib {
     /// exists for, so `test/Impairment.t.sol` binds the ERC-4626 venue and pins the identity
     /// across every path that moves money, plus the absorption at and either side of the
     /// boundary.
-    /// @dev Read every venue once. Total backing and each venue's value use that snapshot.
-    /// A failed read holds its watermark and does not enter either booking branch.
+    /// @dev Read every venue once under AycLib's silent-venue posture. Total backing and each
+    /// venue's value use that snapshot.
     function markYield(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -353,9 +354,13 @@ library WaterfallLib {
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
             if (!snapshot.readable[i]) {
-                emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
+                // The freeze window counts from the first mark that sees the silence.
+                if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
+                emit IAYCRegistry.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
                 continue;
             }
+            if (registry.silentSince[ctx.venue] != 0) delete registry.silentSince[ctx.venue];
+            AycLib.warnAging(ctx.venue, snapshot.updatedAt[i], registry.params[ctx.venue].maxAge);
             ctx.marked = aycMarked[ctx.venue];
             ctx.live = snapshot.values[i];
             if (ctx.live < ctx.marked) {
@@ -384,15 +389,14 @@ library WaterfallLib {
         DataTypes.AycRegistry storage registry
     ) private returns (MarkContext memory ctx, MarkSnapshot memory snapshot) {
         uint256 total;
-        (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
+        (total, snapshot.values, snapshot.readable, snapshot.updatedAt) = AycLib.snapshot(registry, aycMarked);
         uint256 idle = usdc.balanceOf(address(this));
         snapshot.backing = idle + total;
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
-        // A loss keeps an unreadable venue at its held mark: a failed read is not evidence of a
-        // loss. A gain pays out of `sU`, so it may only draw on backing this pass confirmed, never
-        // on an unreadable venue's held mark.
+        // AycLib's silent-venue posture keeps an untrusted venue at its held mark. A gain may
+        // only draw on backing this pass actually confirmed.
         ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
     }
 
@@ -446,7 +450,9 @@ library WaterfallLib {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
-        uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // `tU` carries the purse and the reserved float, so it counts here for `_markLoss`'s reason.
+        uint256 booked =
+            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         // `booked` still counts every venue, unreadable ones included (`ctx.aU` and the escrow
         // total do not know which venues read this pass), so while any venue is unreadable
         // `gainBacking <= backing <= booked` keeps this at zero -- no gain books until every
@@ -586,7 +592,7 @@ library WaterfallLib {
     /// about which side of the ladder the protocol is on.
     /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT. The mark already holds the
     /// venue's live valuation in hand -- it is what decided the branch -- so it forms `backing`
-    /// from that rather than paying `aycValue()` a second time, and it needs the residual before
+    /// from that rather than paying `AycLib.value` a second time, and it needs the residual before
     /// it has spent anything. The quantity is the same; the read is not free there.
     /// @dev `residual` CLAMPS AT ZERO RATHER THAN UNDERFLOWING, because the bound is an
     /// inequality and the slack side of it is the ordinary state: `value(AUM) >= M_U` is what
@@ -678,7 +684,7 @@ library WaterfallLib {
     /// @dev AND IT IS NOT A LOCAL JUDGEMENT CALL: `univifi` reached the identical rule
     /// independently and audited it -- "pooled allocation reads the LIVE eligibility set only --
     /// terminated books' escrow and pots are static (Thm 2 Step 3)" (`univifi/AUDIT.md:159`,
-    /// LIFECYCLE #79). Canon plus prior art, both directions, one sum.
+    /// LIFECYCLE). Canon plus prior art, both directions, one sum.
     /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
     /// with every currency registered. Recorded there rather than restated here.
     function _escrowTotal(

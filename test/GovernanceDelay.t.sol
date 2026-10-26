@@ -38,7 +38,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// with the queue rented, `cancel()` is available for the whole scheduled period.
     uint32 internal constant CURATOR_DELAY = 2 days;
 
-    /// @dev Canon's execution window (#149): how long a valid operation stays executable.
+    /// @dev Canon's execution window: how long a valid operation stays executable.
     uint32 internal constant EXECUTION_WINDOW = 1 days;
 
     function setUp() public override {
@@ -59,7 +59,8 @@ contract GovernanceDelayTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
 
         vm.prank(admin);
@@ -77,7 +78,7 @@ contract GovernanceDelayTest is ForkFixture {
     function test_delayedCurator_cannotCallDirectly() public {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
     }
 
     /// @dev Executing before the delay has elapsed is refused by the QUEUE, not by the core --
@@ -270,7 +271,9 @@ contract GovernanceDelayTest is ForkFixture {
     /// effect is one readable pointer -- `meta.adapter()` -- so every test above can assert
     /// whether the scheduled call actually landed rather than only whether it reverted.
     function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
-        return abi.encodeCall(MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000)));
+        return abi.encodeCall(
+            MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days))
+        );
     }
 
     function _testAdapter() internal returns (address) {
@@ -279,7 +282,7 @@ contract GovernanceDelayTest is ForkFixture {
 
     function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
         ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days);
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
 
         vm.startPrank(curator);
@@ -298,6 +301,7 @@ contract GovernanceDelayTest is ForkFixture {
         assertEq(meta.adapters(0), address(venue));
         assertEq(meta.admissionParams(address(venue)).exposureCap, 25_000e6);
         assertEq(meta.admissionParams(address(venue)).maxGainBps, 500);
+        assertEq(meta.admissionParams(address(venue)).maxAge, 21 days);
     }
 
     function test_delistAdapter_queuesCuratorRemovalAndExecutesAfterDelay() public {
@@ -317,5 +321,24 @@ contract GovernanceDelayTest is ForkFixture {
         vm.prank(curator);
         governance.execute(calls[0].to, calls[0].data);
         assertEq(meta.adapterCount(), 0);
+    }
+
+    function test_stepAdapterCap_queuesCuratorCutAndExecutesAfterDelay() public {
+        address venue = _testAdapter();
+        bytes memory listing = _setAdapterCall(venue);
+        vm.prank(curator);
+        governance.schedule(address(meta), listing, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), listing);
+        SafeBatch.Call[] memory calls = Deploy.stepAdapterCapCall(meta, venue, 10_000e6);
+
+        vm.prank(curator);
+        governance.schedule(calls[0].to, calls[0].data, 0);
+        assertEq(meta.admissionParams(venue).exposureCap, type(uint256).max, "unchanged while queued");
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(calls[0].to, calls[0].data);
+        assertEq(meta.admissionParams(venue).exposureCap, 10_000e6);
     }
 }

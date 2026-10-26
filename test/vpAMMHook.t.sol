@@ -53,7 +53,7 @@ contract vpAMMHookTest is ForkFixture {
         core.setVault(lp);
         core.listAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
         );
         factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -65,7 +65,7 @@ contract vpAMMHookTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -250,7 +250,7 @@ contract vpAMMHookTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              Outsiders cannot move the mark (#178)         */
+    /*              Outsiders cannot move the mark         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice `navL()` reads the vpAMM's live `slot0` through `rho`, so the door's refusals are only
@@ -357,7 +357,7 @@ contract vpAMMHookTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
-        bytes32 ghs = keeper.createCurrency(
+        bytes32 ghs = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "GHS",
                 rwaFiat: Addresses.CNGN,

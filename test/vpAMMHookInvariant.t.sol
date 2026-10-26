@@ -55,7 +55,7 @@ contract vpAMMOutsiderHandler is Test {
     }
 }
 
-/// @notice #178's property as an invariant: across any sequence of outsider pool operations on a
+/// @notice The outsider-swap property as an invariant: across any sequence of outsider pool operations on a
 /// currency's vpAMM, `navL()`, which the vifiUSDC strategy reports, never moves.
 /// @dev The only ways left to move the vpAMM price are the core's own swaps, inside a paid
 /// `expansion` or `contraction`, and those are the live-mark brackets the 2026-09-27 no-gate ruling
@@ -79,7 +79,7 @@ contract vpAMMHookInvariantTest is ForkFixture {
         core.setVault(lp);
         core.listAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
         );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -91,7 +91,7 @@ contract vpAMMHookInvariantTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        bytes32 id = keeper.createCurrency(
+        bytes32 id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {DataTypes} from "src/utils/DataTypes.sol";
+
+/// @notice Interface for the core's registry of AYC venues
+interface IAYCRegistry {
+    /// @notice Emitted when a venue is listed
+    /// @param adapter The venue's adapter
+    /// @param params The venue's principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age
+    /// and freeze window, in seconds
+    event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
+
+    /// @notice Emitted when a venue is delisted
+    /// @param adapter The venue's adapter
+    event AdapterDelisted(address indexed adapter);
+
+    /// @notice Emitted when a venue's principal cap is stepped
+    /// @param adapter The venue's adapter
+    /// @param newCap The new principal cap, in USDC 6 dp
+    event AdapterCapStepped(address indexed adapter, uint256 newCap);
+
+    /// @notice Emitted when a venue's valuation cannot be read, or its price is older than its maximum
+    /// age, while marking or paying out
+    /// @dev The venue is valued at its last mark and skipped for withdrawals
+    /// @param adapter The venue's adapter
+    /// @param heldValue The value at the venue's last mark, in USDC 6 dp
+    event AdapterUnreadable(address indexed adapter, uint256 heldValue);
+
+    /// @notice Emitted by every mark while a trusted venue's price age is at least 70% of its maximum age
+    /// @dev Past the maximum age the venue is silent and AdapterUnreadable is emitted instead
+    /// @param adapter The venue's adapter
+    /// @param age The price age, in seconds
+    /// @param maxAge The venue's maximum trusted price age, in seconds
+    event AdapterPriceAging(address indexed adapter, uint256 age, uint256 maxAge);
+
+    /// @notice Lists a venue the core can deposit idle USDC into
+    /// @dev Governance only, through the Curator. Moves no funds. The cap may be at most the ramp's
+    /// initial share of AUM; only the first listing in the core's life skips that bound. AUM is idle USDC
+    /// plus the priced AYC total when the call runs, so a donation lifts the bound by its share of it. After
+    /// listing only the cap moves, through stepAdapterCap
+    /// @param venue The venue's adapter
+    /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
+    /// seconds (1 day to 30 days), and freeze window, in seconds (0 to the pause maximum)
+    function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
+
+    /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp
+    /// @dev Governance only, through the Curator. A cut always passes. A raise waits the ramp window
+    /// after the listing or the last raise, adds at most the step share of AUM and reaches at most the
+    /// ceiling share. AUM is idle USDC plus the priced AYC total when the step runs, so a donation before
+    /// a scheduled step lifts the bounds by its share of it. A step to zero from a nonzero cap closes the
+    /// venue for good: no later step raises its cap until it is emptied, delisted and listed again
+    /// @param venue The venue's adapter
+    /// @param newCap The new principal cap, in USDC 6 dp; a value scaled to 18 decimals exceeds the ceiling
+    function stepAdapterCap(address venue, uint256 newCap) external;
+
+    /// @notice Delists an empty venue
+    /// @dev Governance only, through the Curator. Reverts unless the venue holds nothing and its
+    /// valuation reads zero
+    /// @param venue The venue's adapter
+    function delistAdapter(address venue) external;
+
+    /// @notice Deposits idle USDC into a listed venue
+    /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap, while the
+    /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
+    /// never the venue's valuation, so a donation to the venue cannot loosen it
+    /// @param venue The venue's adapter
+    /// @param amount The USDC to deposit, in USDC 6 dp
+    function deployIdle(address venue, uint256 amount) external;
+
+    /// @notice Returns a venue's admission row, with its current cap
+    /// @param venue The venue's adapter
+    /// @return params The admission row; zero if not listed
+    function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
+
+    /// @notice Returns the number of listed venues
+    /// @return count The number of venues
+    function adapterCount() external view returns (uint256 count);
+
+    /// @notice Returns the venue at index, in payment order
+    /// @param index The venue's position in the list
+    /// @return venue The venue's adapter
+    function adapters(uint256 index) external view returns (address venue);
+
+    /// @notice Returns what the core's AYC venues are worth, which venues cannot be read, and the value
+    /// held in silent venues still inside their freeze window
+    /// @dev Reads each venue's own valuation, which can be manipulated; never use it as a settlement
+    /// price. A silent venue counts at its last mark. The vault takes no deposits while frozenHeld is
+    /// nonzero
+    /// @return total The value, in USDC 6 dp
+    /// @return unreadable The unreadable or stale venues, in payment order
+    /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
+}

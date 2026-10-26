@@ -13,7 +13,8 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
@@ -192,7 +193,7 @@ library VARQLib {
     /// that sizing reads: it moves neither supply nor `S_U`, so `lambda` and the budget read here
     /// are the ones the mint reads next.
     function forward(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
@@ -221,7 +222,7 @@ library VARQLib {
     /// unchanged (D126). EXACT-OUT is D123: the USDC target fixes `Delta_U` and so
     /// `Delta^opt_R` (canon Remark 4, `:371`), and the vpAMM prices the FT that buys it.
     function contraction(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
@@ -245,7 +246,7 @@ library VARQLib {
     /// exact-out half, because one frame for both modes is past the 16 slots the optimizer-off,
     /// `viaIR`-off build `forge coverage` compiles with can reach.
     function _contractionExactIn(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
@@ -264,7 +265,7 @@ library VARQLib {
     /// @dev `contraction`'s exact-out half: the OTC branch on its capped share of the USDC target
     /// (D124), and the rest through D123's exit. Returns the whole FT input.
     function _contractionExactOut(
-        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
@@ -300,14 +301,14 @@ library VARQLib {
         uint256 rate = CoreLib.pR(c); // P_R = S_F/S_R
         uint256 optR;
         {
-            (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
+            (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
             optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
         }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // Delta_U * gamma, the terminal skim, rounded up
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
         _book(rentPerShare, c, id, redeemed, fee);
-        emit IMetaVifi.Contraction(id, msg.sender, exitF, usdcOut);
+        emit IVARQ.Contraction(id, msg.sender, exitF, usdcOut);
 
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
@@ -355,7 +356,7 @@ library VARQLib {
         // by up to a wei per R exercised.
         uint256 charged = Math.mulDiv(optR, c.ft.totalSupply(), c.rt.totalSupply(), Math.Rounding.Ceil);
         ftIn = otcFiat + fIn + charged;
-        emit IMetaVifi.Contraction(id, msg.sender, fIn + charged, usdcOut);
+        emit IVARQ.Contraction(id, msg.sender, fIn + charged, usdcOut);
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         _settleR(poolManager, c, fIn, optR);
 
@@ -380,7 +381,7 @@ library VARQLib {
     }
 
     /// @dev The exact-in size of a negative `amountSpecified`. It refuses `type(int256).min`, whose
-    /// negation would overflow into `Panic(0x11)` (PR #226 audit, finding 2).
+    /// negation would overflow into `Panic(0x11)`.
     function _exactIn(int256 amountSpecified) private pure returns (uint256) {
         if (amountSpecified == type(int256).min) revert AmountSpecifiedOutOfRange();
         // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative and above type(int256).min here, so -amountSpecified is positive
@@ -431,7 +432,7 @@ library VARQLib {
     /// control. `Pool.swap`'s `amountSpecified == 0` early return sits before either price-limit
     /// check, so a route that leaned on it would have no bound at all. The contraction's real bound
     /// on this leg is `maxFIn`; a composed route's is its own minimum on the final output.
-    /// @dev THE EXTREME LIMIT IS DELIBERATE, NOT AN UNSET DEFAULT (D130, #178). A tighter bound would
+    /// @dev THE EXTREME LIMIT IS DELIBERATE, NOT AN UNSET DEFAULT (D130). A tighter bound would
     /// guard against a price someone else moved before this leg runs, and since D108 only the core
     /// can move this pool: `vpAMMHook` refuses every other swapper, liquidity add and donation.
     /// `IncompleteFill` already refuses a fill the pool cuts short.

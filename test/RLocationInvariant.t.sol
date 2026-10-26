@@ -90,7 +90,7 @@ contract RLocationHandler is Test {
     function mint(uint256 usdcSeed) external {
         uint256 usdcIn = bound(usdcSeed, 1e6, 10_000e6);
         deal(Addresses.USDC, address(this), usdcIn, true);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         try meta.exposed_mint(id, usdcIn) {
             ghost_landed[this.mint.selector]++;
         } catch (bytes memory reason) {
@@ -144,7 +144,7 @@ contract RLocationHandler is Test {
 }
 
 /// @notice The `X_R` ledger against the pool's real holding, across any sequence of the five
-/// R-moving bodies (#179). The P step inside each body asserts `S_R = X_R + Z_R` over the core's
+/// R-moving bodies. The P step inside each body asserts `S_R = X_R + Z_R` over the core's
 /// own ledgers, which cannot see a writer that forgets the ledger and the parked book alike;
 /// `rt.balanceOf(poolManager)` can, because no protocol fee is set here and the core is the only
 /// address that moves RT across the pool boundary. A body added later that moves R without
@@ -169,7 +169,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.setVault(lp);
         meta.listAdapter(
             address(new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
         );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -181,7 +181,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

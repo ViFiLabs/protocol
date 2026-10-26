@@ -8,6 +8,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice The Guardian's emergency stop: its two scopes, its read-time expiry, the exemption
@@ -237,7 +238,7 @@ contract PauseTest is ForkFixture {
     function test_pause_emitsTheScopeAndTheDeadline() public {
         bytes32 id = _createNgn();
         vm.expectEmit(true, true, true, true, address(meta));
-        emit IMetaVifi.PauseSet(false, id, block.timestamp + 1 days);
+        emit ICircuitBreaker.PauseSet(false, id, block.timestamp + 1 days);
         vm.prank(guardian);
         meta.pause(false, id, 1 days);
     }
@@ -409,7 +410,8 @@ contract PauseTest is ForkFixture {
             tooLong,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            _terminationParams()
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -421,7 +423,15 @@ contract PauseTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
         new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, RR_MAX, gov, 0, DEFEND_WINDOW, DEFEND_CAP_BPS, _terminationParams()
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            0,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
         );
     }
 
@@ -447,13 +457,13 @@ contract PauseTest is ForkFixture {
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(_params("NGN"));
+        return _admit(_params("NGN"));
     }
 
     function _createSecondCurrency() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(_params("NGN2"));
+        return _admit(_params("NGN2"));
     }
 
     function _params(string memory currencyName) internal returns (ViFiFactory.CurrencyParams memory) {

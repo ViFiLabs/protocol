@@ -267,7 +267,7 @@ library CoreLib {
     /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
     /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
     /// reports a different number than the one the comparison actually failed on.
-    /// @dev BOTH SIDES ARE THE CORE'S OWN WRITES, NEVER A BALANCE (#179). `S_R` is
+    /// @dev BOTH SIDES ARE THE CORE'S OWN WRITES, NEVER A BALANCE. `S_R` is
     /// `rt.totalSupply()`, which only the core moves (RT mints and burns are core-only), and `X_R`
     /// is `c.xR`, which the core writes from the PoolManager's own delta at each of the four
     /// primitives that move R across the pool boundary: `AirlockLib.pushvpAMM` and `_pullvpAMM`,
@@ -275,10 +275,10 @@ library CoreLib {
     /// equality against `rt.balanceOf(poolManager)` breaks the moment RT enters or leaves the
     /// PoolManager without the core, and then all six bodies revert for good. The vpAMM door
     /// closed every outsider pool operation (D108), but not a v4 protocol fee on the vpAMM key,
-    /// which `collectProtocolFees` moves out of the PoolManager past any hook (#285). Against
+    /// which `collectProtocolFees` moves out of the PoolManager past any hook. Against
     /// the ledger that RT stays booked in `X_R` instead of bricking the entry, and what it should
-    /// become is #285's ruling. Only a missed write in the core can fail this check.
-    /// @dev THE FIAT CLAUSE IS AN INEQUALITY, NOT THE R CLAUSE'S EQUALITY (#81). Canon's fiat
+    /// become is an open ruling. Only a missed write in the core can fail this check.
+    /// @dev THE FIAT CLAUSE IS AN INEQUALITY, NOT THE R CLAUSE'S EQUALITY. Canon's fiat
     /// partition `S_F = W_F + Y_F + Z_F` has a holder-owned leaf, so fiat has no closed set of
     /// places to sum, and anyone may send FT to the core: a donation lifts the balance past `zF`
     /// and is unowned surplus, never a fault. What must hold is that the parked book is backed,
@@ -366,9 +366,9 @@ library CoreLib {
     }
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the raw
-    /// amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports -- and THE
-    /// POSITION'S OWN READ, in one place: `residualDepth`, the exit in `VARQLib`, `TerminationLib` and
-    /// `WaterfallLib._marks` all take the position through here.
+    /// amounts, not the ratio `rho(id)` reports -- and THE POSITION'S OWN READ, in one place:
+    /// `residualDepth`, `TerminationLib` and `WaterfallLib._marks` all take the position through
+    /// here. The exit in `VARQLib` prices against the curve instead (`curveReserves`).
     /// @dev PRINCIPAL ONLY, AND THAT IS THE WHOLE POSITION. The vpAMM position cannot accrue LP
     /// fees: the factory refuses any nonzero `vpammFee`, the vpAMM door refuses every donation
     /// (D108), and a v4 protocol fee on a pool whose LP fee is zero takes the whole swap fee to the
@@ -393,6 +393,27 @@ library CoreLib {
         );
         (uint256 amt0, uint256 amt1) =
             LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, liq);
+        (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+    }
+
+    /// @dev The vpAMM's VIRTUAL reserves `(X_R, Y_F)` -- `L/sqrtP` and `L*sqrtP` -- the curve a
+    /// v4 swap actually prices on. The exit quadratic reads these, not `reserves`.
+    /// @dev A full-range position's real amounts sit `L*sqrtLower` and `L/sqrtUpper` below its
+    /// virtual ones, a few thousand wei. Solved on the real amounts, `ExitMath.optimalR`
+    /// misprices the buy-back by a few wei, and once `rho < 1` the miss falls on the
+    /// exercise's side: `ExerciseShortfall` (Base Sepolia TTD, 2026-10-23).
+    function curveReserves(IPoolManager poolManager, MetaVifi.Currency storage c)
+        internal
+        view
+        returns (uint256 xR, uint256 yF)
+    {
+        PositionLocals memory f;
+        (f.pid, f.lower, f.upper,,, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
+        uint128 liq = poolManager.getPositionLiquidity(
+            f.pid, Position.calculatePositionKey(address(this), f.lower, f.upper, bytes32(0))
+        );
+        uint256 amt0 = Math.mulDiv(liq, 1 << 96, f.sqrtPriceX96);
+        uint256 amt1 = Math.mulDiv(liq, f.sqrtPriceX96, 1 << 96);
         (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
     }
 

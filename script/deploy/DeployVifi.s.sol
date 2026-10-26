@@ -13,7 +13,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, and the `VifiUSDC`
 /// share vault bound by `setVault`, and the chain's `OracleGate` with its Curator doors mapped.
 /// Its last calls sweep every role to `[governance.<chainId>]`. No AYC venue is listed here --
-/// that is the Curator Safe's own delayed call, afterward (issue #195, `ProposeListAdapter`
+/// that is the Curator Safe's own delayed call, afterward (`ProposeListAdapter`
 /// writes the batch). After it, admitting a currency is also the Curator Safe's
 /// (`ProposeCurrencyAdmission` writes the batch). There is no router step: swaps go through
 /// each currency's VARQ pool (D107).
@@ -118,6 +118,7 @@ contract DeployVifi is Script {
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
+        p.ramp = Deploy.resolveRamp(config);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }

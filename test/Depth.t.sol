@@ -91,7 +91,7 @@ contract DepthTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -407,7 +407,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         uint256 parked = 4_000e6;
         fundUSDC(address(this), parked);
-        IERC20(Addresses.USDC).approve(address(meta), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
         meta.exposed_mint(id, parked);
 
         uint256 zRBefore = meta.currency(id).zR;
@@ -461,7 +461,7 @@ contract DepthTest is ForkFixture {
         keeper.removeDepth(id, zR + residual);
     }
 
-    /// @notice The fiat-location P step (#81): both depth passages write `zF`, so each refuses
+    /// @notice The fiat-location P step: both depth passages write `zF`, so each refuses
     /// to finish while the core holds less fiat than `Z_F` books.
     /// @dev Production change this catches: either passage writing `zF` without running the
     /// shared P step, or the fiat clause leaving it.
@@ -578,7 +578,7 @@ contract DepthTest is ForkFixture {
 
         uint256 parked = 4_000e6;
         fundUSDC(address(this), parked);
-        IERC20(Addresses.USDC).approve(address(meta), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
         meta.exposed_mint(id, parked);
 
         assertEq(meta.currency(id).zR - zRBefore, parked * 1e12, "the bare mint parked R and pooled none");

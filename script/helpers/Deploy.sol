@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -18,8 +19,8 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {AycLib} from "src/lib/AycLib.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {AycLib, AYC_MAX_AGE_MIN, AYC_MAX_AGE_MAX} from "src/lib/AycLib.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
@@ -30,6 +31,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
@@ -39,6 +41,8 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
+import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -63,7 +67,7 @@ library Deploy {
     struct NetworkConfig {
         address usdc;
         address poolManager;
-        address aycVault;
+        address aycVenue;
     }
 
     /// @notice One currency's gate seed, from its `[zk_oracle]` table. The proof request is separate.
@@ -87,6 +91,7 @@ library Deploy {
         uint256 defendCapBps;
         uint256 maxGamma;
         TerminationBounds termination;
+        DataTypes.RampParams ramp;
         uint64 cooldown;
         uint64 epochLength;
         uint16 entryBps;
@@ -173,9 +178,22 @@ library Deploy {
         require(maxGainBps <= 10_000, "max_gain_bps");
     }
 
-    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled.
+    /// @dev Maximum price age in seconds, fixed at listing inside the compiled 1 to 30 day range.
+    function resolveMaxAge(string memory toml) internal pure returns (uint256 maxAge) {
+        maxAge = _tolerantUint(toml, ".ayc.max_age");
+        require(maxAge >= AYC_MAX_AGE_MIN && maxAge <= AYC_MAX_AGE_MAX, "max_age");
+    }
+
+    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
+    /// freeze window is seconds, and zero means no silent-venue freeze. The core refuses a window
+    /// above `pause_max` at listing, by name (`AYC__FreezeWindowOutOfRange`), so it is not guarded here.
     function resolveAdmissionParams(string memory toml) internal pure returns (DataTypes.AdmissionParams memory) {
-        return DataTypes.AdmissionParams(_tolerantUint(toml, ".ayc.exposure_cap"), resolveMaxGainBps(toml));
+        return DataTypes.AdmissionParams(
+            _tolerantUint(toml, ".ayc.exposure_cap"),
+            resolveMaxGainBps(toml),
+            resolveMaxAge(toml),
+            _tolerantUint(toml, ".ayc.freeze_window")
+        );
     }
 
     /// @dev `SusdsAdapter.maxPremiumBps`, how far above par sUSDS may be priced before a
@@ -256,7 +274,7 @@ library Deploy {
         d.grant = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".grant")));
     }
 
-    /// @dev Canon's execution window (#149), `expiration()`. Not guarded here: the constructor
+    /// @dev Canon's execution window, `expiration()`. Not guarded here: the constructor
     /// refuses both zero and anything past its compiled 7-day ceiling by name
     /// (`ExpirationOutOfRange`), and forge runs that constructor in simulation before it
     /// broadcasts. The same reasoning as `rr_max`.
@@ -317,6 +335,16 @@ library Deploy {
         b.graceWindowCeiling = _tolerantUint(toml, ".termination.grace_window_ceiling");
     }
 
+    /// @dev `[ayc.ramp]`, the exposure-cap ramp. Unguarded here for `resolveMaxGamma`'s reason:
+    /// `MetaVifi`'s constructor refuses zero and anything outside the compiled ramp by name
+    /// (`AYC__RampOutOfRange`).
+    function resolveRamp(string memory toml) internal pure returns (DataTypes.RampParams memory r) {
+        r.initialBps = _tolerantUint(toml, ".ayc.ramp.initial_bps");
+        r.stepBps = _tolerantUint(toml, ".ayc.ramp.step_bps");
+        r.ceilingBps = _tolerantUint(toml, ".ayc.ramp.ceiling_bps");
+        r.window = _tolerantUint(toml, ".ayc.ramp.window");
+    }
+
     function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".fees.max_gamma");
     }
@@ -363,14 +391,14 @@ library Deploy {
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
         p.ssammHook = ssammHook_;
         p.varqHook = varqHook_;
-        // vifi#250: a plain narrowing cast does not revert on overflow, so a fee or spacing
+        // A plain narrowing cast does not revert on overflow, so a fee or spacing
         // past the uint24/int24 range silently became a different, smaller value instead of a
         // refusal. SafeCast reverts on the overflow instead.
         p.vpammFee = SafeCast.toUint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = SafeCast.toInt24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream checks by name: it
-        // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
+        // funds the genesis USDC stake and rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
     }
 
@@ -391,8 +419,8 @@ library Deploy {
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
     /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
-    /// to read an `id` off. Lets the currency scripts check the Issuer's allowance of the keeper
-    /// before broadcasting the registration.
+    /// to read an `id` off. Lets the currency scripts size the Issuer's Permit2 approval and
+    /// signed permit before broadcasting the registration.
     /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
     /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
     /// should be the rate the registration itself will read (the gate's current rate for the
@@ -408,10 +436,11 @@ library Deploy {
     {
         uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
         uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
-        rwaAmount = wF / scale;
+        rwaAmount = Math.ceilDiv(wF, scale);
     }
 
-    /// @notice The rwaFiat the Issuer must approve `VifiKeeper` for, at the file's `genesis_rate`.
+    /// @notice The rwaFiat the Issuer's genesis seed pulls, at the file's `genesis_rate`: what it
+    /// approves Permit2 for and caps its signed permit at.
     /// @dev EXACT, NOT AN ESTIMATE. The Curator's admission batch registers the gate at
     /// `genesis_rate`, binds the proof request and creates the currency in one transaction, and no
     /// proof can publish before its request is bound, so the rate `createCurrency` reads is the
@@ -428,6 +457,101 @@ library Deploy {
     /// "mock" from an absent mapping would mint real supply.
     function mockMintChain(uint256 chainId) internal pure returns (bool) {
         return chainId == Addresses.BASE_SEPOLIA;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The Issuer's seed permit             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The Permit2 nonce an Issuer signs its seed for `currencyName` under, through
+    /// `keeper_` on `chainId`.
+    /// @dev DETERMINISTIC, SO AT MOST ONE VERSION SEEDS. Permit2's nonces are unordered bits, and
+    /// every `sign-issuer-permit` run for the currency (a later deadline, re-mined hooks) signs the
+    /// same bit. A re-sign does not revoke an earlier version: each stays redeemable until one is
+    /// redeemed, which spends the bit for all of them, or until its own deadline passes. Never
+    /// invalidate the bit by hand: that also refuses every later re-sign through this keeper.
+    /// @dev PER KEEPER, BECAUSE PERMIT2 OUTLIVES A GENESIS. Every genesis deploys a new keeper but
+    /// reuses the chain's Permit2, where the bit an earlier keeper's admission spent stays spent;
+    /// without the keeper, the same Issuer could never re-sign that currency after a redeploy.
+    function issuerPermitNonce(VifiKeeper keeper_, string memory currencyName, uint256 chainId)
+        internal
+        pure
+        returns (uint256)
+    {
+        return uint256(keccak256(abi.encode("vifi.issuer-permit", address(keeper_), currencyName, chainId)));
+    }
+
+    /// @notice The digest the Issuer signs to consent to funding exactly `p` at `genesisRate`
+    /// through `keeper_`: the USDC stake, then the rwaFiat seed, in `VifiKeeper`'s order.
+    function issuerPermitDigest(
+        VifiKeeper keeper_,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        VifiKeeper.IssuerPermit memory permit
+    ) internal view returns (bytes32) {
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: keeper_.usdc(), amount: permit.usdcAmount});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.rwaAmount});
+        return Permit2Digest.seedDigest(
+            block.chainid, Addresses.PERMIT2, address(keeper_), p, genesisRate, permitted, permit.nonce, permit.deadline
+        );
+    }
+
+    /// @notice Refuses an admission whose Issuer permit `createCurrency` would refuse, naming the
+    /// step that fixes it, before a Curator batch is written.
+    /// @dev `genesisRate` is the rate the batch registers on the gate. `seed` is the rwaFiat seed;
+    /// the USDC stake is `GenesisMath.issuerUsdc`. `delay` is the Curator's execution delay: a
+    /// scheduled admission redeems the permit only after it, so the deadline must fall later.
+    function checkIssuerPermit(
+        VifiKeeper keeper_,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        VifiKeeper.IssuerPermit memory permit,
+        uint256 seed,
+        uint32 delay
+    ) internal view {
+        uint256 stake = GenesisMath.issuerUsdc(p.provision);
+        IERC20 usdc = IERC20(keeper_.usdc());
+        require(p.rwaFiat != address(usdc), "rwaFiat is the core USDC");
+        require(usdc.balanceOf(p.issuer) >= stake, "issuer USDC balance: run approve-issuer");
+        require(usdc.allowance(p.issuer, Addresses.PERMIT2) >= stake, "issuer USDC approval: run approve-issuer");
+        require(IERC20(p.rwaFiat).balanceOf(p.issuer) >= seed, "issuer rwa balance: run approve-issuer");
+        require(IERC20(p.rwaFiat).allowance(p.issuer, Addresses.PERMIT2) >= seed, "issuer approval: run approve-issuer");
+        require(permit.usdcAmount >= stake, "issuer permit below the USDC stake: run sign-issuer-permit");
+        require(permit.rwaAmount >= seed, "issuer permit below the seed: run sign-issuer-permit");
+        require(
+            permit.deadline > block.timestamp + delay, "issuer permit expires before admission: re-sign it later-dated"
+        );
+        uint256 bitmap = ISignatureTransfer(Addresses.PERMIT2).nonceBitmap(p.issuer, permit.nonce >> 8);
+        require(bitmap & (1 << (permit.nonce & 0xff)) == 0, "issuer permit nonce spent: run sign-issuer-permit");
+        require(
+            permit2Accepts(p.issuer, issuerPermitDigest(keeper_, p, genesisRate, permit), permit.signature),
+            "issuer permit signature: run sign-issuer-permit"
+        );
+    }
+
+    /// @notice Whether Permit2 accepts `signature` from `signer` over `digest`.
+    /// @dev RESTATES PERMIT2'S `SignatureVerification.verify`, which OpenZeppelin's checker does
+    /// not match: a signer with code is asked through EIP-1271 only, and an ECDSA signature may be
+    /// 65 bytes or the 64-byte EIP-2098 form.
+    function permit2Accepts(address signer, bytes32 digest, bytes memory signature) internal view returns (bool) {
+        if (signer.code.length != 0) return SignatureChecker.isValidERC1271SignatureNow(signer, digest, signature);
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
+        if (signature.length == 65) {
+            (r, s) = abi.decode(signature, (bytes32, bytes32));
+            v = uint8(signature[64]);
+        } else if (signature.length == 64) {
+            bytes32 vs;
+            (r, vs) = abi.decode(signature, (bytes32, bytes32));
+            s = vs & bytes32(type(uint256).max >> 1);
+            v = uint8(uint256(vs >> 255)) + 27;
+        } else {
+            return false;
+        }
+        address recovered = ecrecover(digest, v, r, s);
+        return recovered != address(0) && recovered == signer;
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -485,7 +609,7 @@ library Deploy {
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
-                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVault: Addresses.MORPHO_PRIME_USDC
+                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVenue: Addresses.MORPHO_PRIME_USDC
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
             network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
@@ -617,7 +741,7 @@ library Deploy {
     /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
     /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
     /// the configured holders directly would make the deploy work only when the signer happens
-    /// to be one of them (#172). Seating the deploy key
+    /// to be one of them. Seating the deploy key
     /// everywhere makes the binders work by construction and leaves the configured table to the
     /// sweep.
     function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
@@ -669,7 +793,7 @@ library Deploy {
     /// @notice Phase 1 in one call, in the only order the dependencies allow: governance, core,
     /// vpAMM door, factory, the core's role table, every one-shot pointer, the oracle gate, and
     /// last the role sweep. No AYC venue is listed here: listing is the Curator Safe's own
-    /// delayed call, afterward (issue #195, `listAdapterCall`).
+    /// delayed call, afterward (`listAdapterCall`).
     /// @dev `deployer` is the key sending every call. `soloAppointment` seats it in all five roles,
     /// so every binder below passes, including `bindOracleGate` (the Admin's). `sweepRoles` then
     /// hands each role to `p.appointment` and stands the key down. Anything bound here is bound by
@@ -679,8 +803,9 @@ library Deploy {
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
         checkDeployerIsNotHolder(p.appointment, deployer);
         g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
-        g.metaVifi =
-            metaVifi(p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination);
+        g.metaVifi = metaVifi(
+            p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination, p.ramp
+        );
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
         g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
@@ -690,9 +815,10 @@ library Deploy {
         g.keeper = keeper(g.metaVifi, g.factory);
         bindKeeper(g.governance, g.metaVifi, g.keeper);
         g.vault = vault(g.metaVifi, g.governance, p.cooldown, p.epochLength);
+        // Fees go in before the bind: a bound vault takes deposits from anyone.
+        applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
-        applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
         g.oracleGate = oracleGate(address(g.governance));
         bindOracleGate(g.governance, address(g.oracleGate));
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
@@ -710,7 +836,7 @@ library Deploy {
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
     /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
-    /// pools; the AYC vault must be built over the same address, which `ERC4626Adapter` enforces.
+    /// pools; the AYC venue must be built over the same address, which `ERC4626Adapter` enforces.
     /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
     /// `msg.sender` became the core's `deployer` and owned every privileged door forever. Now the
     /// core records `governance` and asks it, so the signing key matters only for the structural
@@ -727,7 +853,8 @@ library Deploy {
         uint256 pauseMax,
         uint256 defendWindow,
         uint256 defendCapBps,
-        TerminationBounds memory termination
+        TerminationBounds memory termination,
+        DataTypes.RampParams memory ramp
     ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
         return new MetaVifi(
@@ -744,7 +871,8 @@ library Deploy {
                 graceWindow: termination.graceWindow,
                 graceWindowFloor: termination.graceWindowFloor,
                 graceWindowCeiling: termination.graceWindowCeiling
-            })
+            }),
+            ramp
         );
     }
 
@@ -781,11 +909,14 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The lock opener for genesis, depth and termination (D104), bound to the core's own
-    /// PoolManager and governance.
-    /// @dev NO `code.length` GUARD, for `factory`'s reason: `meta.poolManager()` and
+    /// PoolManager and governance, and to the chain's canonical Permit2.
+    /// @dev NO `code.length` GUARD ON THE CORE, for `factory`'s reason: `meta.poolManager()` and
     /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
+    /// @dev PERMIT2 IS GUARDED: the constructor only stores it, so on a chain without Permit2 the
+    /// keeper would deploy and every admission would fail later.
     function keeper(MetaVifi meta, ViFiFactory f) internal returns (VifiKeeper) {
-        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f);
+        require(Addresses.PERMIT2.code.length != 0, "permit2");
+        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f, ISignatureTransfer(Addresses.PERMIT2));
     }
 
     /// @notice Maps the keeper's gated entries (D112) and binds it to the core, one-shot and
@@ -821,7 +952,7 @@ library Deploy {
     }
 
     /// @notice Writes vifiUSDC's two parameter rows onto governance: the fees to the Owner, the
-    /// epoch timing to the Curator (#230). Admin-gated and one-shot, so it has to run inside the
+    /// epoch timing to the Curator. Admin-gated and one-shot, so it has to run inside the
     /// deploy broadcast, before `sweepRoles`.
     function bindVaultGovernance(VifiGovernance gov, VifiUSDC vifiUsdc) internal {
         gov.bindVault(address(vifiUsdc));
@@ -842,8 +973,8 @@ library Deploy {
 
     /// @notice The epoch machine's two Curator timings from `config.toml`, seconds.
     function vaultEpochs(string memory toml) internal pure returns (uint64 cooldown, uint64 epochLength) {
-        cooldown = uint64(_tolerantUint(toml, ".vault_epochs.cooldown_seconds"));
-        epochLength = uint64(_tolerantUint(toml, ".vault_epochs.epoch_length_seconds"));
+        cooldown = SafeCast.toUint64(_tolerantUint(toml, ".vault_epochs.cooldown_seconds"));
+        epochLength = SafeCast.toUint64(_tolerantUint(toml, ".vault_epochs.epoch_length_seconds"));
     }
 
     /// @notice The four G-50 fee rows from `config.toml`, basis points.
@@ -856,10 +987,10 @@ library Deploy {
         pure
         returns (uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps)
     {
-        entryBps = uint16(_tolerantUint(toml, ".vault_fees.entry_bps"));
-        exitBps = uint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
-        mgmtBps = uint16(_tolerantUint(toml, ".vault_fees.management_bps"));
-        perfBps = uint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
+        entryBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.entry_bps"));
+        exitBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
+        mgmtBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.management_bps"));
+        perfBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
     }
 
     /// @notice Apply the configured fees, and only when at least one is nonzero.
@@ -895,16 +1026,50 @@ library Deploy {
     /*                        AYC adapter                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
+    /// @notice The venue an AYC adapter wraps: the ERC-4626 contract that earns the yield. Zero takes the
+    /// network's default venue. Any other venue must be that default or sit in
+    /// `[ayc.venues.<chainId>].approved`.
+    /// @dev A VENUE IS CUSTODY. The adapter gives it an unlimited USDC approval, and `asset() == USDC`
+    /// is the only property the adapter checks, so a look-alike venue passes it. The approved list is
+    /// in the tagged config, so adding a venue is a reviewed release.
+    function resolveAycVenue(string memory toml, uint256 chainId, address supplied)
+        internal
+        view
+        returns (address venue)
+    {
+        address mapped = networkConfig(chainId).aycVenue;
+        if (supplied == address(0)) {
+            require(mapped != address(0), "venue: unmapped on this chain, pass it");
+            venue = mapped;
+        } else {
+            require(supplied == mapped || _approvedVenue(toml, chainId, supplied), "venue: not approved for this chain");
+            venue = supplied;
+        }
+        require(venue.code.length > 0, "venue");
+    }
+
+    function _approvedVenue(string memory toml, uint256 chainId, address venue) private view returns (bool) {
+        string memory key = string.concat(".ayc.venues.", StdConstants.VM.toString(chainId), ".approved");
+        if (!StdConstants.VM.keyExistsToml(toml, key)) return false;
+        address[] memory approved = toml.readAddressArray(key);
+        for (uint256 i = 0; i < approved.length; i++) {
+            if (approved[i] == venue) return true;
+        }
+        return false;
+    }
+
+    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `venue`.
     /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
-    /// contract that funds it: `AssetMismatch` is what refuses a vault built over anything else.
-    function aycAdapter(MetaVifi meta, address vault) internal returns (ERC4626Adapter) {
-        return new ERC4626Adapter(address(meta), address(meta.usdc()), vault);
+    /// contract that funds it: `AssetMismatch` is what refuses a venue built over anything else.
+    function aycAdapter(MetaVifi meta, address venue) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), address(meta.usdc()), venue);
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
-    /// @dev No re-point: `exposureCap` and `maxGainBps` are fixed at listing, and a venue leaves only
-    /// through `delistAdapterCall`. Cap changes belong to issue #113.
+    /// @dev No re-point: `maxGainBps`, `maxAge` and `freezeWindow` are fixed at listing, and a venue
+    /// leaves only through `delistAdapterCall`. `exposureCap` moves only through `stepAdapterCap`,
+    /// inside the ramp. The first listing in the core's life skips the ramp's initial bound, so give
+    /// it its intended cap.
     function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
         internal
         pure
@@ -917,11 +1082,24 @@ library Deploy {
     }
 
     /// @notice The Curator's removal of one fully unwound AYC venue, as one call for one Safe transaction.
-    /// @dev The core refuses a venue with principal, a watermark, value, or an unreadable valuation (issue #263).
+    /// @dev The core refuses a venue with principal, a watermark, value, or an unreadable valuation.
     function delistAdapterCall(MetaVifi meta, address venue) internal pure returns (SafeBatch.Call[] memory calls) {
         calls = new SafeBatch.Call[](1);
         calls[0] =
             SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.delistAdapter, (venue))});
+    }
+
+    /// @notice The Curator's move of one listed AYC venue's exposure cap, as one call for one Safe transaction.
+    /// @dev A cut always passes. A raise must fit the ramp, so the proposal simulates it first.
+    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap))
+        });
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1005,7 +1183,7 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    /// @dev vifi#249 review: refuses a REUSED address that is already bound. `PoolManager.initialize`
+    /// @dev Refuses a REUSED address that is already bound. `PoolManager.initialize`
     /// is permissionless and `ssAMMHook._beforeInitialize` binds one-shot (`ssAMMHook.sol:87-90`), so
     /// a front-runner who deploys this exact salt can also bind it to a key of their own choosing in
     /// the same transaction. That griefs one salt, never a compromise (the hook's own docs already
@@ -1106,7 +1284,7 @@ library Deploy {
     }
 
     /// @notice Deploy through the canonical CREATE2 proxy, or reuse what is already there.
-    /// @dev vifi#249: anyone who sees this call's calldata in the mempool can copy it and land
+    /// @dev Anyone who sees this call's calldata in the mempool can copy it and land
     /// at the mined address first. CREATE2 ties an address to `(deployer, salt, initcode)`, so
     /// code already sitting at the exact address this salt and initcode produce can only have
     /// gotten there by that same salt and initcode: it is byte-identical to what this call would
@@ -1115,7 +1293,7 @@ library Deploy {
     /// a fresh one: the mine functions skip any salt whose address already has code, which is
     /// correct when searching for a NEW, never-used address but wrong for a retry, since it
     /// walks straight past the front-runner's address instead of reusing it. The deploy scripts'
-    /// own retry inputs (vifi#253 review) are what makes that choice, not this function.
+    /// own retry inputs are what makes that choice, not this function.
     function _deployOrReuse(bytes memory initcode, bytes32 salt) private returns (address deployed) {
         address expected = _create2Address(Addresses.CREATE2_PROXY, uint256(salt), keccak256(initcode));
         if (expected.code.length != 0) return expected;
@@ -1252,13 +1430,17 @@ library Deploy {
     /// @dev ONE TRANSACTION, SO NO STALENESS RACE AND AN EXACT SEED. Registration starts the gate's
     /// staleness clock and the factory's freshness check reads it in the same block; no proof can
     /// publish before the request is bound, so `createCurrency` reads `genesis_rate`, which is what
-    /// `seedAmountAtGenesis` priced the Issuer's approval at.
+    /// `seedAmountAtGenesis` priced the Issuer's permit at.
+    /// @dev `permit` is the Issuer's signed consent to seed exactly `p`, from
+    /// `sign-issuer-permit`. It rides in the batch's calldata, which is harmless: only the
+    /// Curator-gated `createCurrency` can redeem it, for `p`, once.
     function admissionCalls(
         OracleGate gate,
         VifiKeeper keeper_,
         ZkOracleParams memory oracle,
         DataTypes.RateProofRequestParams memory request,
-        ViFiFactory.CurrencyParams memory p
+        ViFiFactory.CurrencyParams memory p,
+        VifiKeeper.IssuerPermit memory permit
     ) internal pure returns (SafeBatch.Call[] memory calls) {
         calls = new SafeBatch.Call[](3);
         calls[0] = SafeBatch.Call({
@@ -1271,8 +1453,9 @@ library Deploy {
             value: 0,
             data: abi.encodeCall(IOracleGate.bindProofRequest, (oracle.currencyId, request))
         });
-        calls[2] =
-            SafeBatch.Call({to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p))});
+        calls[2] = SafeBatch.Call({
+            to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p, permit))
+        });
     }
 
     /// @notice The Curator's rebind of a registered currency's proof request, for when its source
@@ -1332,7 +1515,7 @@ library Deploy {
     /// supersedes the getter checks this function used to run (amplification, commitment lock,
     /// pool manager, core, usdc): once the address matches, those are constructor-set
     /// immutables and cannot disagree, the same reasoning `metaVifi`'s header gives for not
-    /// reading back what `new` already guaranteed. (vifi#245)
+    /// reading back what `new` already guaranteed.
     /// @dev THE UNBOUND CHECKS STAY, because they read MUTABLE state no address proof can touch:
     /// a genuine, correctly-built hook can still already be bound to a pool.
     function checkAdmissionHooks(

@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -99,7 +100,7 @@ contract FeesTest is RouteTest {
     function _createFeeNgn(string memory currencyName, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -276,7 +277,7 @@ contract FeesTest is RouteTest {
     /// @notice The entry fee rounds UP, so every nonzero entry at `gamma > 0` pays at least one
     /// raw unit: `fee = ceil(usdcIn*gamma)`. Proposition 3 still holds to the unit: the whole
     /// gross reaches the ledgers, and none leaves the escrow.
-    /// @dev THE SPL-SWAP CLASS, CLOSED BY THE ROUNDING (#101). A fee that floors to zero is the
+    /// @dev THE SPL-SWAP CLASS, CLOSED BY THE ROUNDING. A fee that floors to zero is the
     /// shape the Solana Program Library swap was drained through: a caller splits one paying
     /// entry into many free ones. Under a floor, every entry under `ceilDiv(1e18, gamma)` (334
     /// micro-units at 30 bps) paid nothing; under the ceiling there is no such entry.
@@ -307,7 +308,7 @@ contract FeesTest is RouteTest {
 
     /// @notice One raw unit in at `gamma > 0` is all fee: its net is zero, so it mints nothing and
     /// swaps nothing, and the entry settles with zero FT out rather than reverting. The swapper's
-    /// floor is its router's minimum, not the core's (#101).
+    /// floor is its router's minimum, not the core's.
     function test_fees_aOneUnitEntryIsAllFee() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         MetaVifi.Currency memory c = meta.currency(id);
@@ -514,16 +515,15 @@ contract FeesTest is RouteTest {
     /// adapter before the entry, so `aycValue()` is nonzero and the right-hand side is a claim
     /// about backing rather than about an idle balance -- `Ayc.t.sol`'s own non-vacuity
     /// discipline, kept here.
-    /// @dev A SECOND `_fillFloat` IS WHAT MAKES THAT POSSIBLE. This suite's `GENESIS_FLOAT`
-    /// equals its `PROVISION`, so `registerCurrency` commits the entire float and leaves
-    /// `A_U = 0` -- `deployIdle(aU / 2)` would deploy nothing and the venue term would be
-    /// vacuously zero. `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` hits the same wall
-    /// and sizes around it the other way, by shrinking the provision.
+    /// @dev A SECOND `_fillFloat` MAKES THE VENUE TERM LARGE. This suite's `GENESIS_FLOAT` equals its
+    /// `PROVISION`, so the float keeps only a tenth after genesis.
+    /// `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` sizes around the same limit the other
+    /// way, by shrinking the provision.
     function test_fees_backingBoundCoversBothFeeBuckets() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(meta.adapters(0), meta.aU() / 2);
-        assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
+        assertGt(aycValueOf(meta), 0, "not vacuous: the AYC term is real");
 
         _expansion(id, FEE_IN, makeAddr("user"));
 
@@ -531,7 +531,7 @@ contract FeesTest is RouteTest {
         assertGt(c.qU, 0, "not vacuous: the entry really booked into Q_U");
         assertGt(c.bU, 0, "and into B_U");
 
-        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(meta)) + meta.aycValue();
+        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(meta)) + aycValueOf(meta);
         uint256 mU = meta.aU() + c.sU + c.hU + c.qU + c.bU;
         uint256 preM5Sum = meta.aU() + c.sU + c.hU;
 
@@ -554,7 +554,7 @@ contract FeesTest is RouteTest {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AlphaShareOutOfRange.selector, tooLarge));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -591,7 +591,7 @@ contract FeesTest is RouteTest {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.FeeRateOutOfRange.selector, tooLarge));
-        keeper.createCurrency(
+        _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

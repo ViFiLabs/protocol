@@ -7,7 +7,7 @@ import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -133,7 +133,7 @@ library GuarantorLib {
 
     /// @dev The sweep's legs land by kind, not by key order: the FT on the core, where it books
     /// into `Z_F`, and the rwaFiat on the Issuer, since the core keeps no rwaFiat book and the
-    /// Issuer seeded the G-book (#81). Live and terminated currencies alike: the last exit that
+    /// Issuer seeded the G-book. Live and terminated currencies alike: the last exit that
     /// leaves the locked row as sole owner is usually a post-termination `claimBook`.
     function sweep(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id)
         external
@@ -146,7 +146,7 @@ library GuarantorLib {
             ssAMMHook(address(key.hooks)).sweep(ftIs0 ? address(this) : c.issuer, ftIs0 ? c.issuer : address(this));
         (ftToZF, fiatToIssuer) = ftIs0 ? (out0, out1) : (out1, out0);
         c.zF += ftToZF;
-        emit IMetaVifi.ssAMMSwept(id, ftToZF, fiatToIssuer);
+        emit IGuarantor.ssAMMSwept(id, ftToZF, fiatToIssuer);
     }
 
     function _salt(address owner) private pure returns (bytes32) {

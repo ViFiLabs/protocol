@@ -311,4 +311,10 @@ contract SusdsAdapterTest is ForkFixture {
     function test_isSynchronous_saysSo() public view {
         assertTrue(adapter.isSynchronous(), "PSM3 swaps atomically");
     }
+
+    function test_priceUpdatedAt_isAValidPastTimestampAtTheForkBlock() public view {
+        uint256 updatedAt = adapter.priceUpdatedAt();
+        assertGt(updatedAt, 0);
+        assertLe(updatedAt, block.timestamp);
+    }
 }

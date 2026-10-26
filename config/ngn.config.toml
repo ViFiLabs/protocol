@@ -48,8 +48,9 @@
 currency_name = "NGN"
 
 # The Issuer (canon's `W_F` holder, D15). Its `W_F`, a tenth of the provision as
-# fiat, is seeded into the ssAMM at genesis with rwaFiat the Issuer approved to
-# `VifiKeeper`, so it owns the genesis Guarantor shares (D116). There is no
+# fiat, is seeded into the ssAMM at genesis with rwaFiat the Issuer signed for through
+# Permit2, so it owns the genesis Guarantor shares (D116). The Issuer also pays a tenth
+# of the provision in USDC (`U_issuer`), under the same signature. There is no
 # re-assignment: `MetaVifi.Currency.issuer` is written once by
 # `registerCurrency`. Nothing downstream refuses the zero address by name, so the
 # reader refuses it here instead.
@@ -77,7 +78,7 @@ issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 theta_min = "50000000000000000"
 
 # The rwaFiat leg's own ERC-20 metadata, read by the testnet mock deploys
-# (`PrepareSepoliaMocks`, `PrepareSepoliaFiat`). A real chain's token carries its own name, symbol and
+# (`PrepareSepoliaFiat`). A real chain's token carries its own name, symbol and
 # decimals; this is what the mock is deployed with, so the deploy takes no metadata arguments.
 #
 # ANY WIDTH UP TO 18 IS VALID. `ssAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
@@ -91,9 +92,9 @@ symbol = "cNGN"
 decimals = 6
 
 [currency.genesis]
-# `Delta^gen_U`, USDC 6 dp. Drawn in full out of `MetaVifi`'s float by
-# `registerCurrency`, so the float must already hold at least this much plus the
-# `zeta` buffer. 100,000 USDC — the figure the suite's fixtures register at.
+# `Delta^gen_U`, USDC 6 dp. 100,000 USDC, the figure the suite's fixtures register at:
+# 90% from the float (`U_vifi`, 90,000), 10% from the Issuer (`U_issuer`, 10,000), pulled by
+# `VifiKeeper.createCurrency`.
 provision = 100_000_000_000
 
 # `zeta`, the buffer fraction, WAD in [0, 1). Splits the provision: `(1-zeta)`
@@ -168,7 +169,7 @@ tick_spacing = 60
 rwa = "0x46C85152bFe9f96829aA94755D9f915F9B10EF5F"
 premium = "66450000000000000000"
 
-# Base Sepolia uses the `MockFiat` from `PrepareSepoliaMocks`.
+# Base Sepolia uses the `MockFiat` from `PrepareSepoliaFiat`.
 # Its premium is 5% of the planned gate genesis rate.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"

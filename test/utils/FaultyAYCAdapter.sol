@@ -19,7 +19,10 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     bool public reenterDeposit;
     bool public reenterWithdraw;
     bool public liquidityUnreadable;
+    bool public priceUpdatedAtUnreadable;
     uint256 public liquidityCap = type(uint256).max;
+    uint256 internal priceUpdatedAtValue;
+    bool internal priceUpdatedAtSet;
 
     constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
 
@@ -27,6 +30,15 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     /// partly liquid venue sets this below its value.
     function setLiquidityCap(uint256 value) external {
         liquidityCap = value;
+    }
+
+    function setPriceUpdatedAt(uint256 value) external {
+        priceUpdatedAtValue = value;
+        priceUpdatedAtSet = true;
+    }
+
+    function setPriceUpdatedAtUnreadable(bool value) external {
+        priceUpdatedAtUnreadable = value;
     }
 
     /// @dev Independent of `unreadable`: a venue can answer `valuationInUSDC` while its own
@@ -89,6 +101,11 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
 
     function isSynchronous() external view override returns (bool) {
         return synchronous;
+    }
+
+    function priceUpdatedAt() external view override returns (uint256) {
+        require(!priceUpdatedAtUnreadable, "FaultyAYCAdapter: price timestamp unreadable");
+        return priceUpdatedAtSet ? priceUpdatedAtValue : block.timestamp;
     }
 
     /// @dev Reports the configured cap directly, like a real venue's own liquidity bound --

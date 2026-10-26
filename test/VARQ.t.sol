@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
@@ -62,7 +63,7 @@ contract CallbackCaller is CoreCaller {
     }
 }
 
-/// @notice PR #226 audit, finding 1: a caller whose `varqCallback` calls the permissionless
+/// @notice A caller whose `varqCallback` calls the permissionless
 /// `VifiKeeper.realizeForLoss` before paying, to run an unguarded balance-moving door mid-swap.
 contract KeeperCaller is CoreCaller {
     VifiKeeper internal keeper;
@@ -161,7 +162,7 @@ contract VARQTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -173,7 +174,7 @@ contract VARQTest is ForkFixture {
         vm.stopPrank();
 
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -238,7 +239,7 @@ contract VARQTest is ForkFixture {
         core.contraction(id, -int256(ftIn), alice, "");
     }
 
-    /// @dev Finding 2 of the PR #226 audit: `type(int256).min` has no negation, and reverts by name
+    /// @dev `type(int256).min` has no negation, and reverts by name
     /// rather than with `Panic(0x11)`.
     function test_expansion_int256MinReverts() public {
         vm.expectRevert(VARQLib.AmountSpecifiedOutOfRange.selector);
@@ -340,7 +341,7 @@ contract VARQTest is ForkFixture {
         ids[0] = id;
         d = VenueDraw({
             idle: _usdc(address(core)),
-            venue: core.aycValue(),
+            venue: aycValueOf(core),
             marked: core.aycMarked(address(adapter)),
             aU: core.aU(),
             mU: BackingBound.mU(core, ids),
@@ -604,7 +605,7 @@ contract VARQTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*          The lock requirement (PR #226, finding 1)         */
+    /*          The lock requirement         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The OTC-only fill that used to run outside a lock is refused there now, before the
@@ -788,7 +789,7 @@ contract VARQFloatReentryTest is ForkFixture {
         strategy.deposit(200_000e6, lp);
         vm.stopPrank();
         ssAMMHook hook = _deployHookFor(1_000);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

@@ -33,6 +33,13 @@ interface IBaseAYCAdapter {
     function valuationInUSDC() external view returns (uint256 value);
 
     /**
+     * @notice Returns when the venue's price source was last updated.
+     * @dev    Callers compare this Unix timestamp to the admission row's maximum age.
+     * @return updatedAt The source update time in Unix seconds.
+     */
+    function priceUpdatedAt() external view returns (uint256 updatedAt);
+
+    /**
      * @notice Returns whether the withdrawal mechanism settles within the calling transaction.
      * @dev    Admission refuses false. True does not guarantee available withdrawal liquidity.
      * @return synchronous Whether the settlement mechanism is synchronous.

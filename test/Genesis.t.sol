@@ -126,7 +126,7 @@ contract GenesisTest is ForkFixture {
     }
 
     function _createNgn() internal returns (bytes32) {
-        return keeper.createCurrency(_params("NGN", PROVISION));
+        return _admit(_params("NGN", PROVISION));
     }
 
     /// @dev Definition 10's construction for `id`, recomputed from the registered
@@ -190,7 +190,7 @@ contract GenesisTest is ForkFixture {
     /// In one frame the sixteen mines accumulate past the memory the unoptimized coverage build
     /// can pay for.
     function createProbeCurrency(uint256 i) external returns (bytes32) {
-        return keeper.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
+        return _admit(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
     }
 
     /// @dev The per-ordering half of the assertion above, so both branches are checked by
@@ -230,9 +230,10 @@ contract GenesisTest is ForkFixture {
 
     /// @dev Invariant III on its own, driven directly against `metaVifi` rather than through
     /// the vault: navL() is readable before any currency exists (the sum over an empty
-    /// registry is the float alone), the float falls by exactly the (1-zeta) draw, and
-    /// what the draw bought is still marked -- as the position and the parked books,
-    /// leaving only the Issuer's leg outside the L-book.
+    /// registry is the float alone), the float falls by exactly the float's leg of the draw, and
+    /// what the draw bought is still marked -- as the position and the parked books. The Issuer's
+    /// leg `V_F(W_F)` is outside the L-book and is paid for by the Issuer's USDC, so
+    /// `navL()` is the float again.
     ///
     /// This can fail: navLP(id) is priced off the position's live liquidity, never booked
     /// at cost, so a settlement that stranded a leg, or a mis-ordered mark, shows up here
@@ -252,16 +253,15 @@ contract GenesisTest is ForkFixture {
 
         assertEq(
             metaVifi.aU(),
-            GENESIS_FLOAT - (g.xR + g.cU) / 1e12,
-            "the float fell by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
+            GENESIS_FLOAT - (g.xR + g.cU) / 1e12 + GenesisMath.issuerUsdc(PROVISION),
+            "the float fell by U_vifi: the (1-zeta) mint leg plus the zeta buffer, less the Issuer's tenth"
         );
         assertEq(_cU(metaVifi, id), g.cU / 1e12, "the buffer left A_U for the purse rather than staying in it");
         assertEq(metaVifi.currency(id).hU, 0, "and passed through the hub without resting there (Definition 10)");
         assertGt(metaVifi.navLP(id), 0, "the draw reappears as a marked position");
-        assertApproxEqAbs(
-            metaVifi.navL() + issuerLeg, GENESIS_FLOAT, 3, "III: navL() plus the Issuer's leg conserves the float"
-        );
-        assertLe(metaVifi.navL() + issuerLeg, GENESIS_FLOAT, "III: and rounding never invents value");
+        assertApproxEqAbs(metaVifi.navL(), GENESIS_FLOAT, 1, "III: navL() is the float again: the Issuer pays its leg");
+        assertLe(metaVifi.navL(), GENESIS_FLOAT, "III: and rounding never invents value");
+        assertApproxEqAbs(issuerLeg, GenesisMath.issuerUsdc(PROVISION), 1, "and the Issuer's leg is its U_issuer");
     }
 
     /// @dev Definition 4's own stated requirement, pinned against a registry currency: the
