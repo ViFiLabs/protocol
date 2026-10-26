@@ -160,7 +160,7 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 
 ZerodriftSec did one paid external audit (below). The team runs PR reviews routinely.
 
-ZerodriftSec did a paid audit of the code, with AI only. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24: issue #350 and issue #351. Issue #351 is Low and accepted for the audit (section 8). Issue #350 has its own fix. The Cyfrin audit is the team's first audit by human auditors. The team plans no other outside review before it (issue #314).
+ZerodriftSec did a paid audit of the code, with AI only. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24: issue #350 and issue #351. Issue #351 is Low and accepted for the audit (section 8). The Cyfrin audit is the team's first audit by human auditors. The team plans no other outside review before it (issue #314).
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist
