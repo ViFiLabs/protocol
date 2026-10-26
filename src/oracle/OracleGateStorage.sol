@@ -10,28 +10,23 @@ abstract contract OracleGateStorage is IOracleGate {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Constant Variables                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /// @notice The range the Curator may set for one print's band
     uint64 public constant BAND_BPS_MIN = 50; // 0.5%
     uint64 public constant BAND_BPS_MAX = 2500; // 25%
 
-    /// @dev The move budget bounds cumulative poison, not single prints; its floor keeps
-    /// a poisoned feed from leaning on many tiny steps.
+    /// @notice The range the Curator may set for the move budget per window
     uint64 public constant MOVE_BPS_MIN = 500; // 5%
     uint64 public constant MOVE_BPS_MAX = 5000; // 50%
 
-    /// @dev A print older than a day is already yesterday's observation; older than three
-    /// days it is not an observation of the market the corridor is sized against.
+    /// @notice The range the Curator may set for a print's maximum observation age
     uint64 public constant TAU_O_MIN = 1 hours;
     uint64 public constant TAU_O_MAX = 72 hours;
 
-    /// @dev The move window's own clock, decoupled from the settlement epoch by canon:
-    /// short enough that walked poison is bounded per day, long enough that honest
-    /// volatility does not exhaust the budget on ordinary days.
+    /// @notice The range the Curator may set for the move window's length
     uint64 public constant TAU_M_MIN = 6 hours;
     uint64 public constant TAU_M_MAX = 7 days;
 
-    /// @dev The staleness bound follows the oracle policy range: below
-    /// a day it rejects a weekend-quiet but honest feed, past a fortnight it stops being a
-    /// staleness check at all.
+    /// @notice The range the Curator may set for the acceptance age after which a rate is stale
     uint64 public constant TAU_STALE_MIN = 24 hours;
     uint64 public constant TAU_STALE_MAX = 14 days;
 
@@ -54,6 +49,7 @@ abstract contract OracleGateStorage is IOracleGate {
         i_zk = address(new OracleZk());
     }
 
+    /// @dev Reverts unless every guard value is within its range and tauStale exceeds tauO.
     function _validateGuard(DataTypes.OracleGuardParams memory limits) internal pure {
         require(limits.bandBps >= BAND_BPS_MIN && limits.bandBps <= BAND_BPS_MAX, Errors.OracleGate__BandOutOfRange());
         require(

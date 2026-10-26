@@ -112,11 +112,10 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                             Internal helpers                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    /// @dev A proof is valid when the verifier call does not revert. The deployed Reclaim verifier
-    /// (reclaim-solidity-sdk) refuses a bad proof with a `require` and declares `returns (bool)`
-    /// without ever setting it, so it answers `false` for every valid proof; its return value
-    /// carries no meaning and is ignored. A plain CALL, not STATICCALL: that verifier is
-    /// `nonpayable`. Reentry is blocked by `nonReentrant`, and the print is stored before this call.
+    /// @dev A proof is valid when the verifier call does not revert. The return value is ignored: the
+    /// deployed Reclaim verifier never sets it, so it reads false even for a valid proof. A plain call,
+    /// not a static call, because that verifier is not declared view. nonReentrant blocks reentry, and the
+    /// print is stored before this call.
     function _verify(address verifier, Reclaim.Proof memory proof) internal {
         (bool ok, bytes memory result) = verifier.call(abi.encodeCall(Reclaim.verifyProof, (proof)));
         if (!ok) {

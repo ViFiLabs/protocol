@@ -6,23 +6,11 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
-/// @notice Any ERC-4626 vault whose `asset()` is already USDC, reached as an AYC venue. The
-/// default venue is Morpho's Steakhouse Prime USDC (`Addresses.MORPHO_PRIME_USDC`), but nothing
-/// here names it — the vault is a constructor argument, so Moonwell, Euler or a second Morpho
-/// vault need no new contract.
-/// @dev THIS IS THE SHAPE `SusdsAdapter` PREDICTED. Its own header says a venue whose `asset()`
-/// is already the escrow asset is "a plain ERC-4626 adapter — one contract type covering every
-/// such vault, parameterized by the vault address", and that the PSM3 conversion "is the entire
-/// difference". This file is that contract, so `SusdsAdapter` stays bespoke for the one reason
-/// it always was: sUSDS's asset is USDS, not USDC.
-/// @dev WHY THE VAULT IS A CONSTRUCTOR ARGUMENT WHILE `SusdsAdapter` HARDCODES ITS VENUE. That
-/// contract is named for a venue fixed at compile time, so a configurable one would be a
-/// misconfiguration surface with no use. This contract is named for an *interface*, and the
-/// whole point is that one deployment shape serves many vaults — so the address is an argument,
-/// and the constructor checks it rather than trusting it.
+/// @notice An AYC venue adapter for any ERC-4626 vault whose asset is USDC
+/// @dev The vault is a constructor argument, checked to hold USDC. The default venue is Morpho's Steakhouse
+/// Prime USDC (Addresses.MORPHO_PRIME_USDC)
 contract ERC4626Adapter is BaseAYCAdapter {
-    /// @dev The vault settles in a different asset than the core does, so every valuation would
-    /// silently carry an exchange rate nobody applied. Checked at construction; immutable after.
+    /// @dev The vault's asset is not USDC, so its valuations would not be in USDC
     error AssetMismatch(address expected, address actual);
 
     IERC4626 public immutable vault;
@@ -34,10 +22,9 @@ contract ERC4626Adapter is BaseAYCAdapter {
         i_usdc.approve(_vault, type(uint256).max);
     }
 
-    /// @dev A 4626 `withdraw` settles in the transaction that asks for it — no queue, no epoch,
-    /// no cooldown, which is what an AYC venue must guarantee. It is NOT a promise the vault can always pay:
-    /// a lending vault's withdrawable amount is bounded by liquidity its markets have not lent
-    /// out, so "synchronous" here means the settlement mechanism, not unlimited depth.
+    /// @inheritdoc IBaseAYCAdapter
+    /// @dev An ERC-4626 withdraw settles in the calling transaction, but a lending vault can only pay what
+    /// its markets have not lent out
     function isSynchronous() external pure override returns (bool) {
         return true;
     }
@@ -48,21 +35,9 @@ contract ERC4626Adapter is BaseAYCAdapter {
         return block.timestamp;
     }
 
-    /// @notice What the venue reports it would pay this adapter right now, USDC 6 dp.
-    /// @dev READ THE CAVEAT BEFORE TRUSTING THIS. On a conformant ERC-4626 it is the position
-    /// clamped to currently-returnable liquidity. On the **default venue it returns 0**, and
-    /// that zero is a lie: Morpho Vaults V2 leaves `maxWithdraw`/`maxRedeem` at 0 while
-    /// `withdraw` succeeds — measured at `FORK_BLOCK`, a 1.8M deposit reported `maxWithdraw`
-    /// of 0 and then withdrew 500,000 without reverting. So **zero here does not mean
-    /// illiquid**, and a caller must not gate on it.
-    /// @dev THE GAP THIS LEAVES, STATED RATHER THAN HIDDEN. `_grossValueUSD` prices the whole
-    /// position at the share rate — the same optimism `SusdsAdapter` carries, since PSM3's
-    /// `previewSwapExactIn` computes a rate and never checks the module's inventory — so a
-    /// position larger than the venue's free liquidity marks at full value while being only
-    /// partly realizable. On a V2 vault the bound is not merely unenforced but *unobservable*.
-    /// Clamping the mark was deliberately not done: it would make ordinary borrowing-demand
-    /// spikes read as impairment and trip `markYield`'s fail-closed branch. The bound belongs
-    /// in the per-adapter exposure caps fixed at Curator admission; liquidity haircuts remain deferred.
+    /// @inheritdoc IBaseAYCAdapter
+    /// @dev The vault's maxWithdraw. Morpho Vaults V2, the default venue, reports zero there while
+    /// withdrawals still succeed, so zero here does not mean the vault cannot pay
     function withdrawableNow() external view override returns (uint256) {
         return vault.maxWithdraw(address(this));
     }
@@ -71,16 +46,14 @@ contract ERC4626Adapter is BaseAYCAdapter {
         vault.deposit(usdcAmount, address(this));
     }
 
-    /// @dev `withdraw`, not `redeem`: the core asks for an exact number of dollars and the
-    /// vault's rounding lands on the shares burned rather than on the payment, which is the
-    /// same favour-the-protocol direction `SusdsAdapter`'s `swapExactOut` takes.
+    /// @dev withdraw, not redeem: the core asks for exact dollars, so the vault's rounding lands on the shares
+    /// burned rather than on the payment
     function _withdraw(uint256 usdcAmount, address to) internal override {
         vault.withdraw(usdcAmount, to, address(this));
     }
 
-    /// @dev `previewRedeem` over the whole share balance — what the shares are worth at the
-    /// live rate, floored by the vault. See `withdrawableNow()` for why this is the rate and
-    /// not the liquidity.
+    /// @dev previewRedeem over the whole share balance, rounded down by the vault. This is the value at the
+    /// share price, not what the vault has free to pay; the exposure caps set at admission bound the gap
     function _grossValueUSD() internal view override returns (uint256) {
         uint256 shares = vault.balanceOf(address(this));
         if (shares == 0) return 0;

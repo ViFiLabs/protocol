@@ -93,7 +93,7 @@ contract OracleGate is OracleGateStorage {
         }
         uint256 anchor = state.acceptedRate;
         uint256 deviation = printRate > anchor ? printRate - anchor : anchor - printRate;
-        // Compare before mulDiv. This bounds the result even for an adversarial uint256 print.
+        // The band check runs before the mulDiv below, which keeps moveBps bounded for any print.
         if (deviation > Math.mulDiv(anchor, state.guard.bandBps, BPS)) {
             return _reject(currencyId, DataTypes.RejectReason.DEVIATION, printRate);
         }
@@ -213,6 +213,7 @@ contract OracleGate is OracleGateStorage {
         state.windowEnd = windowEnd + uint64(windows * state.guard.tauM);
     }
 
+    /// @dev Emits the rejection and returns poke's result for it: not accepted, zero rate.
     function _reject(bytes32 currencyId, DataTypes.RejectReason reason, uint256 offeredRate)
         internal
         returns (bool, uint256, DataTypes.RejectReason)
@@ -221,6 +222,7 @@ contract OracleGate is OracleGateStorage {
         return (false, 0, reason);
     }
 
+    /// @dev Returns the currency's state, reverting if it is not registered.
     function _registered(bytes32 currencyId) internal view returns (DataTypes.OracleGateState storage state) {
         state = s_states[currencyId];
         require(state.acceptedRate != 0, Errors.OracleGate__CurrencyNotRegistered(currencyId));

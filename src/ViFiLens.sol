@@ -20,8 +20,8 @@ __      ___ ______ _   _
     \/   |_|_|    |_| |______\___|_| |_|___/
 */
 
-/// @notice The canonical read lens: named getters over the core's own public
-/// surface. Writes nothing, trusts nothing, assumes no storage layout.
+/// @notice The read lens: named getters over the core's public functions. Writes nothing and assumes no
+/// storage layout.
 contract ViFiLens is ViFiLensStorage, IViFiLens {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -90,8 +90,6 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @inheritdoc IViFiLens
-    /// @dev Restated here rather than read from the core, which no longer exposes it. The read
-    /// layer owns the ratio now, and `test/ViFiLens.t.sol` pins it against the fixture's own copy.
     function pR(bytes32 id) external view returns (uint256) {
         DataTypes.Currency memory c = i_core.currency(id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
@@ -123,8 +121,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @inheritdoc IViFiLens
-    /// @dev `MetaVifi._lambda`'s arithmetic over the registry entry: `FR = P_R/O_R`, and the s4
-    /// pause at `C_U <= epsilon * S_R` when `FR > 1`, and `1` on a stale rate (Definition 9).
+    /// @dev Mirrors CoreLib.lambda, the rule a mint applies; change the two together.
     function lambda(bytes32 id) external view returns (uint256) {
         DataTypes.Currency memory c = i_core.currency(id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
@@ -132,13 +129,13 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
         if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
-        uint256 fr = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, sR), 1e18, rate); // FR = P_R/O_R
+        uint256 fr = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, sR), 1e18, rate); // unclamped funding rate
         if (fr > 1e18 && _cU(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
         return fr;
     }
 
-    /// @dev `C_U = S_U - S_R`, 6 dp, refusing a negative purse by the core's own name. Zero on a
-    /// closed currency, whose escrow is the user claim and not a purse (`IViFiLens.cU`).
+    /// @dev The escrow above the redemption-token supply, USDC 6 dp. Zero once terminated, since the escrow
+    /// then holds the holders' claim; reverts with the core's own error if the escrow is short.
     function _cU(DataTypes.Currency memory c) private view returns (uint256) {
         if (c.terminated) return 0;
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
@@ -146,7 +143,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return c.sU - sR;
     }
 
-    /// @dev One `slot0` read, shared by `rho` and `dMark`.
+    /// @dev The vpAMM spot price in fiat tokens per redemption token, WAD, from one slot0 read.
     function _rho(DataTypes.Currency memory c) private view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = i_core.poolManager().getSlot0(c.vpammKey.toId());
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
