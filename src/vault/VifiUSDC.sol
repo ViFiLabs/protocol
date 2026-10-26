@@ -15,80 +15,15 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
 import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
+import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 
-/// @notice The whole of `MetaVifi`'s surface that `vifiUSDC` reaches, and the whole of the
-/// coupling between the two contracts. Declared inline rather than imported from `MetaVifi`, which
-/// would drag the entire v4 stack into a contract that touches none of it.
-/// @dev NAMED FOR THE SURFACE, NOT THE CONTRACT. `src/interfaces/IMetaVifi.sol` already exists and
-/// is `MetaVifi`'s event declaration site; this is the float-facing slice the vault consumes, which
-/// is a different and much smaller thing. Calling it `IVifiCore` was wrong twice over -- the core
-/// is `MetaVifi`, and this was never the whole of it.
-/// @dev THIS LIST IS THE ACCESS INVARIANT, ENFORCED BY TOPOLOGY RATHER THAN BY DISCIPLINE. Canon
-/// requires that the share ledger reach no VFE bucket, no AYC position and no Guarantor book
-/// (`core-maths.md` section 5.4). Here that is not a rule anyone has to remember: `drawFloat` is
-/// the only asset-moving function on the far side of this boundary, it reaches `A_U` and nothing
-/// else, and no other function that moves value is declared. A path that does not exist cannot be
-/// taken by mistake.
-interface IMetaVifiFloat {
-    /// @dev Canon's `N = A_U + Sum_i NAV_LP(i)` (Definition 11), 18 dp WAD, unfloored. The ONE
-    /// NAV read: every share operation in this contract prices against it.
-    function nav() external view returns (uint256);
-
-    /// @dev The protocol-wide Guardian pause, as its deadline: the protocol is stopped while
-    /// `block.timestamp < pausedUntil()` and live from that instant on, the same exclusive reading
-    /// `MetaVifi` gates its own doors with. Per-VFE pauses deliberately do NOT gate this contract:
-    /// one impaired VFE is a sourcing problem for the keeper, not a reason to freeze a share
-    /// ledger that spans all of them.
-    function pausedUntil() external view returns (uint256);
-
-    /// @dev Reserve up to `ceiling` of the unreserved float against this vault's fulfilled
-    /// obligations, returning what was actually held back. Ceiling-shaped, so a short float
-    /// answers with less rather than reverting -- which is the delay rule, not a failure.
-    function reserveFloat(uint256 ceiling) external returns (uint256 reserved);
-
-    /// @dev Deposited USDC into `A_U`. MetaVifi PULLS, so the caller approves first.
-    function putFloat(uint256 amount) external;
-
-    /// @dev USDC out of `A_U`, to pay a claim. The one privileged asset-moving call on this
-    /// boundary, and the reason the boundary is auditable at all.
-    function drawFloat(uint256 amount) external;
-
-    /// @dev Books up to `amount` of fees as an `A_U -> psi_U` reclassification, as much as the
-    /// unreserved float covers, and returns what it booked. Never called while every fee is zero.
-    function accrueManagerFee(uint256 amount) external returns (uint256 booked);
-
-    /**
-     * @notice Release unused claim reserves when an epoch closes.
-     * @dev    Claim payouts round down. After all shares are discharged, a funded remainder can
-     *         stay reserved even though no claim can collect it. This releases that remainder
-     *         for protocol use. It reduces aResU without changing aU or transferring USDC.
-     *         It does not reduce active claim debt or cover a loss.
-     *         Only the bound vault may call. Reverts if amount exceeds the remaining reserve.
-     * @param  amount Reserved USDC to release (6 decimals).
-     */
-    function releaseFloat(uint256 amount) external;
-
-    /**
-     * @notice Read the shared reservation and its current backing.
-     * @dev    Backing uses live custody values from external venues. It can change between calls.
-     *         A loss changes payment capacity, not the fixed obligation. This is not a settlement price.
-     * @return reserved   Nominal reservations, in raw USDC units.
-     * @return backing    Live payable backing, in raw USDC units, at most reserved.
-     * @return lossMarked True if there is no unbooked custody gap.
-     */
-    function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked);
-
-    /// @dev The bound `VifiKeeper`, whose permissionless `markYield` this vault runs before it
-    /// prices a deposit or a strike. A view: it adds no value-moving path across this boundary.
+/// @notice The core's bound keeper and legacy venue, read until the admin slice declares them
+interface ICoreBindings {
     function keeper() external view returns (address);
-
-    /// @dev The bound AYC venue, its realizable value (USDC 6 dp) and its marked watermark. Read
-    /// only by the previews, to bound the gain the next mark will book.
     function adapter() external view returns (address);
-    /// @dev The AYC value, the silent venues, and the held silent-venue value that closes every
-    /// door striking a vault price, USDC 6 dp.
-    function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
-    function aycMarked(address venue) external view returns (uint256);
 }
 
 /// @notice The one `VifiKeeper` door this vault calls: `MetaVifi.markYield` inside a fresh lock.
@@ -455,13 +390,13 @@ contract VifiUSDC is
     /// @dev Deposit, request, fulfilment, funding, and collection read the current deadline.
     /// Collection also stops during a global pause. The core sets the automatic expiry.
     function _requireNotPaused() internal view {
-        if (block.timestamp < IMetaVifiFloat(i_metaVifi).pausedUntil()) revert ProtocolPaused();
+        if (block.timestamp < ICircuitBreaker(i_metaVifi).pausedUntil()) revert ProtocolPaused();
     }
 
     /// @dev Closes the doors that strike a price while a silent venue holds a watermark nothing
     /// confirms. Claims of a struck epoch keep their fixed price, so they stay open.
     function _requireNotFrozen() internal view {
-        (,, uint256 held) = IMetaVifiFloat(i_metaVifi).aycStatus();
+        (,, uint256 held) = IAYCRegistry(i_metaVifi).aycStatus();
         if (held != 0) revert Errors.AYC__VenueFrozen(held);
     }
 
@@ -533,7 +468,7 @@ contract VifiUSDC is
         _fund(settlementEpoch);
         uint256 pending = pendingFees;
         if (pending == 0) return;
-        pendingFees = pending - IMetaVifiFloat(i_metaVifi).accrueManagerFee(pending);
+        pendingFees = pending - ICustodian(i_metaVifi).accrueManagerFee(pending);
     }
 
     /// @dev Twelve, so `decimals()` answers 18 over a 6-dp asset and the virtual share side is
@@ -592,9 +527,8 @@ contract VifiUSDC is
     /// split and books nothing with no live escrow). An upper bound is the side ERC-4626 needs, since
     /// a higher nav previews no more shares for a deposit and no fewer assets for a mint.
     function _previewNav() internal view returns (uint256) {
-        IMetaVifiFloat core = IMetaVifiFloat(i_metaVifi);
-        (uint256 live,,) = core.aycStatus();
-        uint256 marked = core.aycMarked(core.adapter());
+        (uint256 live,,) = IAYCRegistry(i_metaVifi).aycStatus();
+        uint256 marked = IRealizer(i_metaVifi).aycMarked(ICoreBindings(i_metaVifi).adapter());
         return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
     }
 
@@ -609,9 +543,9 @@ contract VifiUSDC is
     /// unbooked loss (the mark would refuse), and a defined price (`_priceDefined`).
     function _depositOpen() internal view returns (bool) {
         if (_isPaused()) return false;
-        (,, uint256 frozenHeld) = IMetaVifiFloat(i_metaVifi).aycStatus();
+        (,, uint256 frozenHeld) = IAYCRegistry(i_metaVifi).aycStatus();
         if (frozenHeld != 0) return false;
-        (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        (,, bool lossMarked) = ICustodian(i_metaVifi).vaultLiquidity();
         return lossMarked && _priceDefined();
     }
 
@@ -635,7 +569,7 @@ contract VifiUSDC is
 
         uint256 need = current.obligation - current.paid;
         if (need != 0) {
-            assets = IMetaVifiFloat(i_metaVifi).reserveFloat(need);
+            assets = ICustodian(i_metaVifi).reserveFloat(need);
             if (assets != 0) {
                 current.paid += assets;
                 emit EpochFunded(epoch, assets, current.paid);
@@ -675,8 +609,8 @@ contract VifiUSDC is
         outstandingObligation -= assets;
         uint256 release = _closeEpoch(epoch);
 
-        if (release != 0) IMetaVifiFloat(i_metaVifi).releaseFloat(release);
-        IMetaVifiFloat(i_metaVifi).drawFloat(assets);
+        if (release != 0) ICustodian(i_metaVifi).releaseFloat(release);
+        ICustodian(i_metaVifi).drawFloat(assets);
         IERC20(i_usdc).safeTransfer(receiver, assets);
 
         emit Withdraw(msg.sender, receiver, controller, assets, shares);
@@ -716,7 +650,7 @@ contract VifiUSDC is
         uint256 taken = claimed[epoch][controller];
         uint256 entitled = Math.mulDiv(requested[epoch][controller], current.paid, current.obligation);
         uint256 available = entitled > taken ? entitled - taken : 0;
-        (uint256 reserved, uint256 backing,) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        (uint256 reserved, uint256 backing,) = ICustodian(i_metaVifi).vaultLiquidity();
         // Keep the funded pro-rata rate stable. An impaired shared reservation suspends
         // collection until backing returns; repeated claims cannot drain other controllers.
         return backing < reserved || _settlementAssets(epoch, available) == 0 ? 0 : available;
@@ -737,9 +671,9 @@ contract VifiUSDC is
     /// this, depositing and then calling `VifiKeeper.markYield` in one transaction took a slice of
     /// yield the existing holders earned (audit findings 2, 4, 14 and 19).
     function _markBeforePricing() internal {
-        (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        (,, bool lossMarked) = ICustodian(i_metaVifi).vaultLiquidity();
         if (!lossMarked) revert Errors.Vault__LossNotMarked();
-        IVifiKeeperMark(IMetaVifiFloat(i_metaVifi).keeper()).markYield();
+        IVifiKeeperMark(ICoreBindings(i_metaVifi).keeper()).markYield();
     }
 
     function _checkDeposit(uint256 assets) internal view {
@@ -757,7 +691,7 @@ contract VifiUSDC is
     /// vault from one in deficit.
     function _priceDefined() internal view returns (bool) {
         if (totalSupply() != 0) return liveNav() != 0;
-        return IMetaVifiFloat(i_metaVifi).nav() >= (outstandingObligation + pendingFees) * USDC_TO_WAD;
+        return ICustodian(i_metaVifi).nav() >= (outstandingObligation + pendingFees) * USDC_TO_WAD;
     }
 
     function _settleDeposit(uint256 assets, uint256 fee, uint256 shares, address receiver) internal {
@@ -771,7 +705,7 @@ contract VifiUSDC is
         _mint(receiver, shares);
         IERC20(i_usdc).safeTransferFrom(msg.sender, address(this), assets);
         IERC20(i_usdc).forceApprove(i_metaVifi, assets);
-        IMetaVifiFloat(i_metaVifi).putFloat(assets);
+        ICustodian(i_metaVifi).putFloat(assets);
         pendingFees += fee;
         _settleFees();
         emit Deposit(msg.sender, receiver, assets, shares);
@@ -789,7 +723,7 @@ contract VifiUSDC is
         claimed[epoch][controller] += remaining;
         epochClaimedShares[epoch] += remaining;
         uint256 release = _closeEpoch(epoch);
-        if (release != 0) IMetaVifiFloat(i_metaVifi).releaseFloat(release);
+        if (release != 0) ICustodian(i_metaVifi).releaseFloat(release);
     }
 
     function _closeEpoch(uint64 epoch) internal returns (uint256 release) {
@@ -802,7 +736,7 @@ contract VifiUSDC is
     }
 
     function _isPaused() internal view returns (bool) {
-        return block.timestamp < IMetaVifiFloat(i_metaVifi).pausedUntil();
+        return block.timestamp < ICircuitBreaker(i_metaVifi).pausedUntil();
     }
 
     /// @dev Request ids are epoch indices. Reject ids that cannot fit in uint64.
@@ -841,7 +775,7 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function liveNav() public view returns (uint256) {
-        uint256 booked = IMetaVifiFloat(i_metaVifi).nav();
+        uint256 booked = ICustodian(i_metaVifi).nav();
         // Fees charged but not yet booked are owed to the manager just as the obligation is owed
         // to the queue, so both come off before the holders' price.
         uint256 senior = (outstandingObligation + pendingFees) * USDC_TO_WAD; // widening is exact

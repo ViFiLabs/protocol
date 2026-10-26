@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -356,7 +356,7 @@ library WaterfallLib {
             if (!snapshot.readable[i]) {
                 // The freeze window counts from the first mark that sees the silence.
                 if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
-                emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
+                emit IAYCRegistry.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
                 continue;
             }
             if (registry.silentSince[ctx.venue] != 0) delete registry.silentSince[ctx.venue];

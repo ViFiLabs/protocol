@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+/// @notice Interface for the Guarantor book on the core: deposits into a currency's ssAMM, exits, and sweeps
+/// @dev Every function here admits only VifiKeeper, which names its own caller as owner; Guarantors and
+/// integrators call VifiKeeper, not the core
+interface IGuarantor {
+    /// @notice Emitted when a currency's ssAMM is swept of value that no live or pending share owns
+    /// @dev Two sources share the event. Tokens and ERC-6909 claims sent straight to the hook are swept
+    /// whenever they exist. The reserves themselves are swept only once the locked minimum-liquidity row is
+    /// their sole owner, after the last Guarantor has left, and that sweep also resets the row so the pool
+    /// reopens empty
+    /// @param ccy The currency whose ssAMM was swept
+    /// @param ftToZF The FT credited to the core's parked FT book, WAD
+    /// @param fiatToIssuer The rwaFiat paid to the currency's Issuer, in the token's own decimals
+    event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
+
+    /// @notice Deposits both legs into id's ssAMM for shares credited to owner
+    /// @dev Reverts for a terminated currency. Not pause-gated: a deposit adds depth and moves no custodied
+    /// dollar out
+    /// @param id The currency whose ssAMM receives the deposit
+    /// @param owner The account the shares are credited to
+    /// @param ftAmount The FT leg, WAD
+    /// @param fiatAmount The rwaFiat leg, in the token's own decimals
+    /// @param minShares The fewest shares the deposit may mint
+    /// @return shares The shares minted to owner
+    function addLiquidity(bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
+        external
+        returns (uint256 shares);
+
+    /// @notice Starts owner's exit: settles their rent and moves shares to pending, which starts the cooldown
+    /// @dev Exit is always open: no pause or lifecycle gate
+    /// @param id The currency whose ssAMM the shares are in
+    /// @param owner The Guarantor leaving
+    /// @param shares The active shares to move to pending
+    /// @return unlockAt The first timestamp removeLiquidity pays them
+    function requestRemoveLiquidity(bytes32 id, address owner, uint256 shares) external returns (uint256 unlockAt);
+
+    /// @notice Pays owner their pro-rata share of both ssAMM reserves for their pending shares, once the
+    /// cooldown has run
+    /// @dev The hook pays owner directly. No pause or lifecycle gate
+    /// @param id The currency whose ssAMM the shares are in
+    /// @param owner The Guarantor being paid
+    /// @param minFt The least FT the payout may carry, WAD
+    /// @param minFiat The least rwaFiat the payout may carry, in the token's own decimals
+    /// @return ftOut The FT paid, WAD
+    /// @return fiatOut The rwaFiat paid, in the token's own decimals
+    function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
+        external
+        returns (uint256 ftOut, uint256 fiatOut);
+
+    /// @notice Pays owner their pro-rata share of both reserves of a terminated currency's ssAMM, for all their
+    /// shares, active and pending, with no cooldown
+    /// @dev Reverts on a live currency, where it would bypass the cooldown
+    /// @param id The terminated currency
+    /// @param owner The Guarantor being paid
+    /// @return ftOut The FT paid, WAD
+    /// @return fiatOut The rwaFiat paid, in the token's own decimals
+    function claimBook(bytes32 id, address owner) external returns (uint256 ftOut, uint256 fiatOut);
+
+    /// @notice Sweeps id's ssAMM of the value no Guarantor share owns: the FT goes to the core's parked FT book
+    /// and the rwaFiat to the Issuer
+    /// @dev Permissionless through VifiKeeper. Not pause-gated: the FT leg flows into custody, and the rwaFiat
+    /// leg was never the protocol's
+    /// @param id The currency whose ssAMM is swept
+    /// @return ftToZF The FT credited to the parked FT book, WAD
+    /// @return fiatToIssuer The rwaFiat paid to the Issuer, in the token's own decimals
+    function sweepssAMM(bytes32 id) external returns (uint256 ftToZF, uint256 fiatToIssuer);
+}
