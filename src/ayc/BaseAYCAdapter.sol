@@ -7,7 +7,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {BaseAYCAdapterStorage} from "src/ayc/BaseAYCAdapterStorage.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -126,6 +126,11 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
         uint256 ceiling = principal + Math.mulDiv(principal, params.maxGainBps, 10_000);
         return gross < ceiling ? gross : ceiling;
     }
+
+    /// @inheritdoc IBaseAYCAdapter
+    /// @dev Deliberately unimplemented here, same reason as `isSynchronous`: each venue must
+    /// identify its own price source, and no default should silently claim that source is fresh.
+    function priceUpdatedAt() external view virtual returns (uint256);
 
     /// @inheritdoc IBaseAYCAdapter
     /// @dev Deliberately unimplemented here. Every AYC venue must settle a withdrawal in the

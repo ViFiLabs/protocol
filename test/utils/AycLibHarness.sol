@@ -10,12 +10,27 @@ contract AycLibHarness {
     mapping(address => uint256) public aycMarked;
     IERC20 internal immutable i_usdc;
 
-    constructor(IERC20 _usdc) {
+    /// @dev The library does not check the compiled ramp ranges; the core's constructor does.
+    constructor(IERC20 _usdc, DataTypes.RampParams memory _ramp) {
         i_usdc = _usdc;
+        registry.ramp = _ramp;
     }
 
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external {
-        AycLib.listAdapter(registry, i_usdc, venue, params);
+        AycLib.listAdapter(registry, aycMarked, venue, params, 7 days);
+    }
+
+    function stepAdapterCap(address venue, uint256 newCap) external {
+        AycLib.stepAdapterCap(registry, aycMarked, venue, newCap);
+    }
+
+    /// @dev The listing and step doors read the core's USDC through this getter, as on `MetaVifi`.
+    function usdc() external view returns (IERC20) {
+        return i_usdc;
+    }
+
+    function capRaisedAt(address venue) external view returns (uint256) {
+        return registry.capRaisedAt[venue];
     }
 
     function delistAdapter(address venue) external {
@@ -55,11 +70,15 @@ contract AycLibHarness {
         return AycLib.value(registry, aycMarked);
     }
 
-    function aycStatus() external view returns (uint256, address[] memory) {
-        return AycLib.status(registry, aycMarked);
+    function frozenHeld() external view returns (uint256 held) {
+        (,, held) = AycLib.status(registry, aycMarked);
     }
 
-    function snapshot() external view returns (uint256, uint256[] memory, bool[] memory) {
-        return AycLib.snapshot(registry, aycMarked);
+    function aycStatus() external view returns (uint256 total, address[] memory unreadable) {
+        (total, unreadable,) = AycLib.status(registry, aycMarked);
+    }
+
+    function snapshot() external view returns (uint256 total, uint256[] memory values, bool[] memory readable) {
+        (total, values, readable,) = AycLib.snapshot(registry, aycMarked);
     }
 }

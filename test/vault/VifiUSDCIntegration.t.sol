@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "test/ForkFixture.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -25,7 +26,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         lens = new ViFiLens(core);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000));
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -45,7 +46,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         vm.mockCall(
             address(adapter.vault()),
             abi.encodeWithSelector(IERC4626.previewRedeem.selector),
-            abi.encode(core.aycValue() - assets)
+            abi.encode(aycValueOf(core) - assets)
         );
     }
 
@@ -227,7 +228,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// no currency is registered here, so there is no escrow term.
     function _assertBacked(string memory when) internal view {
         uint256 booked = core.aU() + core.tU();
-        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(core)) + core.aycValue();
+        uint256 backing = IERC20(Addresses.USDC).balanceOf(address(core)) + aycValueOf(core);
         assertLe(booked, backing, string.concat("M_U <= value(AUM) ", when));
     }
 }

@@ -6,15 +6,38 @@ library DataTypes {
     /*                         AYC types                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev How a venue read ends: a trusted value, an answer with a stale or future price time,
+    /// or no answer.
+    enum VenueState {
+        Trusted,
+        Stale,
+        Unreadable
+    }
+
     struct AdmissionParams {
         uint256 exposureCap; // Remaining principal, USDC 6 decimals.
         uint256 maxGainBps; // Maximum admitted gain over principal, bps.
+        uint256 maxAge; // Maximum price age, seconds.
+        uint256 freezeWindow; // How long a silent venue closes the vault's price doors, seconds.
+    }
+
+    /// @dev The exposure-cap ramp, fixed at construction. Each bound is a share of AUM when the cap is written.
+    struct RampParams {
+        uint256 initialBps; // Largest cap at listing, bps.
+        uint256 stepBps; // Largest raise in one step, bps.
+        uint256 ceilingBps; // Largest cap, bps.
+        uint256 window; // Shortest time between two raises, seconds.
     }
 
     struct AycRegistry {
         address[] venues;
         mapping(address venue => bool listed) listed;
         mapping(address venue => AdmissionParams params) params;
+        mapping(address venue => uint256 since) silentSince; // First mark that saw it silent.
+        RampParams ramp;
+        mapping(address venue => uint256 raisedAt) capRaisedAt; // Listing or last cap raise.
+        bool exemptionSpent; // The first listing in the core's life skips the ramp, once.
+        mapping(address venue => bool closed) closed; // A step to zero closed it until it is delisted.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -37,7 +60,7 @@ library DataTypes {
         uint64 publishedAt; // Signed observation time, Unix seconds.
     }
 
-    /// @notice The Curator-tunable guard for one currency (core-maths Definition 9).
+    /// @notice The Curator-tunable guard for one currency.
     /// @dev Each value moves only inside the gate's compiled bounds, and tauStale must exceed tauO.
     struct OracleGuardParams {
         uint64 bandBps; // Maximum move of one print against the accepted rate, bps.
@@ -82,5 +105,28 @@ library DataTypes {
         uint40 pausedFor; // Paused seconds inside stretches below the floor.
         uint40 pauseStartedAt; // Start of a pause not yet settled against the stretch below; zero = none.
         bool below; // True while theta is below the floor.
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        OTC desk types                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's OTC desk state: the Allocator's premium limit and the Curator's floors
+    struct OtcState {
+        uint128 premiumLimit; // fiat per USD, WAD, over the oracle rate; zero means the desk does not fill
+        uint128 floorZF; // share of the parked FT book at genesis a forward fill may not sell below, WAD
+        uint128 floorZR; // share of the parked redemption book at genesis, WAD; recorded but never binds
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Termination types                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Where a currency stands on its theta breach clock, as the clock's sync reports it
+    enum ThetaOutcome {
+        Sound, // theta is at or above the floor; any breach on record was cleared
+        Checkpointed, // a new breach was recorded and the grace window started
+        Curing, // a recorded breach is still inside its grace window
+        Closed // the grace window passed; enforceTermination terminates the currency on this outcome
     }
 }

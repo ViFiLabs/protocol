@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
@@ -264,13 +264,14 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, ownerSelectors, OWNER_ROLE);
 
         // `listAdapter` is the delayed Curator admission. `delistAdapter` is its inverse for a
-        // fully unwound venue, with the same delay.
-        bytes4[] memory curatorSelectors = new bytes4[](3);
+        // fully unwound venue, and `stepAdapterCap` moves a listed venue's cap; both take the same delay.
+        bytes4[] memory curatorSelectors = new bytes4[](4);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
         curatorSelectors[1] = MetaVifi.delistAdapter.selector;
         // The parked-book floors are risk parameters, which is the Curator's column; the premium
         // limit below is the Allocator's market view.
         curatorSelectors[2] = MetaVifi.setOtcFloors.selector;
+        curatorSelectors[3] = MetaVifi.stepAdapterCap.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy/withdraw surface. Only an Allocator passes these four through this table. The

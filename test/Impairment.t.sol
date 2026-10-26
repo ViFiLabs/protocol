@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
@@ -122,7 +123,7 @@ contract ImpairmentTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -157,7 +158,7 @@ contract ImpairmentTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return keeper.createCurrency(
+        return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -181,7 +182,7 @@ contract ImpairmentTest is ForkFixture {
 
     function _mint(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(address(this), usdcIn);
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
     }
 
@@ -333,12 +334,12 @@ contract ImpairmentTest is ForkFixture {
         _fixtureWithSlack(ids);
 
         uint256 loss = _slack(ids) - 1; // strictly inside
-        uint256 impaired = meta.aycValue() - loss;
+        uint256 impaired = aycValueOf(meta) - loss;
         Ledger memory was = _read(ids);
         assertLt(impaired, was.marked, "not vacuous: the venue really falls below the watermark");
 
         _repriceVenue(impaired);
-        assertEq(meta.aycValue(), impaired, "the core reads the fall through the adapter's own valuation");
+        assertEq(aycValueOf(meta), impaired, "the core reads the fall through the adapter's own valuation");
         assertEq(keeper.markYield(), 0, "a loss inside the slack recognizes nothing");
 
         _assertUnmoved(was, ids, "after a loss inside the slack");
@@ -356,7 +357,7 @@ contract ImpairmentTest is ForkFixture {
         _fixtureWithSlack(ids);
 
         uint256 loss = _slack(ids);
-        uint256 impaired = meta.aycValue() - loss;
+        uint256 impaired = aycValueOf(meta) - loss;
         Ledger memory was = _read(ids);
         assertLt(impaired, was.marked, "not vacuous: the venue really falls below the watermark");
 
@@ -390,7 +391,7 @@ contract ImpairmentTest is ForkFixture {
         assertGt(c.qU + c.bU, 0, "not vacuous: M_U really carries fee buckets here");
         _fixtureWithSlack(ids);
 
-        uint256 impaired = meta.aycValue() - (_slack(ids) + 1);
+        uint256 impaired = aycValueOf(meta) - (_slack(ids) + 1);
         uint256 marked = meta.aycMarked(address(adapter));
         Ledger memory was = _read(ids);
         assertGt(was.aU, 0, "not vacuous: there is a float for the first stage to take it from");
@@ -419,7 +420,7 @@ contract ImpairmentTest is ForkFixture {
         _fixtureWithSlack(ids);
 
         uint256 marked = meta.aycMarked(address(adapter));
-        uint256 preLoss = meta.aycValue();
+        uint256 preLoss = aycValueOf(meta);
         uint256 loss = _slack(ids);
         _repriceVenue(preLoss - loss);
         assertEq(keeper.markYield(), 0, "absorbed, nothing booked");
@@ -455,8 +456,8 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after the venue takes the dollars");
         assertEq(_slack(ids), 0, "and there is no slack at rest");
 
-        _repriceVenue(meta.aycValue() + 400e6); // the venue's markets accrue
-        assertEq(_slack(ids), meta.aycValue() - meta.aycMarked(venue), "so the slack IS the unrecognized gain");
+        _repriceVenue(aycValueOf(meta) + 400e6); // the venue's markets accrue
+        assertEq(_slack(ids), aycValueOf(meta) - meta.aycMarked(venue), "so the slack IS the unrecognized gain");
 
         assertEq(keeper.markYield(), 400e6, "the mark recognizes it");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "and leaves the books tight, booking what it advanced");
@@ -508,10 +509,10 @@ contract ImpairmentTest is ForkFixture {
         assertGt(c.qU + c.bU, 0, "not vacuous: the entry really charged a fee");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing entry");
 
-        _repriceVenue(meta.aycValue() + 300e6);
+        _repriceVenue(aycValueOf(meta) + 300e6);
         assertGt(keeper.markYield(), 0, "the mark recognized something");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "and the mark left it tight");
-        assertEq(_slack(ids), meta.aycValue() - meta.aycMarked(venue), "slack is the unrecognized gain throughout");
+        assertEq(_slack(ids), aycValueOf(meta) - meta.aycMarked(venue), "slack is the unrecognized gain throughout");
     }
 
     /*  stage 2: the Vault claim, A_U -> H_U -> Q_U -> C_U  */
@@ -590,7 +591,7 @@ contract ImpairmentTest is ForkFixture {
     /// `value(AUM) == live`, so the loss and the residual are the same number and stage 1 has no
     /// capacity to take a bite out of it first.
     function _impairByResidual(uint256 residual) internal {
-        _repriceVenue(meta.aycValue() - residual);
+        _repriceVenue(aycValueOf(meta) - residual);
     }
 
     /// @dev Stage 1. Canon gives `A_U` no row because it is "a float write-down outside `E_U`" --
@@ -818,7 +819,7 @@ contract ImpairmentTest is ForkFixture {
 
         Claim memory was = _claim(ids);
         uint256 bite = 500e6;
-        _repriceVenue(meta.aycValue() - (DONATION + bite));
+        _repriceVenue(aycValueOf(meta) - (DONATION + bite));
         assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
@@ -844,7 +845,7 @@ contract ImpairmentTest is ForkFixture {
         meta.deployIdle(meta.adapters(0), _idle());
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "tight books, so the loss is the residual");
 
-        uint256 preLoss = meta.aycValue();
+        uint256 preLoss = aycValueOf(meta);
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 residual = meta.aU() / 2;
         uint256 purseBefore = _cU(meta, id);
@@ -890,10 +891,10 @@ contract ImpairmentTest is ForkFixture {
         _mint(id2, MINT_IN_2);
 
         meta.deployIdle(address(adapter), DEPLOYED);
-        uint256 preLoss = meta.aycValue();
+        uint256 preLoss = aycValueOf(meta);
         _repriceVenue(preLoss + 400e6); // a real, unambiguous gain
 
-        uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
+        uint256 gain = aycValueOf(meta) - meta.aycMarked(address(adapter));
         assertGt(gain, 0, "not vacuous: there is a real gain to split");
         uint256 e1 = _escrow(id1);
         uint256 e2 = _escrow(id2);

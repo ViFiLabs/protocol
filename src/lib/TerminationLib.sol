@@ -5,7 +5,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
@@ -73,7 +74,7 @@ library TerminationLib {
         if (usdcOut > c.bU) usdcOut = c.bU;
         c.bU -= usdcOut;
 
-        emit IMetaVifi.RentClaimed(id, holder, usdcOut);
+        emit IRent.RentClaimed(id, holder, usdcOut);
     }
 
     /// @dev CANON'S SENIOR CLAIM, THE BODY (D91, D94): a holder burns `fiatAmount` of a terminated
@@ -117,7 +118,7 @@ library TerminationLib {
 
         c.ft.burn(holder, fiatAmount);
 
-        emit IMetaVifi.Claimed(id, holder, fiatAmount, 0, usdcOut);
+        emit ITerminator.Claimed(id, holder, fiatAmount, 0, usdcOut);
     }
 
     /// @dev CANON'S THETA FOR ONE CURRENCY, WAD: the rwa depth an exiting holder can actually reach,
@@ -155,13 +156,13 @@ library TerminationLib {
         IPoolManager poolManager,
         bytes32 id,
         uint256 grace
-    ) external returns (MetaVifi.ThetaOutcome) {
+    ) external returns (DataTypes.ThetaOutcome) {
         (DataTypes.ThetaClock memory k, bool opened) =
             _syncTheta(currencies, clocks, thetaMinOf, pausedUntilOf, poolManager, id, grace);
-        if (k.breachedAt == 0) return MetaVifi.ThetaOutcome.Sound;
-        if (opened) return MetaVifi.ThetaOutcome.Checkpointed;
-        if (!k.due(block.timestamp, pausedUntilOf[id], grace)) return MetaVifi.ThetaOutcome.Curing;
-        return MetaVifi.ThetaOutcome.Closed;
+        if (k.breachedAt == 0) return DataTypes.ThetaOutcome.Sound;
+        if (opened) return DataTypes.ThetaOutcome.Checkpointed;
+        if (!k.due(block.timestamp, pausedUntilOf[id], grace)) return DataTypes.ThetaOutcome.Curing;
+        return DataTypes.ThetaOutcome.Closed;
     }
 
     /// @notice Settles the pause that `pause` replaces against `id`'s breach clock, and starts the
@@ -304,6 +305,6 @@ library TerminationLib {
         // `X_R^dust + 0`.
         CoreLib.assertLocations(c);
 
-        emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);
+        emit ITerminator.Terminated(id, c.lockedD, s.wF, vaultTake);
     }
 }

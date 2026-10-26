@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
@@ -161,7 +162,7 @@ contract VARQTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -173,7 +174,7 @@ contract VARQTest is ForkFixture {
         vm.stopPrank();
 
         hook = _deployHookFor(SSAMM_A);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -340,7 +341,7 @@ contract VARQTest is ForkFixture {
         ids[0] = id;
         d = VenueDraw({
             idle: _usdc(address(core)),
-            venue: core.aycValue(),
+            venue: aycValueOf(core),
             marked: core.aycMarked(address(adapter)),
             aU: core.aU(),
             mU: BackingBound.mU(core, ids),
@@ -788,7 +789,7 @@ contract VARQFloatReentryTest is ForkFixture {
         strategy.deposit(200_000e6, lp);
         vm.stopPrank();
         ssAMMHook hook = _deployHookFor(1_000);
-        id = keeper.createCurrency(
+        id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

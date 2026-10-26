@@ -59,7 +59,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | None today: no proxy. The team may add upgradeability to the hooks. Seven libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib` (`Deploy.checkLibraryLinks`). |
 | Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core owns its vpAMM position in the PoolManager directly (salt 0, `AirlockLib`), not as an NFT. The ssAMM has no v4 position: its hook keeps an internal reserve ledger and a `shares` row for each Guarantor. Core maths uses 18 decimals and rounds in favour of the protocol. |
-| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,099 B of 24,576 B: 477 B spare, so a fix that adds code can break deployability. |
+| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,407 B of 24,576 B: 169 B spare, so a fix that adds code can break deployability. |
 
 ## 6. Actors & Roles
 
@@ -69,12 +69,12 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 |-------|-------|-------|
 | **Admin** | Role table, target closure, one-shot pointer doors. Appoints the Owner and the Guardian. | None |
 | **Owner** | Appoints the Curator and the Allocator. Sets vifiUSDC fees. Collects the manager purse. | None |
-| **Curator** | Lists and delists AYC venues, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet. |
+| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet. |
 | **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
 | **Anyone** | `expansion`, `contraction`, `markYield`, `realizeForLoss`, `enforceTermination`, `convertExcessHeadroom`, `publishRate` (with a Reclaim proof), Guarantor liquidity, vifiUSDC deposits and redemptions. | n/a |
-| **Issuer** | Named by the Curator. Funds the genesis rwaFiat leg. Must approve `VifiKeeper` first. | n/a |
+| **Issuer** | Named by the Curator. Funds the genesis USDC stake (10% of the provision) and the rwaFiat seed. Consents with one Permit2 batch signature. | n/a |
 
 `pause(isGlobal, ccy, duration)` is Guardian only. It stops the core or one currency. The duration is capped by the immutable `pauseMax()` (canon: 7 days). It ends by itself. There is no `unpause`.
 
@@ -109,6 +109,9 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - The effective Curator timelock is at most the grant delay. Grant delays read zero for the first five days.
 - The Morpho Vaults V2 venue reports `maxWithdraw` as 0 while `withdraw` works. A contraction, `drawFloat` or claim can revert with `VenueCannotPay` or `FrictionExceedsFloat`.
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
+- The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
+- The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
+- A step to zero from a nonzero cap closes a venue for good. A venue listed at zero is open. It books losses and no gain, and no later step raises its cap. Its real yield reaches idle USDC through `fund` and is never booked as yield. It returns only by emptying, delisting and listing again.
 
 ## 9. Invariants
 
@@ -198,7 +201,7 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | Question | Answer |
 |----------|--------|
 | Bug bounty, monitoring | No bug bounty (the protocol is pre-launch). Monitoring is not configured. |
-| Suggested monitoring targets | `OracleGate.isStale`, pause events, scheduled and executed Curator operations, role grants, `AdapterUnreadable` events, `VenueCannotPay` and `FrictionExceedsFloat` reverts, termination declarations |
+| Suggested monitoring targets | `OracleGate.isStale`, pause events, scheduled and executed Curator operations, role grants, `AdapterUnreadable` and `AdapterCapStepped` events, `VenueCannotPay` and `FrictionExceedsFloat` reverts, termination declarations |
 | Incident response team | The protocol team. |
 
 ## 15. Open Items Before the Audit

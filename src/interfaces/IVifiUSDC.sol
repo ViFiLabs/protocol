@@ -272,7 +272,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the deposit limit.
-     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
+     * @dev    Zero during a global pause, while a silent AYC venue is frozen (the `frozenHeld` return of `aycStatus` is non-zero), while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return assets Raw USDC limit.
      */
@@ -280,7 +280,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the mint limit.
-     * @dev    Zero during a global pause, while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
+     * @dev    Zero during a global pause, while a silent AYC venue is frozen (the `frozenHeld` return of `aycStatus` is non-zero), while the core reports an unbooked custody loss, at zero equity with live shares, or, with no shares, while the NAV is below the struck obligations and pending fees (a new deposit would pay that deficit).
      * @param  receiver Intended share recipient.
      * @return shares 18-decimal share limit.
      */

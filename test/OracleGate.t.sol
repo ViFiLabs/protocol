@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -209,7 +209,7 @@ contract OracleGateTest is OracleFixture {
 
     function test_poke_returnsTheAcceptedRateAndWindowTotal() public {
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IMetaVifi.PrintAccepted(CCY, at(10_500), uint64(block.timestamp), 500);
+        emit IOracleGate.PrintAccepted(CCY, at(10_500), uint64(block.timestamp), 500);
         assertTrue(publish(CCY, at(10_500), uint64(block.timestamp)));
         (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(CCY);
         assertFalse(accepted);
@@ -219,7 +219,7 @@ contract OracleGateTest is OracleFixture {
 
     function test_poke_rejectsOutOfBandAndHoldsLast() public {
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, at(11_100));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, at(11_100));
         assertFalse(publish(CCY, at(11_100), uint64(block.timestamp)));
         assertEq(gate.rate(CCY), genesisRate);
         assertEq(_state().moveAccumBps, 0);
@@ -249,7 +249,7 @@ contract OracleGateTest is OracleFixture {
         assertTrue(publish(CCY, at(12_100), start + 1));
         vm.warp(uint256(start) + 2);
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(13_310));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(13_310));
         assertFalse(publish(CCY, at(13_310), start + 2));
         assertEq(gate.rate(CCY), at(12_100));
         assertEq(_state().moveAccumBps, 2_000);
@@ -261,7 +261,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
         vm.warp(uint256(start) + 2 * guard.tauO + 2);
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.STALE_PUBLICATION, genesisRate);
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.STALE_PUBLICATION, genesisRate);
         assertFalse(publish(CCY, genesisRate, start + guard.tauO));
         assertEq(gate.rate(CCY), genesisRate);
     }
