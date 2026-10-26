@@ -14,7 +14,6 @@ import {IDepth} from "src/interfaces/core/IDepth.sol";
 import {IAirlock} from "src/interfaces/core/IAirlock.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
-import {ILedgers} from "src/interfaces/core/ILedgers.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
 import {IDeprecated} from "src/interfaces/core/IDeprecated.sol";
@@ -35,7 +34,6 @@ interface IMetaVifi is
     IAirlock,
     IRegistry,
     IBindings,
-    ILedgers,
     IThetaSync,
     IManagerFees,
     IDeprecated

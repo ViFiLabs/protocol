@@ -57,4 +57,21 @@ interface ICustodian {
     /// @return backing The part of reserved the float can pay now, in USDC 6 dp
     /// @return lossMarked True when no loss is waiting to be marked
     function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked);
+
+    /// @notice Returns the float
+    /// @dev The vault's dollars not committed to any currency, whether idle or placed in a yield venue.
+    /// Includes the amount reserved for redemptions; maxDraw and deployableFloat are what can actually move
+    /// @return The float, in USDC 6 dp
+    function aU() external view returns (uint256);
+
+    /// @notice Returns the float reserved for the vault's fulfilled redemptions
+    /// @dev Only drawFloat may spend it; the core's other uses of the float stop short of it
+    /// @return The amount reserved, in USDC 6 dp
+    function aResU() external view returns (uint256);
+
+    /// @notice Returns the manager fees booked and not yet collected
+    /// @dev Held apart from the float and not reduced by losses, so the vault's holders bear a loss before
+    /// these fees do
+    /// @return The fees, in USDC 6 dp
+    function tU() external view returns (uint256);
 }
