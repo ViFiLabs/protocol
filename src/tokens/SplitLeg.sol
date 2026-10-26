@@ -2,7 +2,6 @@
 pragma solidity 0.8.30;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice One leg of a split: an 18-decimal ERC20 that only the core may mint or burn.
 /// @dev 18 decimals regardless of the corridor's fiat convention: the core's maths is
