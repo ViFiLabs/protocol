@@ -5,7 +5,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
@@ -73,7 +74,7 @@ library TerminationLib {
         if (usdcOut > c.bU) usdcOut = c.bU;
         c.bU -= usdcOut;
 
-        emit IMetaVifi.RentClaimed(id, holder, usdcOut);
+        emit IRent.RentClaimed(id, holder, usdcOut);
     }
 
     /// @dev CANON'S SENIOR CLAIM, THE BODY (D91, D94): a holder burns `fiatAmount` of a terminated
@@ -117,7 +118,7 @@ library TerminationLib {
 
         c.ft.burn(holder, fiatAmount);
 
-        emit IMetaVifi.Claimed(id, holder, fiatAmount, 0, usdcOut);
+        emit ITerminator.Claimed(id, holder, fiatAmount, 0, usdcOut);
     }
 
     /// @dev CANON'S THETA FOR ONE CURRENCY, WAD: the rwa depth an exiting holder can actually reach,
@@ -155,25 +156,51 @@ library TerminationLib {
         IPoolManager poolManager,
         bytes32 id,
         uint256 grace
-    ) external returns (MetaVifi.ThetaOutcome) {
+    ) external returns (DataTypes.ThetaOutcome) {
         (DataTypes.ThetaClock memory k, bool opened) =
             _syncTheta(currencies, clocks, thetaMinOf, pausedUntilOf, poolManager, id, grace);
-        if (k.breachedAt == 0) return MetaVifi.ThetaOutcome.Sound;
-        if (opened) return MetaVifi.ThetaOutcome.Checkpointed;
-        if (!k.due(block.timestamp, pausedUntilOf[id], grace)) return MetaVifi.ThetaOutcome.Curing;
-        return MetaVifi.ThetaOutcome.Closed;
+        if (k.breachedAt == 0) return DataTypes.ThetaOutcome.Sound;
+        if (opened) return DataTypes.ThetaOutcome.Checkpointed;
+        if (!k.due(block.timestamp, pausedUntilOf[id], pausedUntilOf[bytes32(0)], grace)) {
+            return DataTypes.ThetaOutcome.Curing;
+        }
+        return DataTypes.ThetaOutcome.Closed;
     }
 
-    /// @notice Settles the pause that `pause` replaces against `id`'s breach clock, and starts the
-    /// new one.
+    /// @notice Stores a new pause deadline and updates the breach clocks that the change touches.
+    /// @dev A breach clock counts the time a currency stays below its theta floor, minus the paused
+    /// time. When a pause changes, each clock first adds the paused time it has earned so far. Then
+    /// it counts again from now, under the new deadline.
+    /// @dev A currency pause (`ccy` not zero) updates the clock of that currency. The global pause
+    /// (`ccy` zero) updates the clock of every currency, because it stops all of them.
+    /// @dev The global deadline has two copies: `MetaVifi.pausedUntil`, which the pause gates read, and
+    /// `pausedUntilOf[0]`, which the clocks read. No currency uses key zero. This function writes
+    /// `pausedUntilOf[ccy]`, so for the global pause it writes the second copy.
+    /// @param until The new deadline.
     function repause(
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
-        bytes32 id,
-        uint256 oldUntil,
-        uint256 newUntil
+        bytes32[] storage ids,
+        mapping(bytes32 => uint256) storage pausedUntilOf,
+        bytes32 ccy,
+        uint256 until
     ) external {
+        uint256 gUntil = pausedUntilOf[bytes32(0)];
+        if (ccy != bytes32(0)) {
+            _repause(clocks, ccy, pausedUntilOf[ccy], gUntil);
+        } else {
+            for (uint256 i; i < ids.length; ++i) {
+                _repause(clocks, ids[i], pausedUntilOf[ids[i]], gUntil);
+            }
+        }
+        pausedUntilOf[ccy] = until;
+    }
+
+    function _repause(mapping(bytes32 => DataTypes.ThetaClock) storage clocks, bytes32 id, uint256 cOld, uint256 gOld)
+        private
+    {
         DataTypes.ThetaClock memory k = clocks[id];
-        k.repause(block.timestamp, oldUntil, newUntil);
+        if (!k.below) return;
+        k.repause(block.timestamp, cOld, gOld);
         clocks[id] = k;
     }
 
@@ -192,8 +219,10 @@ library TerminationLib {
 
         bool below = _theta(c, poolManager) < thetaMinOf[id];
         (uint40 breachedAt, uint40 since, bool wasBelow) = (k.breachedAt, k.since, k.below);
-        // The pause deadline matters only when a stretch below the floor starts or ends.
-        opened = k.step(below, block.timestamp, below != wasBelow ? pausedUntilOf[id] : 0, grace);
+        // The pause deadlines matter only when a stretch below the floor starts or ends.
+        bool flips = below != wasBelow;
+        opened =
+            k.step(below, block.timestamp, flips ? pausedUntilOf[id] : 0, flips ? pausedUntilOf[bytes32(0)] : 0, grace);
         if (k.breachedAt != breachedAt || k.since != since || k.below != wasBelow) clocks[id] = k;
     }
 
@@ -304,6 +333,6 @@ library TerminationLib {
         // `X_R^dust + 0`.
         CoreLib.assertLocations(c);
 
-        emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);
+        emit ITerminator.Terminated(id, c.lockedD, s.wF, vaultTake);
     }
 }

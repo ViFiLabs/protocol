@@ -3,13 +3,13 @@ pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
-import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -257,7 +257,7 @@ contract AycTest is AycFixture {
     /// @dev Delisting is the Curator's door too, and an empty venue leaves through it.
     function test_delistAdapter_removesAnEmptyVenue() public {
         vm.expectEmit(true, false, false, false, address(meta));
-        emit IMetaVifi.AdapterDelisted(address(adapter));
+        emit IAYCRegistry.AdapterDelisted(address(adapter));
         meta.delistAdapter(address(adapter));
         assertEq(meta.adapterCount(), 0);
         assertEq(aycValueOf(meta), 0);
@@ -482,7 +482,7 @@ contract AycTest is AycFixture {
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
-    /// @dev #239: collecting the manager purse pays out of the venue when idle is short, in exact
+    /// @dev Collecting the manager purse pays out of the venue when idle is short, in exact
     /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
     function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
@@ -514,7 +514,7 @@ contract AycTest is AycFixture {
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
         vm.expectEmit(address(meta));
-        emit IMetaVifi.ManagerFeeCollected(address(this), 2_500e6, 1);
+        emit ICustodian.ManagerFeeCollected(address(this), 2_500e6, 1);
         meta.collectManagerFee(address(this), 2_500e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
@@ -541,7 +541,7 @@ contract AycTest is AycFixture {
     }
 
     /// @dev `T_U` is a booked USD claim that does not ride vault risk, so a stale venue that holds
-    /// value does not close its collection (PR #297 review, A3).
+    /// value does not close its collection.
     function test_collectManagerFee_paysWhileAStaleVenueHoldsValue() public {
         _createNgn();
         vm.prank(lp);
@@ -573,28 +573,39 @@ contract AycTest is AycFixture {
         assertGt(_idle(), 0, "because the core still held idle dollars to pay from");
     }
 
-    /// @dev The float cannot draw its very last unit while the dollars are deployed, and
-    /// that is correct rather than an inconvenience: the venue's withdrawal friction has to
-    /// come out of some bucket, and with the float exhausted the next one is a currency's
-    /// escrow. `FrictionExceedsFloat(1, 0)` says exactly that -- one unit to place, nothing
-    /// left in the float to place it in -- which is why the guard exists rather than letting
-    /// the subtraction underflow into an unlabelled panic.
-    function test_drawFloat_revertsWhenFrictionEatsTheLastOfTheFloat() public {
+    /// @dev The last unit of the float comes with the venue's rounding and no free float to book it
+    /// against, so the draw pays that much less instead of reverting. The dollars
+    /// withheld stay in the core, which keeps the books square.
+    function test_drawFloat_withholdsTheFrictionTheFreeFloatCannotAbsorb() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(address(adapter), _idle());
+        uint256 max = meta.maxDraw();
+
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(max);
+
+        assertEq(delivered, max - 1, "the claim pays the amount less the 1-unit friction");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "and the vault stand-in received exactly that");
+        assertEq(meta.aU(), 0, "the whole float left the ledger");
+        _assertBackingCoversBuckets(_ids(id), "after a draw that withheld the friction");
+    }
+
+    /// @dev With one unit of free float behind the draw, the friction is absorbed and nothing is
+    /// withheld, so the claimant is paid in full.
+    function test_drawFloat_paysInFullWhenTheFreeFloatAbsorbsTheFriction() public {
         _createNgn();
         meta.deployIdle(address(adapter), _idle());
         uint256 max = meta.maxDraw();
 
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
-        meta.drawFloat(max);
+        uint256 delivered = meta.drawFloat(max - 1);
 
-        // And one unit under it goes through, so this is a boundary and not a wall.
-        vm.prank(lp);
-        meta.drawFloat(max - 1);
-        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
+        assertEq(delivered, max - 1, "paid in full");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1);
+        assertEq(meta.aU(), 0, "the last unit of float paid the friction");
     }
 
-    /// @dev #257: use real donated sUSDS and leave the watermark unchanged.
+    /// @dev Use real donated sUSDS and leave the watermark unchanged.
     function test_drawFloat_preservesUnmarkedYieldAfterALargeWithdrawal() public {
         _drawWithUnmarkedYield(9_900, 1_800);
     }

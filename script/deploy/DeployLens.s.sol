@@ -24,13 +24,13 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// self-test, because it reverts on a core that does not publish `aU()` and
 /// cannot fail on a correctly bound one.
 ///
-/// # The chain question (#145)
+/// # The chain question
 ///
 /// The lens has no chain-keyed dependency to resolve, so there is no wrong
 /// chain to refuse outright: a lens deployed on anvil or anywhere else
 /// decodes exactly the core address it was given. The only free input is the
 /// core, and the guard below refuses a codeless one BEFORE the broadcast -
-/// which is what #145's unsupported-chain refusal collapses to on this path:
+/// which is what the unsupported-chain refusal collapses to on this path:
 /// a wrong chain cannot misresolve anything the lens reads, and a wrong core
 /// is refused here.
 ///

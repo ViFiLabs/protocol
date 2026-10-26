@@ -645,11 +645,11 @@ contract ImpairmentTest is ForkFixture {
         _assertBackingCoversBuckets(ids, "after the hub stage");
     }
 
-    /// @dev #204 review, finding 2. A fulfilled epoch's reservation is owed to shares that have
+    /// @dev A fulfilled epoch's reservation is owed to shares that have
     /// already burned, so stage 1 takes only the UNRESERVED float and the loss walks on to the hub
     /// with the reservation whole. Ruled 2026-10-06: the reserved slice ranks as the Vault's LAST
     /// stage, past the forced realization and ahead of Beta -- which this build reaches only as
-    /// `maxDraw`'s custody clamp, since stages 4 and 5 are #184's.
+    /// `maxDraw`'s custody clamp, since stages 4 and 5 are unbuilt.
     function test_markYield_stageOneSparesTheReservedFloat() public {
         (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
@@ -783,7 +783,7 @@ contract ImpairmentTest is ForkFixture {
     }
 
     /// @dev One raw unit past the claim and the waterfall no longer stops: it books what the ladder
-    /// can take, reports the rest, and runs stage 3 itself (#180).
+    /// can take, reports the rest, and runs stage 3 itself.
     /// @dev THE STAGES KEEP WHAT THEY TOOK, AND THAT IS THE INVERSION. This test used to assert the
     /// opposite -- that a refused mark unwound every debit -- which was true and was the defect: the
     /// absorption was thrown away with the revert, and the loss sat unbooked while a caller went to

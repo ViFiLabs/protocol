@@ -74,13 +74,14 @@ contract MockMetaVifi {
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
-    function drawFloat(uint256 amount) external {
+    function drawFloat(uint256 amount) external returns (uint256) {
         require(amount <= maxDraw(), "MockMetaVifi: draw exceeds float");
         aU -= amount;
         // The one consumer that may reach into the reserve, because the reserve is for it.
         uint256 release = amount < aResU ? amount : aResU;
         aResU -= release;
         usdc.safeTransfer(msg.sender, amount);
+        return amount;
     }
 
     /// @dev An `A_U -> psi_U` reclassification, which is what canon's R-2 makes the fees. It is a
@@ -122,7 +123,7 @@ contract MockMetaVifi {
 
     /// @dev Books the loss down the ladder as the real core does (ruled 2026-10-06): stage 1 takes
     /// only the UNRESERVED float, the marked book stands in for the rest of the Vault claim, and
-    /// whatever is left is past the Vault claim, where this build has no stage to book it (#184).
+    /// whatever is left is past the Vault claim, where this build has no stage to book it.
     /// It stays unbooked, and `maxDraw` holds the reservation's draw back by it.
     function markLoss() external {
         uint256 loss = unbookedLoss;

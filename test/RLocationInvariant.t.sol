@@ -144,7 +144,7 @@ contract RLocationHandler is Test {
 }
 
 /// @notice The `X_R` ledger against the pool's real holding, across any sequence of the five
-/// R-moving bodies (#179). The P step inside each body asserts `S_R = X_R + Z_R` over the core's
+/// R-moving bodies. The P step inside each body asserts `S_R = X_R + Z_R` over the core's
 /// own ledgers, which cannot see a writer that forgets the ledger and the parked book alike;
 /// `rt.balanceOf(poolManager)` can, because no protocol fee is set here and the core is the only
 /// address that moves RT across the pool boundary. A body added later that moves R without

@@ -167,7 +167,7 @@ interface IVifiUSDC {
      *         supply raises it, so new principal is not a performance gain.
      * @dev    Gated by `VifiGovernance` to `OWNER_ROLE`. Canon's Owner is a DAO timelock, so the
      *         delay is that contract's own. The entry and exit fees are what price a NAV bracket
-     *         around a deposit or a fulfilment (docs#156).
+     *         around a deposit or a fulfilment.
      * @param  entryFeeBps New entry fee, at most 100 (1%).
      * @param  exitFeeBps  New exit fee, at most 100 (1%).
      * @param  mgmtFeeBps  New management fee per year, at most 200 (2%).
@@ -229,17 +229,17 @@ interface IVifiUSDC {
 
     /**
      * @notice Claim shares from the first payable request of the controller.
-     * @dev    Uses the fixed net epoch rate, with assets rounded down. A shortfall in shared reservation backing suspends claims until cash restores it. Zero-payout requests do not block later requests.
+     * @dev    Uses the fixed net epoch rate, with assets rounded down. A shortfall in shared reservation backing suspends claims until cash restores it. Zero-payout requests do not block later requests. When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less than the returned `assets`. A claim that loses more reverts with `ClaimFrictionTooHigh`.
      * @param  shares 18-decimal shares to discharge.
      * @param  receiver USDC recipient.
      * @param  controller Claim owner; the caller must be this account or its approved operator.
-     * @return assets Raw USDC delivered.
+     * @return assets Raw USDC owed at the fixed rate. The receiver can get up to 10 raw units less.
      */
     function redeem(uint256 shares, address receiver, address controller) external returns (uint256 assets);
 
     /**
      * @notice Claim an exact amount of USDC from the first payable request.
-     * @dev    Shares round up at the fixed net epoch rate. A shortfall in shared reservation backing suspends claims.
+     * @dev    Shares round up at the fixed net epoch rate. A shortfall in shared reservation backing suspends claims. The receiver can get up to 10 raw units less than `assets`, and a claim that loses more reverts with `ClaimFrictionTooHigh`.
      * @param  assets Raw USDC to deliver.
      * @param  receiver USDC recipient.
      * @param  controller Claim owner or the account represented by its approved operator.
@@ -296,7 +296,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the current asset claim limit.
-     * @dev    Zero during a global pause. Uses the fixed net epoch rate and current custody backing.
+     * @dev    Zero during a global pause. Uses the fixed net epoch rate and current custody backing. The last claim can pay up to 10 raw units less than this.
      * @param  controller Claim owner.
      * @return assets Raw USDC payable now, rounded down.
      */

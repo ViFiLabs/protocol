@@ -60,7 +60,7 @@ library DataTypes {
         uint64 publishedAt; // Signed observation time, Unix seconds.
     }
 
-    /// @notice The Curator-tunable guard for one currency (core-maths Definition 9).
+    /// @notice The Curator-tunable guard for one currency.
     /// @dev Each value moves only inside the gate's compiled bounds, and tauStale must exceed tauO.
     struct OracleGuardParams {
         uint64 bandBps; // Maximum move of one print against the accepted rate, bps.
@@ -103,7 +103,30 @@ library DataTypes {
         uint40 heldSince; // Start of the recovery that the current stretch below interrupted.
         uint40 belowFor; // Seconds below the floor in the stretches that ended, paused time included.
         uint40 pausedFor; // Paused seconds inside stretches below the floor.
-        uint40 pauseStartedAt; // Start of a pause not yet settled against the stretch below; zero = none.
+        uint40 pauseStartedAt; // Start of the pauses not yet settled against the stretch below; zero = none.
         bool below; // True while theta is below the floor.
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        OTC desk types                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's OTC desk state: the Allocator's premium limit and the Curator's floors
+    struct OtcState {
+        uint128 premiumLimit; // fiat per USD, WAD, over the oracle rate; zero means the desk does not fill
+        uint128 floorZF; // share of the parked FT book at genesis a forward fill may not sell below, WAD
+        uint128 floorZR; // share of the parked redemption book at genesis, WAD; recorded but never binds
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Termination types                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Where a currency stands on its theta breach clock, as the clock's sync reports it
+    enum ThetaOutcome {
+        Sound, // theta is at or above the floor; any breach on record was cleared
+        Checkpointed, // a new breach was recorded and the grace window started
+        Curing, // a recorded breach is still inside its grace window
+        Closed // the grace window passed; enforceTermination terminates the currency on this outcome
     }
 }

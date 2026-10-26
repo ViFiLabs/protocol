@@ -8,6 +8,7 @@ import {ControlledRateSource} from "./Factory.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -856,7 +857,7 @@ contract RealizationTest is ForkFixture {
         // the same scale `markYield` and `terminate` report on, and strictly larger than
         // `realized + unrealized`.
         vm.expectEmit(address(meta));
-        emit IMetaVifi.Realized(claim + UNMET, UNMET, 0);
+        emit IRealizer.Realized(claim + UNMET, UNMET, 0);
         (uint256 realized,) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET, "it raised the residual");
@@ -934,7 +935,7 @@ contract RealizationTest is ForkFixture {
     /// PAST that claim; the second mark then books the claim itself. `M_U <= value(AUM)` (`:154`)
     /// is what the pair is for, and canon says the bound "is maintained through *both* directions
     /// of the mark".
-    /// @dev THE THREE-TRANSACTION DANCE IS NOW ONE CALL (#180), AND THIS TEST IS WHERE IT SHOWS.
+    /// @dev THE THREE-TRANSACTION DANCE IS NOW ONE CALL, AND THIS TEST IS WHERE IT SHOWS.
     /// It used to pin the refusal with its full payload and then run the recovery by hand -- mark,
     /// raise, mark -- which was the defect written down as a procedure: between the first two the
     /// bound stayed violated with nothing booked. The mark books what the ladder can take, reports
@@ -1026,9 +1027,9 @@ contract RealizationTest is ForkFixture {
     /// `Delta^max_R` reserve ... is no longer a functioning venue and terminates" (`:429`) -- and
     /// `unrealized` is what `terminate` then has to make up.
     /// @dev AND THE MARK STILL CANNOT BOOK IT AFTERWARDS, which is the operational form of the same
-    /// claim -- but it says so by leaving the bound violated rather than by reverting (#180). Past
+    /// claim -- but it says so by leaving the bound violated rather than by reverting. Past
     /// stage 3 the residual belongs to canon's stage 4 (Beta) and stage 5 (the fiat write-down),
-    /// neither of which exists here (#184).
+    /// neither of which exists here.
     /// @dev IT IS ALSO WHERE THE SHORT REGIME'S PER-VFE DEMAND IS PINNED, since
     /// `test_realizationShare_isWhatTheDriverDemandsToTheUnit` can only reach the covering one --
     /// see the comment on the assertions below for why the two regimes need different forms of

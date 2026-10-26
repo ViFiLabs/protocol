@@ -7,7 +7,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
@@ -67,7 +67,7 @@ library AycLib {
         registry.params[venue] = params;
         registry.capRaisedAt[venue] = block.timestamp;
         registry.venues.push(venue);
-        emit IMetaVifi.AdapterListed(venue, params);
+        emit IAYCRegistry.AdapterListed(venue, params);
     }
 
     /// @dev A cut always passes and keeps the raise clock. A raise waits a full window after the
@@ -97,7 +97,7 @@ library AycLib {
         }
         registry.params[venue].exposureCap = newCap;
         if (newCap == 0 && oldCap != 0) registry.closed[venue] = true;
-        emit IMetaVifi.AdapterCapStepped(venue, newCap);
+        emit IAYCRegistry.AdapterCapStepped(venue, newCap);
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
@@ -128,7 +128,7 @@ library AycLib {
             registry.venues[i] = registry.venues[i + 1];
         }
         registry.venues.pop();
-        emit IMetaVifi.AdapterDelisted(venue);
+        emit IAYCRegistry.AdapterDelisted(venue);
     }
 
     function deployIdle(
@@ -188,7 +188,7 @@ library AycLib {
             // Funding follows the answering rule stated in the library header.
             (uint256 live, bool answered) = _answer(venue);
             if (!answered) {
-                emit IMetaVifi.AdapterUnreadable(venue, marked[venue]);
+                emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
                 continue;
             }
             uint256 pull = Math.min(amount - idle, live);
@@ -220,7 +220,7 @@ library AycLib {
     /// the time `snapshot` already read, so this makes no venue call.
     function warnAging(address venue, uint256 updatedAt, uint256 maxAge) internal {
         uint256 age = block.timestamp - updatedAt;
-        if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IMetaVifi.AdapterPriceAging(venue, age, maxAge);
+        if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IAYCRegistry.AdapterPriceAging(venue, age, maxAge);
     }
 
     /// @dev Assign a stage-3 write-down to venues with losses that remain after stages 1 and 2.

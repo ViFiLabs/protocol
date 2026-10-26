@@ -64,7 +64,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// headroom-agnostic -- the escrow keeps the user claim and the Vault takes the rest -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
-/// @notice The #189 attack harness: one v4 lock, a large fiat sale through the VARQ pool, the rule door
+/// @notice The flash-read attack harness: one v4 lock, a large fiat sale through the VARQ pool, the rule door
 /// (`VifiKeeper.enforceTermination`, permissionless) called from INSIDE that lock, and the unwind -
 /// all before the lock closes. Holds no role and needs almost no capital, because flash accounting
 /// means the notional is borrowed and returned inside the transaction; the attacker pays only the
@@ -131,7 +131,7 @@ contract ThetaLockProbe is IUnlockCallback {
 
         // 2. THE READ AND THE DOOR, mid-lock, which is what the guard refuses.
         thetaUnderLock = meta.theta(ccy);
-        try keeper.enforceTermination(ccy) returns (MetaVifi.ThetaOutcome, uint256) {
+        try keeper.enforceTermination(ccy) returns (DataTypes.ThetaOutcome, uint256) {
             doorRefused = false;
         } catch (bytes memory reason) {
             doorRefused = true;
@@ -201,7 +201,7 @@ contract ThetaStraddle is IUnlockCallback {
     /// @return outcome The door's answer.
     function varq(bytes32 moved, bytes32 read, uint256 ftIn)
         external
-        returns (uint256 thetaRead, MetaVifi.ThetaOutcome outcome)
+        returns (uint256 thetaRead, DataTypes.ThetaOutcome outcome)
     {
         IERC20(address(meta.currency(moved).ft)).safeTransfer(address(router), ftIn);
         uint256 usdcOut = router.contract_(moved, -int256(ftIn), address(this));
@@ -223,7 +223,7 @@ contract ThetaStraddle is IUnlockCallback {
     /// @notice A Guarantor deposit, then the door.
     function liquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount)
         external
-        returns (MetaVifi.ThetaOutcome outcome)
+        returns (DataTypes.ThetaOutcome outcome)
     {
         MetaVifi.Currency memory c = meta.currency(id);
         IERC20(address(c.ft)).forceApprove(address(keeper), ftAmount);
@@ -652,7 +652,7 @@ contract TerminationTest is ForkFixture {
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
     }
 
-    /// @notice The fiat-location P step (#81) at the termination door: the unwind credits the
+    /// @notice The fiat-location P step at the termination door: the unwind credits the
     /// pulled fiat to `zF` and burns the exercise out of it, so it refuses to close the currency
     /// while the core holds less fiat than `Z_F` books.
     /// @dev Production change this catches: `terminate` writing `zF` without the shared P step.
@@ -764,7 +764,7 @@ contract TerminationTest is ForkFixture {
         assertGt(capacity, 0, "not vacuous: there is removable depth for the guard to weigh");
         _impairByResidual(claim + capacity);
 
-        // The mark used to refuse here and name both numbers; it escalates instead (#180), so the
+        // The mark used to refuse here and name both numbers; it escalates instead, so the
         // boundary is read off the views the door itself reads, one line down. The impairment is
         // restated afterwards because the escalation books it.
         assertEq(meta.realizationShare(id), capacity, "alone in the registry, the share IS the whole demand");
@@ -979,7 +979,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev CASE A, PINNED: ONE CALL LEAVES THE BOOKS SQUARE AFTER A FORCED CLOSE. This is the
     /// property the PR body rests on, and it rests on a measurement, so it is asserted here to the
-    /// raw unit rather than described. Before #180 it took three transactions -- raise, then mark --
+    /// raw unit rather than described. Before the shared entry it took three transactions -- raise, then mark --
     /// and the gap stood at 51,018.00 in between with the float holding 51,570.63 against custody of
     /// 11,064.63. The mark inside the shared entry closes that window: the raise books what it
     /// raises, the close marks ahead of the lock, and the junior float absorbs the rest.
@@ -1065,15 +1065,15 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
     }
 
-    /// @dev CASE B, PINNED AS A LIMITATION #184 INVERTS: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM
+    /// @dev CASE B, PINNED AS A LIMITATION THAT STAGES 4 AND 5 INVERT: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM
     /// STAYS UNBOOKED, and no ordering of the mark and the raise changes that. This test asserts
     /// today's floor, not a right answer -- when canon's stage 4 and stage 5 land, the 2,894.74
-    /// below becomes zero and every assertion here flips. It is #184's entry point: start by
-    /// inverting this, and the figures are the state that motivated the issue. The Vault claim is the
+    /// below becomes zero and every assertion here flips. It is the entry point for stages 4 and 5: start by
+    /// inverting this, and the figures are the state that motivates it. The Vault claim is the
     /// float plus every escrow stage; past it canon hands the residual to stage 4 (Beta, `B_U`) and
     /// then stage 5 (the fiat write-down, "a payment rule, not a bucket decrement"), and this build
-    /// has neither. Filed as #184.
-    /// @dev BEFORE #180 THIS STATE REVERTED FOREVER; IT NOW REPORTS FOREVER, which is the whole of
+    /// has neither.
+    /// @dev BEFORE THE SHARED ENTRY THIS STATE REVERTED FOREVER; IT NOW REPORTS FOREVER, which is the whole of
     /// what the escalation changes here. The books stay open by exactly what nothing can absorb, the
     /// custody bound refuses the float outright, and the venues are closed -- which is the honest
     /// shape of insolvency past the junior claim, rather than a mark that cannot be called.
@@ -1103,18 +1103,18 @@ contract TerminationTest is ForkFixture {
 
         // A second mark takes the float itself, and then the floor is reached: what is left is past
         // every bucket canon gives stage 3. The figure is the same one the three-transaction shape
-        // reached before #180, which is the point -- the escalation changed the choreography, not
+        // reached before the shared entry, which is the point -- the escalation changed the choreography, not
         // the solvency.
         keeper.markYield();
         assertEq(meta.aU(), 0, "the float is spent to the unit");
-        assertEq(_mU(ids) - _valueAum(), GAP_PAST_THE_VAULT_CLAIM, "and what stands is for stage 4 and stage 5 (#184)");
+        assertEq(_mU(ids) - _valueAum(), GAP_PAST_THE_VAULT_CLAIM, "and what stands is for stage 4 and stage 5");
 
         // And it stays there: a third mark is a no-op, not a revert.
         keeper.markYield();
         assertEq(_mU(ids) - _valueAum(), GAP_PAST_THE_VAULT_CLAIM, "nothing in this build can absorb it");
     }
 
-    /// @dev #190, THE REGRESSION, AND SINCE THE 2026-10-08 RULING A SENIORITY GUARD. `_absorbStage`'s
+    /// @dev THE REGRESSION, AND SINCE THE 2026-10-08 RULING A SENIORITY GUARD. `_absorbStage`'s
     /// debit loop drained every registered currency with no `terminated` skip, safe only while a
     /// closed entry's stage buckets were provably empty. They are not: the touch cancels the parked
     /// R and leaves the escrow at the user claim over a dust `S_R`, so the bare identity
@@ -1123,7 +1123,7 @@ contract TerminationTest is ForkFixture {
     /// Without the skip the vault's loss would be paid out of that claim.
     /// @dev SIZED INSIDE THE LIVE SIBLING'S OWN CAPACITY, DELIBERATELY. A residual past what
     /// `live` alone can cover escalates past this function entirely (`keeper.markYield`'s own
-    /// forced-realization path, unrelated to #190), which would make the shortfall this test
+    /// forced-realization path, unrelated to this), which would make the shortfall this test
     /// could observe depend on that escalation rather than on `_absorbStage`'s skip. Staying
     /// inside `live`'s capacity keeps the Purse debit, and only the Purse debit, as the thing
     /// that decides whether `dead`'s buckets move.
@@ -1171,7 +1171,7 @@ contract TerminationTest is ForkFixture {
         assertEq(_mU(_ids(dead, live)), _valueAum(), "the whole residual was absorbed, by the live sibling alone");
     }
 
-    /// @dev #190, THE RIPPLE. `_vaultClaimTotal`'s own skip is independently load-bearing: without
+    /// @dev THE RIPPLE. `_vaultClaimTotal`'s own skip is independently load-bearing: without
     /// it, a terminated entry's user claim -- which the bare identity reads as headroom over a dust
     /// `S_R` -- inflates `vaultClaim`, and `_raise`'s shared
     /// guard (`residual <= vaultClaim`) can then read "covered" when it is not -- answering
@@ -1757,7 +1757,7 @@ contract TerminationTest is ForkFixture {
         return abi.decode(vm.ffi(inputs), (uint256));
     }
 
-    /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`, and the
+    /// @dev END TO END: a currency collected all the way down still answers `navL()`, and the
     /// registry around it still marks. `pR` divides by `S_R`, which the touch now cancels to the
     /// pool's stranded wei (ruling 2026-10-08), so this is a closed entry's NORMAL state from the
     /// moment it closes rather than the end of a collection -- and `navL()` is the sum vifiUSDC
@@ -1834,9 +1834,9 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the promise really is broken");
 
-        (MetaVifi.ThetaOutcome outcome, uint256 take) = keeper.enforceTermination(id);
+        (DataTypes.ThetaOutcome outcome, uint256 take) = keeper.enforceTermination(id);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the clock started");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the clock started");
         assertEq(take, 0, "and nothing closed");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "the record is the measurement's own block");
         assertFalse(meta.currency(id).terminated, "the venue is live, with its cure period ahead of it");
@@ -1851,9 +1851,9 @@ contract TerminationTest is ForkFixture {
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
 
         vm.warp(block.timestamp + GRACE_WINDOW - 1);
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "still inside the cure period");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "still inside the cure period");
         assertFalse(meta.currency(id).terminated, "so nothing closed");
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and polling did not restart the clock");
     }
@@ -1882,18 +1882,18 @@ contract TerminationTest is ForkFixture {
         vm.clearMockedCalls();
         assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
 
-        (MetaVifi.ThetaOutcome cured,) = keeper.enforceTermination(id);
-        assertEq(uint256(cured), uint256(MetaVifi.ThetaOutcome.Curing), "the cure must hold first");
+        (DataTypes.ThetaOutcome cured,) = keeper.enforceTermination(id);
+        assertEq(uint256(cured), uint256(DataTypes.ThetaOutcome.Curing), "the cure must hold first");
 
         vm.warp(block.timestamp + GRACE_WINDOW);
-        (MetaVifi.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(MetaVifi.ThetaOutcome.Sound), "the cure held");
+        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
+        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the cure held");
         assertEq(meta.thetaBreachedAtOf(id), 0, "and it cleared the record");
 
         vm.warp(block.timestamp + 30 days);
 
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Sound), "a month later there is still nothing due");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Sound), "a month later there is still nothing due");
         assertFalse(meta.currency(id).terminated, "the venue stayed open");
     }
 
@@ -1907,8 +1907,8 @@ contract TerminationTest is ForkFixture {
         meta.pause(false, id, 5 days);
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two days of cure are still owed");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "two days of cure are still owed");
         assertFalse(meta.currency(id).terminated, "so the venue is still open");
     }
 
@@ -1926,7 +1926,90 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
     }
 
-    /// @dev IT MARKS FIRST AND THE MARK NO LONGER REFUSES (D98 as amended by #180). The door used to
+    /// @dev A GLOBAL PAUSE TOLLS THE WINDOW TOO. Five of the seven days are spent under
+    /// a global stop, so at seven days and one second the issuer still has two days of cure left.
+    /// Before the fix only a currency pause tolled, and this call closed the currency.
+    function test_enforceTermination_globalPauseTollsTheWindow() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "two days of cure are still owed");
+        assertFalse(meta.currency(id).terminated, "so the venue is still open");
+    }
+
+    /// @dev AND THE TOLLED WINDOW RUNS OUT: the same breach and the same global pause, five days
+    /// further on, and the door opens. An expired global pause keeps the time it tolled.
+    function test_enforceTermination_opensOnceTheGlobalTolledWindowHasRun() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
+
+        keeper.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
+    }
+
+    /// @dev A global pause and a currency pause over the same five days toll five days, not ten.
+    function test_enforceTermination_overlappingPausesTollOnce() public {
+        bytes32 id = _belowTheta();
+
+        vm.startPrank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        meta.pause(false, id, 5 days);
+        vm.stopPrank();
+        vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
+
+        keeper.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "ten days would have counted twice and left the cure open");
+    }
+
+    /// @dev A global pause released early tolls only the day it ran.
+    function test_enforceTermination_anEarlyReleasedGlobalPauseTollsOnlyWhatRan() public {
+        bytes32 id = _belowTheta();
+
+        vm.startPrank(_appointGuardian());
+        meta.pause(true, bytes32(0), 5 days);
+        vm.warp(block.timestamp + 1 days);
+        meta.pause(true, bytes32(0), 0);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + GRACE_WINDOW - 1 days - 1);
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one second of the toll is left");
+
+        vm.warp(block.timestamp + 1 days + 1);
+        keeper.enforceTermination(id);
+        assertTrue(meta.currency(id).terminated, "the four unspent days did not toll");
+    }
+
+    /// @dev A renewed global pause counts the time of both windows once: 3 days, then 2 more days
+    /// into it a window of 3 days, so 5 days stopped in all.
+    function test_enforceTermination_aRenewedGlobalPauseKeepsTheTimeAlreadyTolled() public {
+        bytes32 id = _belowTheta();
+
+        vm.startPrank(_appointGuardian());
+        meta.pause(true, bytes32(0), 3 days);
+        vm.warp(block.timestamp + 2 days);
+        meta.pause(true, bytes32(0), 3 days);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + GRACE_WINDOW + 3 days - 1);
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "five days tolled, one second short");
+
+        vm.warp(block.timestamp + 1);
+        keeper.enforceTermination(id);
+        assertTrue(meta.currency(id).terminated, "and due on the second the toll ends");
+    }
+
+    /// @dev IT MARKS FIRST AND THE MARK NO LONGER REFUSES (D98 as amended). The door used to
     /// inherit the mark's revert, so a protocol carrying an unbookable loss could not close a venue
     /// whose promise was already broken -- the two facts are unrelated, and tying them meant the
     /// rule door depended on the solvency of the whole registry. The mark books what the ladder can
@@ -1959,13 +2042,13 @@ contract TerminationTest is ForkFixture {
 
         vm.warp(block.timestamp + 6 days);
         vm.prank(address(0xBEEF));
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the second call is a poll, not a restart");
         assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
     }
 
-    /// @dev THE FLASH READ (#189). The venue is genuinely broken and its breach is already on
+    /// @dev THE FLASH READ. The venue is genuinely broken and its breach is already on
     /// record; an unappointed attacker then sells fiat through the VARQ pool inside one v4 lock, which
     /// lifts theta over the floor for the length of that transaction, and calls the door from
     /// inside the lock. The skewed read is real -- the test asserts it clears the floor -- and the
@@ -1983,8 +2066,8 @@ contract TerminationTest is ForkFixture {
         // paid from before it would draw the venue (D110).
         _expansion(id, 1_000e6, makeAddr("holder"));
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
-        (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
-        assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
+        (DataTypes.ThetaOutcome opened,) = keeper.enforceTermination(id);
+        assertEq(uint256(opened), uint256(DataTypes.ThetaOutcome.Checkpointed), "the breach is on record");
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the venue is broken before the attack");
 
@@ -2016,18 +2099,18 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminable();
         _expansion(id, 1_000e6, makeAddr("holder"));
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
-        (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
-        assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
+        (DataTypes.ThetaOutcome opened,) = keeper.enforceTermination(id);
+        assertEq(uint256(opened), uint256(DataTypes.ThetaOutcome.Checkpointed), "the breach is on record");
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
 
         ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
         uint256 notional = 3 * PROVISION * 1e12;
         deal(address(meta.currency(id).ft), address(straddle), notional);
 
-        (uint256 thetaRead, MetaVifi.ThetaOutcome outcome) = straddle.varq(id, id, notional);
+        (uint256 thetaRead, DataTypes.ThetaOutcome outcome) = straddle.varq(id, id, notional);
 
         assertGe(thetaRead, THETA_MIN, "not vacuous: the door's read really was above the floor");
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "a lift that does not hold cures nothing");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "a lift that does not hold cures nothing");
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives it");
         assertLt(meta.theta(id), THETA_MIN, "the venue is still broken once the transaction is over");
     }
@@ -2056,13 +2139,13 @@ contract TerminationTest is ForkFixture {
         assertLt(meta.theta(id), THETA_MIN, "and the buy-back dropped it again");
 
         vm.warp(breachedAt + GRACE_WINDOW + 1);
-        (MetaVifi.ThetaOutcome early,) = keeper.enforceTermination(id);
-        assertEq(uint256(early), uint256(MetaVifi.ThetaOutcome.Curing), "the lift stopped the clock");
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "the lift stopped the clock");
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and cleared nothing");
 
         vm.warp(breachedAt + GRACE_WINDOW + 2);
-        (MetaVifi.ThetaOutcome late,) = keeper.enforceTermination(id);
-        assertEq(uint256(late), uint256(MetaVifi.ThetaOutcome.Closed), "two seconds late");
+        (DataTypes.ThetaOutcome late,) = keeper.enforceTermination(id);
+        assertEq(uint256(late), uint256(DataTypes.ThetaOutcome.Closed), "two seconds late");
     }
 
     /// @dev A DIP THAT IS UNWOUND CANNOT CLOSE A HEALTHY CURRENCY. A sale of fiat into the ssAMM book
@@ -2087,8 +2170,8 @@ contract TerminationTest is ForkFixture {
         vm.warp(block.timestamp + GRACE_WINDOW);
         straddle.ssamm(id, false, ftBack);
         assertLt(meta.theta(id), THETA_MIN, "the second dip");
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two short dips are not a grace window");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "two short dips are not a grace window");
         assertFalse(meta.currency(id).terminated, "nothing closed");
     }
 
@@ -2113,8 +2196,8 @@ contract TerminationTest is ForkFixture {
         assertGe(meta.theta(id), THETA_MIN, "and the buy-back at the same timestamp restored it");
 
         vm.warp(heldFrom + GRACE_WINDOW);
-        (MetaVifi.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(MetaVifi.ThetaOutcome.Sound), "the hold kept its start");
+        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
+        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the hold kept its start");
         assertEq(meta.thetaBreachedAtOf(id), 0, "and cleared the record");
     }
 
@@ -2134,13 +2217,13 @@ contract TerminationTest is ForkFixture {
         assertGt(meta.theta(id), THETA_MIN, "not vacuous: theta is above the floor");
 
         vm.warp(liftedAt + GRACE_WINDOW - 1);
-        (MetaVifi.ThetaOutcome early,) = keeper.enforceTermination(id);
-        assertEq(uint256(early), uint256(MetaVifi.ThetaOutcome.Curing), "one second short of the hold");
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one second short of the hold");
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "the record stands");
 
         vm.warp(liftedAt + GRACE_WINDOW);
-        (MetaVifi.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(MetaVifi.ThetaOutcome.Sound), "the cure held");
+        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
+        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the cure held");
         assertEq(meta.thetaBreachedAtOf(id), 0, "and cleared the record");
     }
 
@@ -2153,12 +2236,12 @@ contract TerminationTest is ForkFixture {
         deal(address(meta.currency(id).ft), address(straddle), 1e18);
         fundCNGN(address(straddle), 1e6);
 
-        MetaVifi.ThetaOutcome outcome = straddle.liquidity(id, 1e18, 1e6);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the deposit alone clears nothing");
+        DataTypes.ThetaOutcome outcome = straddle.liquidity(id, 1e18, 1e6);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the deposit alone clears nothing");
 
         vm.warp(block.timestamp + GRACE_WINDOW);
-        (MetaVifi.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(MetaVifi.ThetaOutcome.Sound), "the cure held");
+        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
+        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the cure held");
     }
 
     /// @dev ONLY THE CURRENCY'S OWN HOOK MAY MOVE ITS CLOCK FROM OUTSIDE A WRITE.
@@ -2182,9 +2265,9 @@ contract TerminationTest is ForkFixture {
         _expansion(moved, 1_000e6, address(straddle));
         uint256 ftIn = IERC20(address(meta.currency(moved).ft)).balanceOf(address(straddle)) / 2;
 
-        (, MetaVifi.ThetaOutcome outcome) = straddle.varq(moved, read, ftIn);
+        (, DataTypes.ThetaOutcome outcome) = straddle.varq(moved, read, ftIn);
 
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the unmoved venue is read");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the unmoved venue is read");
         assertEq(meta.thetaBreachedAtOf(read), block.timestamp, "and its clock starts");
     }
 
@@ -2205,11 +2288,11 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(strict, 0.05e18);
         _thinTheBook(lax, 0.05e18);
 
-        (MetaVifi.ThetaOutcome strictOutcome,) = keeper.enforceTermination(strict);
-        (MetaVifi.ThetaOutcome laxOutcome,) = keeper.enforceTermination(lax);
+        (DataTypes.ThetaOutcome strictOutcome,) = keeper.enforceTermination(strict);
+        (DataTypes.ThetaOutcome laxOutcome,) = keeper.enforceTermination(lax);
 
-        assertEq(uint256(strictOutcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the strict promise broke");
-        assertEq(uint256(laxOutcome), uint256(MetaVifi.ThetaOutcome.Sound), "the lax one held, on the same depth");
+        assertEq(uint256(strictOutcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the strict promise broke");
+        assertEq(uint256(laxOutcome), uint256(DataTypes.ThetaOutcome.Sound), "the lax one held, on the same depth");
     }
 
     /// @dev AND THE BAND IS CONFIG, SO THE REFUSAL IS THE CONTRACT'S LAST WORD ON IT. A currency
@@ -3280,13 +3363,13 @@ contract TerminationTest is ForkFixture {
     /// price zeroForOne and the high 12 bits oneForZero.
     uint24 internal constant MAX_PROTOCOL_FEE = 1000 | (1000 << 12);
 
-    /// @dev #179's brick, through the one door the vpAMM door cannot shut (#285). The PoolManager's
+    /// @dev The brick, through the one door the vpAMM door cannot shut. The PoolManager's
     /// fee controller turns a protocol fee on for the vpAMM key, an expansion's R->F leg pays it in
     /// RT, and `collectProtocolFees` moves that RT out of the PoolManager with no hook in the path.
     /// Against `rt.balanceOf(poolManager)` every R-moving body reverted
     /// `RLocationInvariantViolated` from then on, `terminate` included; against the ledger all five
     /// still run. The fee is switched off again before the five, so this measures the R check and
-    /// not the exit maths' fee-0 assumption, which is #285's.
+    /// not the exit maths' fee-0 assumption, which is a separate ruling.
     function test_rLocation_survivesAProtocolFeeCollectedOutOfThePoolManager() public {
         bytes32 id = _terminable();
         MetaVifi.Currency memory c = meta.currency(id);
@@ -3487,8 +3570,8 @@ contract TerminationTest is ForkFixture {
 
     /// @dev D76, and it is the hazard rather than the convenience that this pins: a co-sign
     /// written today is still spendable a year later, by a Curator key that may have been
-    /// compromised in between. The ruling is deliberate and the open question is filed on
-    /// docs#111; the test exists so that nobody can change the behaviour believing it was an
+    /// compromised in between. The ruling is deliberate and the open question is filed in
+    /// the docs; the test exists so that nobody can change the behaviour believing it was an
     /// accident, and so that a future validity window fails here first.
     function test_cosignTermination_doesNotExpire() public {
         bytes32 id = _terminable();
@@ -3574,8 +3657,8 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "the fixture really is in breach");
 
-        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the first call starts the clock");
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Checkpointed), "the first call starts the clock");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
     }
 

@@ -92,7 +92,7 @@ contract DeployGenesisTest is Test {
         assertEq(g.metaVifi.keeper(), address(g.keeper), "keeper");
         // `vault` is internal on the core; its binding is proven by the deposit in
         // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound vault.
-        // No AYC venue is listed here: listing moved out of genesis (issue #195).
+        // No AYC venue is listed here: listing moved out of genesis.
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");
     }
 
@@ -121,7 +121,7 @@ contract DeployGenesisTest is Test {
         assertLt(feesAt, bindAt, "fees are set before the vault is bound");
     }
 
-    /// @dev The keeper pulls every seed and deposit through the chain's canonical Permit2 (#235).
+    /// @dev The keeper pulls every seed and deposit through the chain's canonical Permit2.
     function test_genesis_bindsTheKeeperToPermit2() public view {
         assertEq(address(g.keeper.permit2()), Addresses.PERMIT2, "the canonical Permit2");
     }
@@ -149,7 +149,7 @@ contract DeployGenesisTest is Test {
     }
 
     /// @dev A Curator delay is canon's production posture (D72). Genesis calls no Curator door
-    /// itself (AYC listing moved out, issue #195), so a configured delay no longer has to pass
+    /// itself (AYC listing moved out), so a configured delay no longer has to pass
     /// a same-broadcast call; the configured Curator must still end up holding it.
     function test_genesis_carriesAConfiguredCuratorDelay() public {
         Deploy.GenesisParams memory p = _params();

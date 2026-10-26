@@ -10,7 +10,7 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
@@ -138,7 +138,7 @@ contract OtcTest is ForkFixture {
 
         uint256 limit = 1e18;
         vm.expectEmit(address(meta));
-        emit IMetaVifi.OtcPremiumLimitSet(id, limit);
+        emit IOTCDesk.OtcPremiumLimitSet(id, limit);
         meta.setOtcPremiumLimit(id, limit);
         assertEq(meta.otc(id).premiumLimit, limit, "the premium is the Allocator's parameter");
     }
@@ -148,7 +148,7 @@ contract OtcTest is ForkFixture {
         meta.setOtcFloors(id, 1e18 + 1, 0);
 
         vm.expectEmit(address(meta));
-        emit IMetaVifi.OtcFloorsSet(id, FLOOR_F25, FLOOR_F25);
+        emit IOTCDesk.OtcFloorsSet(id, FLOOR_F25, FLOOR_F25);
         meta.setOtcFloors(id, FLOOR_F25, FLOOR_F25);
         assertEq(meta.otc(id).floorZF, FLOOR_F25, "the Z_F dial");
         assertEq(meta.otc(id).floorZR, FLOOR_F25, "the R dial");
@@ -259,7 +259,7 @@ contract OtcTest is ForkFixture {
     /// @notice The forward fill's fee rounds UP, as the P1 entry path's does:
     /// `fee = ceil(f.filled*gamma)` (`OtcLib.sol:204`), so a fill one unit under the old
     /// floor's cliff (`ceilDiv(1e18, gamma)`, 334 micro-units at 30 bps) still pays one unit.
-    /// The SPL-Swap fee-to-zero class is closed on the parked-book path too (#101).
+    /// The SPL-Swap fee-to-zero class is closed on the parked-book path too.
     function test_forward_everyNonzeroFillPaysAtLeastOneUnit() public {
         rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT);
@@ -369,7 +369,7 @@ contract OtcTest is ForkFixture {
     /// @notice The reverse fill's fee rounds UP too: `OtcLib._bookReverse` derives
     /// `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD` (`OtcLib.sol:304`) and then charges
     /// `fee = ceil(gross*gamma)` (`:305`), so a gross under the old floor's cliff still pays one
-    /// unit (#101).
+    /// unit.
     /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly and the
     /// fee is the only rounding: the same 334-unit cliff the entry and forward-fill tests pin.
     function test_reverse_everyNonzeroFillPaysAtLeastOneUnit() public {

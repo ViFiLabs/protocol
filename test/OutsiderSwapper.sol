@@ -37,7 +37,7 @@ contract OutsiderSwapper is IUnlockCallback {
     }
 
     /// @notice Swaps like `swap`, but takes what it is owed as ERC-6909 claims rather than tokens,
-    /// so the swap moves the pool price without moving any ERC-20 balance (#178).
+    /// so the swap moves the pool price without moving any ERC-20 balance.
     function swapToClaims(PoolKey memory key, bool zeroForOne, int256 amountSpecified) external {
         poolManager.unlock(abi.encode(Op.SwapToClaims, key, abi.encode(zeroForOne, amountSpecified)));
     }

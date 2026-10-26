@@ -6,11 +6,11 @@ import {MockFiat} from "src/mocks/MockFiat.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice Step 0b on Base Sepolia: the fiat leg for a second currency.
-/// `PrepareSepoliaMocks` deploys the NGN fiat leg once; each further currency needs its own.
-/// @dev TESTNET-ONLY BY CONSTRUCTION, for `PrepareSepoliaMocks`' reason: the mint is open and the
-/// mint is open. It refuses any chain whose `Deploy.networkConfig` rents a real USDC
-/// or AYC venue, so Base mainnet cannot run it.
+/// @notice Step 0b on Base Sepolia: a currency's fiat leg. Run it once per currency, the first one
+/// included. The chain-level USDC and venue are `PrepareSepoliaMocks`', once per chain.
+/// @dev TESTNET-ONLY BY CONSTRUCTION, for `PrepareSepoliaMocks`' reason: the mint is open. It
+/// refuses any chain whose `Deploy.networkConfig` rents a real USDC or AYC venue, so Base mainnet
+/// cannot run it.
 /// @dev What it prints goes straight into the currency's `[currency.<chainId>]` table, which is
 /// what `approve-issuer` and `propose-currency-admission` read. Nothing here writes that
 /// file: it is hand-edited and read-only to scripts.
@@ -46,5 +46,10 @@ contract PrepareSepoliaFiat is ScriptUtils {
         console.log("");
         console.log("record in the currency TOML's [currency.%s] table:", block.chainid);
         console.log("  rwa    = \"%s\"", fiat);
+
+        // Keyed by the symbol, so a run for one currency never overwrites another's report.
+        string memory path = _reportPath(string.concat("fiat.", vm.toLowercase(symbol)));
+        vm.writeJson(vm.serializeAddress("report", "mock_fiat", fiat), path);
+        console.log("report:           %s", path);
     }
 }
