@@ -209,8 +209,10 @@ build:
 # (measured, forge 1.5.1). Building separately first makes the script's own build a no-op, so
 # the lookup always sees a finished one. Without this, an operator who edits a contract and
 # immediately runs a target gets that error and nothing is sent.
+# --quiet drops the lint notes and warnings so a script's own output is not buried under them;
+# errors still print. `build` (CI, size gate) stays verbose.
 compile:
-	@$(FORGE) build
+	@$(FORGE) build --quiet
 
 # Apply / check formatting. `fmt-check` is what the pre-commit hook and CI run.
 fmt:
