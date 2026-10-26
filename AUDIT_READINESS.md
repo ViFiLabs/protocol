@@ -33,7 +33,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | nSLOC | **4,480** in the 49 in-scope files (4,389 in the 38 files without interfaces) |
 | Complexity score | **3,878** (3,688 without interfaces) |
 | Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without `src/mocks/`, the scope in section 5. `script/` is out of scope and not counted. 14,339 lines, 8,163 of them comments. Largest: `MetaVifi` 767, `VifiUSDC` 479. |
-| Security review timeline | Not set. No external audit yet. |
+| Security review timeline | Not set. See section 11. |
 
 ## 4. Setup and Tests
 
@@ -51,7 +51,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 | Path | Scope | Note |
 |------|-------|------|
 | `src/` except `src/mocks/` | IN | `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, ten libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/`, `utils/`, `interfaces/` |
-| `script/`, `src/mocks/`, `test/` | OUT | Deploy scripts are out of scope for now. Mocks are testnet code. |
+| `script/`, `src/mocks/`, `test/` | OUT | The team keeps the deploy scripts out of scope by decision (issue #313). PR #304 hardened them, and the Base Sepolia suites rehearse the real deploy library. Mocks are testnet code. |
 | `lib/` | OUT | Vendored: v4-core, v4-periphery, OpenZeppelin, uniswap-hooks, spark-psm, erc20-helpers. `reclaim-contracts` is a 7-file copy committed here. `openzeppelin-contracts-upgradeable` stays for planned hook upgradeability. No file imports it today. |
 
 | Parameter | Value |
@@ -63,13 +63,13 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 ## 6. Actors & Roles
 
-Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see its header). The Admin and the Curator are multisigs (Safes). On testnet every role is a Safe.
+Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see its header). The Admin and the Curator are multisigs (Safes). On testnet every role is a Safe. The mainnet Safes do not exist yet. The team creates them and sets the delays before the mainnet deploy (issue #307), and the audit uses the testnet structure.
 
 | Actor | Doors | Delay |
 |-------|-------|-------|
 | **Admin** | Role table, target closure, one-shot pointer doors. Appoints the Owner and the Guardian. | None |
 | **Owner** | Appoints the Curator and the Allocator. Sets vifiUSDC fees. Collects the manager purse. | None |
-| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet. |
+| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet: the team sets it before the mainnet deploy (issue #307). |
 | **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
@@ -112,6 +112,10 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
+- `OracleGate` measures freshness from the signed claim time, not from the time the source observed the rate. If the source stalls, new proofs stay fresh and the `tau_stale` fallback does not start. Accepted for the audit (issue #351, Low: it needs the official source to fail without notice).
+- The mainnet role holders and delays are not set (issue #307). The team creates the Safes and sets the delays before the mainnet deploy, not before the audit.
+- The team reviewed the reentrancy and CEI paths of the direct doors and found no exploitable bug (issue #56). The review is the plan on the branch `docs/reentrancy-cei-plan`. It is not merged into `main`, and it reads the code at `bc3fd31`. It ranks every external-call site, and it tests two paths with a hostile rwaFiat token. This is not a guarantee that there are no reentrancy bugs. The plan lists the hostile-token tests that are still to write.
+- The team waives the stateful invariant suite over the core's money flows until after the audit (issue #341). The auditors should treat it as not done.
 - A step to zero from a nonzero cap closes a venue for good. A venue listed at zero is open. It books losses and no gain, and no later step raises its cap. Its real yield reaches idle USDC through `fund` and is never booked as yield. It returns only by emptying, delisting and listing again.
 
 ## 9. Invariants
@@ -155,7 +159,9 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 
 ## 11. Previous Audits and Resources
 
-No external audit yet. The team runs PR reviews routinely.
+ZerodriftSec did one paid external audit (below). The team runs PR reviews routinely.
+
+ZerodriftSec did a paid audit of the code, with AI only. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24: issue #350 and issue #351. PR #355 fixed issue #350. Issue #351 is Low and accepted for the audit (section 8). The Cyfrin audit is the team's first audit by human auditors. The team plans no other outside review before it (issue #314).
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist
@@ -168,9 +174,9 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan flags 20 of 249 external and public functions with no NatSpec. Eight need it: the six external `AycLib` functions and `SplitLeg.mint` and `burn`. |
 | Compiler warnings | 11: two in `src/`, four in `script/` (out of scope), five in vendored code (below). |
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
-| CEI and reentrancy review of the direct doors | Not done (issue #56). The FREI-PI pattern is a rule in `AGENTS.md`. |
-| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope for now (section 5). The checklist lists them as bare minimum (section 15). The team names no areas of uncertainty. |
-| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. No outside sanity check is recorded. The checklist lists it as bare minimum (section 15). |
+| CEI and reentrancy review of the direct doors | Done as a plan on the branch `docs/reentrancy-cei-plan` (issue #56, section 8). It found no exploitable bug, and it is not a guarantee. Two paths are tested with a hostile rwaFiat token. The FREI-PI pattern is a rule in `AGENTS.md`. |
+| Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
+| Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec did a paid audit, and Cyfrin is next (section 11). |
 
 Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
 
@@ -194,7 +200,7 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | 8 | Key management needs multiple humans and physical steps? | **Partly.** The testnet roles are multisigs (Safes). No mainnet deployment exists yet. |
 | 9 | Key invariants defined and tested on every commit? | **Yes.** Section 9. The PR gate runs the `pr` profile. |
 | 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither ran once and is not a CI gate. |
-| 11 | External audits and a bug bounty? | **No.** No audit and no bounty yet. |
+| 11 | External audits and a bug bounty? | **Partly.** One paid audit (ZerodriftSec). No bug bounty yet. |
 | 12 | Avenues for abusing users considered? | **Partly.** Section 8. |
 
 ## 14. Post-Deployment Planning
@@ -212,11 +218,8 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Priority | Item | Issue |
 |----------|------|-------|
 | High | Re-pin the audit commit at code freeze (section 5) | issue #305 |
-| High | Do the CEI and reentrancy review of the direct doors and commit its artifact | issue #56 |
-| High | Fix or accept the open high-priority issues (section 8) | issue #306 |
-| High | Set the mainnet role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
+| Medium | Merge the reentrancy and CEI plan from the branch `docs/reentrancy-cei-plan`, and write the hostile-token tests that it lists as still to do | issue #56 |
+| Before mainnet deploy | Create the mainnet Safes and set the role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
-| Medium | Deploy scripts: `script/` is out of scope (section 5). Add it before the audit, or tell the auditors that this is an exception. | issue #313 |
-| Medium | Ask a trusted Solidity or security person outside the team to review the code before the audit | issue #314 |
 | Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |
