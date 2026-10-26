@@ -7,47 +7,54 @@ import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 
 /// @notice Interface for the contracts the core is bound to
 interface IBindings {
-    /// @notice Binds the vifiUSDC vault, the only address that may move float in or out
-    /// @dev Governance only. Callable once. The core is built before the vault, so this cannot be a
-    /// constructor argument. The float holds real USDC, so nothing may re-point the vault afterward
-    /// @param vault_ The vault
+    /// @notice One-time binding of vifiUSDC, the only address that may move float in or out.
+    /// MetaVifi is constructed before vifiUSDC exists (vifiUSDC's constructor takes MetaVifi), so
+    /// this cannot be a constructor argument. Admin-gated, and callable only once: the float
+    /// custodies real USDC, so nothing may re-point it afterward, the Admin included.
     function setVault(address vault_) external;
 
-    /// @notice Binds the currency factory
-    /// @dev Governance only. Callable once, for the same reason as setVault: registerCurrency moves real USDC
-    /// out of the float
-    /// @param factory_ The factory
+    /// @notice One-time binding of the currency factory. Mirrors setVault exactly:
+    /// Admin-gated, and callable only once — registerCurrency
+    /// moves real USDC out of the float, so nothing may re-point it afterward.
     function setFactory(address factory_) external;
 
-    /// @notice Binds VifiKeeper
-    /// @dev Governance only. Callable once. The keeper is the only address that may run realization and
-    /// termination, so no role can take those doors away from it or share them
-    /// @param keeper_ The keeper
+    /// @notice One-time binding of `VifiKeeper`. Mirrors setFactory exactly:
+    /// Admin-gated, and callable only once. The keeper is the only address that may run
+    /// realization and termination, so nothing may re-point it, the Admin included (D112).
     function setKeeper(address keeper_) external;
 
-    /// @notice Returns the factory, the only address that may call registerCurrency
-    /// @return The factory, or zero before setFactory
+    /// @notice ViFiFactory, the only address allowed to call registerCurrency.
+    /// Zero until setFactory binds it.
     function factory() external view returns (address);
 
-    /// @notice Returns the keeper, the only address that may call the keeper doors
-    /// @return The keeper, or zero before setKeeper
+    /// @notice `VifiKeeper`, the only address allowed to call the eleven keeper doors: `addDepth`,
+    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`, `enforceTermination`,
+    /// the four Guarantor doors `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and
+    /// `claimBook`, and `sweepssAMM`. Zero until setKeeper binds it, and while it is zero none of
+    /// the eleven can run.
+    /// @dev IT IS AN ADDRESS AND NOT A ROLE (D112, amended 2026-09-28). A role the Admin controls
+    /// could be revoked from the keeper, which would veto realization and termination, or granted
+    /// to a second address, which would reach the governance door without the Curator. A one-shot
+    /// address gives the Admin neither power.
+    /// @dev Appended last, per AGENTS.md section 2.
     function keeper() external view returns (address);
 
-    /// @notice Returns VifiGovernance, the authority behind every governance door of the core
-    /// @dev Public so a factory can read it off the core it is built against
-    /// @return The governance contract
+    /// @notice `VifiGovernance`, this core's authority. Public so `ViFiFactory` can read it off
+    /// the core it is built against rather than taking one of its own -- the same construction,
+    /// and for the same reason, as `poolManager` above: a factory pointed at a governance layer
+    /// the core does not answer to would gate admissions against the wrong role table.
     function governance() external view returns (address);
 
     /// @notice Returns the USDC token the core custodies
     /// @return The token
     function usdc() external view returns (IERC20);
 
-    /// @notice Returns the Uniswap v4 PoolManager that holds the core's pools
-    /// @return The pool manager
+    /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
+    /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
+    /// than taking one of its own, so that the factory cannot be pointed at a PoolManager the
+    /// core does not use. Narrowing it breaks that construction.
     function poolManager() external view returns (IPoolManager);
 
-    /// @notice Returns the single AYC venue of the earlier design
-    /// @dev Deprecated. The registry in IAYCRegistry replaces it
-    /// @return The venue, or zero
+    /// @notice DEPRECATED: singleton storage is reserved - use adapters and admissionParams instead.
     function adapter() external view returns (BaseAYCAdapter);
 }
