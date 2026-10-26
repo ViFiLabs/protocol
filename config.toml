@@ -78,7 +78,7 @@
 #
 # THE REMAINING GAP. These are Safes (verified on-chain 2026-09-29: Safe 1.5.0,
 # 2 of 3; the Owner is Safe 1.4.1, 2 of 4), but not yet behind a Zodiac Delay.
-# See DESIGN-governance.md's closing section: the enforcement surface is
+# The enforcement surface is
 # feature-complete against canon's modifier surface and is NOT feature-parity
 # with canon's threat model until the Admin and Owner act through a delay.
 [governance.84532]
