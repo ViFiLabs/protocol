@@ -14,56 +14,22 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
-/// @notice CANON'S THEOREM 2 (`core-maths.md:848`), the terminal edge and everything that hangs
-/// off it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
-/// @dev `external` IS THE LEVER, as in `WaterfallLib` and `AirlockLib`: an `internal` library
-/// function is inlined into its caller and removes nothing. See `WaterfallLib`'s header for the
-/// mechanism, `CoreLib`'s for why the shared reads went the other way, and
-/// `docs/extraction-spike.md` for the measurement of every candidate seam.
-/// @dev THIS FILE IS SIZED FOR WHAT IS COMING, NOT FOR WHAT IT HOLDS TODAY, and that is the whole
-/// reason it exists as its own library rather than staying inline for its measured -553 B. Canon
-/// puts THREE doors into Theorem 2 and this POC has built ONE -- the collateral-driven door
-/// (`:429`, "no longer a functioning venue and terminates"). The other two are canon's own: the
-/// governance option in s4 ("Termination is a governance option there, never a forced outcome",
-/// `:612`) and the theta floor. Past the doors sit canon's stages 4 and 5 -- the Beta rung
-/// (`:429`, row `(0,0,0,-y,0 | 0,-y)`) and the Fiat stage, "a *payment rule*, not a bucket
-/// decrement", which needs a coverage snapshot -- and the claim paths that collect what §10 holds
-/// "static awaiting collection" (`:848`). The extraction spike measured stages 4 and 5 alone at
-/// +1,442 B on `MetaVifi`. Every one of those belongs HERE, where there is 15 KB of headroom,
-/// rather than back in a contract with under 4 KB. Build into this file.
-/// @dev THE PRIOR ART IS ONE LIBRARY, NOT TWO. `univifi`'s `TermLib` holds `claimF`/`claimR`
-/// alongside `propose`/`confirm`/`checkTheta`/`thetaTerminate`/`theta` -- doors and claim paths
-/// together; its `ClaimLib` is the vault's epoch machinery, a different domain entirely. So the
-/// boundary this file draws is the mature one rather than a first cut.
-/// @dev THE DOOR'S REQUIREMENTS STAY WITH THE DOOR, AND THAT IS THE SHAPE THE GROWTH WANTS. The
-/// effect below is common to all three doors -- unwind the position, exercise the parked books
-/// and cancel what is left of them, collapse the Vault's share through the hub to the float --
-/// while the guards differ: stage 3a's pro-rata share against liquid capacity for the
-/// collateral-driven door, an s4 predicate for the governance one, a theta floor for the third. `MetaVifi.terminate` keeps its guard and calls
-/// this; a second door adds its own guard and calls the same function, which is what stops the
-/// terminal effect from being written twice.
-/// @dev `aU` IS RETURNED, NOT WRITTEN. Solidity takes a storage pointer only to a reference type,
-/// so the float comes back as a return value for `MetaVifi` to write. A dropped return compiles,
-/// type-checks, and silently strands the whole vault take.
+/// @notice Termination and what follows it: the terminal unwind, holders' claims, Guarantor rent, and
+/// each currency's theta and breach clock. Run by delegatecall from MetaVifi
+/// @dev External library functions, so their code stays out of MetaVifi, which sits near the contract
+/// size limit. Each termination door keeps its own guard on MetaVifi and calls terminate, the effect
+/// they all share, so it is written once
+/// @dev terminate returns the new float rather than writing it, since aU cannot be a storage pointer. A
+/// dropped return compiles and silently strands the vault's take
 library TerminationLib {
     using SafeERC20 for IERC20;
     using ThetaClockLib for DataTypes.ThetaClock;
 
-    /// @dev CANON'S RENT CLAIM, THE BODY (D91, D95, D96): pays a Guarantor the beta-share fees their
-    /// position has earned, out of `B_U`.
-    /// @dev THE ACCOUNTING IS THE HOOK'S AND THE MONEY IS THE CORE'S, which is the seam this claim
-    /// is built on. `settleRent` credits what the holder's shares have earned, zeroes their pending
-    /// balance and re-bases their debt, all in the contract where a share balance changes; this
-    /// debits `B_U` and the door pays. Canon's `claimable_i = g_i * a_B - d_i` (`core-maths.md:545`)
-    /// is evaluated there, over `g_i` the hook owns and `a_B` the core keeps.
-    /// @dev IT IS BOUNDED BY `B_U` AND THE BOUND IS NOT DECORATION. The rent a holder is owed and
-    /// the dollars booked to the bucket are computed from different places -- an index over share
-    /// balances, against a running sum of beta shares -- so a rounding residue can leave the two a
-    /// unit apart. `B_U` is what was actually collected, so it wins, and the residue stays with the
-    /// bucket rather than being paid out of another Guarantor's rent.
-    /// @dev NO LIFECYCLE GATE (D96). Canon makes rent status-invariant: live rent while the venue
-    /// quotes, residual rent after it closes, because the accrual freezes at the touch and `B_U`
-    /// survives the unwind -- the partition leaves it out of the Vault's take.
+    /// @dev Returns the rent earned by holder's ssAMM position and debits it from the Guarantors' fee
+    /// share; the door pays it. The hook settles what the holder is owed; the core holds the dollars
+    /// @dev Capped at the Guarantors' fee share, which is what was actually collected, so a rounding gap
+    /// never pays out another Guarantor's rent. No termination gate: termination leaves that share out
+    /// of the vault's take, so rent stays claimable afterwards
     function claimRent(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address holder)
         external
         returns (uint256 usdcOut)
@@ -77,32 +43,12 @@ library TerminationLib {
         emit IRent.RentClaimed(id, holder, usdcOut);
     }
 
-    /// @dev CANON'S SENIOR CLAIM, THE BODY (D91, D94): a holder burns `fiatAmount` of a terminated
-    /// currency's vFiat and collects it out of `S_U` at the rate the touch locked.
-    /// @dev IT BURNS THE HOLDER'S FIAT AND NOTHING ELSE, BECAUSE THE TOUCH ALREADY SETTLED THE REST.
-    /// `terminate` cancels every parked R and leaves the escrow holding exactly the user claim
-    /// `ceil(W_F / lockedD)` (ruling 2026-10-08, release at the touch; vificore-tech-spec section 13, D127), so a
-    /// claim is a liability settling against the dollars set aside for it: `S_U` and the holder's
-    /// fiat fall together, and neither `A_U` nor `nav()` moves. There is no R left to cancel and no
-    /// rate left to hold still -- `P_R` stopped existing with the parked book, and the price a
-    /// holder is paid at is `lockedD`, fixed at the touch.
-    /// @dev THE ESCROW CANNOT RUN SHORT OF THE CLAIMS IT BACKS, AND THE ROUNDING IS WHY. The escrow
-    /// is the user claim CEILED and every payout here is FLOORED, so the claims over any partition
-    /// of `W_F` sum to at most the escrow; the fiat the protocol itself holds (the wei the unwind
-    /// stranded, the ssAMM's dead-share slice) is inside `W_F` and has no door, so it only widens
-    /// the margin. `ClaimExceedsEscrow` stands behind that for the one corner it does not cover:
-    /// a touch at `rho ~ 0`, where the claim can exceed the escrow by a unit and the partition
-    /// releases nothing (see `terminate`).
-    /// @dev IT MOVES NO DOLLARS AND THAT IS THE CALLER'S HALF. The payout has to come out of
-    /// CUSTODY, which may be sitting in the AYC venue rather than idle, and topping it up is
-    /// `MetaVifi._fund` -- an internal reading `adapter`, `aycMarked` and the float, none of which a
-    /// delegatecalled library can reach without being handed the float back to write. So this
-    /// returns the figure and the door funds and pays it, which is where `drawFloat` puts the same
-    /// two steps.
-    /// @dev THE USDC LEG FLOORS TO 6 dp WITH THE RESIDUE PROTOCOL-SIDE, the convention every other
-    /// dollar leg here takes, and is bounded by the escrow it is paid from.
-    /// @dev `Claimed` KEEPS ITS R FIELD AND EMITS ZERO (AGENTS.md section 12, deprecate by
-    /// annotation): dropping it would change the event's signature and topic under every indexer.
+    /// @dev Burns fiatAmount of the caller's FT and returns the USDC owed at lockedD, rounded down in the
+    /// protocol's favour. The escrow falls by the same amount. The door checks the currency is terminated,
+    /// then funds and pays the USDC
+    /// @dev Termination leaves the escrow holding the holders' claim rounded up, so floored payouts do not
+    /// outrun it; ClaimExceedsEscrow refuses one that would
+    /// @dev Claimed keeps its redemption-token field and emits zero, so the event signature stays stable
     function claimFiat(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, uint256 fiatAmount)
         external
         returns (uint256 usdcOut)
@@ -121,22 +67,10 @@ library TerminationLib {
         emit ITerminator.Claimed(id, holder, fiatAmount, 0, usdcOut);
     }
 
-    /// @dev CANON'S THETA FOR ONE CURRENCY, WAD: the rwa depth an exiting holder can actually reach,
-    /// over the claim that may come at it. `MetaVifi.theta` is the door a reader meets; this is the
-    /// arithmetic.
-    /// @dev THE NUMERATOR IS THE SSAMM BOOK'S RWA LEG AND NOTHING ELSE. That is the leg an exit
-    /// swaps INTO: the FT leg is what a holder brings, and counting it would have a venue passing
-    /// the test on the very claims it cannot serve. Read in token units off the hook and scaled by
-    /// the hook's OWN frozen `wadScales`, never by a live `decimals()` -- `ViFiFactory`'s seed leg
-    /// takes the same number from the same place, so the two cannot disagree about what a unit is.
-    /// @dev THE DENOMINATOR IS `W_F`, THE CIRCULATING CLAIM, `S_F - Y_F - Z_F` (`core-maths.md:148`)
-    /// -- supply less what the pool holds and less what the protocol parked. Neither of those can
-    /// ask the book for anything: the pooled leg is the venue's own inventory and the parked leg is
-    /// protocol-held, cancelled in the final partition. Counting them would report a promise broken
-    /// on claims that do not exist.
-    /// @dev A CURRENCY WITH NOTHING CIRCULATING HAS AN UNBREAKABLE PROMISE, and that is the honest
-    /// answer rather than a guard against division by zero. There is no holder to serve, so no depth
-    /// fails to serve them; `type(uint256).max` is above every floor a deployment may configure.
+    /// @dev The body of MetaVifi.theta, WAD: the ssAMM's rwaFiat reserve over the FT in circulation. Only
+    /// the rwaFiat leg counts, since that is what an exiting holder swaps into, scaled by the hook's own
+    /// fixed scales rather than a live decimals() read. Circulation excludes the FT the vpAMM and the
+    /// parked books hold. With nothing in circulation it returns type(uint256).max, above any floor
     function theta(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
         external
         view
@@ -145,9 +79,9 @@ library TerminationLib {
         return _theta(CoreLib.currency(currencies, id), poolManager);
     }
 
-    /// @notice Moves `id`'s breach clock to now, at the theta it reads now. Every write that can
-    /// move theta calls it, so the clock measures each stretch below the floor exactly.
-    /// @return The arm of the rule door this step reaches. Only `enforceTermination` acts on it.
+    /// @notice Moves id's breach clock to now, at the theta it reads now. Called after every write that
+    /// can move theta, so the clock measures each stretch below the floor
+    /// @return Where the clock stands after the step; only enforceTermination acts on it
     function syncTheta(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
@@ -239,10 +173,8 @@ library TerminationLib {
         return Math.mulDiv(ftIsCurrency0 ? r1 * s1 : r0 * s0, 1e18, wF);
     }
 
-    /// @dev `terminate`'s working scalars, grouped so the frame keeps one memory pointer rather
-    /// than a dozen stack slots. The snapshots, the exercise operands and the partition operands
-    /// together outnumber the EVM's 16 reachable slots, and the optimizer-off, `viaIR`-off build
-    /// `forge coverage` compiles with cannot spill them for us.
+    /// @dev terminate's working values, kept in memory to stay inside the stack limit of the
+    /// unoptimized coverage build
     struct WindDownLocals {
         uint256 xR;
         uint256 yF;
@@ -258,44 +190,35 @@ library TerminationLib {
         uint256 release;
     }
 
-    /// @dev CANON'S THEOREM 2 EFFECT, whole: the rate lock, the unbounded pull, the
-    /// exercise-from-parked, the cancellation of the parked books, and §10's partition. The
-    /// reasoning for each -- why `lockedD` is `D` and not the oracle print, why it is snapshotted
-    /// for what comes AFTER rather than because termination makes `D` unreadable, why the
-    /// exercise is bounded by the R book as well as the fiat, why the parked R is cancelled and
-    /// its mark released here rather than claim by claim, and why `B_U` is not named in the
-    /// partition -- is on `MetaVifi._runTermination` and on the `lockedD` field, where a reader
-    /// meets them.
-    /// @dev `lockedD` ARRIVES AS AN ARGUMENT rather than being read here, because `dMark(id)` is
-    /// `pR(id) + rho(id)` and both are `MetaVifi` ABI. Passing it keeps the read-once property the
-    /// snapshot block depends on, and keeps `pR`/`rho` from needing a second home.
+    /// @dev The effect every termination door shares: locks the rate at lockedD, pulls the whole vpAMM
+    /// position, exercises what the parked books can, cancels the rest of them, and leaves the escrow
+    /// holding the holders' claim. The vault's fee share, the hub and the escrow above the claim go to
+    /// the float. Returns the vault's take and the new float, which the caller must write back
+    /// @dev lockedD is computed once by the caller before anything moves, so every step uses the same rate
     function terminate(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 id, uint256 aU, uint256 lockedD)
         external
         returns (uint256 vaultTake, uint256 newAU)
     {
-        // === Snapshots. Only `wF` must be read here: it is `S_F - Y_F - Z_F`, and the unwind
-        // empties both subtrahends. `rate` and `lockedD` are read here for `removeDepth`'s reason:
-        // both legs below keep the rate, and one read stops two reads disagreeing about the state.
+        // === Snapshots, before the unwind. wF must be read here, since the unwind empties the pool
+        // and parked FT it excludes. The rate is read once so both legs below use the same value.
         WindDownLocals memory s;
         (s.xR, s.yF) = CoreLib.reserves(poolManager, c);
-        s.wF = c.ft.totalSupply() - s.yF - c.zF; // S_F = W_F + Y_F + Z_F
-        // P_R, inlined for `removeDepth`'s reason and read here for its second one: the
-        // balanced pull below is supply-neutral, so this is the same number afterwards.
+        s.wF = c.ft.totalSupply() - s.yF - c.zF; // supply less the pool's and the parked FT
+        // The supply ratio. The balanced pull below does not change supply, so it still holds afterwards.
         s.rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
         c.lockedD = lockedD;
         c.terminated = true;
 
-        // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
+        // === LEG 1: pull the whole position, balanced at the live price.
         (s.rGot, s.fGot) = AirlockLib.pullvpAMM(poolManager, c, s.xR);
         c.zR += s.rGot;
         c.zF += s.fGot;
 
-        // === LEG 2: exercise from parked, `removeDepth`'s row with the parked fiat as the bound.
-        // The R book bounds it too, because the binding leg flips as `W_F` falls: the fiat bound
-        // is the smaller while anything circulates, the R bound at a fully-exited currency.
-        s.exercisable = Math.mulDiv(c.zF, 1e18, s.rate); // Z_F / P_R
+        // === LEG 2: exercise from the parked books, bounded by both the parked FT and the parked
+        // redemption tokens; either can bind.
+        s.exercisable = Math.mulDiv(c.zF, 1e18, s.rate); // what the parked FT can exercise
         s.rExercised = s.exercisable < c.zR ? s.exercisable : c.zR;
-        s.requiredF = Math.mulDiv(s.rExercised, s.rate, 1e18); // == Z_F, modulo one wei
+        s.requiredF = Math.mulDiv(s.rExercised, s.rate, 1e18); // at most the parked FT
         s.usdcToHub = s.rExercised / USDC_TO_WAD;
         c.zR -= s.rExercised;
         c.zF -= s.requiredF;
@@ -303,23 +226,21 @@ library TerminationLib {
         c.hU += s.usdcToHub;
         CoreLib.burn(c, s.requiredF, s.rExercised);
 
-        // The cancellation below zeroes `Z_F`, so the fiat clause can only fire here: a core that
-        // holds less fiat than `Z_F` books must refuse with the named error, not inside the burn.
+        // Checked before the cancellation zeroes the parked FT: a core holding less FT than it has
+        // parked must revert with the named error, not inside the burn.
         CoreLib.assertLocations(c);
 
-        // The cancellation: the parked `Z_R` and `Z_F` are protocol-held, so they burn here.
-        // Neither burn touches a holder's fiat, so the senior claim `W_F` is untouched. It is not
-        // a naked burn of a live venue's R: this venue prices nobody any more.
+        // Cancel the parked books. They are protocol-held, so no holder's FT burns and the holders'
+        // claim is untouched.
         uint256 zR = c.zR;
         uint256 zF = c.zF;
         c.zR = 0;
         c.zF = 0;
         CoreLib.burn(c, zF, zR);
 
-        // The escrow keeps the user claim `W_F / lockedD`; everything above it goes to the Vault.
-        // The claim rounds up, against the protocol, so floored `claimFiat`s never outrun the
-        // escrow. If that pushes the claim past the escrow (dust only), `release` is zero rather
-        // than an underflow, so the close always succeeds.
+        // The escrow keeps the holders' claim, rounded up so floored claims never outrun it; the rest
+        // goes to the vault. If the claim exceeds the escrow, release is zero rather than an
+        // underflow, so the close always succeeds.
         s.userClaim = Math.mulDiv(s.wF, 1e6, lockedD, Math.Rounding.Ceil);
         s.release = c.sU > s.userClaim ? c.sU - s.userClaim : 0;
         vaultTake = c.qU + c.hU + s.release;
@@ -328,9 +249,7 @@ library TerminationLib {
         c.sU -= s.release;
         newAU = aU + vaultTake;
 
-        // FRE-PI's P step, as in `addDepth` and `removeDepth`: the pull, the exercise and the
-        // cancellation all move R, so `S_R = X_R + Z_R` must hold after them, here as
-        // `X_R^dust + 0`.
+        // FRE-PI's P step: the pull, the exercise and the cancellation all move redemption tokens.
         CoreLib.assertLocations(c);
 
         emit ITerminator.Terminated(id, c.lockedD, s.wF, vaultTake);
