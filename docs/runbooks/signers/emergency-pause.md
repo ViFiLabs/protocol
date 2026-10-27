@@ -1,0 +1,123 @@
+# Emergency pause
+
+**For:** signers on the Guardian Safe.
+**You need:** a browser, your hardware wallet, and this page. You do not need an engineer: any Guardian signer can propose a pause and queue it, and the pause happens when the Guardian Safe's threshold of signers sign it.
+**Checked against:** `main` at `47de00c2`, Base Sepolia.
+
+This page is the fast path. Its checks are a shortened form of [How to check and sign a ViFi Safe transaction](how-to-sign.md); read that page first, before you ever need this one.
+
+## Quick reference
+
+| | |
+|---|---|
+| Who decides | The Guardian signers, by signing. Any one of them can propose a pause and queue it; it runs once the Safe's threshold of signers (M of N, shown on the Safe's home screen) have signed. Engineers raise problems with the Guardian signers; they never propose or sign a pause. |
+| Safe | Guardian, `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` on Base Sepolia. |
+| Contract and function | `MetaVifi`, `pause(isGlobal, ccy, duration)` |
+| Delay | None. The pause starts in the block that executes it. |
+| Longest pause | 7 days (604,800 seconds) per call. It ends by itself. |
+| Extend | Pause again before it ends. The new pause runs from that moment; it does not add to the old one. |
+| End early | Pause again with a duration of 0. This takes the full signing process, never this fast path. |
+
+## When to use
+
+Pause when funds or prices are at risk and every minute counts:
+
+- an exploit is draining funds, or an unexplained transaction is moving them,
+- the oracle publishes a rate that is plainly wrong,
+- a yield venue or a currency's rwaFiat token is failing, frozen or behaving strangely,
+- a role key or a Safe signer may be compromised,
+- a security researcher reports a live vulnerability.
+
+If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
+
+## Step 1: Raise the alarm
+
+Post in the signers' channel and call the other Guardian signers. You are proposing a pause; it needs the threshold of Guardian signers to agree by signing. The message needs only: what you saw, where (a transaction or address), and which pause you propose. Do not wait for a full diagnosis. A signer who does not agree says so in the channel and does not sign.
+
+## Step 2: Choose the scope
+
+The pause has two settings. Ask one question: **can the problem reach the vault's USDC?**
+
+- **Yes, or you cannot tell → global pause.** A venue failing, the float draining, a compromised role, an exploit you do not yet understand.
+- **No, it is one currency's problem → pause that currency.** Its oracle, its rwaFiat token, or swaps in its pools only.
+
+Each column is one choice. Read down it to see what that choice stops. A global pause stops everything a currency pause stops, in every currency, and the vault as well.
+
+| What happens to… | If you pause **globally** | If you pause **one currency** (say NGN) |
+|---|---|---|
+| Swaps in and out of that currency (NGN) | stopped | stopped |
+| Allocator moves for that currency | stopped | stopped |
+| Rent claims and termination enforcement for that currency | stopped | stopped |
+| Swaps, Allocator moves and rent claims in every other currency (COP, TTD, ARS) | stopped | runs |
+| vifiUSDC deposits, redemption requests, claims and epoch fulfilment | **stopped** | runs |
+| Venue deposits, the vault's float, manager fee collection, admitting a currency | stopped | runs |
+| Curator parameters, yield and loss marking, oracle publishing, declaring a termination | **runs** | runs |
+
+A global pause stops vifiUSDC holders from claiming their USDC. Use it when that is safer than letting the vault keep paying out. Only a global pause can stop the vault: it has no per-currency setting.
+
+No pause stops a Curator action. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+
+## Step 3: Queue the pause
+
+Every pause is one call to `MetaVifi` with no ETH. Copy the calldata from this table: it does not depend on the network.
+
+| Pause | Calldata |
+|---|---|
+| Global, 7 days | `0xf3facf42000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000093a80` |
+| NGN only, 7 days | `0xf3facf420000000000000000000000000000000000000000000000000000000000000000c86df68658952a08317197d7ef595a27d44b37f41622030c813206b26f6753490000000000000000000000000000000000000000000000000000000000093a80` |
+| COP only, 7 days | `0xf3facf420000000000000000000000000000000000000000000000000000000000000000a3f2fb10f2d2732db45371522bc30665878efaf15488af45e999716674c1a5330000000000000000000000000000000000000000000000000000000000093a80` |
+| TTD only, 7 days | `0xf3facf420000000000000000000000000000000000000000000000000000000000000000f11541c94235fd9003ed727951efb7051aec66b906c8a76a4ede55d9b1d92e850000000000000000000000000000000000000000000000000000000000093a80` |
+| ARS only, 7 days | `0xf3facf4200000000000000000000000000000000000000000000000000000000000000008fd50654b7dd2dc839f7cab32800ba0c6f7f66e1ccf89b21c09405469c2175ec0000000000000000000000000000000000000000000000000000000000093a80` |
+
+Every row starts with `0xf3facf42` (the `pause` function) and ends with `093a80` (604,800 seconds).
+
+1. Open the Guardian Safe from your bookmark at <https://app.safe.global>, on the right network.
+2. **Apps → Transaction Builder.** Enter the `MetaVifi` address from the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0x2492B9EAeD6297b53B063924f3f79F2632304818`).
+3. Turn on **Custom data**. Set the value to 0 and paste the calldata for your pause.
+4. **Add transaction → Create batch → Send batch.** As an owner, sending it signs it. Check the device as in Step 4 first.
+5. Post in the channel: which pause, the Safe nonce, and the three hashes your device showed.
+
+## Step 4: Check and sign (fast path)
+
+Each signer, including the one who queued it:
+
+- [ ] The Safe is the Guardian Safe, on the right network, opened from your own bookmark.
+- [ ] The transaction is a single call: no Multisend, no delegatecall, value 0.
+- [ ] The call goes to `MetaVifi`, at the address in the deployment record.
+- [ ] Safe{Wallet} decodes it as `pause` with the arguments you agreed: `isGlobal` true and `ccy` all zeros, or `isGlobal` false and `ccy` the currency's id from the table above; `duration` 604800.
+- [ ] Your device shows the domain hash `0xbcef86724108f9c4b1be9871053e562a450f0fe47d497169db6998a32861d150` (Guardian Safe, Base Sepolia). A different domain hash means the wrong Safe or the wrong network.
+- [ ] Your device shows the same message hash as the signer who queued it. Compare it by voice or in the channel.
+
+If a proposer or a technical signer can run `make safe-tx-hash` at once, have them confirm the message hash too. Do not wait for it.
+
+Then sign. The last signer executes.
+
+**What this fast path does not catch.** Comparing message hashes between signers proves that everyone signs the same transaction. It does not prove that the transaction is the one in the table, if the Safe{Wallet} site itself is compromised and shows every signer the same wrong one. The checks of the decoded call above are what cover that. A pause can only stop the protocol for at most 7 days, which is why this path trades the independent hash check for speed. Ending a pause early, and every other Guardian action, takes the full process.
+
+## Step 5: Confirm it took effect
+
+1. Open the executed transaction on the block explorer ([Base Sepolia](https://sepolia.basescan.org)). It must show **Success**, and a `PauseSet` event from `MetaVifi`.
+2. Read the `until` value in that event. It is the time the pause ends, in seconds since 1970 (UTC). Convert it to a date, and post it in the channel.
+3. On the explorer, open `MetaVifi` → **Read Contract**. `pausedUntil` (global) or `pausedUntilOf` with the currency id must equal `until`.
+4. Set a reminder a day before `until`, to decide whether to extend the pause.
+
+## Step 6: After the pause
+
+- **Within the first hour:** write down what happened and when, with transaction hashes. Tell the team and the security contact. Decide who will speak publicly, and what they will say.
+- **Within a day:** find the cause, and plan the fix and how the protocol will resume.
+- **To extend:** queue the same pause again before `until`. Use the full signing process unless the threat is still active.
+- **To end early:** a proposer posts a request for a pause with duration 0, and the signers follow the full [signing process](how-to-sign.md). The calldata for ending a global pause is `0xf3facf42000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`.
+- **To let it run out:** do nothing. Everything resumes at `until`. Check that the cause is fixed before then.
+
+## If Safe{Wallet} is down, or you cannot reach enough signers
+
+- **Safe{Wallet} is down:** use the backup interface that the team has agreed (TBD). The calldata above works in any interface.
+- **Not enough signers:** keep calling the others. The pause cannot run without the Safe's full threshold. Tell the security contact, and write down why it took longer.
+
+### Contacts
+
+| Who | How to reach them |
+|---|---|
+| Guardian signers | TBD |
+| Security contact | TBD |
+| Signers' channel | TBD |
