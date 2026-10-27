@@ -1,6 +1,6 @@
 # ViFi Protocol: Audit Readiness
 
-**Status**: Not ready for an audit. Facts checked against `main` at commit `6b954ae` on 2026-10-13. The protocol is ready when every High item in section 15 is closed, and every Medium and Low item is closed or waived in writing to the auditors.
+**Status**: Not ready for an audit. Facts checked against `main` at commit `ba7913f` on 2026-10-27. Every High item in section 15 is closed. The protocol is ready when every Medium and Low item is closed or waived in writing to the auditors.
 
 **Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The measured figures (sections 3 and 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
 
@@ -30,23 +30,113 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **4,480** in the 49 in-scope files (4,389 in the 38 files without interfaces) |
-| Complexity score | **3,878** (3,688 without interfaces) |
-| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without `src/mocks/`, the scope in section 5. `script/` is out of scope and not counted. 14,339 lines, 8,163 of them comments. Largest: `MetaVifi` 767, `VifiUSDC` 479. |
+| nSLOC | **4,996** in the 66 in-scope files (4,819 in the 39 files outside `src/interfaces/`) |
+| Complexity score | **4,316** (3,932 without interfaces) |
+| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without `src/mocks/`, the scope in section 5. `script/` is out of scope and not counted. 10,483 lines, 3,549 of them comments. Largest: `MetaVifi` 765, `VifiUSDC` 493. |
 | Security review timeline | Not set. See section 11. |
+
+nSLOC by directory, largest first. The complexity column is the same tool's score.
+
+| Directory | Files | nSLOC | Complexity |
+|-----------|------:|------:|-----------:|
+| `src/lib/` | 10 | 1,592 | 1,280 |
+| `src/` (root) | 6 | 1,416 | 1,304 |
+| `src/vault/` | 2 | 571 | 482 |
+| `src/hooks/` | 3 | 461 | 360 |
+| `src/oracle/` | 4 | 264 | 232 |
+| `src/utils/` | 3 | 202 | 30 |
+| `src/interfaces/` (with `core/`, `erc7540/`) | 27 | 177 | 384 |
+| `src/ayc/` | 4 | 148 | 133 |
+| `src/math/` | 4 | 129 | 85 |
+| `src/tokens/` | 3 | 36 | 26 |
+| **Total** | **66** | **4,996** | **4,316** |
+
+<details>
+<summary>nSLOC by file</summary>
+
+| File | nSLOC | Complexity |
+|------|------:|-----------:|
+| `src/MetaVifi.sol` | 765 | 610 |
+| `src/vault/VifiUSDC.sol` | 493 | 428 |
+| `src/hooks/ssAMMHook.sol` | 330 | 265 |
+| `src/lib/AycLib.sol` | 248 | 245 |
+| `src/lib/ReclaimProofUtils.sol` | 232 | 234 |
+| `src/VifiKeeper.sol` | 231 | 217 |
+| `src/lib/VARQLib.sol` | 199 | 157 |
+| `src/ViFiFactory.sol` | 187 | 187 |
+| `src/lib/WaterfallLib.sol` | 180 | 120 |
+| `src/lib/AirlockLib.sol` | 172 | 152 |
+| `src/lib/OtcLib.sol` | 147 | 94 |
+| `src/oracle/OracleGate.sol` | 141 | 110 |
+| `src/lib/CoreLib.sol` | 133 | 89 |
+| `src/lib/TerminationLib.sol` | 133 | 81 |
+| `src/VifiGovernance.sol` | 122 | 178 |
+| `src/utils/DataTypes.sol` | 112 | 1 |
+| `src/ViFiLens.sol` | 101 | 106 |
+| `src/hooks/VARQHook.sol` | 89 | 77 |
+| `src/lib/GuarantorLib.sol` | 82 | 79 |
+| `src/vault/VifiUSDCStorage.sol` | 78 | 54 |
+| `src/oracle/OracleZk.sol` | 73 | 75 |
+| `src/lib/ThetaClockLib.sol` | 66 | 29 |
+| `src/utils/Errors.sol` | 54 | 1 |
+| `src/ayc/BaseAYCAdapter.sol` | 53 | 52 |
+| `src/math/ssAMMMath.sol` | 46 | 33 |
+| `src/ayc/SusdsAdapter.sol` | 45 | 40 |
+| `src/hooks/vpAMMHook.sol` | 42 | 18 |
+| `src/oracle/OracleGateStorage.sol` | 40 | 43 |
+| `src/interfaces/IMetaVifi.sol` | 37 | 35 |
+| `src/utils/Addresses.sol` | 36 | 28 |
+| `src/ayc/ERC4626Adapter.sol` | 35 | 28 |
+| `src/math/GenesisMath.sol` | 35 | 17 |
+| `src/math/VARQMath.sol` | 32 | 23 |
+| `src/tokens/SplitLeg.sol` | 18 | 14 |
+| `src/interfaces/core/IOTCDesk.sol` | 16 | 7 |
+| `src/math/ExitMath.sol` | 16 | 12 |
+| `src/ayc/BaseAYCAdapterStorage.sol` | 15 | 13 |
+| `src/interfaces/IVifiUSDC.sol` | 12 | 59 |
+| `src/interfaces/IOracleGate.sol` | 11 | 27 |
+| `src/ViFiLensStorage.sol` | 10 | 6 |
+| `src/oracle/OracleZkStorage.sol` | 10 | 4 |
+| `src/tokens/FT.sol` | 9 | 6 |
+| `src/tokens/RT.sol` | 9 | 6 |
+| `src/interfaces/core/IAYCRegistry.sol` | 9 | 17 |
+| `src/interfaces/IOracleZk.sol` | 8 | 11 |
+| `src/interfaces/core/ITerminator.sol` | 8 | 17 |
+| `src/interfaces/core/IBindings.sol` | 6 | 13 |
+| `src/interfaces/IViFiLens.sol` | 5 | 35 |
+| `src/interfaces/core/IRegistry.sol` | 5 | 7 |
+| `src/interfaces/core/IVARQ.sol` | 5 | 5 |
+| `src/interfaces/IBaseAYCAdapter.sol` | 4 | 19 |
+| `src/interfaces/core/ICircuitBreaker.sol` | 4 | 9 |
+| `src/interfaces/core/IGuarantor.sol` | 4 | 11 |
+| `src/interfaces/core/IManagerFees.sol` | 4 | 3 |
+| `src/interfaces/core/IRealizer.sol` | 4 | 9 |
+| `src/interfaces/core/IRent.sol` | 4 | 5 |
+| `src/interfaces/erc7540/IERC7540.sol` | 4 | 12 |
+| `src/interfaces/IRateSource.sol` | 3 | 5 |
+| `src/interfaces/IVARQCallback.sol` | 3 | 3 |
+| `src/interfaces/IVifiGovernance.sol` | 3 | 3 |
+| `src/interfaces/core/IAdmin.sol` | 3 | 7 |
+| `src/interfaces/core/IAirlock.sol` | 3 | 17 |
+| `src/interfaces/core/ICustodian.sol` | 3 | 27 |
+| `src/interfaces/core/IDeprecated.sol` | 3 | 5 |
+| `src/interfaces/core/IDepth.sol` | 3 | 13 |
+| `src/interfaces/core/IThetaSync.sol` | 3 | 3 |
+
+</details>
 
 ## 4. Setup and Tests
 
 | Item | State |
 |------|-------|
 | Toolchain | Foundry `v1.8.1` (the CI pin), git submodules, Python 3 with `mpmath==1.3.0` (differential tests), `RPC_BASE` (archive Base mainnet URL for fork tests) and `RPC_BASE_SEPOLIA` (Base Sepolia URL, CI uses `https://sepolia.base.org`). The `DeployGenesis`, `CurrencyAdmission` and `Sepolia` suites read `RPC_BASE_SEPOLIA` in `setUp`, so they fail without it. They fork the chain head with no block pin, so they need no archive node and their results can change with the chain. Commands: [README.md](./README.md) (build, test) and [script/README.md](./script/README.md) (deploy). |
-| Tests | 1,132 `test*` functions, 41 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 25,000 on merge, all on one fixed seed, and 100,000 nightly on a fresh seed per night. A few fork-heavy tests carry lower per-profile caps. 8 invariant tests in 3 suites. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
-| Last full run | 2026-10-13, `6b954ae`: 1,149 tests in 78 suites. All passed, none skipped. |
-| Coverage | **99.1% lines** (2617 of 2640), 97.8% statements, **87.7% branches** (465 of 530), 98.7% functions (`make coverage` recipe, `src/` without mocks). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 40%, `TerminationLib` 50%. The Makefile and `buildspecs/coverage.yml` both enforce a 95% line floor over `src/` without `src/mocks/`. |
+| Tests | 1,308 `test*` functions, 44 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 25,000 on merge, all on one fixed seed, and 100,000 nightly on a fresh seed per night. A few fork-heavy tests carry lower per-profile caps. 8 invariant tests in 3 suites. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
+| Last full run | 2026-10-27, `ba7913f`: 1,331 tests in 87 suites (`FOUNDRY_PROFILE=pr FORGE_SNAPSHOT_CHECK=true forge test --isolate`). All passed, none skipped, no snapshot drift. |
+| Coverage | **99.1% lines** (2831 of 2857), 97.9% statements, **89.3% branches** (527 of 590), 98.4% functions (`make coverage` recipe, `src/` without mocks, 1,325 tests in 86 suites, all passed). Lowest branch coverage: `VifiUSDCStorage` 33%, `CoreLib` 45%, `OtcLib` 63%. `RT` reports 0% because its code is the same as `FT` except for the name, so the report credits the shared bytecode to `FT` (100%). The Makefile and `buildspecs/coverage.yml` both enforce a 95% line floor over `src/` without `src/mocks/`. |
 
 ## 5. Security Review Scope
 
-**Commit:** `6b954aeb69188956c67f37e6ce92f23b74886181`, the latest `main` on 2026-10-13. The team re-pins it at code freeze.
+**Commit:** `ba7913f145e9967e7a9e6b409f799cd2058e46e8`, the latest `main` on 2026-10-27, pinned at code freeze (issue #305).
 
 | Path | Scope | Note |
 |------|-------|------|
@@ -169,22 +259,24 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Check | State |
 |-------|-------|
 | Latest Solidity, libraries, tests, fuzz | Solc `0.8.30`. OpenZeppelin and Uniswap v4. Tests, fuzz and invariants: section 4. |
-| Static analysis (Slither) | Run once, on 2026-10-19 at `5707ca6`: 121 results over `src/` without mocks. Each is accepted, tracked by an issue, or a follow-up in issue #322. See [docs/slither-triage.md](./docs/slither-triage.md). It is not a CI gate. Re-run it on the audit commit. |
+| Static analysis (Slither) | Re-run on the audit commit `ba7913f`: 121 results over `src/` without mocks. Each is accepted, tracked by an issue, or a follow-up in issue #322. See [docs/slither-triage.md](./docs/slither-triage.md). It is not a CI gate. |
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
-| NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan flags 20 of 249 external and public functions with no NatSpec. Eight need it: the six external `AycLib` functions and `SplitLeg.mint` and `burn`. |
-| Compiler warnings | 11: two in `src/`, four in `script/` (out of scope), five in vendored code (below). |
-| Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 124). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
+| NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan of the 406 external and public function declarations in `src/`, interfaces included, finds 10 with no NatSpec. Two need it: `SplitLeg.mint` and `burn`. The others are `vpAMMHook.getHookPermissions` and the small interfaces declared inline in `MetaVifi.sol` and `VifiUSDC.sol`. |
+| Compiler warnings | 11: three in `src/`, three in `script/` (out of scope), five in vendored code (below). |
+| Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 122). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Done as a plan on the branch `docs/reentrancy-cei-plan` (issue #56, section 8). It found no exploitable bug, and it is not a guarantee. Two paths are tested with a hostile rwaFiat token. The FREI-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
 | Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec did a paid audit, and Cyfrin is next (section 11). |
 
-Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the audit commit.
+Tool results on 2026-10-27 at the audit commit `ba7913f` (Foundry `1.8.1`).
 
 | Tool | Result |
 |------|--------|
-| `forge build --force --skip 'test/**' --sizes` | Passes in 65 s with 11 solc warnings. In `src/`: `math/ssAMMMath.sol:28` (shadowing) and `lib/WaterfallLib.sol:378` (can be `view`). In `script/helpers/Deploy.sol` (out of scope): lines 439, 726, 901, 1138. Five are in vendored code. |
-| `forge lint --only-lint=unsafe-typecast src` (the CI step) | 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:271`, `:492` and `VifiUSDCStorage.sol:208`, `:213`. The step passes no `--deny`, so it never fails. |
-| Forge's built-in lint during the build | `src/`: 163 warnings and 230 notes. The largest groups: `unused-return`, `require-revert-in-loop`, `block-timestamp`, `reentrancy-events`. `forge fmt --check` and the event-surface and layout checks pass. |
+| `forge build --force --skip 'test/**' --sizes` | Passes in 44 s with 11 solc warnings. In `src/`: `math/ssAMMMath.sol:25` (shadowing), `lib/AycLib.sol:376` (a name used twice) and `lib/WaterfallLib.sol:94` (can be `view`). In `script/helpers/Deploy.sol` (out of scope): lines 563, 852, 1316. Five are in vendored code. |
+| `forge lint --only-lint=unsafe-typecast src` (the CI step) | 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:170`, `:376` and `VifiUSDCStorage.sol:180`, `:184`. The step passes no `--deny`, so it never fails. |
+| Forge's built-in lint during the build | `src/`: 173 warnings and 249 notes. The largest warning groups: `unused-return` (29), `require-revert-in-loop` (26), `block-timestamp` (22), `reentrancy-events` (18). `forge fmt --check` and the event-surface and layout checks pass. |
+| `slither . --foundry-ignore-compile` (0.11.5) | 121 results: 1 High, 58 Medium, 42 Low, 19 Informational, 1 Optimization. Triage: [docs/slither-triage.md](./docs/slither-triage.md). |
+| `codespell` (2.4.1) | No typo in `src/`, `docs/` and the READMEs. |
 
 ## 13. The Rekt Test
 
@@ -199,7 +291,7 @@ Tool results on 2026-10-13 at `6b954ae` (Foundry `1.8.1`). Re-run them on the au
 | 7 | Hardware security keys for production systems? | **No.** The testnet uses a multisig setup. The team will replicate it on mainnet. |
 | 8 | Key management needs multiple humans and physical steps? | **Partly.** The testnet roles are multisigs (Safes). No mainnet deployment exists yet. |
 | 9 | Key invariants defined and tested on every commit? | **Yes.** Section 9. The PR gate runs the `pr` profile. |
-| 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither ran once and is not a CI gate. |
+| 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither ran on the audit commit and is not a CI gate. |
 | 11 | External audits and a bug bounty? | **Partly.** One paid audit (ZerodriftSec). No bug bounty yet. |
 | 12 | Avenues for abusing users considered? | **Partly.** Section 8. |
 
@@ -217,9 +309,8 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 
 | Priority | Item | Issue |
 |----------|------|-------|
-| High | Re-pin the audit commit at code freeze (section 5) | issue #305 |
 | Medium | Merge the reentrancy and CEI plan from the branch `docs/reentrancy-cei-plan`, and write the hostile-token tests that it lists as still to do | issue #56 |
 | Before mainnet deploy | Create the mainnet Safes and set the role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
-| Medium | Fix the two compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
-| Medium | Add NatSpec to the eight functions (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
+| Medium | Fix the three compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
+| Medium | Add NatSpec to `SplitLeg.mint` and `burn` (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
 | Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |
