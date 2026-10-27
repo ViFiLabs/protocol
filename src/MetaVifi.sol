@@ -1182,9 +1182,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Books what a venue round trip kept against the unreserved float, which bears the cost of putting
-    /// dollars to work. Reverts rather than reach past it into a reservation or a currency's escrow, except in
-    /// drawFloat, which withholds the shortfall from its payout. Reads only the float and the reservation, since
-    /// the venue cost has already reduced backing
+    /// dollars to work. Reverts rather than reach past it into a reservation or a currency's escrow. drawFloat
+    /// does not use it: it withholds the shortfall from its payout instead. Reads only the float and the
+    /// reservation, since the venue cost has already reduced backing
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
         uint256 free = _freeFloat();
