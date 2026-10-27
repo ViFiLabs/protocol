@@ -9,29 +9,22 @@ import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
-/// @notice Canon's OTC fills (rows P9/P10, `otc.md` section 3): the parked-fiat sell-down and
-/// buy-back that the shared entry routes into when its conditions hold.
-/// @dev The whole module lives here: the two settings, the trigger, the floors, the rows and the
-/// fee legs. `MetaVifi` keeps the mapping, two thin setters and two branch lines, so the logic is
-/// not on a contract that sits against EIP-170.
-/// @dev A FILL PRICES AT THE EFFECTIVE FMR, which is `O_R + premiumLimit`: the rate the protocol
-/// is willing to transact at, and the same number the trigger compares against `P_R`. Nothing here
-/// reads `P_R` as a price.
+/// @notice The core's OTC desk. A forward fill sells parked FT for USDC into the hub; a reverse fill
+/// buys FT into the parked books with hub dollars. Expansion and contraction try a fill first and send
+/// the rest through VARQ
+/// @dev Kept out of MetaVifi, which sits near the contract size limit. A fill prices at the oracle rate
+/// plus the premium limit, the same rate the trigger compares against the supply ratio; the supply ratio
+/// is never used as a price
 library OtcLib {
-    /// @notice The compiled ceiling on either parked-book floor: the most of the genesis book a
-    /// floor may retain, WAD.
-    /// @dev Canon leaves the cap range open (the ceiling pins at the sitting, `otc.md` section 8.3).
-    /// 100% is the natural end: a floor at the whole genesis book is a dial that stops the
-    /// sell-down, which is what `pause` is for. The E30/S09 arms are well inside it.
+    /// @notice The highest either parked-book floor may be: the whole genesis book, WAD
     uint256 internal constant MAX_OTC_FLOOR = 1e18;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       The controls                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Sets the Allocator's premium limit, in `O_R`'s units.
-    /// @dev Strictly positive, which is canon's one hard limit: a zero premium would route on
-    /// `O_R` alone and hand the market the oracle rate.
+    /// @notice Sets the Allocator's premium limit over the oracle rate, WAD
+    /// @dev Reverts on zero, since a zero premium would fill at the bare oracle rate, and above uint128
     function setLimit(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -46,14 +39,9 @@ library OtcLib {
         emit IOTCDesk.OtcPremiumLimitSet(ccy, premiumLimit);
     }
 
-    /// @notice Sets the Curator's two parked-book floors, as fractions of each book's genesis
-    /// level.
-    /// @dev Fractions, not levels: the genesis books are recomputed per fill, so a stored level
-    /// could only go stale. `MAX_OTC_FLOOR` is the compiled cap.
-    /// @dev `floorZR` IS STORED BUT CANNOT BIND. Its level is `floorZR x genesis Z_R`, and canon's
-    /// genesis has `Z_R = 0`, so the level is zero; and no fill moves `Z_R`. Canon keeps the dial,
-    /// so the setter records it, but it bounds nothing until canon gives it a basis (`otc.md`
-    /// section 8.3).
+    /// @notice Sets the Curator's two parked-book floors, as shares of each book's genesis level, WAD
+    /// @dev Shares rather than levels, since the genesis books are recomputed per fill. Reverts above
+    /// MAX_OTC_FLOOR. floorZR is recorded but does not bind: no fill moves the parked redemption tokens
     function setFloors(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -75,10 +63,8 @@ library OtcLib {
     /*                     The routing branch                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `_tryForward`'s working scalars, grouped so both halves keep them in memory rather
-    /// than on the stack: the fee split, the ledger operands and the floors together are more
-    /// slots than the EVM exposes, and the optimizer-off, `viaIR`-off build `forge coverage`
-    /// compiles with cannot spill them for us.
+    /// @dev _tryForward's working values, kept in memory to stay inside the stack limit of the
+    /// unoptimized coverage build
     struct ForwardFillLocals {
         uint256 p;
         uint256 filled;
@@ -89,7 +75,7 @@ library OtcLib {
         uint256 ftOut;
     }
 
-    /// @dev `_tryReverse`'s working scalars, grouped for the reason `ForwardFillLocals` is.
+    /// @dev _tryReverse's working values, kept in memory for the same reason
     struct ReverseFillLocals {
         uint256 p;
         uint256 filled;
@@ -100,23 +86,12 @@ library OtcLib {
         uint256 usdcOut;
     }
 
-    /// @notice The branch `expansion` takes first: fill as much of a USD-in request as the parked
-    /// fiat book admits, and return the part filled. The core sends the rest through ordinary
-    /// expansion in the same call (D119).
-    /// @dev THE TRIGGER IS STRICT AND DIRECTIONAL. A forward fill sells fiat to a fiat buyer, so it
-    /// only helps when the FMR gives them more fiat per USD than `P_R`: `FMR > P_R`. Equality does
-    /// not fill, which is canon's ruling rather than a rounding tie-break.
-    /// @dev A ZERO RETURN IS A FALL-THROUGH, NOT A REFUSAL: no premium set, trigger not crossed,
-    /// `Z_F` already at or below its floor, or nothing fillable. Every one of those is the normal
-    /// path's business.
-    /// @dev THE `Z_F` FLOOR IS THE CAP, NEVER A REVERT. A forward fill sells `Z_F`, so it is the
-    /// one book this fill drains (`otc.md` section 5.3). The cap sells `Z_F` down only to
-    /// `floorZF x genesis Z_F` and holds one raw USDC unit's worth of fiat back, which covers the
-    /// fee's rounding, so the fill cannot cross it; a `Z_F` already at or below the floor caps at
-    /// zero and does not route. `Z_R` does not move in a fill, so its floor is not read.
-    /// @dev IT MOVES NO TOKENS. It books the row and returns `(filled, ftOut)`; the core collects
-    /// the whole input through its caller's callback and delivers the whole output once, so the
-    /// fiat leg leaves at the core's single transfer.
+    /// @notice The branch expansion tries first: fills as much of usdIn as the parked FT allows. Returns
+    /// the USDC filled and the FT delivered; the core sends the rest through VARQ
+    /// @dev Fills only when the fill rate gives more FT per USD than the supply ratio; equality does not
+    /// fill. A zero return is a fall-through, not a refusal: no premium set, a stale rate, the trigger not
+    /// crossed, or the parked FT at or below its floor. The fill never sells the parked FT below its
+    /// floor. It books the fill and moves no tokens; the core collects and pays the whole swap once
     function tryForward(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -127,13 +102,10 @@ library OtcLib {
         return _tryForward(otcOf, rentPerShare, currencies, ccy, usdIn);
     }
 
-    /// @notice The forward branch for an exact-out expansion (D124): fill as much of the FT target
-    /// `ftOut` as the parked fiat book admits, and return the USD it took and the FT it delivers,
-    /// never more than `ftOut`. The core sends the rest of the target through ordinary expansion.
-    /// @dev It asks `tryForward`'s own fill for the USD that would deliver the whole target,
-    /// `grossUp(ceil(ftOut*1e6/p))`, and lets the fill's cap clip it, so an exact-out fill is the
-    /// exact-in fill at the same size. Unclipped, the fill delivers at least `ftOut`; the surplus
-    /// of a wei or so returns to `Z_F` (D120), and `OtcFilled` records the fill before it.
+    /// @notice The forward branch for an exact-out expansion: fills as much of the FT target ftOut as the
+    /// parked FT allows. Returns the USDC taken and the FT delivered, never more than ftOut
+    /// @dev Asks the exact-in fill for the USDC that would deliver the whole target and lets its cap clip
+    /// it. Any FT above ftOut returns to the parked books; OtcFilled reports the fill before that
     function tryForwardExactOut(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -144,7 +116,7 @@ library OtcLib {
         uint256 premiumLimit = otcOf[ccy].premiumLimit;
         if (premiumLimit == 0) return (0, 0);
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
-        // A stale rate falls to the normal path, for `_tryForward`'s reason.
+        // A stale rate falls to the normal path, as in _tryForward.
         if (c.rateSource.isStale(ccy)) return (0, 0);
         uint256 p = c.rateSource.rate(ccy) + premiumLimit;
         uint256 usdIn = VARQMath.grossUp(Math.mulDiv(ftOut, 1e6, p, Math.Rounding.Ceil), c.gamma);
@@ -164,23 +136,19 @@ library OtcLib {
     ) private returns (uint256 filled, uint256 ftOut) {
         DataTypes.Currency storage c;
         ForwardFillLocals memory f;
-        // The trigger and the cap are scoped: `o` and the cap's throwaway locals die here, so the
-        // frame at the booking call carries only `c` and `f`. The optimizer-off, `viaIR`-off build
-        // `forge coverage` compiles with has no slot to spare for them.
+        // Scoped so the trigger's and the cap's locals leave the stack before the booking call; the
+        // unoptimized coverage build has no slot to spare for them.
         {
             DataTypes.OtcState storage o = otcOf[ccy];
             if (o.premiumLimit == 0) return (0, 0);
 
             c = CoreLib.currency(currencies, ccy);
-            // The premium is relative to a live O_R. On a stale rate the fill falls to the normal
-            // path, as the mint does to lambda = 1.
+            // The premium is over a live oracle rate; on a stale rate the fill falls to the normal path.
             if (c.rateSource.isStale(ccy)) return (0, 0);
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (0, 0);
 
-            // One raw USDC unit's worth of fiat is held back. The fee once floored, and its residue
-            // could land the leg past the floor. The fee now rounds up, so the net never exceeds
-            // `cap*(1-gamma)` and this is spare margin.
+            // One raw USDC unit's worth of FT is held back over the floor as spare margin.
             uint256 held = _floorZF(c, o.floorZF) + f.p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
             uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, f.p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
@@ -194,9 +162,9 @@ library OtcLib {
         return (f.filled, f.ftOut);
     }
 
-    /// @dev `_tryForward`'s post-`filled` half: the fee split, the four ledger writes and the supply
-    /// check. Split out so `_tryForward`'s frame is only the trigger and the cap, and this one
-    /// carries its operands in a `ForwardFillLocals` rather than on the stack.
+    /// @dev Books a forward fill: the net USDC to the hub, the fee split between the vault and the
+    /// Guarantors, and the FT out of the parked books, then checks supply did not move. Split from
+    /// _tryForward for stack depth
     function _bookForward(
         DataTypes.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -217,16 +185,11 @@ library OtcLib {
         _assertSupplyUnchanged(c, ccy, supplyBefore);
     }
 
-    /// @notice The branch `contraction` takes first: fill as much of a fiat-in request through the
-    /// parked book as the Hub can pay, when the FMR is strictly below `P_R` (the mirror trigger).
-    /// The core sends the rest through ordinary contraction in the same call (D119).
-    /// @dev IT MOVES NO TOKENS. The core collects the fiat through its caller's callback and pays
-    /// the USD leg with the rest of the payout, idle first and the AYC venue for any shortfall
-    /// (D110, amended 2026-09-27). This books the row.
-    /// @dev NO FLOOR BLOCKS IT. Canon's floors stop a fill that would take a parked book below its
-    /// floor (`otc.md` section 5.3), and this fill drains neither: it only raises `Z_F` and leaves
-    /// `Z_R` where it was. So it fills even when `Z_F` is under its floor, and moves it back up.
-    /// Only the Hub's cash bounds it.
+    /// @notice The branch contraction tries first: fills as much of fiatIn as the hub can pay. Returns the
+    /// FT filled and the USDC owed; the core sends the rest through VARQ
+    /// @dev Fills only when the fill rate is below the supply ratio. No floor limits it, since it only adds
+    /// to the parked FT; the hub's dollars bound it. It books the fill and moves no tokens; the core
+    /// collects the FT and pays the USDC with the rest of the swap
     function tryReverse(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -237,12 +200,10 @@ library OtcLib {
         return _tryReverse(otcOf, rentPerShare, currencies, ccy, fiatIn);
     }
 
-    /// @notice The reverse branch for an exact-out contraction (D124): fill as much of the USDC
-    /// target `usdcOut` as the Hub can pay, and return the fiat it took and the USDC it pays, never
-    /// more than `usdcOut`. The core sends the rest of the target through ordinary contraction.
-    /// @dev It asks `tryReverse`'s own fill for the fiat that would pay the whole target,
-    /// `ceil(grossUp(usdcOut)*p/1e6)`, and lets the Hub's cap clip it. Unclipped, the fill pays at
-    /// least `usdcOut`; the surplus of a raw unit or so returns to `H_U`, which paid it (D120).
+    /// @notice The reverse branch for an exact-out contraction: fills as much of the USDC target usdcOut as
+    /// the hub can pay. Returns the FT taken and the USDC paid, never more than usdcOut
+    /// @dev Asks the exact-in fill for the FT that would pay the whole target and lets the hub's cap clip
+    /// it. Any USDC above usdcOut returns to the hub; OtcFilled reports the fill before that
     function tryReverseExactOut(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -253,7 +214,7 @@ library OtcLib {
         uint256 premiumLimit = otcOf[ccy].premiumLimit;
         if (premiumLimit == 0) return (0, 0);
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
-        // A stale rate falls to the normal path, for `_tryForward`'s reason.
+        // A stale rate falls to the normal path, as in _tryForward.
         if (c.rateSource.isStale(ccy)) return (0, 0);
         uint256 p = c.rateSource.rate(ccy) + premiumLimit;
         uint256 fiatIn = Math.mulDiv(VARQMath.grossUp(usdcOut, c.gamma), p, 1e6, Math.Rounding.Ceil);
@@ -273,18 +234,18 @@ library OtcLib {
     ) private returns (uint256 filled, uint256 usdcOut) {
         DataTypes.Currency storage c;
         ReverseFillLocals memory f;
-        // The trigger and the cap are scoped for the reason `_tryForward`'s are.
+        // Scoped for the same reason as in _tryForward.
         {
             DataTypes.OtcState storage o = otcOf[ccy];
             if (o.premiumLimit == 0) return (0, 0);
 
             c = CoreLib.currency(currencies, ccy);
-            // A stale rate falls to the normal path, for `_tryForward`'s reason.
+            // A stale rate falls to the normal path, as in _tryForward.
             if (c.rateSource.isStale(ccy)) return (0, 0);
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p >= CoreLib.pR(c)) return (0, 0);
 
-            // `x <= p*hU`: the Hub pays the gross, so its cash is the bound.
+            // The hub pays the gross, so its dollars bound the fill.
             uint256 cap = Math.mulDiv(f.p, c.hU, 1e6);
             f.filled = fiatIn < cap ? fiatIn : cap;
         }
@@ -295,8 +256,9 @@ library OtcLib {
         return (f.filled, f.usdcOut);
     }
 
-    /// @dev `_tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes and the
-    /// supply check. Split out for the reason `_bookForward` is.
+    /// @dev Books a reverse fill: the FT into the parked books, the gross out of the hub and the fee split
+    /// between the vault and the Guarantors, then checks supply did not move. Split from _tryReverse for
+    /// stack depth
     function _bookReverse(
         DataTypes.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -322,20 +284,16 @@ library OtcLib {
     /*                          Internals                         */
     /*.•°:°.´+˚.*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
 
-    /// @dev The `Z_F` floor LEVEL, `floorZF x genesis Z_F`: the fiat a forward fill may not sell
-    /// below. Recomputed rather than stored, so a stored level cannot go stale; genesis is a pure
-    /// function of the registration parameters the entry already carries.
+    /// @dev The parked FT a forward fill may not sell below: floorZF of the genesis parked FT, recomputed
+    /// from the currency's registration parameters rather than stored
     function _floorZF(DataTypes.Currency storage c, uint256 floorZF) private view returns (uint256) {
         GenesisMath.Genesis memory g =
             GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
         return Math.mulDiv(floorZF, g.zF, 1e18);
     }
 
-    /// @dev The P step for a fill, narrowed: no mint, no burn. The fill used to check the core's own
-    /// fiat balance moved by exactly its fiat leg, but the leg now moves at the core's single
-    /// transfer, and a whole-swap balance check in `MetaVifi` costs about 800 B that EIP-170 does
-    /// not leave. What stays checkable here is that the fill issued nothing; that the parked book
-    /// is backed is the door's own P step (`CoreLib.assertLocations`).
+    /// @dev A fill's invariant check: it mints and burns no FT. That the parked FT stays backed is checked
+    /// by the calling swap's own location check
     function _assertSupplyUnchanged(DataTypes.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
         if (c.ft.totalSupply() != supplyBefore) revert MetaVifi.OtcFiatLocationInvariantViolated(ccy);
     }

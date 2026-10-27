@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
 
-/// @notice Strict JSON field extraction and decimal parsing for signed Reclaim data.
+/// @notice Strict JSON field extraction and decimal parsing for signed Reclaim data
 library ReclaimProofUtils {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Constant Variables                    */
@@ -14,8 +14,8 @@ library ReclaimProofUtils {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Field extraction                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:´*.´:•˚°.*°.˚:*.´+°.•*/
-    /// @notice Return a direct string member. Missing or wrong-type members return empty.
-    /// @dev Malformed JSON, escaped keys, duplicate target keys, and excessive depth revert.
+    /// @notice Returns a top-level string member of data; empty if it is missing or not a string
+    /// @dev Reverts on malformed JSON, escaped keys, a duplicated target key, or excessive depth
     function extractTopLevelStringField(string memory data, string memory fieldName)
         internal
         pure
@@ -27,7 +27,9 @@ library ReclaimProofUtils {
         return _stringValue(json, start, end);
     }
 
-    /// @notice Return a direct string member of one direct object member.
+    /// @notice Returns a string member of a top-level object member; empty if either is missing or of the
+    /// wrong type
+    /// @dev Reverts as extractTopLevelStringField does
     function extractNestedStringField(string memory data, string memory objectName, string memory fieldName)
         internal
         pure
@@ -41,8 +43,9 @@ library ReclaimProofUtils {
         return _stringValue(json, start, end);
     }
 
-    /// @notice Check that a direct responseMatches array has a regex with a named rate capture.
-    /// @dev This checks request configuration, not whether a remote page is economically correct.
+    /// @notice Returns whether a top-level responseMatches array holds a regex rule with a named rate
+    /// capture
+    /// @dev Checks the request's configuration, not whether the remote page reports a correct rate
     function hasRateExtraction(string memory data) internal pure returns (bool) {
         bytes memory json = bytes(data);
         uint256 root = _root(json);
@@ -67,7 +70,7 @@ library ReclaimProofUtils {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Source and rate                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    /// @notice Match bytes exactly. URL and extraction rules are also pinned by the request hash.
+    /// @notice Returns whether value starts with prefix, byte for byte; false for an empty prefix
     function startsWith(string memory value, string memory prefix) internal pure returns (bool) {
         bytes memory a = bytes(value);
         bytes memory b = bytes(prefix);
@@ -78,6 +81,7 @@ library ReclaimProofUtils {
         return true;
     }
 
+    /// @notice Returns whether prefix is an https URL prefix with a host, ending in a slash
     function validUrlPrefix(string memory prefix) internal pure returns (bool) {
         bytes memory url = bytes(prefix);
         if (url.length < 10 || !startsWith(prefix, "https://") || url[url.length - 1] != "/") return false;
@@ -91,8 +95,9 @@ library ReclaimProofUtils {
         return url[8] != "/";
     }
 
-    /// @notice Parse a positive decimal rate into 18 decimals without rounding.
-    /// @dev A dot separates decimals; commas must group whole digits in threes. No signs or exponent.
+    /// @notice Parses a positive decimal rate into WAD without rounding
+    /// @dev A dot separates decimals; commas must group whole digits in threes. No sign or exponent, at
+    /// most 18 decimals, and the result fits uint128. Reverts with ReclaimProofUtils__MalformedRate otherwise
     function parseRate(string memory text) internal pure returns (uint256 value) {
         bytes memory chars = bytes(text);
         require(chars.length != 0 && chars.length <= 64, Errors.ReclaimProofUtils__MalformedRate());
@@ -146,7 +151,7 @@ library ReclaimProofUtils {
         while (json[cursor] != "}") {
             uint256 keyEnd = _stringEnd(json, cursor, true);
             bool matches = keccak256(_slice(json, cursor + 1, keyEnd - 1)) == keccak256(key);
-            uint256 next = _skip(json, _skip(json, keyEnd) + 1); // Validated colon.
+            uint256 next = _skip(json, _skip(json, keyEnd) + 1); // skips the colon _root already checked
             uint256 end = _value(json, next, 0);
             if (matches) {
                 require(valueEnd == 0, Errors.ReclaimProofUtils__MalformedJson());

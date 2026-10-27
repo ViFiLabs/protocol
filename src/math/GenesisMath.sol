@@ -3,52 +3,43 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-/// @notice Genesis as CM section 5.8 Definition 10 defines it, as pure arithmetic.
-/// @dev The seeding rule that matters is `Y_F = I_R * X_R`: the pool opens at the
-/// PARALLEL price, not at O_R. Seeding at O_R instead implies a premium equal to the
-/// official rate and an infeasible Z_F, which is a genesis canon rightly refuses.
+/// @notice A currency's genesis amounts, as pure arithmetic
 library GenesisMath {
     uint256 internal constant WAD = 1e18;
 
-    /// @dev Canon's canonical Issuer share: the 90/10 provision split.
+    /// @dev The Issuer's share of the genesis provision, 10%, WAD
     uint256 internal constant IOTA = 0.1e18;
 
-    /// @dev Errata E-10: a zero premium seeds Y_F = 0 and the pool cannot quote.
+    /// @notice The premium is zero, so the vpAMM would open with no fiat and could not quote
     error ZeroPremium();
 
-    /// @dev Errata E-10's other door: `I_R > 0` does not guarantee `Y_F > 0` on its own —
-    /// `Y_F = I_R * X_R / 1e18` floors, so a 1-wei premium against a dust `X_R` seeds
-    /// `Y_F = 0` too, with `ZeroPremium` never firing. Left open, that input reaches
-    /// `createCurrency` and only fails deep inside v4's callback, after FT, RT and two
-    /// pools have already been deployed.
+    /// @notice The vpAMM's fiat seed rounds to zero, so the pool could not quote
+    /// @dev Caught here so the factory refuses the currency before it deploys anything
     error ZeroPoolLeg();
 
-    /// @dev Proposition 7(iii). Canon: a premium this large is "a currency genesis
-    /// rightly refuses".
+    /// @notice The premium is too large for the fiat mint to cover the vpAMM seed and the Issuer's share
+    /// @param fmr The reference rate plus the premium, WAD
+    /// @param ceiling The most that sum may be, WAD
     error Infeasible(uint256 fmr, uint256 ceiling);
 
     struct Genesis {
-        uint256 xR; // X_R = S_R, all seeded (Z_R = 0)
-        uint256 f0; // F_0, the whole fiat mint
-        uint256 yF; // Y_F, the pool leg
-        uint256 wF; // W_F, the Issuer obligation
-        uint256 zF; // Z_F, parked
-        uint256 cU; // C_U, the buffer
+        uint256 xR; // redemption tokens minted, all seeded into the vpAMM
+        uint256 f0; // fiat tokens minted
+        uint256 yF; // the fiat seeded into the vpAMM
+        uint256 wF; // the Issuer's fiat
+        uint256 zF; // the fiat left parked in the core
+        uint256 cU; // the buffer, in dollars
     }
 
-    /// @dev `cU` HAS A CONSUMER, WHICH IT ONCE DID NOT: this library
-    /// computed `zeta*Delta^gen_U` and `MetaVifi.registerCurrency` ignored it, drawing only
-    /// `xR` out of the float and leaving the buffer indistinguishable from free float inside
-    /// `aU` — where `maxDraw()` handed it to the float strategy. `registerCurrency` now
-    /// books it to that currency's `hU`.
-    /// @dev THE FIELD IS NAMED `cU` AND THE VALUE NOW ARRIVES THERE, by the composite
-    /// Definition 10 (`core-maths.md:566`) describes: "the buffer arrives by the float-leg
-    /// and P6 rows". The float leg books it to `H_U`, P6 moves it on, and `registerCurrency`
-    /// runs both in one transaction — so the published genesis state is
-    /// `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`, and the read layer
-    /// publishes `cU(id) == g.cU / 1e12` to the unit. `C_U` is read rather than stored there:
-    /// canon defines it as `S_U - S_R` (`:72`), outside the four-term escrow.
-
+    /// @notice Splits a genesis provision into the mints, the vpAMM seed, the Issuer's fiat, the parked fiat
+    /// and the buffer
+    /// @dev The vpAMM opens at the premium, not at the reference rate. The core books the buffer to the
+    /// currency's hub and moves it into its escrow in the same transaction
+    /// @param provisionWad The genesis provision, dollars in WAD
+    /// @param oR The reference rate, fiat per dollar, WAD
+    /// @param iR The premium, the vpAMM's opening price, WAD
+    /// @param zeta The share of the provision held as the buffer, WAD, below 1
+    /// @return g The genesis amounts, WAD
     function construct(uint256 provisionWad, uint256 oR, uint256 iR, uint256 zeta)
         internal
         pure
@@ -64,7 +55,7 @@ library GenesisMath {
         g.wF = Math.mulDiv(Math.mulDiv(IOTA, provisionWad, WAD), oR + iR, WAD);
         g.cU = Math.mulDiv(zeta, provisionWad, WAD);
 
-        // `Z_F >= 0` is checked directly as `yF + wF <= f0`, with no division.
+        // The vpAMM seed and the Issuer's fiat must fit inside the mint, or the parked fiat goes negative.
         uint256 claims = g.yF + g.wF;
         if (claims > g.f0) {
             revert Infeasible(oR + iR, Math.mulDiv(2 * oR, oneMinusZeta, oneMinusZeta + IOTA));
@@ -72,8 +63,9 @@ library GenesisMath {
         g.zF = g.f0 - claims;
     }
 
-    /// @notice The Issuer's genesis USDC stake `U_issuer = iota * Delta^gen_U` (canon's `U_user`), USDC
-    /// 6 dp, rounded up so the Issuer pays at least `iota * Delta^gen_U`.
+    /// @notice Returns the Issuer's genesis USDC stake, its share of the provision
+    /// @param provision The genesis provision, USDC 6 dp
+    /// @return The stake, USDC 6 dp, rounded up so the Issuer never pays less than its share
     function issuerUsdc(uint256 provision) internal pure returns (uint256) {
         return Math.mulDiv(IOTA, provision, WAD, Math.Rounding.Ceil);
     }

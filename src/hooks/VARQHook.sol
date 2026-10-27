@@ -27,42 +27,36 @@ __      __             _    _             _
                     |_|
 */
 
-/// @notice One currency's VARQ pool (D107): a fee-0 v4 pool over USDC and the currency's FT with
-/// no liquidity, whose `beforeSwap` runs `MetaVifi.expansion` (USDC in) or `MetaVifi.contraction`
-/// (FT in) and returns the whole trade as its delta. Any v4 router can walk it, so hop one of a
-/// USDC to fiat route is a pool like hop two.
-/// @dev IT NEVER UNLOCKS (D104). The swap arrives inside the swapper's lock; the core pulls its
-/// input through `varqCallback`, where this hook takes it out of the PoolManager to the core, and
-/// transfers its output here, where this hook settles it into the PoolManager. Both moves net
-/// against the returned delta, so the hook ends every swap with no balance and no open delta.
-/// @dev ONE HOOK SERVES ONE POOL. `_beforeInitialize` admits only the core's bound factory, binds
-/// the first key and refuses every later one, and the factory binds the currency id once through
-/// `bind`. So no one but the factory can initialize a key naming this hook, and the factory can
-/// initialize only one. A rival pool naming another hook never reaches the core as this one.
-/// @dev DIRECT FT SELLS SHOULD SETTLE FIRST. The hook takes the swap's input out of the
-/// PoolManager inside `beforeSwap`, before the router settles it. In swap-first order the take
-/// draws on what the PoolManager already holds of that token. For USDC that is ample; for FT it is
-/// only the vpAMM's `Y_F` plus the ssAMM's FT, so a direct FT to USDC trade larger than that
-/// reverts. A router that settles the FT by its explicit amount before the swap (in the v4 router
-/// actions, `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound.
-/// @dev BOTH EXACT-IN AND EXACT-OUT (D125). On exact-out the core delivers exactly the requested
-/// output and charges an input rounded up to produce it (D120), so v4's `amountToSwap` lands on zero.
+/// @notice The hook for one currency's VARQ pool: a fee-0 v4 pool over USDC and the currency's FT with
+/// no liquidity. Each swap runs MetaVifi.expansion (USDC in) or MetaVifi.contraction (FT in) and returns
+/// the whole trade as its delta, so any v4 router can route through it like any other pool
+/// @dev Never opens a lock; the swap runs inside the swapper's. The core takes its input through
+/// varqCallback, which this hook pays out of the PoolManager, and sends its output here, which this hook
+/// settles into the PoolManager. Both net against the returned delta, so the hook ends every swap with no
+/// balance and no open delta.
+/// @dev Serves one pool. Only the core's bound factory may initialize a key naming it, only the first
+/// key binds, and the factory binds the currency id once through bind.
+/// @dev Routers should settle the FT of a direct FT sell before the swap (SETTLE ahead of the swap, not
+/// SETTLE_ALL after it). The hook takes the swap's input out of the PoolManager inside beforeSwap, so if
+/// the FT is settled afterwards the take can draw only on FT the PoolManager already holds, and a large
+/// sell reverts.
+/// @dev Supports exact-in and exact-out. On exact-out the core delivers exactly the requested output and
+/// rounds the input it charges up.
 contract VARQHook is BaseHook, IVARQCallback {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
 
-    /// @notice `varqCallback` was called by an address other than the core.
+    /// @notice varqCallback was called by an address other than the core
     error NotCore();
-    /// @notice `bind` or a pool initialization came from an address other than the core's bound
-    /// factory.
+    /// @notice bind or a pool initialization came from an address other than the core's bound factory
     error NotFactory();
-    /// @notice `bind` was called a second time.
+    /// @notice bind was called a second time
     error AlreadyBound();
-    /// @notice A second pool key named this hook.
+    /// @notice A second pool key named this hook
     error AlreadyInitialized();
-    /// @notice Someone tried to add tick liquidity; the hook prices every swap itself.
+    /// @notice Someone tried to add liquidity; the hook prices every swap itself
     error LiquidityNotAllowed();
-    /// @notice The key has no USDC leg or charges a pool fee.
+    /// @notice The key has no USDC leg or charges a pool fee
     error KeyNotVARQ();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -72,14 +66,14 @@ contract VARQHook is BaseHook, IVARQCallback {
     MetaVifi internal immutable i_metaVifi;
     IERC20 internal immutable i_usdc;
 
-    /// @dev The one key this hook serves, written by `_beforeInitialize`.
+    /// @dev The one key this hook serves, written by _beforeInitialize.
     PoolKey internal boundKey;
 
-    /// @notice The currency this pool trades, written once by the factory through `bind`.
+    /// @notice The currency this pool trades, written once by the factory through bind
     bytes32 public currencyId;
 
-    /// @dev The constructor takes no factory and no id, so the mined CREATE2 address depends only
-    /// on the PoolManager, the core and USDC, all known before the currency exists.
+    /// @dev Takes no factory and no id, so the mined address depends only on the PoolManager, the core and
+    /// USDC, all known before the currency exists.
     constructor(IPoolManager _poolManager, MetaVifi _metaVifi, IERC20 _usdc) BaseHook(_poolManager) {
         i_metaVifi = _metaVifi;
         i_usdc = _usdc;
@@ -89,9 +83,9 @@ contract VARQHook is BaseHook, IVARQCallback {
     /*                    External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Binds the currency id, once, from the factory that opened this pool.
-    /// @dev The factory is read off the core at call time, so the hook needs no factory address
-    /// of its own and the core's one-shot `setFactory` is the only authority.
+    /// @notice Binds the currency id, once. Only the core's bound factory may call
+    /// @dev The factory is read from the core at call time, so the core's one-shot setFactory is the only
+    /// authority
     function bind(bytes32 id) external {
         if (msg.sender != i_metaVifi.factory()) revert NotFactory();
         if (currencyId != bytes32(0)) revert AlreadyBound();
@@ -99,9 +93,8 @@ contract VARQHook is BaseHook, IVARQCallback {
     }
 
     /// @inheritdoc IVARQCallback
-    /// @dev Takes the input out of the PoolManager to the core, inside the swap this hook is
-    /// running; the returned `beforeSwap` delta repays the take from the swapper. Only the core
-    /// calls it, and only on this hook inside `_beforeSwap`.
+    /// @dev Core only, reached from this hook's own beforeSwap. Pays the core out of the PoolManager; the
+    /// returned swap delta charges that to the swapper.
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
         if (msg.sender != address(i_metaVifi)) revert NotCore();
         poolManager.take(V4Currency.wrap(token), address(i_metaVifi), amountOwed);
@@ -111,10 +104,9 @@ contract VARQHook is BaseHook, IVARQCallback {
     /*                          Hooks                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Admits only the core's bound factory, then binds the first key and refuses every later
-    /// one. The key must carry USDC and no pool fee, since gamma is charged inside expansion and
-    /// contraction. The FT leg is checked by `MetaVifi.registerCurrency`, which compares this key
-    /// with the entry's.
+    /// @dev Admits only the core's bound factory, binds the first key and refuses any later one. The key
+    /// must have a USDC leg and no pool fee, since the fee is charged inside expansion and contraction.
+    /// MetaVifi.registerCurrency checks the FT leg against the registry entry.
     function _beforeInitialize(address sender, PoolKey calldata key, uint160) internal override returns (bytes4) {
         if (sender != i_metaVifi.factory()) revert NotFactory();
         if (address(boundKey.hooks) != address(0)) revert AlreadyInitialized();
@@ -136,20 +128,14 @@ contract VARQHook is BaseHook, IVARQCallback {
         revert LiquidityNotAllowed();
     }
 
-    /// @dev USDC in is expansion, FT in is contraction. The core takes its input through
-    /// `varqCallback` and transfers its output here; this settles the output into the
-    /// PoolManager. The delta follows `BaseCustomCurve._beforeSwap`'s convention in both modes: the
-    /// input leg is positive and repays the hook's take, the output leg is negative and consumes
-    /// its settle. Exact-in names the input as the specified leg, `(+in, -out)`; exact-out names the
-    /// output, `(-out, +in)` (D125). Either way the specified delta cancels `amountSpecified`
-    /// exactly, since the core consumes the whole exact-in input and delivers the whole exact-out
-    /// output, so v4 is left nothing to swap against the empty pool and `Hooks.beforeSwap`'s
-    /// `HookDeltaExceedsSwapAmount` cannot fire.
-    /// @dev Emits OpenZeppelin's `HookSwap` with the swap's real amounts, ordered by currency. The
-    /// PoolManager's own `Swap` event reports the pool's swap, which is zero here because this hook
-    /// prices every swap itself, so indexers read volume from `HookSwap`, the same event ssAMMHook
-    /// emits through `BaseCustomCurve`. Both fee fields are zero: γ is charged inside expansion and
-    /// contraction, not as a hook LP fee.
+    /// @dev USDC in runs expansion, FT in runs contraction; this settles the core's output into the
+    /// PoolManager. The delta follows BaseCustomCurve: the input leg is positive and repays the hook's take,
+    /// the output leg is negative and consumes its settle. The specified leg cancels amountSpecified
+    /// exactly, since the core uses the whole exact-in input and delivers the whole exact-out output, so v4
+    /// has nothing left to swap against the empty pool.
+    /// @dev Emits HookSwap with the swap's real amounts, ordered by currency, because the PoolManager's own
+    /// Swap event reports zero here; indexers read volume from HookSwap, as for ssAMMHook. Both fee fields
+    /// are zero: the fee is charged inside expansion and contraction.
     function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         internal
         override
@@ -188,18 +174,18 @@ contract VARQHook is BaseHook, IVARQCallback {
         p.beforeSwapReturnDelta = true;
     }
 
-    /// @notice The core this hook runs its swaps against. The factory checks it names the core it
-    /// registers into.
+    /// @notice Returns the core this hook runs its swaps against; the factory checks it is the core it
+    /// registers into
     function metaVifi() external view returns (MetaVifi) {
         return i_metaVifi;
     }
 
-    /// @notice The dollar leg this hook expects on its key. The factory checks it is the core's.
+    /// @notice Returns the USDC this hook expects on its key; the factory checks it is the core's
     function usdc() external view returns (IERC20) {
         return i_usdc;
     }
 
-    /// @notice The key this hook is bound to, zero until the pool is initialized.
+    /// @notice Returns the key this hook is bound to; zero until the pool is initialized
     function poolKey() external view returns (PoolKey memory) {
         return boundKey;
     }

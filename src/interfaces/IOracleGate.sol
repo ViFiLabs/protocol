@@ -14,7 +14,7 @@ interface IOracleGate is IRateSource {
     /// @notice Emitted when the gate accepts a proven print as the currency's rate
     /// @param currencyId The currency
     /// @param rate The accepted rate, fiat per USD, WAD
-    /// @param publishedAt The proof's signed observation time
+    /// @param publishedAt The proof's signed observation time, Unix seconds
     /// @param windowTotal The move spent in the current window after this print, in bps
     event PrintAccepted(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 windowTotal);
 
@@ -59,7 +59,7 @@ interface IOracleGate is IRateSource {
     /// it can only ask the gate to judge a print that is already proven. OracleZk.publishRate calls this in
     /// the publishing transaction, and anyone may call it again, for example after a Curator retune, to
     /// re-judge a rejected print. Reverts only for an unregistered currency; a rejected print changes no
-    /// state. Moves round up to bps and accumulate as absolute moves, not net displacement
+    /// state
     /// @param currencyId The registered currency
     /// @return accepted True when the print passed the freshness, band and move-budget checks
     /// @return newRate The accepted rate, fiat per USD, WAD; zero when rejected. A proof establishes where a

@@ -14,16 +14,16 @@ uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
 uint256 constant AYC_AGE_WARN_BPS = 7_000;
 
-/// @notice The core's AYC registry, asset movements, and isolated valuation reads.
-/// @dev External library bodies execute by DELEGATECALL. The core supplies storage pointers
-/// and its immutable USDC token. Admission rows are fixed except the exposure cap, which steps
+/// @notice The core's AYC registry, asset movements, and isolated valuation reads
+/// @dev External library bodies execute by delegatecall. The core supplies storage pointers
+/// and its immutable USDC token. Admission parameters are fixed except the exposure cap, which steps
 /// inside the ramp. Listing order is payment order.
 /// A venue is silent when its valuation or timestamp read reverts or its price is older than
-/// `maxAge`. It stays at its watermark, books no gain or loss, and appears in `aycStatus`. A door
-/// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So `fund`
-/// and `delistAdapter` still use a stale venue that answers, and `deployIdle` refuses one. A venue
+/// maxAge. It stays at its watermark, books no gain or loss, and appears in aycStatus. A door
+/// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So fund
+/// and delistAdapter still use a stale venue that answers, and deployIdle refuses one. A venue
 /// that burns its own gas is not handled here.
-/// `warnAging` reports trusted venues approaching the boundary during every mark.
+/// warnAging reports trusted venues approaching the boundary during every mark
 library AycLib {
     using SafeERC20 for IERC20;
 
@@ -32,7 +32,7 @@ library AycLib {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The first listing in the core's life skips the initial bound, once, and a relisting
-    /// does not restore that exemption.
+    /// does not restore that exemption
     function listAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -70,10 +70,8 @@ library AycLib {
         emit IAYCRegistry.AdapterListed(venue, params);
     }
 
-    /// @dev A cut always passes and keeps the raise clock. A raise waits a full window after the
-    /// listing or the last raise, and both of its bounds read AUM now. AUM counts each venue at its
-    /// priced value, so a donation to a venue lifts the bounds by the bound's share of it. A step to
-    /// zero from a nonzero cap closes the venue for good: its cap is never raised again until it is delisted.
+    /// @dev A cut always passes and keeps the raise clock. A step to zero from a nonzero cap closes the
+    /// venue: its cap is never raised again until it is delisted
     function stepAdapterCap(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -101,7 +99,7 @@ library AycLib {
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
-    /// order. `marked[venue]` is zero here, so a later relisting starts with no watermark.
+    /// order. The venue's watermark is zero here, so a later relisting starts with none
     function delistAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -131,6 +129,8 @@ library AycLib {
         emit IAYCRegistry.AdapterDelisted(venue);
     }
 
+    /// @dev Deposits amount into a trusted venue within its cap. Returns the friction, which the caller
+    /// books against the float: the deposit less what the venue's value rose by, never below zero
     function deployIdle(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -173,6 +173,9 @@ library AycLib {
         }
     }
 
+    /// @dev Withdraws from venues in payment order until the core holds amount of idle USDC. Returns the
+    /// friction: what the venues consumed above what they paid. Reverts with VenueCannotPay if they
+    /// cannot cover it
     function fund(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -216,16 +219,16 @@ library AycLib {
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
     }
 
-    /// @dev Warns while a trusted venue's price age is at least 70% of `maxAge`. The caller passes
-    /// the time `snapshot` already read, so this makes no venue call.
+    /// @dev Warns while a trusted venue's price age is at least 70% of maxAge. The caller passes
+    /// the time snapshot already read, so this makes no venue call
     function warnAging(address venue, uint256 updatedAt, uint256 maxAge) internal {
         uint256 age = block.timestamp - updatedAt;
         if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IAYCRegistry.AdapterPriceAging(venue, age, maxAge);
     }
 
-    /// @dev Assign a stage-3 write-down to venues with losses that remain after stages 1 and 2.
+    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2.
     /// A venue with no trusted loss keeps its mark. Any amount caused by another asset stays
-    /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC.
+    /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC
     function lowerWatermarksForRaise(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -247,6 +250,8 @@ library AycLib {
     /*                       Valuation Functions                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev One read of every venue: the total, and each venue's value, whether it is trusted, and its
+    /// price time
     function snapshot(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -265,6 +270,7 @@ library AycLib {
         }
     }
 
+    /// @dev The AYC total, with each silent venue at its watermark
     function value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -274,8 +280,8 @@ library AycLib {
     }
 
     /// @dev One sweep for the total, the silent venues, and the frozen sum. A silent venue is frozen
-    /// until its `freezeWindow` ends after the first mark that saw it silent. Before a mark has seen
-    /// it, it is frozen unless its window is zero.
+    /// until its freezeWindow ends after the first mark that saw it silent. Before a mark has seen
+    /// it, it is frozen unless its window is zero
     function status(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -308,8 +314,8 @@ library AycLib {
         trusted = state == DataTypes.VenueState.Trusted;
     }
 
-    /// @dev The silence rule, stated once. A future price time is stale. `updatedAt` is zero when
-    /// the venue does not answer.
+    /// @dev The silence rule, stated once. A future price time is stale. updatedAt is zero when
+    /// the venue does not answer
     function readState(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -345,12 +351,12 @@ library AycLib {
     }
 
     /// @dev The core's USDC, read from the core and not passed in. The two governance doors that
-    /// need it are rare, so the call costs gas there and saves the core the bytes of an argument.
+    /// need it are rare, so the call costs gas there and saves the core the bytes of an argument
     function _usdc() private view returns (IERC20) {
         return MetaVifi(address(this)).usdc();
     }
 
-    /// @dev Idle USDC plus every venue at its priced value: the right side of the backing bound.
+    /// @dev Idle USDC plus every venue at its priced value: the right side of the backing bound
     function _aum(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         private
         view
@@ -374,9 +380,9 @@ library AycLib {
         }
     }
 
-    /// @dev A failed read is "unknown", the same as a reported zero; `fund` does not cap a
-    /// pull on either. `type(uint256).max` signals that, so the caller's own `Math.min`
-    /// against `live` is the only bound that survives it.
+    /// @dev A failed read is "unknown", the same as a reported zero; fund does not cap a pull on
+    /// either. It returns type(uint256).max, so the caller's own cap at the venue's value is the
+    /// only bound left
     function _withdrawableNow(address venue) private view returns (uint256 amount) {
         try BaseAYCAdapter(venue).withdrawableNow() returns (uint256 reported) {
             return reported;

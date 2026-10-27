@@ -4,9 +4,8 @@ pragma solidity 0.8.30;
 import {SplitLeg} from "src/tokens/SplitLeg.sol";
 
 /// @notice The reserve leg of a split, minted only by the core.
-/// @dev Everything but the type and the error is `SplitLeg`'s, and the type is what this file
-/// exists for -- see that contract for why the two legs are not one, and why the error is
-/// declared here rather than beside the gate that throws it.
+/// @dev All behaviour is SplitLeg's. The leg declares its own NotMetaVifi error so callers can name it as
+/// RT.NotMetaVifi.
 contract RT is SplitLeg {
     error NotMetaVifi();
 

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-/// @notice Rented addresses, keyed by chain. Evidence is each contract's own answer to a call.
-/// @dev USDS, sUSDS, PSM3, and the Morpho vault are Base mainnet only
-/// (`docs/sepolia-recon.md`). A constant cannot switch on `block.chainid`, so anything that
-/// must work on both chains reads the views below.
+/// @notice Third-party addresses, keyed by chain. Each comment records the contract's own answer to a call.
+/// @dev USDS, sUSDS, PSM3 and the Morpho vault exist on Base mainnet only. A constant cannot switch on
+/// block.chainid, so anything that must work on both chains reads the views below.
 library Addresses {
     uint256 internal constant BASE = 8453;
     uint256 internal constant BASE_SEPOLIA = 84532;
@@ -21,14 +20,13 @@ library Addresses {
     address internal constant CNGN = 0x46C85152bFe9f96829aA94755D9f915F9B10EF5F;
     // symbol()="USDS"
     address internal constant USDS = 0x820C137fa70C8691f0e44Dc420a5e53c168921Dc;
-    // symbol()="sUSDS", decimals()=18
+    // symbol()="sUSDS", decimals()=18. A bridged ERC-20 on Base, not a vault: asset(), deposit(), mint()
+    // and convertToShares() revert.
     address internal constant SUSDS = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
     // usdc()/usds()/susds() return the three above
     address internal constant PSM3 = 0x1601843c5E9bC251A3272907010AFa41Fa18347E;
     // name()="Steakhouse Prime USDC", symbol()="steakUSDC", asset()==USDC. A Morpho Vaults V2 vault
-    // on Base, chosen over Sky's PSM3 on depth: PSM3 is bare inventory and 1.8M reverts. Sky
-    // direct does not exist on Base (sUSDS is a bridged ERC-20: `asset()`, `deposit()`, `mint()`
-    // and `convertToShares()` revert). `maxWithdraw` and `maxRedeem` read 0 though `withdraw` works.
+    // on Base. Its maxWithdraw and maxRedeem read 0 even though withdraw works.
     address internal constant MORPHO_PRIME_USDC = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
     // A contract, not an EOA: owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
@@ -42,11 +40,11 @@ library Addresses {
     // swapper's input through it.
     // https://basescan.org/address/0x000000000022D473030F116dDEE9F6B43aC78BA3
     address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
-    // The canonical deterministic-deployment proxy, byte-identical on every chain that has it.
-    // What `forge script` uses for `new X{salt: ...}`, so it is `msg.sender` inside a mined
-    // hook's constructor. Pinned by its exact runtime bytecode, not by name.
+    // The standard deterministic-deployment proxy, byte-identical on every chain that has it.
+    // forge script deploys new X{salt: ...} through it, so it is msg.sender inside a mined
+    // hook's constructor. Pinned by its exact runtime bytecode.
     address internal constant CREATE2_PROXY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
-    // Reclaim's official verifier, an ERC1967 proxy Reclaim can upgrade. `OracleZk` checks
+    // Reclaim's official verifier, an ERC1967 proxy Reclaim can upgrade. OracleZk checks
     // proofs against it, so it is a trust anchor fixed per currency at registration.
     // https://basescan.org/address/0x8CDc031d5B7F148ab0435028B16c682c469CEfC3
     address internal constant RECLAIM_VERIFIER = 0x8CDc031d5B7F148ab0435028B16c682c469CEfC3;
@@ -65,8 +63,8 @@ library Addresses {
 
     // ======================================= Chain-resolved views =======================================
 
-    /// @notice True on Base mainnet, false on Base Sepolia. Any other chain is refused. The one
-    /// chain gate: the views below and the scripts' per-chain resolvers both reach it.
+    /// @notice True on Base mainnet, false on Base Sepolia; reverts on any other chain. Every view below gates
+    /// on it.
     function isMainnet() internal view returns (bool) {
         if (block.chainid == BASE) return true;
         if (block.chainid == BASE_SEPOLIA) return false;

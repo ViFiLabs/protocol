@@ -3,77 +3,60 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+/// @notice Interface for an AYC venue adapter: the core deposits USDC into a yield venue through it and
+/// withdraws exact USDC amounts back
 interface IBaseAYCAdapter {
-    /**
-     * @notice Deposits nominal USDC from the bound core into the venue.
-     * @dev    Core-only and nonReentrant. Increases basis before external calls. The core checks
-     *         its admission cap and reconciles actual deposit friction after this call.
-     * @param  usdcIn The nominal deposit [USDC 6d].
-     */
+    /// @notice Pulls usdcIn USDC from the core and deposits it into the venue
+    /// @dev Core only; the core approves the adapter first. Adds usdcIn to the cost basis. The venue can
+    /// deliver less value than usdcIn; the core measures that from valuationInUSDC after the call
+    /// @param usdcIn The amount, in USDC 6 dp
     function deposit(uint256 usdcIn) external;
 
-    /**
-     * @notice Pays an exact USDC amount from the venue to the named recipient.
-     * @dev    Core-only and nonReentrant. Reduces basis in proportion to capped pre-withdrawal
-     *         value, rounding basis down. Verifies exact receipt and reads value after withdrawal;
-     *         a failed read rolls back the withdrawal. Previews depend on external share prices.
-     * @param  usdcOut The exact payment [USDC 6d]; zero preserves basis.
-     * @param  to      The payment recipient.
-     * @return consumed The positive decrease of admitted value [USDC 6d], including friction.
-     */
+    /// @notice Pays exactly usdcOut USDC from the venue to to
+    /// @dev Core only. Cuts the cost basis by the share of the capped value paid out, rounded down. Reverts
+    /// unless to receives exactly usdcOut, or if the venue's value cannot be read before or after the payment
+    /// @param usdcOut The amount to pay, in USDC 6 dp; zero leaves the basis unchanged
+    /// @param to The recipient
+    /// @return consumed The fall in valuationInUSDC across the call, in USDC 6 dp; above usdcOut when the
+    /// venue charges for the withdrawal
     function withdrawExact(uint256 usdcOut, address to) external returns (uint256 consumed);
 
-    /**
-     * @notice Returns the realizable preview, capped by the admission row's gain ceiling.
-     * @dev    External previews are donation-sensitive and can revert. The ceiling bounds that
-     *         surface against remaining basis; it does not prove liquidity. Never use this return
-     *         as a settlement price or a guarantee that the venue can pay.
-     * @return value The capped preview, rounded down [USDC 6d].
-     */
+    /// @notice Returns what the position would pay out, capped at the cost basis plus the admission row's gain
+    /// ceiling
+    /// @dev Read from the venue's own preview, which the venue's rate and tokens sent to the adapter can move,
+    /// and which can revert. Never use it as a settlement price or as proof the venue can pay
+    /// @return value The value, in USDC 6 dp, rounded down
     function valuationInUSDC() external view returns (uint256 value);
 
-    /**
-     * @notice Returns when the venue's price source was last updated.
-     * @dev    Callers compare this Unix timestamp to the admission row's maximum age.
-     * @return updatedAt The source update time in Unix seconds.
-     */
+    /// @notice Returns when the venue's price source was last updated
+    /// @dev The core compares it with the admission row's maximum price age
+    /// @return updatedAt The update time, in Unix seconds
     function priceUpdatedAt() external view returns (uint256 updatedAt);
 
-    /**
-     * @notice Returns whether the withdrawal mechanism settles within the calling transaction.
-     * @dev    Admission refuses false. True does not guarantee available withdrawal liquidity.
-     * @return synchronous Whether the settlement mechanism is synchronous.
-     */
+    /// @notice Returns whether a withdrawal settles within the calling transaction
+    /// @dev Admission refuses a venue that returns false. True does not mean the venue has the liquidity
+    /// @return synchronous Whether withdrawals settle synchronously
     function isSynchronous() external view returns (bool synchronous);
 
-    /**
-     * @notice Returns the dollars the venue can pay out right now, not the venue's value.
-     * @dev    A value can exceed what the venue can actually deliver: a lending vault's
-     *         `valuationInUSDC` reads the share price, not the idle cash backing it, and an
-     *         `swapExactOut`-based venue reads a pool balance that moves independently of
-     *         the position's own value. Callers cap a pull by this before asking for it, so
-     *         one illiquid venue does not revert an exit that other venues could still cover.
-     * @return amount The USDC [6d] the venue would hand over if asked for it this block.
-     */
+    /// @notice Returns the USDC the venue could pay out now, which can be less than its value
+    /// @dev A lending vault values its shares at the share price, not at its idle cash, and a swap-based venue
+    /// pays from a pool balance that moves on its own. The core caps a pull by this, so one illiquid venue
+    /// does not revert an exit others can cover. Some venues report zero while a withdrawal would still
+    /// succeed, so treat zero as unknown, not as illiquid
+    /// @return amount The amount, in USDC 6 dp
     function withdrawableNow() external view returns (uint256 amount);
 
-    /**
-     * @notice Returns the only address permitted to move the position.
-     * @return core The constructor-bound core.
-     */
+    /// @notice Returns the core, the only address that may move the position
+    /// @return core The core
     function metaVifi() external view returns (address core);
 
-    /**
-     * @notice Returns the constructor-bound deposit and payment token.
-     * @return token The USDC token.
-     */
+    /// @notice Returns the token the adapter takes and pays out
+    /// @return token The USDC token
     function usdc() external view returns (IERC20 token);
 
-    /**
-     * @notice Returns remaining cost basis for cap and gain checks.
-     * @dev    Deposits add nominal USDC. Withdrawals remove basis proportionally to capped value.
-     *         This is not a preview or a promise of available cash.
-     * @return basis Remaining principal [USDC 6d].
-     */
+    /// @notice Returns the remaining cost basis
+    /// @dev Deposits add to it and withdrawals cut it in proportion to the capped value paid out. It caps
+    /// valuationInUSDC and the core's exposure checks; it is not a value or a promise of cash
+    /// @return basis The basis, in USDC 6 dp
     function principal() external view returns (uint256 basis);
 }

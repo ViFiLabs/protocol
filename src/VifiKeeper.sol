@@ -26,29 +26,19 @@ __      ___  __ _ _  __
                                |_|
 */
 
-/// @notice The one contract that opens PoolManager locks for ViFi's non-swap work: genesis,
-/// depth, realization and termination. Each entry opens one lock and makes one call inside it,
-/// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the swapper's own router.
-/// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
-/// lock this contract opens, so nothing passes through here but calldata and return values. The
-/// Issuer's seed and the Guarantor deposits move their legs straight from the owner to the core,
-/// never through this contract's own balance.
-/// @dev THE ISSUER CONSENTS BY SIGNATURE, A GUARANTOR BY ITS OWN CALL. The Issuer's
-/// USDC stake and seed are one Permit2 batch signature transfer whose witness is the whole
-/// `CurrencyParams` it funds and the genesis rate, so naming an address as the Issuer moves nothing
-/// it did not sign for. The one allowance this contract spends is a Guarantor's, and only from that
-/// Guarantor's own `addLiquidity`, so a standing approval to this contract can never be spent for
-/// anyone else.
-/// @dev THE GUARANTOR DOORS NAME THEIR CALLER AS THE OWNER (D115). `addLiquidity`,
-/// `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` are ungated here and pass
-/// `msg.sender` as the owner to the core, which admits only this contract, so an account can move
-/// only its own shares.
-/// @dev THE CORE ADMITS IT BY ADDRESS, NOT BY A ROLE (D112, amended 2026-09-28).
-/// `MetaVifi.setKeeper` binds this contract once, and the core's ten keeper doors and the
-/// factory's `createCurrency` admit that address alone, so no Admin lever can block them or open
-/// them to anyone else. This contract holds no role. `VifiGovernance.bindKeeper` maps its own
-/// gated entries to the roles the core used before: `createCurrency` the Curator's,
-/// `addDepth`/`removeDepth` the Allocator's.
+/// @notice The one contract that opens PoolManager locks for ViFi's non-swap work: genesis, depth,
+/// realization and termination. Each entry opens one lock for its work, so MetaVifi and the hooks never
+/// unlock. Swaps are opened by the swapper's own router.
+/// @dev Holds no funds and no state. The core settles its own PoolManager deltas inside the lock, and the
+/// Issuer's seed and Guarantor deposits move straight from the owner to the core.
+/// @dev The Issuer consents by a Permit2 signature over the currency's parameters and genesis rate, so naming
+/// an address as Issuer moves nothing it did not sign for. The only allowance this contract spends is a
+/// Guarantor's, from that Guarantor's own addLiquidity call.
+/// @dev The Guarantor entries are ungated and pass msg.sender to the core as the owner, so an account can
+/// move only its own shares.
+/// @dev The core admits this contract by the address MetaVifi.setKeeper binds once, not by a role, and the
+/// factory's createCurrency admits that address alone. VifiGovernance.bindKeeper gives createCurrency to the
+/// Curator and addDepth and removeDepth to the Allocator.
 contract VifiKeeper is IUnlockCallback {
     using SafeERC20 for IERC20;
 
@@ -56,8 +46,8 @@ contract VifiKeeper is IUnlockCallback {
     /*                    Structs Definitions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Which call `unlockCallback` makes inside the lock. Append-only: an ordinal is
-    /// never reused or reordered (AGENTS.md section 12).
+    /// @notice Which call unlockCallback makes inside the lock. Append-only: an ordinal is never reused or
+    /// reordered.
     enum Op {
         CreateCurrency,
         AddDepth,
@@ -73,13 +63,11 @@ contract VifiKeeper is IUnlockCallback {
         SweepssAMM
     }
 
-    /// @notice The Issuer's signed consent to fund one currency's genesis: a
-    /// Permit2 `PermitBatchWitnessTransferFrom` of USDC then rwaFiat, whose witness is the whole
-    /// `CurrencyParams` and the genesis rate.
-    /// @dev Both amounts are caps. The USDC stake pulls exactly `GenesisMath.issuerUsdc` and the
-    /// seed exactly `ViFiFactory.seedAmounts`, and neither may exceed its cap. `signature` is the
-    /// Issuer's ECDSA signature, or whatever its EIP-1271 `isValidSignature` accepts (empty for a
-    /// Safe that approved the digest on-chain).
+    /// @notice The Issuer's signed consent to fund one currency's genesis: a Permit2 batch witness transfer of
+    /// USDC then rwaFiat, whose witness is the whole CurrencyParams and the genesis rate.
+    /// @dev Both amounts are caps. The pull takes exactly the USDC stake and the seed the factory computes,
+    /// and neither may exceed its cap. signature is the Issuer's ECDSA signature, or whatever its EIP-1271
+    /// isValidSignature accepts (empty for a Safe that approved the digest on-chain).
     struct IssuerPermit {
         uint256 usdcAmount;
         uint256 rwaAmount;
@@ -88,13 +76,13 @@ contract VifiKeeper is IUnlockCallback {
         bytes signature;
     }
 
-    /// @notice `unlockCallback` was called by something other than the PoolManager.
+    /// @notice unlockCallback was called by something other than the PoolManager.
     error NotPoolManager();
-    /// @notice `VifiGovernance` does not admit `caller` at `selector` right now.
+    /// @notice VifiGovernance does not admit caller at selector right now.
     error NotAuthorized(address caller, bytes4 selector);
-    /// @notice `declareTermination` was called by an address that is not a Curator.
+    /// @notice declareTermination was called by an address that is not a Curator.
     error NotCurator(address caller);
-    /// @notice A genesis lowered `navL()` by more than the rounding allows.
+    /// @notice A genesis lowered navL by more than the rounding allows.
     error GenesisDilutesVault(uint256 navBefore, uint256 navAfter);
     /// @notice The core's USDC rose by less than the Issuer's stake.
     error IssuerStakeShort(uint256 expected, uint256 received);
@@ -103,18 +91,17 @@ contract VifiKeeper is IUnlockCallback {
     /*                    Constant Variables                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The EIP-712 type of the Issuer's witness: every field of `ViFiFactory.CurrencyParams`,
-    /// in order, so a wallet shows the Issuer each parameter it consents to.
+    /// @dev The EIP-712 type of the Issuer's witness: every field of ViFiFactory.CurrencyParams, in order, so a
+    /// wallet shows the Issuer each parameter it consents to.
     string internal constant CURRENCY_PARAMS_TYPE =
         "CurrencyParams(string currencyName,address rwaFiat,address rateSource,address issuer,uint256 provision,uint256 premium,uint256 buffer,uint256 gamma,uint256 thetaMin,uint256 alphaBps,uint256 ssammA,uint256 ssammFee,address ssammHook,address varqHook,uint24 vpammFee,int24 vpammTickSpacing)";
     bytes32 internal constant CURRENCY_PARAMS_TYPEHASH = keccak256(bytes(CURRENCY_PARAMS_TYPE));
-    /// @dev The witness: the params, and the `O_R` the genesis is built at. The rate is not a
-    /// param, because the Curator's batch sets it on the gate, so the Issuer signs it here.
+    /// @dev The witness: the params and the oracle rate the genesis is built at. The rate is not a param,
+    /// because the Curator's batch sets it on the gate, so the Issuer signs it here.
     string internal constant SEED_CONSENT_TYPE = "SeedConsent(CurrencyParams params,uint256 genesisRate)";
     bytes32 internal constant SEED_CONSENT_TYPEHASH =
         keccak256(abi.encodePacked(SEED_CONSENT_TYPE, CURRENCY_PARAMS_TYPE));
-    /// @dev The most `navL()` may fall across a genesis: 1 raw USDC unit (0.000001 USDC), from the
-    /// floor `navL()` takes. The Airlock fixture falls by exactly this.
+    /// @dev The most navL may fall across a genesis, USDC 6 dp: the rounding of navL itself.
     uint256 internal constant GENESIS_NAV_TOLERANCE = 1;
     /// @dev Permit2's witness type string: the witness's type, then its nested types in EIP-712
     /// alphabetical order.
@@ -162,27 +149,15 @@ contract VifiKeeper is IUnlockCallback {
     /*                    External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Canon's admission: registers a currency through the factory and seeds its ssAMM
-    /// inside one lock, so the core can mint its vpAMM position directly and `S_G > 0` from birth
-    /// (D116, `core-maths.md:534`). Curator-gated.
-    /// @dev THE ISSUER CONSENTS BY SIGNATURE, NEVER BY ALLOWANCE. `permit` is the Issuer's
-    /// Permit2 `PermitBatchWitnessTransferFrom` of USDC and `p.rwaFiat` to this contract, whose
-    /// witness is the EIP-712 hash of `p` itself and the genesis rate: it funds this currency, with these
-    /// parameters, at this rate, once, before its deadline. A Curator who names an address that
-    /// did not sign, changes any field after it did, or registers the gate at another rate, is
-    /// refused by Permit2. Permit2 checks an Issuer with code through EIP-1271, so a Safe
-    /// Issuer signs the same typed data as an EOA.
-    /// @dev THE ISSUER ALSO PAYS `U_issuer`, 10% OF THE PROVISION IN USDC: see
-    /// `MetaVifi.registerCurrency`. The lock reverts `IssuerStakeShort` if the core's USDC rose by
-    /// less than that, and `GenesisDilutesVault` if `navL()` fell across the genesis.
-    /// @dev The rwaFiat amount is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal
-    /// scale, so it is known only once `createCurrency` has initialized the pool: both pulls run
-    /// inside the lock, after registration, straight from `p.issuer` to the core. The `W_F` leg is
-    /// the one `registerCurrency` minted and kept on the core.
-    /// Both go in through the ordinary `MetaVifi.addLiquidity`, with the Issuer as owner, so the
-    /// genesis shares are ordinary shares and subject to `tau` like any other.
-    /// @dev A SCHEDULED ADMISSION MUST OUTLIVE ITS DELAY: through `VifiGovernance.execute`, the
-    /// permit's deadline has to fall after the Curator's execution delay.
+    /// @notice Registers a currency through the factory and seeds its ssAMM with the Issuer's funds, inside one
+    /// lock. Curator only.
+    /// @dev The Issuer consents by signature, never by allowance: permit funds this currency, with these
+    /// parameters, at this genesis rate, once, before its deadline. Permit2 refuses an Issuer that did not
+    /// sign, a changed field or another rate, and checks an Issuer with code through EIP-1271.
+    /// @dev The Issuer also pays a USDC stake of 10% of the provision. Reverts with IssuerStakeShort if the
+    /// core's USDC rose by less, and GenesisDilutesVault if navL fell across the genesis.
+    /// @dev The seed enters as ordinary Guarantor shares owned by the Issuer, under the same cooldown as any
+    /// other. A scheduled admission's permit deadline must fall after the Curator's execution delay.
     function createCurrency(ViFiFactory.CurrencyParams calldata p, IssuerPermit calldata permit)
         external
         onlyGovernance
@@ -191,7 +166,7 @@ contract VifiKeeper is IUnlockCallback {
         id = abi.decode(_run(Op.CreateCurrency, abi.encode(p, permit)), (bytes32));
     }
 
-    /// @notice Canon's P7 (`MetaVifi.addDepth`) inside one lock. Allocator-gated.
+    /// @notice Runs MetaVifi.addDepth inside one lock. Allocator only.
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
         onlyGovernance
@@ -200,7 +175,7 @@ contract VifiKeeper is IUnlockCallback {
         (rPooled, fPooled) = abi.decode(_run(Op.AddDepth, abi.encode(id, usdcFromHub)), (uint256, uint256));
     }
 
-    /// @notice Canon's P8 (`MetaVifi.removeDepth`) inside one lock. Allocator-gated.
+    /// @notice Runs MetaVifi.removeDepth inside one lock. Allocator only.
     function removeDepth(bytes32 id, uint256 rOut)
         external
         onlyGovernance
@@ -209,23 +184,21 @@ contract VifiKeeper is IUnlockCallback {
         (rExercised, usdcToHub) = abi.decode(_run(Op.RemoveDepth, abi.encode(id, rOut)), (uint256, uint256));
     }
 
-    /// @notice Canon's stage 3a (`MetaVifi.realizeForLoss`) inside a fresh lock. Permissionless.
-    /// @dev The core admits it only from this contract, for `markYield`'s reason (D114).
+    /// @notice Runs MetaVifi.realizeForLoss inside a fresh lock. Permissionless.
+    /// @dev The core admits it only from this contract, for the same reason as markYield.
     function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
         (realized, unmet) = abi.decode(_run(Op.RealizeForLoss, ""), (uint256, uint256));
     }
 
-    /// @notice `MetaVifi.markYield` inside a fresh lock. Permissionless.
-    /// @dev An escalating mark runs the raise, which unwinds depth and prices the collateral
-    /// door off live reserves, so the core admits it only from this contract and this entry opens
-    /// a fresh lock for it: nothing can move the vpAMM ahead of the reads in the same lock.
+    /// @notice Runs MetaVifi.markYield inside a fresh lock. Permissionless.
+    /// @dev A mark can unwind depth and read live pool reserves, so the core admits it only from this
+    /// contract, in a fresh lock: nothing can move the vpAMM ahead of its reads in the same lock.
     function markYield() external returns (uint256 y) {
         y = abi.decode(_run(Op.MarkYield, ""), (uint256));
     }
 
-    /// @notice The governance door: the Curator closes a currency the Guardian has co-signed. The
-    /// core requires this contract and the co-sign; this entry requires the Curator and names them,
-    /// so the chain still shows which two roles acted.
+    /// @notice The Curator terminates a currency the Guardian has co-signed. The core requires this contract
+    /// and the co-sign; this entry requires a Curator and emits its address, so the chain shows both roles.
     /// @dev Checks isCurator rather than canCall: termination is not a timelocked action, so the
     /// Curator's execution delay does not apply.
     function declareTermination(bytes32 id) external returns (uint256 vaultTake) {
@@ -242,11 +215,10 @@ contract VifiKeeper is IUnlockCallback {
             abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (DataTypes.ThetaOutcome, uint256));
     }
 
-    /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller. Pulls
-    /// both legs from the caller onto the core, then makes the deposit inside one lock. The caller
-    /// approves this contract for `ftAmount` FT and `fiatAmount` rwaFiat beforehand. Permissionless.
-    /// @dev THE LEGS GO STRAIGHT TO THE CORE, before the lock opens, so this contract never holds
-    /// them. The core approves the hook for exactly these amounts and the hook takes both in full.
+    /// @notice A Guarantor deposit into id's ssAMM for shares owned by the caller. Pulls both legs from the
+    /// caller onto the core, then makes the deposit inside one lock. The caller approves this contract for
+    /// ftAmount FT and fiatAmount rwaFiat beforehand. Permissionless.
+    /// @dev The legs go straight to the core before the lock opens, so this contract never holds them.
     /// @return shares The shares minted to the caller.
     function addLiquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
         external
@@ -259,16 +231,15 @@ contract VifiKeeper is IUnlockCallback {
             abi.decode(_run(Op.AddLiquidity, abi.encode(id, msg.sender, ftAmount, fiatAmount, minShares)), (uint256));
     }
 
-    /// @notice Canon's Guarantor cooldown for the caller's own shares (`core-maths.md:514`): their
-    /// rent settles, `shares` leave `S_G` and `tau` starts. Permissionless.
-    /// @return unlockAt When `removeLiquidity` can pay the caller's pending shares.
+    /// @notice Starts the caller's exit: settles their rent and moves shares to pending, which starts the
+    /// cooldown. Permissionless.
+    /// @return unlockAt When removeLiquidity can pay the caller's pending shares.
     function requestRemoveLiquidity(bytes32 id, uint256 shares) external returns (uint256 unlockAt) {
         unlockAt = abi.decode(_run(Op.RequestRemoveLiquidity, abi.encode(id, msg.sender, shares)), (uint256));
     }
 
-    /// @notice Canon's release (`core-maths.md:515`): pays the caller the pro-rata slice of both
-    /// ssAMM reserves their pending shares own, after `tau`. The hook pays the caller directly.
-    /// Permissionless: exit is a right, never a permission (`:538`).
+    /// @notice Pays the caller their pro-rata share of both ssAMM reserves for their pending shares, once the
+    /// cooldown has run. The hook pays the caller directly. Permissionless.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
     function removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)
@@ -280,25 +251,25 @@ contract VifiKeeper is IUnlockCallback {
         );
     }
 
-    /// @notice The caller's in-kind claim on a TERMINATED currency's G-book: all their shares,
-    /// active and pending, paid pro-rata in both legs with no `tau` (D117). Permissionless.
+    /// @notice Pays the caller their pro-rata share of a terminated currency's ssAMM reserves, for all their
+    /// shares, active and pending, with no cooldown. Permissionless.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
     function claimBook(bytes32 id) external returns (uint256 ftOut, uint256 fiatOut) {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
-    /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the
-    /// core's parked book, the rwaFiat to the Issuer. Permissionless.
-    /// @return ftToZF The FT credited to `Z_F`, WAD.
+    /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the core's parked
+    /// FT book, the rwaFiat to the Issuer. Permissionless.
+    /// @return ftToZF The FT credited to the parked FT book, WAD.
     /// @return fiatToIssuer The rwaFiat paid to the Issuer.
     function sweepssAMM(bytes32 id) external returns (uint256 ftToZF, uint256 fiatToIssuer) {
         (ftToZF, fiatToIssuer) = abi.decode(_run(Op.SweepssAMM, abi.encode(id)), (uint256, uint256));
     }
 
     /// @notice The PoolManager's callback: makes the one call the entry asked for, inside the lock.
-    /// @dev Only the PoolManager may call it, and it calls back only the address that called
-    /// `unlock`, so the payload is always one this contract encoded.
+    /// @dev Only the PoolManager may call it, and it calls back only the address that called unlock, so the
+    /// payload is always one this contract encoded.
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
@@ -355,9 +326,9 @@ contract VifiKeeper is IUnlockCallback {
     /*                    Internal functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Registration, then the Issuer's stake and genesis seed, in the one lock `createCurrency`
-    /// opened (D116). `minShares` is 1: the Issuer is the book's first depositor, so the deposit
-    /// mints `D` less the hook's `SSAMM_MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
+    /// @dev Registration, then the Issuer's stake and genesis seed, in the one lock createCurrency opened.
+    /// minShares is 1 because the Issuer is the book's first depositor in this lock, so no one can deposit
+    /// ahead of it.
     function _createCurrency(ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit)
         internal
         returns (bytes32 id)
@@ -371,10 +342,9 @@ contract VifiKeeper is IUnlockCallback {
         if (navAfter + GENESIS_NAV_TOLERANCE < navBefore) revert GenesisDilutesVault(navBefore, navAfter);
     }
 
-    /// @dev Pulls the Issuer's USDC stake, then its rwaFiat seed, in one Permit2 batch. USDC goes
-    /// first so it is on the core before the untrusted token's `transferFrom` runs.
-    /// `registerCurrency` netted the stake out of the float's debit, so the core's USDC must rise by
-    /// at least the stake: `navL()` reads no balance and would not notice a short pull.
+    /// @dev Pulls the Issuer's USDC stake, then its rwaFiat seed, in one Permit2 batch. USDC goes first so it
+    /// is on the core before the untrusted token's transferFrom runs. The core has already counted the stake
+    /// against the float and navL reads no balance, so the balance check is what catches a short pull.
     function _pullIssuer(ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit, bytes32 id, uint256 rwaAmount)
         internal
     {
@@ -401,15 +371,14 @@ contract VifiKeeper is IUnlockCallback {
         if (received < stake) revert IssuerStakeShort(stake, received);
     }
 
-    /// @dev The EIP-712 struct hash of the Issuer's witness for `p`. The rate is the gate's for
-    /// `id`, which `factory.createCurrency` read in this same call to build the genesis.
+    /// @dev The EIP-712 struct hash of the Issuer's witness for p. The rate is the gate's rate for id, which
+    /// factory.createCurrency read in this same call to build the genesis.
     function _seedConsentHash(ViFiFactory.CurrencyParams memory p, bytes32 id) internal view returns (bytes32) {
         return keccak256(abi.encode(SEED_CONSENT_TYPEHASH, _currencyParamsHash(p), IRateSource(p.rateSource).rate(id)));
     }
 
-    /// @dev The EIP-712 struct hash of `p`. Encoded in two halves because sixteen fields and the
-    /// type hash exceed the stack; every field is one static word, so the concatenation is the
-    /// same bytes as one `abi.encode`.
+    /// @dev The EIP-712 struct hash of p. Encoded in two halves because sixteen fields and the type hash
+    /// exceed the stack; every field is one static word, so the concatenation equals one abi.encode.
     function _currencyParamsHash(ViFiFactory.CurrencyParams memory p) internal pure returns (bytes32) {
         bytes memory head = abi.encode(
             CURRENCY_PARAMS_TYPEHASH,
@@ -432,8 +401,8 @@ contract VifiKeeper is IUnlockCallback {
         return poolManager.unlock(abi.encode(op, args));
     }
 
-    /// @dev `MetaVifi._onlyGovernance`'s gate: one `canCall`, `immediate` required, so a scheduled
-    /// call through `VifiGovernance.execute` passes too.
+    /// @dev The same gate as the core's: one canCall with immediate required, which a scheduled call
+    /// through VifiGovernance.execute also passes.
     function _onlyGovernance() internal view {
         (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
         if (!immediate) revert NotAuthorized(msg.sender, msg.sig);

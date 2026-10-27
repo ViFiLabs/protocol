@@ -13,38 +13,25 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
-/// @notice The bodies of the core's four Guarantor liquidity doors (D115-D117): a subset of
-/// `MetaVifi`'s own logic, split out so `MetaVifi` carries only one-line forwarders under EIP-170.
-/// @dev IT IS LINKED TO `MetaVifi` AS AN EXTERNAL LIBRARY. Its functions are `external`, so solc
-/// leaves a link placeholder in `MetaVifi`'s bytecode for each call site (four), and the deploy
-/// links this library's address into them (`Deploy.checkLibraryLinks` checks it holds code). The
-/// code runs as `MetaVifi`, on `MetaVifi`'s storage: `address(this)` is the core here, so the
-/// approvals and the hook calls are the core's own. `external` IS THE LEVER, as in `AirlockLib`:
-/// an `internal` library function is inlined into its caller and saves nothing.
-/// @dev THE HOOK IS READ OFF THE ENTRY'S OWN `ssammKey`. `registerCurrency` refused a key whose
-/// hook does not report that exact key as its own, so the address reached here is the hook that
-/// prices this currency's ssAMM and nothing else.
-/// @dev THE LEGS ARE NAMED `ft` AND `fiat` HERE AND `0` AND `1` ON THE HOOK. v4 sorts a key's
-/// currencies by address, so which leg is `currency0` is a fact about the FT's address, read off
-/// the key rather than assumed.
-/// @dev EVERY ENTRY ASSUMES AN OPEN LOCK. VifiKeeper opens it (D104); the hook settles against the
-/// PoolManager inline and never unlocks (D115).
+/// @notice The bodies of the core's Guarantor liquidity functions, split out to keep MetaVifi under the
+/// contract size limit
+/// @dev An external library, so its code runs as the core and on the core's storage: the approvals and hook
+/// calls are the core's own. Every function runs inside a PoolManager lock VifiKeeper opens; the hook
+/// settles inline and does not unlock. The hook is read off the currency's own ssammKey, which
+/// registration checked. Legs are named ft and fiat here and mapped to the key's currency order, which
+/// depends on the FT's address
 library GuarantorLib {
     using SafeERC20 for IERC20;
 
-    /// @notice `addLiquidity` minted fewer shares than the caller's floor.
-    /// @param shares The shares the deposit minted.
-    /// @param minShares The floor the caller named.
+    /// @notice addLiquidity minted fewer shares than the caller's floor
+    /// @param shares The shares the deposit minted
+    /// @param minShares The floor the caller named
     error SharesBelowMinimum(uint256 shares, uint256 minShares);
 
-    /// @dev The core approves the hook for exactly the two legs, since the hook settles each with
-    /// `transferFrom` on the core, and the shares are measured off the owner's row because the
-    /// base's `addLiquidity` returns a `BalanceDelta`, not a share count. The approvals are spent
-    /// in full: the hook takes both amounts as offered.
-    /// @dev A TERMINATED CURRENCY REFUSES THE DEPOSIT, with the core's own `CurrencyTerminated`: its
-    /// book only pays out after Theorem 2, through `claimBook`. The check lives here rather than as
-    /// a core modifier for EIP-170. A pause does NOT refuse it: a deposit adds depth and moves no
-    /// custodied dollar, which is what the Guardian's stop is for.
+    /// @dev Deposits both legs into the ssAMM for owner and returns the shares minted, measured off the
+    /// owner's row. The core approves the hook for exactly the two amounts, which the hook takes in full.
+    /// Reverts with CurrencyTerminated on a terminated currency. A pause does not block it: a deposit moves
+    /// no custodied dollar
     function addLiquidity(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
@@ -79,7 +66,7 @@ library GuarantorLib {
         if (shares < minShares) revert SharesBelowMinimum(shares, minShares);
     }
 
-    /// @dev Moves no token: the request only re-labels shares on the hook.
+    /// @dev Moves owner's shares to pending and starts the commitment lock. Moves no token
     function requestRemoveLiquidity(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
@@ -89,8 +76,8 @@ library GuarantorLib {
         return ssAMMHook(address(CoreLib.currency(currencies, id).ssammKey.hooks)).requestRemoveLiquidity(owner, shares);
     }
 
-    /// @dev The hook pays the owner directly, so nothing passes through the core. The floors are
-    /// mapped to key order before the call and the payout back to `(ft, fiat)` after it.
+    /// @dev Pays out owner's pending shares once the commitment lock has run. The hook pays the owner
+    /// directly, so nothing passes through the core
     function removeLiquidity(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
@@ -118,9 +105,8 @@ library GuarantorLib {
         (ftOut, fiatOut) = ftIs0 ? (out0, out1) : (out1, out0);
     }
 
-    /// @dev THE TERMINATION CHECK IS THE WHOLE REASON THIS DOOR IS SAFE. `claimBook` skips `tau`,
-    /// so on a live currency it would be a way round the commitment lock; it opens only once
-    /// Theorem 2 has run (D117), and it refuses with the core's own `NotTerminated`.
+    /// @dev Pays owner's share of a terminated currency's ssAMM book. Reverts with NotTerminated on a live
+    /// currency: the claim skips the commitment lock, so the termination check is what keeps it safe
     function claimBook(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address owner)
         external
         returns (uint256 ftOut, uint256 fiatOut)
@@ -132,10 +118,8 @@ library GuarantorLib {
         (ftOut, fiatOut) = V4Currency.unwrap(key.currency0) == address(c.ft) ? (out0, out1) : (out1, out0);
     }
 
-    /// @dev The sweep's legs land by kind, not by key order: the FT on the core, where it books
-    /// into `Z_F`, and the rwaFiat on the Issuer, since the core keeps no rwaFiat book and the
-    /// Issuer seeded the G-book. Live and terminated currencies alike: the last exit that
-    /// leaves the locked row as sole owner is usually a post-termination `claimBook`.
+    /// @dev Sweeps the ssAMM value no Guarantor share owns: the fiat tokens to the core's parked fiat, and
+    /// the rwaFiat to the Issuer, who seeded the book. Runs on live and terminated currencies alike
     function sweep(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id)
         external
         returns (uint256 ftToZF, uint256 fiatToIssuer)
