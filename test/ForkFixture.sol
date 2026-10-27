@@ -398,7 +398,7 @@ abstract contract ForkFixture is Test {
     /// back through the lens could agree with a wrong lens. The literal expectations in the
     /// suites (`GENESIS_BUFFER`, `PROVISION / 2`, ...) are what pin this to canon.
     function _cU(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;
@@ -422,12 +422,12 @@ abstract contract ForkFixture is Test {
     /// layer owns them now. Restated rather than read back through the lens for `_cU`'s reason,
     /// so a test cannot agree with a wrong lens.
     function _pR(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
     function _rho(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), c.vpammKey.toId());
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
         uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96); // amount1 per amount0, WAD
@@ -493,7 +493,7 @@ abstract contract ForkFixture is Test {
     /// PoolManager too, as the ssAMM's FT reserve, so the PoolManager's balance alone is no longer
     /// `Y_F`.
     function _vpammFt(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         return c.ft.balanceOf(Addresses.POOL_MANAGER)
             - pm.balanceOf(address(c.ssammKey.hooks), uint256(uint160(address(c.ft))));

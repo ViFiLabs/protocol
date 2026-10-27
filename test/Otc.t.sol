@@ -13,6 +13,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Canon's OTC routing (call 2026-09-23): the shared entry branches into the parked-book
 /// rows on a strict, direction-aware trigger, prices at the effective FMR, and never takes a
@@ -106,13 +107,13 @@ contract OtcTest is ForkFixture {
 
     /// @dev The `Z_F` floor level: `floorZF x genesis Z_F`, the level the fill may not cross.
     function _floorZF(bytes32 ccy) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         return Math.mulDiv(meta.otc(ccy).floorZF, _genesisZF(ccy), 1e18);
     }
 
     /// @dev Genesis `Z_F`, recomputed the way the library does.
     function _genesisZF(bytes32 ccy) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         return GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
     }
 
@@ -443,14 +444,14 @@ contract OtcTest is ForkFixture {
         (uint256 usdIn, uint256[6] memory want) = _setupForward(ccy, premiumLimit, floorZFWad);
         if (usdIn == 0) return; // this corner left no room to fill; skip rather than assert a vacuous zero
 
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         uint256 zFBefore = c.zF;
         uint256 hUBefore = c.hU;
         uint256 qUBefore = c.qU;
         uint256 bUBefore = c.bU;
         uint256 ftOut = _asRouter(ccy, usdIn, user, true);
 
-        MetaVifi.Currency memory c2 = meta.currency(ccy);
+        DataTypes.Currency memory c2 = meta.currency(ccy);
         assertEq(ftOut, want[4], "ftOut matches the reference");
         assertEq(zFBefore - c2.zF, want[4], "Z_F fell by exactly ftOut");
         assertEq(c2.hU - hUBefore, want[0] - want[1], "H_U rose by filled - fee");
@@ -467,7 +468,7 @@ contract OtcTest is ForkFixture {
         internal
         returns (uint256 usdIn, uint256[6] memory want)
     {
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         uint256 rate = c.rateSource.rate(ccy);
         uint256 pRNow = _pR(meta, ccy);
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
@@ -512,14 +513,14 @@ contract OtcTest is ForkFixture {
         (uint256 fiatIn, uint256[6] memory want) = _setupReverse(ccy, premiumLimit);
         if (fiatIn == 0) return;
 
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         uint256 zFBefore = c.zF;
         uint256 hUBefore = c.hU;
         uint256 qUBefore = c.qU;
         uint256 bUBefore = c.bU;
         uint256 usdcOut = _asRouter(ccy, fiatIn, user, false);
 
-        MetaVifi.Currency memory c2 = meta.currency(ccy);
+        DataTypes.Currency memory c2 = meta.currency(ccy);
         assertEq(usdcOut, want[4], "usdcOut matches the reference");
         assertEq(c2.zF - zFBefore, fiatIn, "Z_F rose by exactly the fiat taken");
         // H_U falls by the gross USDC (filled priced down from WAD fiat, not filled itself,
@@ -538,7 +539,7 @@ contract OtcTest is ForkFixture {
         internal
         returns (uint256 fiatIn, uint256[6] memory want)
     {
-        MetaVifi.Currency memory c = meta.currency(ccy);
+        DataTypes.Currency memory c = meta.currency(ccy);
         uint256 pRNow = _pR(meta, ccy);
         // Pin the oracle low enough that the mirror trigger crosses regardless of premiumLimit.
         uint256 rate = pRNow / 2;
@@ -646,7 +647,7 @@ contract OtcTest is ForkFixture {
 
         (uint256 ftOutTarget, uint256 cap, uint256[6] memory want) = _setupForwardExactOut(id3);
 
-        MetaVifi.Currency memory c = meta.currency(id3);
+        DataTypes.Currency memory c = meta.currency(id3);
         fundUSDC(address(router), cap); // ample: exact-out pays what the swap ends up owing
         uint256 zFBefore = c.zF;
         uint256 hUBefore = c.hU;
@@ -655,7 +656,7 @@ contract OtcTest is ForkFixture {
 
         uint256 ftOut = router.expand(id3, int256(ftOutTarget), user);
 
-        MetaVifi.Currency memory c2 = meta.currency(id3);
+        DataTypes.Currency memory c2 = meta.currency(id3);
         assertEq(ftOut, ftOutTarget, "the whole target was delivered, with nothing left for the pool leg");
         assertEq(zFBefore - c2.zF, want[4], "Z_F fell by exactly the clipped otcFt");
         assertEq(c2.hU - hUBefore, want[0] - want[1], "H_U rose by filled - fee, the UNCLIPPED booking");
@@ -670,7 +671,7 @@ contract OtcTest is ForkFixture {
         internal
         returns (uint256 ftOutTarget, uint256 cap, uint256[6] memory want)
     {
-        MetaVifi.Currency memory c = meta.currency(id3);
+        DataTypes.Currency memory c = meta.currency(id3);
         uint256 rate = c.rateSource.rate(id3);
         uint256 pRNow = _pR(meta, id3);
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
@@ -747,7 +748,7 @@ contract OtcTest is ForkFixture {
         _fillFloat(GENESIS_FLOAT);
         meta.pushToHub(id4, 1_000e6);
 
-        MetaVifi.Currency memory c = meta.currency(id4);
+        DataTypes.Currency memory c = meta.currency(id4);
         uint256 pRNow = _pR(meta, id4);
         uint256 rate = pRNow / 2; // pins the mirror trigger crossed regardless of premiumLimit
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
@@ -774,7 +775,7 @@ contract OtcTest is ForkFixture {
 
         uint256 usdcOut = router.contract_(id4, int256(usdcOutTarget), user);
 
-        MetaVifi.Currency memory c2 = meta.currency(id4);
+        DataTypes.Currency memory c2 = meta.currency(id4);
         assertEq(usdcOut, usdcOutTarget, "the whole target was delivered, with nothing left for the pool leg");
         assertEq(c2.zF - zFBefore, want[0], "Z_F rose by the UNCLIPPED filled fiat");
         // H_U falls by gross = fee + the UNCLIPPED otcUsdc, then is refunded the clip's overshoot
@@ -844,7 +845,7 @@ contract OtcTest is ForkFixture {
     }
 
     function _escrow() internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return c.sU + c.hU + c.qU + c.bU;
     }
 }

@@ -161,7 +161,7 @@ contract VARQHookTest is ForkFixture {
     function _hookSwap(Vm.Log[] memory logs) internal view returns (int128 usdcAmt, int128 ftAmt, address sender) {
         bytes32 topic = keccak256("HookSwap(bytes32,address,int128,int128,uint128,uint128)");
         uint256 found;
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].emitter != address(varqHook) || logs[i].topics[0] != topic) continue;
             found++;
@@ -222,7 +222,7 @@ contract VARQHookTest is ForkFixture {
     /// @notice Genesis binds the hook to the registered key and the currency id; a second key
     /// naming the same hook is refused.
     function test_initialize_bindsOnceAndRefusesARivalKey() public {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         assertEq(
             PoolId.unwrap(varqHook.poolKey().toId()), PoolId.unwrap(c.varqKey.toId()), "the hook's key is the entry's"
         );

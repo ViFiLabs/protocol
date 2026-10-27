@@ -40,7 +40,7 @@ contract MarkGainBookedTest is AycFixture {
     }
 
     function _booked() internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return meta.aU() + meta.tU() + c.sU + c.hU + c.qU + c.bU;
     }
 

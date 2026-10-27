@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {FT} from "src/tokens/FT.sol";
+import {RT} from "src/tokens/RT.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+
 library DataTypes {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         AYC types                          */
@@ -128,5 +133,39 @@ library DataTypes {
         Checkpointed, // a new breach was recorded and the grace window started
         Curing, // a recorded breach is still inside its grace window
         Closed // the grace window passed; enforceTermination terminates the currency on this outcome
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Registry types                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One currency's registry entry
+    /// @dev The field order is the storage layout: append new fields at the end, never insert or reorder.
+    /// currency(id) copies the whole struct, so add new per-currency state as a mapping where possible
+    struct Currency {
+        FT ft; // the currency's fiat token
+        RT rt; // its redemption token
+        IRateSource rateSource; // the oracle for its reference rate
+        PoolKey vpammKey; // the vpAMM pool, fiat token against redemption token
+        bool ftIsCurrency0; // whether the fiat token is currency0 in vpammKey
+        PoolKey ssammKey; // the ssAMM pool, fiat token against the Issuer's rwaFiat
+        address rwaFiat; // the Issuer's real-world fiat token
+        address issuer; // the Issuer
+        uint256 provision; // the genesis provision, USDC 6 dp
+        uint256 premium; // the vpAMM's opening price, WAD, above zero
+        uint256 buffer; // the share of the provision held as headroom at genesis, WAD, below 1
+        uint256 gamma; // the fee rate, WAD
+        uint256 alphaBps; // the vault's share of the fee, bps; the Guarantor is owed the rest
+        uint256 genesisOr; // the reference rate genesis was built at, WAD
+        uint256 sU; // dollars escrowed behind the currency's tokens, USDC 6 dp
+        uint256 zF; // parked fiat tokens, WAD
+        uint256 zR; // parked redemption tokens, WAD
+        uint256 hU; // the hub: dollars committed to the currency and not yet used, USDC 6 dp
+        uint256 qU; // the vault's share of fees, USDC 6 dp
+        uint256 bU; // the Guarantor's share of fees, owed as rent, USDC 6 dp
+        bool terminated; // true once the currency is terminated; it then only pays claims
+        uint256 lockedD; // the rate fixed at termination, which every claim settles at, WAD
+        PoolKey varqKey; // the VARQ pool, USDC against the fiat token, where expansions and contractions run
+        uint256 xR; // redemption tokens the core holds in its vpAMM position, WAD
     }
 }

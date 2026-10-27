@@ -342,7 +342,7 @@ library WaterfallLib {
     /// @dev Read every venue once under AycLib's silent-venue posture. Total backing and each
     /// venue's value use that snapshot.
     function markYield(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         uint256 aU,
@@ -417,7 +417,7 @@ library WaterfallLib {
     /// carries the other's locals: the optimizer-off, `viaIR`-off build `forge coverage` compiles
     /// with has 16 reachable slots and the two paths together do not fit in one.
     function _markLoss(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
@@ -445,7 +445,7 @@ library WaterfallLib {
     /// @dev The risen-valuation branch of `markYield`: the gain split pro rata to the live escrow
     /// and credited to each non-terminated `sU`. Split out for the reason `_markLoss` is.
     function _markGain(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
@@ -467,7 +467,7 @@ library WaterfallLib {
         if (eTotal == 0) return (0, ctx.aU);
 
         for (uint256 i = 0; i < n; i++) {
-            MetaVifi.Currency storage c = currencies[currencyIds[i]];
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
             if (c.terminated) continue; // held static awaiting collection
             uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
             c.sU += share;
@@ -481,7 +481,7 @@ library WaterfallLib {
     /// stages in canon's order, `C_U` last. Split from `markYield` so that frame keeps only its own
     /// locals; `need` and `fromFloat` are this function's, which is the tighter of the two frames.
     function _vaultClaim(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 residual,
         uint256 aU
@@ -500,7 +500,7 @@ library WaterfallLib {
     /// `markYield` above reaches the same body through the private form, which keeps its three
     /// stage drains as internal jumps rather than three more `DELEGATECALL`s.
     function absorbStage(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 need,
         MetaVifi.VaultStage stage
@@ -547,7 +547,7 @@ library WaterfallLib {
     /// of -- a share nothing proportions. Skipping the entry keeps the weight set and the debit
     /// set in agreement.
     function _absorbStage(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 need,
         MetaVifi.VaultStage stage
@@ -563,7 +563,7 @@ library WaterfallLib {
         // share does not silently shrink the stage.
         for (uint256 pass = 0; pass < 2; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
-                MetaVifi.Currency storage c = currencies[currencyIds[i]];
+                DataTypes.Currency storage c = currencies[currencyIds[i]];
                 if (c.terminated) continue;
                 uint256 have = stage == MetaVifi.VaultStage.HubUsd
                     ? c.hU
@@ -599,7 +599,7 @@ library WaterfallLib {
     /// holds whenever there is unrecognized gain, and both callers want "nothing to realize"
     /// there rather than a revert.
     function impairmentResidual(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
         uint256 tU,
@@ -639,14 +639,14 @@ library WaterfallLib {
     /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door, `:429`)
     /// on an affected VFE.
     /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
-    function _vaultClaimTotal(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32[] storage currencyIds)
+    function _vaultClaimTotal(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32[] storage currencyIds)
         private
         view
         returns (uint256 total)
     {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
-            MetaVifi.Currency storage c = currencies[currencyIds[i]];
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
             if (c.terminated) continue;
             total += c.hU + c.qU + CoreLib.headroom(c);
         }
@@ -688,13 +688,13 @@ library WaterfallLib {
     /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
     /// with every currency registered. Recorded there rather than restated here.
     function _escrowTotal(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         bool liveOnly
     ) private view returns (uint256 total) {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
-            MetaVifi.Currency storage c = currencies[currencyIds[i]];
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
             if (liveOnly && c.terminated) continue;
             total += _escrow(c);
         }
@@ -708,7 +708,7 @@ library WaterfallLib {
     /// correct only while `gamma = 0` and was wrong from the moment fees accrued (`00e1ef7`);
     /// having one definition is what stops the next term arriving in some of the places it
     /// belongs.
-    function _escrow(MetaVifi.Currency storage c) private view returns (uint256) {
+    function _escrow(DataTypes.Currency storage c) private view returns (uint256) {
         return c.sU + c.hU + c.qU + c.bU;
     }
 
@@ -721,7 +721,7 @@ library WaterfallLib {
     /// `MetaVifi.navL()` floors it once. The reasoning for every term is on `MetaVifi.navL`,
     /// where a reader meets it. `aU` arrives by value, as in `markYield`.
     function navWad(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
         IPoolManager poolManager
@@ -730,7 +730,7 @@ library WaterfallLib {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
-            MetaVifi.Currency storage c = currencies[id];
+            DataTypes.Currency storage c = currencies[id];
             // A closed entry's `NAV_LP` is zero, so it is skipped. What is left in it is the user
             // claim in `sU` and the rent in `bU`, neither the vault's: summing it would price
             // vifiUSDC shares off dollars owed to the holders of a closed currency.
@@ -744,7 +744,7 @@ library WaterfallLib {
 
     /// @dev `MetaVifi.navLP(id)`'s body: the position mark alone, floored to 6 dp. Zero for a closed
     /// currency, whose position the touch unwound (`_marks` says why it does not divide).
-    function navLP(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+    function navLP(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
         external
         view
         returns (uint256)
@@ -777,12 +777,12 @@ library WaterfallLib {
     /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
     /// would charge the whole dollar to the R leg and then count the fiat leg a second time
     /// through `Z_F`, so a bare mint would raise `navL()` by about twice the dollars it took.
-    function _marks(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+    function _marks(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
         private
         view
         returns (uint256 position, uint256 parked)
     {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         // Principal only: the vpAMM position cannot accrue LP fees (`CoreLib.reserves` says why).
         (uint256 rtAmt, uint256 ftAmt) = CoreLib.reserves(poolManager, c);
         // A closed entry, or one with no redemption supply, marks zero rather than dividing: `pR`

@@ -67,12 +67,12 @@ contract SepoliaDeploymentTest is Test {
     /// @dev P_R and rho, restated here because this suite is plain `Test` (no `ForkFixture`) and
     /// the core no longer exposes the two ratios: the read layer owns them.
     function _pRAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(ccy);
+        DataTypes.Currency memory c = core.currency(ccy);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
     function _rhoAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(ccy);
+        DataTypes.Currency memory c = core.currency(ccy);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), PoolIdLibrary.toId(c.vpammKey));
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
         uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
@@ -289,7 +289,7 @@ contract SepoliaDeploymentTest is Test {
 
     /// @dev The genesis seed ran inside `createCurrency` (D116), paying the Issuer's whole fiat leg.
     function test_sepolia_stableLeg_seedsFromTheIssuer() public view {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertEq(fiat.balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
         assertEq(c.ft.balanceOf(issuer), 0, "and it holds shares, not loose W_F");
 
@@ -376,7 +376,7 @@ contract SepoliaDeploymentTest is Test {
     /// it, so this standalone suite restates the identity. `ForkFixture` carries the same helper
     /// for the fork suites.
     function _cU(MetaVifi core, bytes32 id_) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id_);
+        DataTypes.Currency memory c = core.currency(id_);
         uint256 sR = c.rt.totalSupply() / 1e12;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;

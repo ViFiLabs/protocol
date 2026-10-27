@@ -15,6 +15,7 @@ import {ExitMath} from "src/math/ExitMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
 /// that radiate from it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
@@ -64,7 +65,7 @@ library AirlockLib {
     /// @dev THE DOOR IS READ OFF THE BOUND FACTORY, which checked its bits at construction, so it
     /// is never zero and the equality alone refuses a hookless key (D108). `address(this)` is the
     /// core here, since this runs by `DELEGATECALL`.
-    function checkKeys(bytes32 id, MetaVifi.Currency memory c, address usdc) external view {
+    function checkKeys(bytes32 id, DataTypes.Currency memory c, address usdc) external view {
         (address lo, address hi) = _sorted(address(c.ft), address(c.rt));
         if (
             V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
@@ -138,7 +139,7 @@ library AirlockLib {
     /// @dev THE DELTA PAID IS PRINCIPAL ALONE BECAUSE NO FEE CAN ACCRUE TO THE POSITION. The factory
     /// refuses a nonzero vpAMM fee, and the vpAMM door refuses every donation (D108), so the
     /// position's fee growth never moves and `callerDelta` carries no fees.
-    function pushvpAMM(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn, uint256 fIn)
+    function pushvpAMM(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rIn, uint256 fIn)
         external
         returns (uint256 rPaid, uint256 fPaid)
     {
@@ -157,7 +158,7 @@ library AirlockLib {
     /// @dev The external door onto the balanced pull, for `MetaVifi.terminate`. `_removeDepth`
     /// above reaches the same body through the private form, which keeps P8's own pull an internal
     /// jump rather than a second `DELEGATECALL`.
-    function pullvpAMM(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
+    function pullvpAMM(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rWanted)
         external
         returns (uint256 rGot, uint256 fGot)
     {
@@ -177,7 +178,7 @@ library AirlockLib {
     /// protocol-owned. The takes are the pool's own positive delta, so the lock closes flat.
     /// @dev "AT MOST `rWanted`" RESTS ON THE DELTA BEING PRINCIPAL ALONE: the vpAMM fee is 0 and
     /// the vpAMM door refuses every donation (D108), so no fee can reach this delta.
-    function _pullvpAMM(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
+    function _pullvpAMM(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rWanted)
         private
         returns (uint256 rGot, uint256 fGot)
     {
@@ -258,7 +259,7 @@ library AirlockLib {
     /// policy belongs to the contract, not to a library that only applies it.
     /// @dev THE FLOAT IS RETURNED, NOT WRITTEN. See the file header: `aU` cannot be a storage
     /// pointer, so the caller writes back what this hands it.
-    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 deployable, uint256 amount)
+    function pushToHub(DataTypes.Currency storage c, uint256 aU, uint256 deployable, uint256 amount)
         external
         returns (uint256 newAU)
     {
@@ -276,7 +277,7 @@ library AirlockLib {
     /// INVARIANT (`core-maths.md:423`): "value committed to a VFE returns to the float solely via
     /// `H_U -> A_U`". Bounded by THIS entry's `c.hU` and nothing else, so one VFE's committed
     /// capital cannot be withdrawn against another's books. Reasoning on `MetaVifi.pullFromHub`.
-    function pullFromHub(MetaVifi.Currency storage c, uint256 aU, uint256 amount) external returns (uint256 newAU) {
+    function pullFromHub(DataTypes.Currency storage c, uint256 aU, uint256 amount) external returns (uint256 newAU) {
         if (amount > c.hU) revert MetaVifi.PullExceedsHub(amount, c.hU);
 
         c.hU -= amount;
@@ -287,7 +288,7 @@ library AirlockLib {
     /// `H_U <-> C_U`. `Delta C_U = +d` follows from `C_U = S_U - S_R` rather than from a second
     /// write -- there is no `cU` ledger. Row and gating rationale on
     /// `MetaVifi.deployHubToHeadroom`.
-    function deployHubToHeadroom(MetaVifi.Currency storage c, uint256 d) external {
+    function deployHubToHeadroom(DataTypes.Currency storage c, uint256 d) external {
         if (d > c.hU) revert MetaVifi.PullExceedsHub(d, c.hU);
 
         CoreLib.deployToHeadroom(c, d);
@@ -301,7 +302,7 @@ library AirlockLib {
     /// permissionless, on `MetaVifi.convertExcessHeadroom`.
     /// @dev `rrMax` IS AN ARGUMENT BECAUSE IT IS AN IMMUTABLE. A delegatecalled library runs in
     /// the caller's storage but cannot reach a value baked into the caller's bytecode.
-    function convertExcessHeadroom(MetaVifi.Currency storage c, uint256 rrMax) external returns (uint256 e) {
+    function convertExcessHeadroom(DataTypes.Currency storage c, uint256 rrMax) external returns (uint256 e) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         uint256 retained = Math.mulDiv(rrMax, sR, 1e18, Math.Rounding.Ceil); // RR^max * S_R
         if (c.sU <= retained) revert MetaVifi.HeadroomWithinCap(CoreLib.rr(c), rrMax);
@@ -325,7 +326,7 @@ library AirlockLib {
     /// that literally true rather than approximately: a second copy of the two legs is how the
     /// next correction to the exercise lands in one of them.
     function removeDepth(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id,
         uint256 rOut
@@ -336,7 +337,7 @@ library AirlockLib {
     /// @dev `MetaVifi.residualDepth`'s body, `CoreLib.residualDepth`, reached from here so the core
     /// carries no inlined copy of it (EIP-170).
     function residualDepth(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id
     ) external view returns (uint256) {
@@ -347,11 +348,11 @@ library AirlockLib {
     /// moved here beside the passage it sizes so `MetaVifi` fits under EIP-170. Its reasoning is on
     /// `MetaVifi.liquidCapacity`, where a reader meets it.
     function liquidCapacity(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id
     ) external view returns (uint256) {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (c.terminated) return 0;
 
         uint256 rate = CoreLib.pR(c);
@@ -374,12 +375,12 @@ library AirlockLib {
     /// @dev P8's two legs. Private rather than the external door above so that neither leg pays a
     /// second `DELEGATECALL` to reach the balanced pull.
     function _removeDepth(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id,
         uint256 rOut
     ) private returns (uint256 rExercised, uint256 usdcToHub) {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         // P_R, inlined for the reason `contraction` inlines it: `pR(id)` would repeat the
         // `_currency` lookup this line has already paid for. Read before anything moves; the
         // balanced pull below is supply-neutral, so it is the same number afterwards.

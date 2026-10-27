@@ -34,3 +34,6 @@ snapshots/*.t.sol*
 .vscode/
 .idea/
 .claude/settings.json
+
+# Python
+__pycache__/

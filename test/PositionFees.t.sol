@@ -20,6 +20,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Drives `PoolManager.donate` the way any third party can: its own `unlock`, its own
 /// callback, its own tokens. `PoolManager.donate` has no gate of its own, so the donor is a bare
@@ -148,7 +149,7 @@ contract PositionFeesTest is ForkFixture {
 
     /// @dev The pool's own `feeGrowthInside` over the full range the core's position spans.
     function _feeGrowthInside(bytes32 id) internal view returns (uint256 fg0, uint256 fg1) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         int24 spacing = c.vpammKey.tickSpacing;
         (fg0, fg1) = IPoolManager(Addresses.POOL_MANAGER)
             .getFeeGrowthInside(c.vpammKey.toId(), TickMath.minUsableTick(spacing), TickMath.maxUsableTick(spacing));
@@ -168,7 +169,7 @@ contract PositionFeesTest is ForkFixture {
         // A second expansion only to put a second vpAMM swap on the record; its FT is not used.
         _fundDonorWithFt(id, EXPAND_IN);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint256 a0, uint256 a1) = c.ftIsCurrency0 ? (ftHeld, uint256(0)) : (uint256(0), ftHeld);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -190,7 +191,7 @@ contract PositionFeesTest is ForkFixture {
     /// @dev The position's own last-settled fee growth, under the core-owned key the mint used,
     /// salt `0` (D109).
     function _checkpoint(bytes32 id) internal view returns (uint256 last0, uint256 last1) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         int24 spacing = c.vpammKey.tickSpacing;
         (, last0, last1) = IPoolManager(Addresses.POOL_MANAGER)
             .getPositionInfo(

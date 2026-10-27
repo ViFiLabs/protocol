@@ -291,7 +291,7 @@ contract ImpairmentTest is ForkFixture {
         l.bU = new uint256[](ids.length);
         l.cU = new uint256[](ids.length);
         for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            DataTypes.Currency memory c = meta.currency(ids[i]);
             l.sU[i] = c.sU;
             l.hU[i] = c.hU;
             l.qU[i] = c.qU;
@@ -305,7 +305,7 @@ contract ImpairmentTest is ForkFixture {
         assertEq(meta.navL(), was.navL, string.concat("navL unmoved ", when));
         assertEq(meta.aycMarked(address(adapter)), was.marked, string.concat("the watermark did not advance ", when));
         for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            DataTypes.Currency memory c = meta.currency(ids[i]);
             assertEq(c.sU, was.sU[i], string.concat("S_U unmoved ", when));
             assertEq(c.hU, was.hU[i], string.concat("H_U unmoved ", when));
             assertEq(c.qU, was.qU[i], string.concat("Q_U unmoved ", when));
@@ -387,7 +387,7 @@ contract ImpairmentTest is ForkFixture {
         bytes32 id = _createCurrency("FEE", PROVISION, GAMMA_30BPS);
         bytes32[] memory ids = _ids(id);
         _mint(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertGt(c.qU + c.bU, 0, "not vacuous: M_U really carries fee buckets here");
         _fixtureWithSlack(ids);
 
@@ -505,7 +505,7 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after the float is topped up");
 
         _mint(id, MINT_IN); // gross in, split across S_U, Q_U and B_U
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         assertGt(c.qU + c.bU, 0, "not vacuous: the entry really charged a fee");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing entry");
 
@@ -532,7 +532,7 @@ contract ImpairmentTest is ForkFixture {
     function _claim(bytes32[] memory ids) internal view returns (Claim memory k) {
         k.float = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            DataTypes.Currency memory c = meta.currency(ids[i]);
             k.hub += c.hU;
             k.fees += c.qU;
             k.beta += c.bU;
@@ -549,7 +549,7 @@ contract ImpairmentTest is ForkFixture {
     /// @dev Canon's `E_U = S_U + Q_U + B_U + H_U` (`:147`) for one currency -- the weight the
     /// per-VFE stages spread by, read here rather than inferred from the provision.
     function _escrowOf(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return c.sU + c.qU + c.bU + c.hU;
     }
 
@@ -914,7 +914,7 @@ contract ImpairmentTest is ForkFixture {
 
     /// @dev Canon's escrow for one currency, `E_U = S_U + H_U + Q_U + B_U` (`core-maths.md:147`).
     function _escrow(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return c.sU + c.hU + c.qU + c.bU;
     }
 
@@ -940,8 +940,8 @@ contract ImpairmentTest is ForkFixture {
         uint256 claim = _vaultClaim(was);
         uint256 aUBefore = meta.aU();
 
-        MetaVifi.Currency memory ca = meta.currency(a);
-        MetaVifi.Currency memory cb = meta.currency(b);
+        DataTypes.Currency memory ca = meta.currency(a);
+        DataTypes.Currency memory cb = meta.currency(b);
         uint256 sRa = ca.rt.totalSupply() / 1e12;
         uint256 sRb = cb.rt.totalSupply() / 1e12;
         uint256[8] memory want =
@@ -951,8 +951,8 @@ contract ImpairmentTest is ForkFixture {
         _impairByResidual(claim);
         assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
-        MetaVifi.Currency memory ca2 = meta.currency(a);
-        MetaVifi.Currency memory cb2 = meta.currency(b);
+        DataTypes.Currency memory ca2 = meta.currency(a);
+        DataTypes.Currency memory cb2 = meta.currency(b);
         assertEq(meta.aU(), want[0], "A_U matches the reference");
         assertEq(ca.hU - ca2.hU, want[2], "currency a's H_U delta matches the reference");
         assertEq(cb.hU - cb2.hU, want[3], "currency b's H_U delta matches the reference");

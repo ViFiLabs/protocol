@@ -10,6 +10,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The Guardian's emergency stop: its two scopes, its read-time expiry, the exemption
 /// set that must keep running underneath it, and the caps on how long it may last.
@@ -380,7 +381,7 @@ contract PauseTest is ForkFixture {
         address user = makeAddr("user");
         _expansion(id, EXPAND_IN, user);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 balance = c.ft.balanceOf(user);
         assertGt(balance, 0, "the user holds fiat");
 

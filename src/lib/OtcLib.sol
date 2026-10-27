@@ -34,7 +34,7 @@ library OtcLib {
     /// `O_R` alone and hand the market the oracle rate.
     function setLimit(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 premiumLimit
     ) external {
@@ -56,7 +56,7 @@ library OtcLib {
     /// section 8.3).
     function setFloors(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 floorZF,
         uint256 floorZR
@@ -120,7 +120,7 @@ library OtcLib {
     function tryForward(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 usdIn
     ) external returns (uint256 filled, uint256 ftOut) {
@@ -137,13 +137,13 @@ library OtcLib {
     function tryForwardExactOut(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 ftOut
     ) external returns (uint256 filled, uint256 otcFt) {
         uint256 premiumLimit = otcOf[ccy].premiumLimit;
         if (premiumLimit == 0) return (0, 0);
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
         // A stale rate falls to the normal path, for `_tryForward`'s reason.
         if (c.rateSource.isStale(ccy)) return (0, 0);
         uint256 p = c.rateSource.rate(ccy) + premiumLimit;
@@ -158,11 +158,11 @@ library OtcLib {
     function _tryForward(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 usdIn
     ) private returns (uint256 filled, uint256 ftOut) {
-        MetaVifi.Currency storage c;
+        DataTypes.Currency storage c;
         ForwardFillLocals memory f;
         // The trigger and the cap are scoped: `o` and the cap's throwaway locals die here, so the
         // frame at the booking call carries only `c` and `f`. The optimizer-off, `viaIR`-off build
@@ -198,7 +198,7 @@ library OtcLib {
     /// check. Split out so `_tryForward`'s frame is only the trigger and the cap, and this one
     /// carries its operands in a `ForwardFillLocals` rather than on the stack.
     function _bookForward(
-        MetaVifi.Currency storage c,
+        DataTypes.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
         bytes32 ccy,
         ForwardFillLocals memory f
@@ -230,7 +230,7 @@ library OtcLib {
     function tryReverse(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 fiatIn
     ) external returns (uint256 filled, uint256 usdcOut) {
@@ -246,13 +246,13 @@ library OtcLib {
     function tryReverseExactOut(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 usdcOut
     ) external returns (uint256 filled, uint256 otcUsdc) {
         uint256 premiumLimit = otcOf[ccy].premiumLimit;
         if (premiumLimit == 0) return (0, 0);
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
         // A stale rate falls to the normal path, for `_tryForward`'s reason.
         if (c.rateSource.isStale(ccy)) return (0, 0);
         uint256 p = c.rateSource.rate(ccy) + premiumLimit;
@@ -267,11 +267,11 @@ library OtcLib {
     function _tryReverse(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
         uint256 fiatIn
     ) private returns (uint256 filled, uint256 usdcOut) {
-        MetaVifi.Currency storage c;
+        DataTypes.Currency storage c;
         ReverseFillLocals memory f;
         // The trigger and the cap are scoped for the reason `_tryForward`'s are.
         {
@@ -298,7 +298,7 @@ library OtcLib {
     /// @dev `_tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes and the
     /// supply check. Split out for the reason `_bookForward` is.
     function _bookReverse(
-        MetaVifi.Currency storage c,
+        DataTypes.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
         bytes32 ccy,
         ReverseFillLocals memory f
@@ -325,7 +325,7 @@ library OtcLib {
     /// @dev The `Z_F` floor LEVEL, `floorZF x genesis Z_F`: the fiat a forward fill may not sell
     /// below. Recomputed rather than stored, so a stored level cannot go stale; genesis is a pure
     /// function of the registration parameters the entry already carries.
-    function _floorZF(MetaVifi.Currency storage c, uint256 floorZF) private view returns (uint256) {
+    function _floorZF(DataTypes.Currency storage c, uint256 floorZF) private view returns (uint256) {
         GenesisMath.Genesis memory g =
             GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
         return Math.mulDiv(floorZF, g.zF, 1e18);
@@ -336,7 +336,7 @@ library OtcLib {
     /// transfer, and a whole-swap balance check in `MetaVifi` costs about 800 B that EIP-170 does
     /// not leave. What stays checkable here is that the fill issued nothing; that the parked book
     /// is backed is the door's own P step (`CoreLib.assertLocations`).
-    function _assertSupplyUnchanged(MetaVifi.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
+    function _assertSupplyUnchanged(DataTypes.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
         if (c.ft.totalSupply() != supplyBefore) revert MetaVifi.OtcFiatLocationInvariantViolated(ccy);
     }
 }

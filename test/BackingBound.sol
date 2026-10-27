@@ -5,6 +5,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The two sides of canon's singleton bound, `M_U = A_U + Sum_i E_U(i) <= value(USDC +
 /// AYC)` (`core-maths.md:154`), each with exactly one definition for the whole suite.
@@ -27,7 +28,7 @@ library BackingBound {
         // 14), and a sum without it under-reports by exactly the accrued fees.
         total = meta.aU() + meta.tU();
         for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            DataTypes.Currency memory c = meta.currency(ids[i]);
             total += c.sU + c.hU + c.qU + c.bU;
         }
     }

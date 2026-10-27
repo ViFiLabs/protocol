@@ -13,6 +13,7 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Test-only stand-in for a v4 router that trades VARQ through the pools alone. It unlocks
 /// the PoolManager and swaps the currency's VARQ pool (D107), and the ssAMM for the composed
@@ -94,7 +95,7 @@ contract TestSwapper is IUnlockCallback {
         require(msg.sender == address(poolManager), "TestSwapper: not the PoolManager");
         (Op op, bytes32 id, int256 amountSpecified, address recipient) =
             abi.decode(payload, (Op, bytes32, int256, address));
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         address usdc = address(core.usdc());
         address ft = address(c.ft);
         uint256 out;

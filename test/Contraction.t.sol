@@ -134,7 +134,7 @@ abstract contract ContractionFixture is ForkFixture {
 
     /// @dev Moves `exitF` of the holder's FT onto the swapper, which pays it to the core in
     /// `varqCallback`.
-    function _fundRouterWithFt(MetaVifi.Currency memory c, address from, uint256 exitF) internal {
+    function _fundRouterWithFt(DataTypes.Currency memory c, address from, uint256 exitF) internal {
         vm.prank(from);
         c.ft.transfer(address(router), exitF);
     }
@@ -142,7 +142,7 @@ abstract contract ContractionFixture is ForkFixture {
     /// @dev Drives `contraction` inside the swapper's lock, `_expansion`'s shape for the opposite
     /// leg.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         _fundRouterWithFt(c, holder, exitF);
         usdcOut = router.contraction(id, exitF, to);
     }
@@ -156,7 +156,7 @@ abstract contract ContractionFixture is ForkFixture {
     /// predicting `contraction`'s output off this is checking the contract's arithmetic against
     /// the pool's real state, not against a mocked stand-in for it.
     function _reserves(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
         int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
@@ -216,7 +216,7 @@ contract ContractionTest is ContractionFixture {
         uint256 expectedOptR = _optR(id, exitF);
         uint256 rate = _pR(meta, id);
         uint256 expectedBurn = Math.mulDiv(expectedOptR, rate, 1e18);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 supplyBefore = c.ft.totalSupply();
 
         _contraction(id, holder, exitF, holder);
@@ -242,7 +242,7 @@ contract ContractionTest is ContractionFixture {
         address to = makeAddr("to");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 zFBefore = c.zF;
 
         _contraction(id, holder, exitF, to);
@@ -289,7 +289,7 @@ contract ContractionTest is ContractionFixture {
 
         _contraction(id, holder, ftOut / 2, holder);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R over real balances");
         assertEq(c.xR, pooled, "_settleR: the X_R ledger is the pool's real holding");
@@ -307,7 +307,7 @@ contract ContractionTest is ContractionFixture {
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         _leakOneUnitPastZF(id);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         _fundRouterWithFt(c, holder, ftOut / 2);
         try router.contraction(id, ftOut / 2, holder) {
             fail("contraction finished over a short parked fiat book");
@@ -333,7 +333,7 @@ contract ContractionTest is ContractionFixture {
     /// @dev Seeds the booking bug: moves out every unit of fiat the core holds above `zF`, plus
     /// one, so the book claims exactly one unit more than custody holds.
     function _leakOneUnitPastZF(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
         vm.prank(address(meta));
         c.ft.transfer(makeAddr("sink"), surplus + 1);
@@ -496,7 +496,7 @@ contract ContractionTest is ContractionFixture {
 
         address recipient = makeAddr("recipient");
         _fundCoreWithFt(id, PARTIAL_FILL_EXIT_F);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         vm.prank(address(meta));
         IERC20(address(c.ft)).transfer(address(router), PARTIAL_FILL_EXIT_F);
 
@@ -623,7 +623,7 @@ contract ContractionReentryTest is ContractionFixture {
 
     /// @dev Contracts `exitF` of `holder`'s fiat through the probe, armed with `call` on `target`.
     function _probedContraction(bytes32 id, address holder, uint256 exitF, address target, bytes memory call) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         vm.prank(holder);
         c.ft.transfer(address(probe), exitF);
         probe.arm(target, call);

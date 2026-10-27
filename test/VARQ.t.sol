@@ -103,7 +103,7 @@ contract DepositPayer is CoreCaller {
 /// vpAMM door (D108) admits only the core and this harness is not the core.
 contract VARQLibHarness is IUnlockCallback {
     IPoolManager internal immutable i_poolManager;
-    MetaVifi.Currency internal c;
+    DataTypes.Currency internal c;
 
     constructor(IPoolManager _poolManager, MetaVifi core, bytes32 id, PoolKey memory vpammKey) {
         i_poolManager = _poolManager;
@@ -276,7 +276,7 @@ contract VARQTest is ForkFixture {
 
     function test_rtNeverLeavesTheCoreOrThePool() public {
         caller.expand(id, -int256(1_000e6), alice);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER) + c.rt.balanceOf(address(core)));
         assertEq(c.rt.balanceOf(address(caller)), 0, "the caller never holds R");
         assertEq(c.rt.balanceOf(alice), 0, "nor does the recipient");
@@ -302,7 +302,7 @@ contract VARQTest is ForkFixture {
     /// the pre-trade `P_R`).
     function test_contraction_leftoverFtSweepsToZF() public {
         uint256 ftIn = _expandFor(1_000e6);
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 zFBefore = c.zF;
         uint256 ftSupplyBefore = c.ft.totalSupply();
         uint256 rtSupplyBefore = c.rt.totalSupply();
@@ -454,7 +454,7 @@ contract VARQTest is ForkFixture {
 
     /// @dev The forward OTC cap for the current book, mirrored off `OtcLib.tryForward`.
     function _forwardCap() internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 p = c.rateSource.rate(id) + core.otc(id).premiumLimit;
         uint256 gZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
         uint256 floorLevel = Math.mulDiv(core.otc(id).floorZF, gZF, 1e18);
@@ -548,7 +548,7 @@ contract VARQTest is ForkFixture {
         _armReverse();
         uint256 snap = vm.snapshotState();
 
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 zFBefore = c.zF;
         vm.recordLogs();
         uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
@@ -575,7 +575,7 @@ contract VARQTest is ForkFixture {
         uint256 ftBought = _expandFor(1_000e6);
         core.pushToHub(id, 10e6);
         _armReverse();
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 p = c.rateSource.rate(id) + core.otc(id).premiumLimit;
         uint256 cap = Math.mulDiv(p, core.currency(id).hU, 1e6); // OtcLib.tryReverse's cap
         uint256 dust = 3;
@@ -635,7 +635,7 @@ contract VARQTest is ForkFixture {
         vm.expectRevert(MetaVifi.NotInLock.selector);
         core.contraction(id, -int256(dust), alice, "");
 
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         uint256 zFBefore = c.zF;
         uint256 ftSupplyBefore = c.ft.totalSupply();
         uint160 vpammBefore = _vpammPrice();
@@ -685,7 +685,7 @@ contract VARQTest is ForkFixture {
     /// @dev The vpAMM's `(X_R, Y_F)`, read off the core's full-range position independently of
     /// `MetaVifi`.
     function _reserves() internal view returns (uint256 xR, uint256 yF) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
         int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
@@ -701,7 +701,7 @@ contract VARQTest is ForkFixture {
     /// @dev The harness swaps a hookless copy of the vpAMM, opened at the same price with the same
     /// liquidity as the core's position, so its reserves are the ones `_reserves` reads.
     function _harness() internal returns (VARQLibHarness h) {
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(c.vpammKey.toId());
         uint128 liquidity = pm.getLiquidity(c.vpammKey.toId());
@@ -722,7 +722,7 @@ contract VARQTest is ForkFixture {
     /// Q96 rounding; and the leg's balances net out on the payer.
     function test_varqLib_swapRForFPaysTheConstantProductOutput() public {
         VARQLibHarness h = _harness();
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         (uint256 xR, uint256 yF) = _reserves();
         uint256 rIn = 10e18;
         uint256 rBefore = c.rt.balanceOf(address(h));
@@ -737,7 +737,7 @@ contract VARQTest is ForkFixture {
 
     function test_varqLib_swapFForRExactOutDeliversExactlyROut() public {
         VARQLibHarness h = _harness();
-        MetaVifi.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = core.currency(id);
         (uint256 xR, uint256 yF) = _reserves();
         uint256 rOut = 10e18;
         uint256 rBefore = c.rt.balanceOf(address(h));

@@ -11,6 +11,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The airlock's second boundary, canon `core-maths.md` §5.3/§5.4: `H_U <-> XYZ`,
 /// the two depth passages **P7** (`addDepth`) and **P8** (`removeDepth`).
@@ -126,7 +127,7 @@ contract DepthTest is ForkFixture {
     /// themselves rather than any ledger this contract keeps, so a book that drifted from
     /// the supply it claims to partition cannot agree with them.
     function _supplies(bytes32 id) internal view returns (uint256 sR, uint256 sF) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         sR = c.rt.totalSupply();
         sF = c.ft.totalSupply();
     }
@@ -141,7 +142,7 @@ contract DepthTest is ForkFixture {
     /// independent form of `residualDepth`'s own `S_F - Y_F - Z_F`, off balances rather than
     /// off the position's liquidity, so the two cannot agree by sharing an error.
     function _circulatingF(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         return c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - _vpammFt(meta, id);
     }
 
@@ -152,7 +153,7 @@ contract DepthTest is ForkFixture {
     /// smaller of the two for every `W_F > 0` and `test_theParkedFiatCeilingBindsBefore...`
     /// measures it.
     function _parkedFiatCeiling(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 pr = _pR(meta, id);
         return Math.mulDiv(c.zF - Math.mulDiv(c.zR, pr, 1e18), 1e18, pr - _rho(meta, id));
     }
@@ -171,14 +172,14 @@ contract DepthTest is ForkFixture {
     /// left `zF` where it found it.
     function test_addDepth_movesTheHubIntoThePoolThroughTheParkedBooks() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 floatBefore = meta.aU();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
         uint256 pooledBefore = _pooledR(id);
         uint256 mintedF = Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18);
 
         (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         assertEq(c.hU, before.hU - ADD, "H_U fell by exactly u");
         assertEq(c.sU, before.sU + ADD, "S_U rose by exactly u: E_U-neutral, canon's P7 row");
@@ -329,13 +330,13 @@ contract DepthTest is ForkFixture {
     /// less what the parked book had already covered -- the parked layer drains first.
     function test_removeDepth_returnsPoolDepthToTheHub() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 floatBefore = meta.aU();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
         uint256 pooledBefore = _pooledR(id);
 
         (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, ADD * 1e12);
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
 
         assertEq(c.hU, before.hU + usdcToHub, "H_U rose by exactly r");
         assertEq(c.sU, before.sU - usdcToHub, "S_U fell by exactly r: E_U-neutral, canon's P8 row");
@@ -484,7 +485,7 @@ contract DepthTest is ForkFixture {
     /// @dev Seeds the booking bug: moves out every unit of fiat the core holds above `zF`, plus
     /// one, so the book claims exactly one unit more than custody holds.
     function _leakOneUnitPastZF(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 surplus = c.ft.balanceOf(address(meta)) - c.zF;
         vm.prank(address(meta));
         c.ft.transfer(makeAddr("sink"), surplus + 1);
@@ -592,7 +593,7 @@ contract DepthTest is ForkFixture {
     /// `_mintvpAMM`'s `NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
     function test_addDepth_ofNothingIsANoOp() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 nav = meta.navL();
         uint256 pooledBefore = _pooledR(id);
 
@@ -639,7 +640,7 @@ contract DepthTest is ForkFixture {
     /// direction that would mean a round trip could mint vault equity out of nothing.
     function test_addDepth_thenRemoveDepth_returnsToTheStart() public {
         bytes32 id = _genesis();
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 nav = meta.navL();
         uint256 rhoBefore = _rho(meta, id);
         uint256 pooledBefore = _pooledR(id);
@@ -648,7 +649,7 @@ contract DepthTest is ForkFixture {
         (uint256 rPooled,) = keeper.addDepth(id, ADD);
         keeper.removeDepth(id, rPooled);
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         (uint256 sR2, uint256 sF2) = _supplies(id);
 
         assertEq(_rho(meta, id), rhoBefore, "rho is untouched by either leg");
@@ -664,7 +665,7 @@ contract DepthTest is ForkFixture {
     /// @dev The pool's `(X_R, Y_F)`, marked the way the core marks it -- off the position's
     /// liquidity rather than off a balance, so this agrees with what `residualDepth` reads.
     function _poolLegs(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         yF = _vpammFt(meta, id);
         xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
     }

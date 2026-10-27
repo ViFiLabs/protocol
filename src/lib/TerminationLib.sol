@@ -64,11 +64,11 @@ library TerminationLib {
     /// @dev NO LIFECYCLE GATE (D96). Canon makes rent status-invariant: live rent while the venue
     /// quotes, residual rent after it closes, because the accrual freezes at the touch and `B_U`
     /// survives the unwind -- the partition leaves it out of the Vault's take.
-    function claimRent(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id, address holder)
+    function claimRent(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address holder)
         external
         returns (uint256 usdcOut)
     {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
 
         usdcOut = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
         if (usdcOut > c.bU) usdcOut = c.bU;
@@ -103,11 +103,11 @@ library TerminationLib {
     /// dollar leg here takes, and is bounded by the escrow it is paid from.
     /// @dev `Claimed` KEEPS ITS R FIELD AND EMITS ZERO (AGENTS.md section 12, deprecate by
     /// annotation): dropping it would change the event's signature and topic under every indexer.
-    function claimFiat(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id, uint256 fiatAmount)
+    function claimFiat(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, uint256 fiatAmount)
         external
         returns (uint256 usdcOut)
     {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         address holder = msg.sender;
 
         usdcOut = Math.mulDiv(fiatAmount, 1e18, c.lockedD) / USDC_TO_WAD;
@@ -137,7 +137,7 @@ library TerminationLib {
     /// @dev A CURRENCY WITH NOTHING CIRCULATING HAS AN UNBREAKABLE PROMISE, and that is the honest
     /// answer rather than a guard against division by zero. There is no holder to serve, so no depth
     /// fails to serve them; `type(uint256).max` is above every floor a deployment may configure.
-    function theta(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+    function theta(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
         external
         view
         returns (uint256)
@@ -149,7 +149,7 @@ library TerminationLib {
     /// move theta calls it, so the clock measures each stretch below the floor exactly.
     /// @return The arm of the rule door this step reaches. Only `enforceTermination` acts on it.
     function syncTheta(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
         mapping(bytes32 => uint256) storage thetaMinOf,
         mapping(bytes32 => uint256) storage pausedUntilOf,
@@ -205,7 +205,7 @@ library TerminationLib {
     }
 
     function _syncTheta(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
         mapping(bytes32 => uint256) storage thetaMinOf,
         mapping(bytes32 => uint256) storage pausedUntilOf,
@@ -213,7 +213,7 @@ library TerminationLib {
         bytes32 id,
         uint256 grace
     ) private returns (DataTypes.ThetaClock memory k, bool opened) {
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         k = clocks[id];
         if (c.terminated) return (k, false);
 
@@ -226,7 +226,7 @@ library TerminationLib {
         if (k.breachedAt != breachedAt || k.since != since || k.below != wasBelow) clocks[id] = k;
     }
 
-    function _theta(MetaVifi.Currency storage c, IPoolManager poolManager) private view returns (uint256) {
+    function _theta(DataTypes.Currency storage c, IPoolManager poolManager) private view returns (uint256) {
         (, uint256 yF) = CoreLib.reserves(poolManager, c);
         uint256 wF = c.ft.totalSupply() - yF - c.zF;
         if (wF == 0) return type(uint256).max;
@@ -269,7 +269,7 @@ library TerminationLib {
     /// @dev `lockedD` ARRIVES AS AN ARGUMENT rather than being read here, because `dMark(id)` is
     /// `pR(id) + rho(id)` and both are `MetaVifi` ABI. Passing it keeps the read-once property the
     /// snapshot block depends on, and keeps `pR`/`rho` from needing a second home.
-    function terminate(IPoolManager poolManager, MetaVifi.Currency storage c, bytes32 id, uint256 aU, uint256 lockedD)
+    function terminate(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 id, uint256 aU, uint256 lockedD)
         external
         returns (uint256 vaultTake, uint256 newAU)
     {

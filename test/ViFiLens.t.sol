@@ -11,6 +11,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Differential suite for the read lens: every getter is asserted
 /// against the core's own answer for the same quantity, over a real genesis
@@ -116,7 +117,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_books_matchTheRegistryEntry() public view {
-        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
         (uint256 sU, uint256 hU, uint256 qU, uint256 bU, uint256 zF, uint256 zR) = lens.books(ccy);
         assertEq(sU, c.sU, "sU");
         assertEq(hU, c.hU, "hU");
@@ -139,7 +140,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_eU_isTheFourTermSum() public view {
-        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
         assertEq(lens.eU(ccy), c.sU + c.qU + c.bU + c.hU, "the escrow identity's terms");
         // Genesis books S_U = E_U = Delta^gen_U with H_U, Q_U and B_U empty,
         // so the escrow holds the whole provision after the P6 deploy.
@@ -147,7 +148,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_cU_isThePurseIdentity() public view {
-        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
         uint256 sR = c.rt.totalSupply() / 1e12;
         assertEq(lens.cU(ccy), c.sU - sR, "C_U = S_U - S_R, off the supply itself");
         assertEq(lens.cU(ccy), PROVISION / 2, "which at this genesis is zeta*Delta^gen_U");
@@ -206,7 +207,7 @@ contract ViFiLensTest is ForkFixture {
     /// that only a live venue has refuse by the core's own `CurrencyTerminated`.
     function test_derivedGetters_answerByNameOnAClosedCurrency() public {
         _closeTheCurrency();
-        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
         assertGt(c.sU, 0, "not vacuous: the escrow holds a real user claim the purse identity would misread");
         assertLt(c.rt.totalSupply(), 1e12, "and S_R is under one raw unit");
 

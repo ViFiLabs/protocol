@@ -16,11 +16,12 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Genesis end to end on the factory path, plus
 /// the Definition 4 marks and the nav accounting that hang off a registered currency.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` for the same reason it is in
-/// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry, and both types appear below.
+/// `MetaVifi.sol`: `DataTypes.Currency` is the registry entry, and both types appear below.
 contract GenesisTest is ForkFixture {
     MetaVifi internal metaVifi;
     ViFiFactory internal factory;
@@ -133,7 +134,7 @@ contract GenesisTest is ForkFixture {
     /// parameters and the FROZEN `genesisOr` the registry recorded -- the same inputs
     /// `createCurrency` used, not a live re-read.
     function _genesisOf(bytes32 id) internal view returns (GenesisMath.Genesis memory) {
-        MetaVifi.Currency memory c = metaVifi.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         return GenesisMath.construct(c.provision * 1e12, c.genesisOr, c.premium, c.buffer);
     }
 
@@ -196,7 +197,7 @@ contract GenesisTest is ForkFixture {
     /// @dev The per-ordering half of the assertion above, so both branches are checked by
     /// the same code rather than by two hand-written copies that could drift.
     function _assertOpensAtTheParallelPrice(bytes32 id, bool ftFirst) internal {
-        MetaVifi.Currency memory c = metaVifi.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         // Ordering read off the two token contracts themselves, never off the stored flag.
         assertEq(c.ftIsCurrency0, address(c.ft) < address(c.rt), "currency0 discovered, not assumed");
         assertEq(
@@ -283,7 +284,7 @@ contract GenesisTest is ForkFixture {
     function test_marksExhaustTheBaseAndSplitTheSliceEvenly() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = metaVifi.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         GenesisMath.Genesis memory g = _genesisOf(id);
 
         uint256 sF = c.ft.totalSupply();
@@ -311,7 +312,7 @@ contract GenesisTest is ForkFixture {
     function test_position_isKeyedToTheCore() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = metaVifi.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
 
         (int24 lower, int24 upper) =
             (TickMath.minUsableTick(c.vpammKey.tickSpacing), TickMath.maxUsableTick(c.vpammKey.tickSpacing));

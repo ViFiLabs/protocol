@@ -3,13 +3,6 @@ pragma solidity 0.8.30;
 
 /// @notice Interface for the core as custodian of the vifiUSDC vault's float
 interface ICustodian {
-    /// @notice Emitted when the Owner collects the manager fees
-    /// @param to The recipient the Owner named, which need not be the caller
-    /// @param amount The fees paid out, in USDC 6 dp
-    /// @param friction What the AYC venue kept beyond the dollars it delivered, in USDC 6 dp; the float bears
-    /// it, not the fees. Zero when idle USDC covered the payment
-    event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
-
     /// @notice Pulls USDC from the vault into the float
     /// @dev Vault only; the vault approves the core first. Reverts while the core is paused
     /// @param amount The USDC to pull, in USDC 6 dp
@@ -39,14 +32,6 @@ interface ICustodian {
     /// @return booked The amount booked, in USDC 6 dp
     function accrueManagerFee(uint256 amount) external returns (uint256 booked);
 
-    /// @notice Pays amount of the booked manager fees to to
-    /// @dev Owner only, through governance. Reverts while the core is globally paused. It pays to rather than
-    /// the caller because a call relayed through VifiGovernance.execute arrives from the governance contract
-    /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the float bears the friction
-    /// @param to The recipient, normally the Owner itself. Never zero
-    /// @param amount The fees to collect, in USDC 6 dp, at most the booked fees
-    function collectManagerFee(address to, uint256 amount) external;
-
     /// @notice Returns the vault's net asset value
     /// @dev Reverts when called from inside another core call. Reads each currency's vpAMM price, which
     /// a swap moves
@@ -74,4 +59,21 @@ interface ICustodian {
     /// @return backing The part of reserved the float can pay now, in USDC 6 dp
     /// @return lossMarked True when no loss is waiting to be marked
     function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked);
+
+    /// @notice Returns the float
+    /// @dev The vault's dollars not committed to any currency, whether idle or placed in a yield venue.
+    /// Includes the amount reserved for redemptions; maxDraw and deployableFloat are what can actually move
+    /// @return The float, in USDC 6 dp
+    function aU() external view returns (uint256);
+
+    /// @notice Returns the float reserved for the vault's fulfilled redemptions
+    /// @dev Only drawFloat may spend it; the core's other uses of the float stop short of it
+    /// @return The amount reserved, in USDC 6 dp
+    function aResU() external view returns (uint256);
+
+    /// @notice Returns the manager fees booked and not yet collected
+    /// @dev Held apart from the float and not reduced by losses, so the vault's holders bear a loss before
+    /// these fees do
+    /// @return The fees, in USDC 6 dp
+    function tU() external view returns (uint256);
 }

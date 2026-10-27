@@ -58,7 +58,7 @@ contract SilentVenueTest is AycFixture {
         fundUSDC(address(swapper), MINT_IN);
         uint256 ftOut = swapper.expansion(id, MINT_IN, holder);
         exitF = ftOut / 2;
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         vm.prank(holder);
         c.ft.transfer(address(swapper), exitF);
     }

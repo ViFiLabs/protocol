@@ -252,7 +252,7 @@ contract VifiKeeper is IUnlockCallback {
         external
         returns (uint256 shares)
     {
-        MetaVifi.Currency memory c = metaVifi.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(metaVifi), ftAmount);
         IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(metaVifi), fiatAmount);
         shares =

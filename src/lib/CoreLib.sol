@@ -14,6 +14,7 @@ import {ExitMath} from "src/math/ExitMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
 import {SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH
 /// need -- declared ONCE here, so extraction cannot fork them.
@@ -57,10 +58,10 @@ library CoreLib {
     /// @dev Reverts UnknownCurrency for an id registerCurrency has never written.
     /// ft is the sentinel: registration always deploys a fresh FT, so an entry's ft is zero
     /// if and only if nothing has been registered at that id.
-    function currency(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id)
+    function currency(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id)
         internal
         view
-        returns (MetaVifi.Currency storage c)
+        returns (DataTypes.Currency storage c)
     {
         c = currencies[id];
         if (address(c.ft) == address(0)) revert MetaVifi.UnknownCurrency(id);
@@ -103,7 +104,7 @@ library CoreLib {
     /// leaves `S_U` at the user claim (`TerminationLib.terminate`), so `S_U - S_R` there is the
     /// senior claim, not a purse. Every caller skips terminated entries (`WaterfallLib`'s sums
     /// and stages) or is gated `notTerminated` (the issuance paths through `lambda`/`fundedR`).
-    function headroom(MetaVifi.Currency storage c) internal view returns (uint256) {
+    function headroom(DataTypes.Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;
@@ -112,7 +113,7 @@ library CoreLib {
     /// @dev Canon's funding rate `lambda = FR` with I2's s4 clamp (Definition 6,
     /// `core-maths.md:236`). The body of `MetaVifi._lambda`, whose NatSpec carries the argument;
     /// here so `VARQLib` sizes an exact-out mint with the one rule the mint executes.
-    function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
+    function lambda(DataTypes.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
         // On stale data, hold the fiat rate and stop both subsidy and throttle.
         if (c.rateSource.isStale(id)) return 1e18;
@@ -129,7 +130,7 @@ library CoreLib {
     /// and `MetaVifi._fundedR`'s NatSpec carries the argument; shared with `VARQLib` for the same
     /// reason as `lambda`.
     /// @dev The budget is read only when `lam > 1`, as before: a devaluation spends nothing.
-    function fundedR(MetaVifi.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
+    function fundedR(DataTypes.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
         // C_U in WAD: the most R above par it can buy
         return VARQMath.fundedR(deltaU, lam, lam <= 1e18 ? 0 : headroom(c) * USDC_TO_WAD);
     }
@@ -144,7 +145,7 @@ library CoreLib {
     /// that cares (`convertExcessHeadroom`) never divides: it compares `S_U` against
     /// `RR^max * S_R`, which is well defined at zero. This is a reporting view; a revert
     /// would make a legitimate state unreadable.
-    function rr(MetaVifi.Currency storage c) internal view returns (uint256) {
+    function rr(DataTypes.Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
         return Math.mulDiv(c.sU, 1e18, sR);
@@ -181,7 +182,7 @@ library CoreLib {
     /// requested out (D117) is that state, with only the dead row left in `totalShares`.
     /// @dev At the fold `betaShare` is zero, so `accrueRent` returns before it divides by a zero
     /// `liveShares`.
-    function splitFee(MetaVifi.Currency storage c, uint256 fee)
+    function splitFee(DataTypes.Currency storage c, uint256 fee)
         internal
         view
         returns (uint256 alphaShare, uint256 betaShare, uint256 liveShares)
@@ -209,14 +210,14 @@ library CoreLib {
 
     /// @notice P_R for one currency, WAD: the supply ratio S_F/S_R.
     /// @dev Not rho: the two diverge once anything is parked outside the pool.
-    function pR(MetaVifi.Currency storage c) internal view returns (uint256) {
+    function pR(DataTypes.Currency storage c) internal view returns (uint256) {
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
     /// @notice rho for one currency, WAD: the vpAMM's own ratio Y_F/X_R.
     /// @dev `sqrtPriceX96^2` is up to 2^320, so the squaring goes through `mulDiv` rather than a
     /// plain multiply.
-    function rho(IPoolManager poolManager, MetaVifi.Currency storage c) internal view returns (uint256) {
+    function rho(IPoolManager poolManager, DataTypes.Currency storage c) internal view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
         uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
@@ -237,7 +238,7 @@ library CoreLib {
     /// (`core-maths.md:355`) -- the swap leg `fIn` is paid straight into the pool's `Y_F`
     /// and stays inside `S_F`, so burning any more than the exercised leg would double-count
     /// it and understate `S_F` for every mark taken afterward.
-    function burn(MetaVifi.Currency storage c, uint256 ftAmount, uint256 rtAmount) internal {
+    function burn(DataTypes.Currency storage c, uint256 ftAmount, uint256 rtAmount) internal {
         c.ft.burn(address(this), ftAmount); // only the exercised fiat leaves supply
         c.rt.burn(address(this), rtAmount); // VARQ redeem: the R bought back is exercised, not parked
     }
@@ -251,7 +252,7 @@ library CoreLib {
     /// @dev THE BOUND LIVES IN THE CALLERS, not here. `deployHubToHeadroom` checks `d` against
     /// `c.hU` and names the refusal; `registerCurrency` deploys exactly the hub it credited
     /// two lines earlier, so a check there could not fire.
-    function deployToHeadroom(MetaVifi.Currency storage c, uint256 d) internal {
+    function deployToHeadroom(DataTypes.Currency storage c, uint256 d) internal {
         c.hU -= d;
         c.sU += d;
     }
@@ -285,7 +286,7 @@ library CoreLib {
     /// `ft.balanceOf(core) >= zF`; a door that books `zF` without the fiat arriving, or pays fiat
     /// out without debiting it, fails here. `W_F` is derived as the remainder, so this is the
     /// only clause of the partition a ledger write can break.
-    function assertLocations(MetaVifi.Currency storage c) internal view {
+    function assertLocations(DataTypes.Currency storage c) internal view {
         if (c.rt.totalSupply() != c.xR + c.zR) {
             revert MetaVifi.RLocationInvariantViolated(c.rt.totalSupply(), c.xR + c.zR);
         }
@@ -348,11 +349,11 @@ library CoreLib {
     /// `Realization.t.sol:test_liquidCapacity_takesTheFiatBudgetArmDownToRhosResolution` pins
     /// the equality rather than an ordering it cannot honestly assert.
     function residualDepth(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,
         bytes32 id
     ) internal view returns (uint256) {
-        MetaVifi.Currency storage c = currency(currencies, id);
+        DataTypes.Currency storage c = currency(currencies, id);
         // A closed venue has no pool depth left to remove, and the touch cancelled its parked R,
         // so `S_R` is the pool's stranded wei and the `P_R` below would divide by it. Every other
         // caller is behind `notTerminated` or `liquidCapacity`'s own early return; this is the
@@ -381,7 +382,7 @@ library CoreLib {
     /// @dev THE POSITION IS THE CORE'S OWN (D109): owner `address(this)`, full range, salt `0`.
     /// `address(this)` is `MetaVifi` whether this is inlined there or into a library it
     /// delegatecalls.
-    function reserves(IPoolManager poolManager, MetaVifi.Currency storage c)
+    function reserves(IPoolManager poolManager, DataTypes.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF)
@@ -402,7 +403,7 @@ library CoreLib {
     /// virtual ones, a few thousand wei. Solved on the real amounts, `ExitMath.optimalR`
     /// misprices the buy-back by a few wei, and once `rho < 1` the miss falls on the
     /// exercise's side: `ExerciseShortfall` (Base Sepolia TTD, 2026-10-23).
-    function curveReserves(IPoolManager poolManager, MetaVifi.Currency storage c)
+    function curveReserves(IPoolManager poolManager, DataTypes.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF)

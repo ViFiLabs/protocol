@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+/// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
+interface IDepth {
+    /// @notice Mints id's tokens with hub dollars and adds the largest balanced slice to its vpAMM position
+    /// @dev Keeper only; the Allocator reaches it through VifiKeeper. The mint pays the same issuance rate an
+    /// expansion does, so it can spend the currency's headroom. What the pool does not take stays in the
+    /// parked books. Reverts above the hub balance, or while id is paused or terminated
+    /// @param id The currency
+    /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
+    /// @return rPooled The redemption tokens added to the pool, WAD
+    /// @return fPooled The fiat tokens added to the pool, WAD
+    function addDepth(bytes32 id, uint256 usdcFromHub) external returns (uint256 rPooled, uint256 fPooled);
+
+    /// @notice Exercises rOut of id's redemption tokens for hub dollars
+    /// @dev Keeper only. Spends the parked books first and pulls from the vpAMM only for the rest, without
+    /// moving the currency's price or the vault's NAV. Reverts if the pull would take the pool below
+    /// residualDepth, if the parked fiat cannot cover the exercise, or while id is paused or terminated.
+    /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut
+    /// @param id The currency
+    /// @param rOut The redemption tokens to exercise, WAD
+    /// @return rExercised The redemption tokens exercised, WAD
+    /// @return usdcToHub The dollars added to the hub, in USDC 6 dp, rounded down
+    function removeDepth(bytes32 id, uint256 rOut) external returns (uint256 rExercised, uint256 usdcToHub);
+
+    /// @notice Returns how many redemption tokens removeDepth may still take out of id's vpAMM
+    /// @dev What must stay is the depth every holder would need if they all redeemed at once
+    /// @param id The currency
+    /// @return The amount, WAD
+    function residualDepth(bytes32 id) external view returns (uint256);
+
+    /// @notice Returns the dollars a single removeDepth can raise from id now
+    /// @dev Zero for a terminated currency. Reads the vpAMM price, which a swap moves. To size a removeDepth
+    /// from it, multiply by 1e12 rather than recomputing in WAD
+    /// @param id The currency
+    /// @return The amount, in USDC 6 dp, rounded down
+    function liquidCapacity(bytes32 id) external view returns (uint256);
+
+    /// @notice Returns liquidCapacity summed over every live currency
+    /// @dev Equals the sum of the per-currency values exactly. Loops over the whole registry
+    /// @return total The amount, in USDC 6 dp
+    function liquidCapacityTotal() external view returns (uint256 total);
+
+    /// @notice Returns the value of the core's vpAMM position in id
+    /// @dev Reads the position from the PoolManager rather than token balances, so a transfer to the core
+    /// cannot inflate it. Values it at the live pool price, which a swap moves
+    /// @param id The currency
+    /// @return The value, in USDC 6 dp
+    function navLP(bytes32 id) external view returns (uint256);
+}

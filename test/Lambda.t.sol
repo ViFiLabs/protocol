@@ -12,6 +12,7 @@ import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Canon's funding rule `lambda` (Definition 6, `core-maths.md:236`) at its active
 /// instance `lambda = FR^n`, `n = 1` -- the repricing dial this POC pinned at WAD until the
@@ -418,14 +419,14 @@ contract LambdaTest is ForkFixture {
         src.setRate(DEVALUED_RATE);
         assertEq(lens.lambda(id), 0.5e18, "the identity is being tested away from par");
 
-        MetaVifi.Currency memory before = meta.currency(id);
+        DataTypes.Currency memory before = meta.currency(id);
         uint256 wFBefore = before.ft.totalSupply() - _vpammFt(meta, id) - before.zF;
         uint256 navUBefore = Math.mulDiv(wFBefore, 1e18, _dMark(meta, id)) / 1e12;
         uint256 navBefore = meta.navL();
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
-        MetaVifi.Currency memory c = meta.currency(id);
+        DataTypes.Currency memory c = meta.currency(id);
         uint256 wFAfter = c.ft.totalSupply() - _vpammFt(meta, id) - c.zF;
         uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, _dMark(meta, id)) / 1e12;
 
