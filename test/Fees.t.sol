@@ -278,7 +278,7 @@ contract FeesTest is RouteTest {
     /// @notice The entry fee rounds UP, so every nonzero entry at `gamma > 0` pays at least one
     /// raw unit: `fee = ceil(usdcIn*gamma)`. Proposition 3 still holds to the unit: the whole
     /// gross reaches the ledgers, and none leaves the escrow.
-    /// @dev THE SPL-SWAP CLASS, CLOSED BY THE ROUNDING (#101). A fee that floors to zero is the
+    /// @dev THE SPL-SWAP CLASS, CLOSED BY THE ROUNDING. A fee that floors to zero is the
     /// shape the Solana Program Library swap was drained through: a caller splits one paying
     /// entry into many free ones. Under a floor, every entry under `ceilDiv(1e18, gamma)` (334
     /// micro-units at 30 bps) paid nothing; under the ceiling there is no such entry.
@@ -309,7 +309,7 @@ contract FeesTest is RouteTest {
 
     /// @notice One raw unit in at `gamma > 0` is all fee: its net is zero, so it mints nothing and
     /// swaps nothing, and the entry settles with zero FT out rather than reverting. The swapper's
-    /// floor is its router's minimum, not the core's (#101).
+    /// floor is its router's minimum, not the core's.
     function test_fees_aOneUnitEntryIsAllFee() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         DataTypes.Currency memory c = meta.currency(id);

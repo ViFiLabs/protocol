@@ -209,7 +209,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error NoLiquidityMinted(bytes32 id);
     error RLocationInvariantViolated(uint256 supply, uint256 located);
     /// @notice The core holds less fiat than `Z_F` books: the parked leg of canon's fiat
-    /// partition `S_F = W_F + Y_F + Z_F` is not where the ledger says it is (#81).
+    /// partition `S_F = W_F + Y_F + Z_F` is not where the ledger says it is.
     error FLocationInvariantViolated(uint256 held, uint256 parked);
     error ExerciseShortfall(uint256 available, uint256 required);
     error PullExceedsHub(uint256 requested, uint256 available);
@@ -223,7 +223,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// forced realization of vault POSITION equity (`core-maths.md:429`) -- is shut, and so is the
     /// collateral door behind it. It carries both sides of the boundary, so a caller can see how far
     /// the loss is from reaching the stage.
-    /// @notice ITS OPPOSITE NUMBER USED TO BE AN ERROR AND IS NOW A RETURN VALUE (#180).
+    /// @notice ITS OPPOSITE NUMBER USED TO BE AN ERROR AND IS NOW A RETURN VALUE.
     /// `markYield` threw `ForcedRealizationRequired` past the Vault claim, which unwound the very
     /// absorption it had just done; it reports the shortfall and escalates into the raise instead,
     /// so the only refusal left on that boundary is this one, from the raise's own door.
@@ -396,8 +396,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev IT IS THE ALLOCATOR'S CAP AND NOT ALL GOVERNANCE DEFEND SPEND, which is a live
     /// disagreement inside canon rather than a settled reading. `architecture-map.md:244` and
     /// `overview:522` make 25% bind every governance defend; `vificore:644`/`:1840` make it the
-    /// Allocator's budget alone. The later ruling (#98 batch, 2026-08-24) is Allocator-only and
-    /// is what is built. 0xumarkhatab's A2 objection on docs#111 (2026-09-01) argues that this
+    /// Allocator's budget alone. The later ruling (2026-08-24) is Allocator-only and
+    /// is what is built. 0xumarkhatab's A2 objection (2026-09-01) argues that this
     /// breaks D-J and "needs to be decided rather than assumed" -- it is a review comment and not
     /// a ruling, so it is flagged here rather than implemented, and it remains open.
     uint256 internal constant ALLOCATOR_DEFEND_CAP_BPS = 2_500;
@@ -464,6 +464,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc ICircuitBreaker
     /// @dev A mapping, not a Currency field: currency(id) returns the struct by value, so every field
     /// adds a cold read for each caller that copies it. Add new per-currency state as a mapping.
+    /// @dev Key zero holds a copy of the global deadline, which the theta clock reads. `pause` writes both.
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @inheritdoc ITerminator
@@ -750,7 +751,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// VifiKeeper reaches run only inside a lock VifiKeeper opens itself, and `PoolManager.unlock`
     /// reverts `AlreadyUnlocked` while this lock is open. Before this gate an OTC-only fill or a
     /// dust contraction touched no pool and ran outside any lock, where its callback could open the
-    /// keeper's lock and run those doors mid-swap (PR #226 audit, finding 1). Every keeper door but
+    /// keeper's lock and run those doors mid-swap. Every keeper door but
     /// `requestRemoveLiquidity`, which moves no token, also carries the shared `nonReentrant`.
     /// @dev ANY OPEN LOCK SATISFIES IT. The core does not ask whose lock it is, so any router
     /// composes the swap into its own route.
@@ -861,18 +862,18 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 until = block.timestamp + duration;
         if (isGlobal) {
             if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
-            pausedUntil = until;
         } else {
             // `_currency` for the existence check alone -- the write lands in the mapping beside
             // the registry rather than in the entry, for the reason `pausedUntilOf` states.
             _currency(ccy);
-            // The previous window is settled before this one replaces it, so a Guardian that
-            // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
-            // new window then starts here. An early release (`duration == 0`) starts nothing,
-            // because `until` is now and there is no time left in it to toll.
-            TerminationLib.repause(thetaClockOf, ccy, pausedUntilOf[ccy], until);
-            pausedUntilOf[ccy] = until;
         }
+        // The previous window is settled before this one replaces it, so a Guardian that
+        // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
+        // new window then starts here. An early release (`duration == 0`) starts nothing,
+        // because `until` is now and there is no time left in it to toll. A global window settles
+        // every clock, and the clock counts time that both scopes cover once.
+        TerminationLib.repause(thetaClockOf, currencyIds, pausedUntilOf, ccy, until);
+        if (isGlobal) pausedUntil = until;
 
         emit ICircuitBreaker.PauseSet(isGlobal, ccy, until);
     }
@@ -997,7 +998,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc ICustodian
-    function drawFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
+    function drawFloat(uint256 amount)
+        external
+        nonReentrant
+        onlyVault
+        whenNotPausedGlobally
+        returns (uint256 delivered)
+    {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -1008,9 +1015,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // float is long, and an unguarded `-=` would underflow on exactly that ordinary case.
         uint256 release = amount < aResU ? amount : aResU;
         if (release != 0) aResU -= release;
-        _bookFriction(_makeDeliverable(amount));
+        uint256 friction = _makeDeliverable(amount);
+        uint256 free = _freeFloat();
+        uint256 absorbed = friction < free ? friction : free;
+        aU -= absorbed;
 
-        usdc.safeTransfer(msg.sender, amount);
+        delivered = amount - (friction - absorbed);
+        usdc.safeTransfer(msg.sender, delivered);
     }
 
     /// @inheritdoc ICustodian
@@ -1127,7 +1138,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev THE CONTESTED PART IS THE SCOPE OF THE CAP, NOT THIS ACCOUNTING. Whether 25% binds
     /// all governance defend spend or the Allocator's alone is a live disagreement inside canon
     /// -- see `ALLOCATOR_DEFEND_CAP_BPS`, which carries the two sides and 0xumarkhatab's open A2
-    /// objection on docs#111. This function implements the latest ruling; if A2 prevails, the
+    /// objection. This function implements the latest ruling; if A2 prevails, the
     /// change is the modifier's Curator branch and not in here.
     /// @dev THE WINDOW ROLLS RATHER THAN THE BUDGET BEING A LIFETIME ONE, because canon's
     /// Allocator defends continuously. A lifetime cap would leave a currency permanently
@@ -1281,7 +1292,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev Canon's stage 3, shared by its two callers: the door above (permissionless through
     /// `VifiKeeper`), and the mark that escalates into it when the ledger cannot carry the loss
-    /// (#180). One body, so the sweep, the write-down and the closes cannot drift between the two
+    ///. One body, so the sweep, the write-down and the closes cannot drift between the two
     /// entries.
     /// @dev IT IS INTERNAL AND THE ESCALATION SEAM IS HERE, IN `MetaVifi`, NOT IN `WaterfallLib`.
     /// The mark is a library function, delegatecalled; having it reach back into this contract's
@@ -1565,7 +1576,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `AycLib.value`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFE being
     /// closed; it cannot manufacture one. The keeper gate and the vpAMM door (D108, D114) keep a
-    /// swap out of the lock these reads run in; a swap in an earlier lock is #189's residual.
+    /// swap out of the lock these reads run in; a swap in an earlier lock is a known residual.
     function _forceTermination(bytes32 id) internal {
         if (currencies[id].terminated) return;
 
@@ -1594,7 +1605,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev IT DOES NOT MARK, AND THE REASON IS THE COLLATERAL DOOR (D98 as corrected). Canon puts
     /// a final mark ahead of the rate lock (`core-maths.md:859`), but `markYield` REFUSES with
     /// a shortfall whenever the residual outruns the Vault claim, and escalates into the raise
-    /// rather than refusing (#180). That is what lets the mark sit ahead of the lock at EVERY door,
+    /// rather than refusing. That is what lets the mark sit ahead of the lock at EVERY door,
     /// including the collateral one: before it, a mark here reverted exactly when that door was
     /// open -- measured at the time, 14 passed and 39 failed in `test/Termination.t.sol`, every
     /// failure that refusal -- because the door's precondition and the mark's refusal were the same
@@ -1636,7 +1647,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// already zero here on the reading that canon's stage 2 had drained it; the mark ahead of the
     /// lock absorbs what it can and reports the rest, so the purse is whatever it is at this door.
     /// @dev THE PARKED R IS CANCELLED AND ITS MARK RELEASED AT THE TOUCH (ruling 2026-10-08,
-    /// DESIGN-termination.md). Canon's Step 2 (`:862`): the parked `Z_R` "is protocol-held and
+    /// vificore-tech-spec section 13, D127). Canon's Step 2 (`:862`): the parked `Z_R` "is protocol-held and
     /// cancels in the final partition at its mark `V_R(Z_R)`", and `:407` names "termination
     /// cancellation" as the one way besides exercise-with-fiat that `Z_R` may leave. After the pull
     /// `X_R` is the pool's stranded wei and the exercise has spent the parked fiat, so what stands
@@ -1752,7 +1763,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the three credits below sum to `usdcIn` for every `gamma` and every `alphaBps` with no
     /// residue to sweep. The ceiling in `fee` therefore moves a sub-unit from `S_U` to `Q_U`/`B_U`,
     /// never out of the escrow, and it rounds favour-the-protocol: any nonzero entry at `gamma > 0`
-    /// pays at least one raw unit, so splitting an entry cannot dodge the fee (#101).
+    /// pays at least one raw unit, so splitting an entry cannot dodge the fee.
     /// @dev THE SPLIT IS READ AND THE BUCKETS ARE CREDITED BEFORE `_mintLegs`, WHICH IS SAFE
     /// AND DELIBERATE: neither `qU` nor `bU` is an input to I2's budget, which `_fundedR` sizes
     /// off `CoreLib.headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
@@ -1906,7 +1917,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev FRE-PI's P step for every operation that moves R or writes `zF`: canon's R-location
     /// invariant `S_R = X_R + Z_R` (`core-maths.md:150`) and the backed parked fiat book
-    /// `ft.balanceOf(core) >= Z_F` (#81). Body in `CoreLib.assertLocations`, shared with
+    /// `ft.balanceOf(core) >= Z_F`. Body in `CoreLib.assertLocations`, shared with
     /// `AirlockLib` and `TerminationLib` -- six mutating bodies across three files, one predicate.
     function _assertLocations(DataTypes.Currency storage c) internal view {
         CoreLib.assertLocations(c);
@@ -1929,15 +1940,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev CHARGED TO THE UNRESERVED FLOAT. Friction is a cost of moving dollars, not a claim
     /// anyone holds, so it cannot come out of a slice already committed to a redeemer. Note the
     /// ordering this creates inside `drawFloat`: the reservation is released FIRST, so a draw
-    /// that empties its own reservation leaves the friction to fall on free float -- and a draw
-    /// with no free float behind it is refused by name rather than quietly eating the queue's.
+    /// that empties its own reservation leaves the friction to fall on free float. A draw with no
+    /// free float behind it withholds the friction from its payout, and every other caller refuses
+    /// by name, rather than quietly eating the queue's.
     /// @dev The venue cost has already reduced backing. A custody check would count it twice.
     /// Read only the float and reserve balances here; do not scan the currency registry.
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
-        uint256 free = aU > aResU ? aU - aResU : 0;
+        uint256 free = _freeFloat();
         if (friction > free) revert FrictionExceedsFloat(friction, free);
         aU -= friction;
+    }
+
+    /// @dev The float that no reservation holds.
+    function _freeFloat() internal view returns (uint256) {
+        return aU > aResU ? aU - aResU : 0;
     }
 
     /// @dev Tops the idle USDC balance up to `amount` out of listed AYC venues, so a path that
@@ -1972,10 +1989,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// skips that venue and tries the next in listing order. Each failed pull rolls back in
     /// full. If all venues cannot cover the payment, `VenueCannotPay` carries the last pull
     /// failure and the whole transaction reverts, including earlier successful pulls.
-    /// @dev The watermark falls by consumed value and floors at zero (#219). This does not
+    /// @dev The watermark falls by consumed value and floors at zero. This does not
     /// recognize unmarked gains: the remaining difference between AUM and the booked claims
     /// stays as slack until `markYield` splits it. The adapter must preserve that remaining
-    /// value across the withdrawal (#257); a collapsed gain ceiling would instead report the
+    /// value across the withdrawal; a collapsed gain ceiling would instead report the
     /// hidden yield as consumption and charge it as friction here.
     function _makeDeliverable(uint256 amount) internal returns (uint256 friction) {
         if (usdc.balanceOf(address(this)) >= amount) return 0;
@@ -2031,12 +2048,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// deployment can take the float below the hardcoded minimum whatever the Curator later
     /// sets. When the role arrives the shape is `max(curatorFloor, navL() / 100)`, which keeps
     /// this guarantee underneath it rather than replacing it.
-    /// @dev IT READS `navL()`, SO IT CARRIES THE #178 SPOT-PRICE SURFACE, stated rather than
+    /// @dev IT READS `navL()`, SO IT CARRIES THE SPOT-PRICE SURFACE, stated rather than
     /// hidden. `navL()` reaches every registered currency's vpAMM mark, so whoever moves a pool
     /// moves this floor, in the direction that lets slightly more deploy or blocks a deploy
-    /// outright. The vpAMM door (`vpAMMHook`, #224) refuses a raw outsider swap; a user-routed
+    /// outright. The vpAMM door (`vpAMMHook`) refuses a raw outsider swap; a user-routed
     /// expansion or contraction still moves the mark, and pays `gamma` to. A fully-claimed
-    /// currency does not take it down: `_marks` gives such an entry zero (#187). The floor is a
+    /// currency does not take it down: `_marks` gives such an entry zero. The floor is a
     /// backstop and not a solvency check, which is why it reads `navL()` rather than a cached
     /// figure.
     /// @dev Internal for bytecode; `ViFiLens.floatBufferFloor()` is the public read.
@@ -2091,7 +2108,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the senior side of the aggregate: in `M_U` in full, absorbable by no stage. A reservation is
     /// owed to `vifiUSDC` shares that have already burned, at a price already struck. Ruled
     /// 2026-10-06: the reserved slice is the Vault's LAST stage, past the forced realization and
-    /// ahead of Beta. This build has no stage past 3 (#184), so a shortfall that reaches it stays
+    /// ahead of Beta. This build has no stage past 3, so a shortfall that reaches it stays
     /// unbooked, and `maxDraw`'s custody clamp is what holds the reservation's draw back by it.
     function _markLedger() internal returns (uint256 y, uint256 shortfall) {
         uint256 reserved = aResU;
@@ -2128,7 +2145,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `need` IS THE POST-CLAIM REMAINDER AND NOT THE GROSS RESIDUAL, which is `terminate`'s
     /// reading of the same sentence and settled there: the ledger stages run first and "the
     /// residual therefore realizes vault position equity" is what is left for stage 3 to raise.
-    /// THE CLAIM IS INTACT WHEN THE RAISE IS THE ENTRY AND SPENT WHEN THE MARK IS (#180). Called
+    /// THE CLAIM IS INTACT WHEN THE RAISE IS THE ENTRY AND SPENT WHEN THE MARK IS. Called
     /// directly, nothing has absorbed yet and the claim must be subtracted. Reached by escalation,
     /// the mark has already drained the ledger stages, so `vaultClaim` reads near zero and the
     /// demand IS the residual -- the same arithmetic answering a state the mark just changed.
@@ -2246,7 +2263,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// oracles, which is precisely the drift `FR` exists to measure.
     /// @dev `n` IS FIXED AT 1 AND NOT CURATOR-SET, AND THAT IS THE GAP. Canon makes the
     /// calculation a designated policy surface, configurable per currency within deploy-time
-    /// caps (`:236`); no governed setter for `n` exists yet (`funding_n`, #82, in
+    /// caps (`:236`); no governed setter for `n` exists yet (`funding_n`, in
     /// `[governance.todo]`), so the standard rule is hardcoded here and the configurability is
     /// what a production core owes on top.
     /// @dev I1 (`:229`) IS SATISFIED IDENTICALLY RATHER THAN CLAMPED. The invariant is

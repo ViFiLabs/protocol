@@ -250,7 +250,7 @@ contract vpAMMHookTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              Outsiders cannot move the mark (#178)         */
+    /*              Outsiders cannot move the mark         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice `navL()` reads the vpAMM's live `slot0` through `rho`, so the door's refusals are only

@@ -268,7 +268,7 @@ library CoreLib {
     /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
     /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
     /// reports a different number than the one the comparison actually failed on.
-    /// @dev BOTH SIDES ARE THE CORE'S OWN WRITES, NEVER A BALANCE (#179). `S_R` is
+    /// @dev BOTH SIDES ARE THE CORE'S OWN WRITES, NEVER A BALANCE. `S_R` is
     /// `rt.totalSupply()`, which only the core moves (RT mints and burns are core-only), and `X_R`
     /// is `c.xR`, which the core writes from the PoolManager's own delta at each of the four
     /// primitives that move R across the pool boundary: `AirlockLib.pushvpAMM` and `_pullvpAMM`,
@@ -276,10 +276,10 @@ library CoreLib {
     /// equality against `rt.balanceOf(poolManager)` breaks the moment RT enters or leaves the
     /// PoolManager without the core, and then all six bodies revert for good. The vpAMM door
     /// closed every outsider pool operation (D108), but not a v4 protocol fee on the vpAMM key,
-    /// which `collectProtocolFees` moves out of the PoolManager past any hook (#285). Against
+    /// which `collectProtocolFees` moves out of the PoolManager past any hook. Against
     /// the ledger that RT stays booked in `X_R` instead of bricking the entry, and what it should
-    /// become is #285's ruling. Only a missed write in the core can fail this check.
-    /// @dev THE FIAT CLAUSE IS AN INEQUALITY, NOT THE R CLAUSE'S EQUALITY (#81). Canon's fiat
+    /// become is an open ruling. Only a missed write in the core can fail this check.
+    /// @dev THE FIAT CLAUSE IS AN INEQUALITY, NOT THE R CLAUSE'S EQUALITY. Canon's fiat
     /// partition `S_F = W_F + Y_F + Z_F` has a holder-owned leaf, so fiat has no closed set of
     /// places to sum, and anyone may send FT to the core: a donation lifts the balance past `zF`
     /// and is unowned surplus, never a fault. What must hold is that the parked book is backed,

@@ -22,8 +22,8 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 /// in the protocol would revert, and NOTHING ELSE IN THE SUITE WOULD NOTICE: every other test
 /// runs at a zero delay, where the instant path is the only path.
 /// @dev IT IS THE ONLY SUITE WITH A NON-ZERO EXECUTION DELAY. `ForkFixture` builds every other
-/// core at zero, which is what `config.toml` says and what a testnet deploys -- see
-/// `DESIGN-governance.md`'s closing section on why that is an enforcement surface rather than a
+/// core at zero, which is what `config.toml` says and what a testnet deploys, and
+/// a zero delay keeps every gate but no timelock, so it is an enforcement surface rather than a
 /// threat model. Here the delay is real, so the queue is real.
 contract GovernanceDelayTest is ForkFixture {
     MetaVifi internal meta;
@@ -38,7 +38,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// with the queue rented, `cancel()` is available for the whole scheduled period.
     uint32 internal constant CURATOR_DELAY = 2 days;
 
-    /// @dev Canon's execution window (#149): how long a valid operation stays executable.
+    /// @dev Canon's execution window: how long a valid operation stays executable.
     uint32 internal constant EXECUTION_WINDOW = 1 days;
 
     function setUp() public override {

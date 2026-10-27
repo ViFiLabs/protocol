@@ -92,6 +92,9 @@ contract VifiUSDC is
 
     error ZeroAssets();
 
+    /// @dev A claim lost more than `MAX_CLAIM_FRICTION` to venue rounding, so it is refused.
+    error ClaimFrictionTooHigh(uint256 lost);
+
     error ZeroShares();
 
     error PriceUndefined();
@@ -454,7 +457,7 @@ contract VifiUSDC is
     }
 
     /// @dev Books the queued fees, as much as the unreserved float covers, AFTER the settlement
-    /// epoch has taken what it can. That ordering is the whole point (#231 review): a fee is the
+    /// epoch has taken what it can. That ordering is the whole point: a fee is the
     /// manager's claim and ranks behind redeemers whose shares have burned, so it may never take
     /// float an epoch is waiting on, and a fee the float cannot cover waits instead of reverting.
     function _settleFees() internal {
@@ -554,7 +557,7 @@ contract VifiUSDC is
     /// it passes what the epoch still owes as a CEILING and takes back what the core actually
     /// held aside, so the float never crosses this boundary as a number and section 4's crossing
     /// table gains no read.
-    /// @dev `epochs[E].paid` THEREFORE BINDS THE CORE, which is docs#139's ruling. A reservation
+    /// @dev `epochs[E].paid` THEREFORE BINDS THE CORE, which is the docs ruling. A reservation
     /// is not a relocation: the dollars stay fungible in `A_U` where later deposits keep
     /// replenishing them, and what changes is only that every NON-vault consumer now queues
     /// behind cash this contract has already published as claimable.
@@ -605,10 +608,12 @@ contract VifiUSDC is
         uint256 release = _closeEpoch(epoch);
 
         if (release != 0) ICustodian(i_metaVifi).releaseFloat(release);
-        ICustodian(i_metaVifi).drawFloat(assets);
-        IERC20(i_usdc).safeTransfer(receiver, assets);
+        uint256 paid = ICustodian(i_metaVifi).drawFloat(assets);
+        if (paid == 0) revert ZeroAssets();
+        if (assets - paid > MAX_CLAIM_FRICTION) revert ClaimFrictionTooHigh(assets - paid);
+        IERC20(i_usdc).safeTransfer(receiver, paid);
 
-        emit Withdraw(msg.sender, receiver, controller, assets, shares);
+        emit Withdraw(msg.sender, receiver, controller, paid, shares);
     }
 
     /// @dev A controller's earliest epoch that still owes it something, advancing the cursor past

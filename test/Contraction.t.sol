@@ -297,7 +297,7 @@ contract ContractionTest is ContractionFixture {
         assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }
 
-    /// @notice The fiat-location P step (#81): `contraction` writes `zF`, so it refuses to
+    /// @notice The fiat-location P step: `contraction` writes `zF`, so it refuses to
     /// finish while the core holds less fiat than `Z_F` books.
     /// @dev Production change this catches: deleting the fiat clause from the shared P step, or
     /// a door that writes `zF` without running it.
@@ -568,7 +568,7 @@ contract ContractionTest is ContractionFixture {
     }
 
     /// @dev Contraction pays Fiat at `P_R` and never reads the AYC value, so a stale venue that
-    /// holds value does not close it (PR #297 review, A3).
+    /// holds value does not close it.
     function test_contraction_paysWhileAStaleVenueHoldsValue() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");

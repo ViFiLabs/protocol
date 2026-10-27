@@ -235,7 +235,7 @@ contract FloatReservationTest is ForkFixture {
     }
 
     /// @dev `accrueManagerFee` is `onlyVault` but is NOT the collection, so a fee queues behind
-    /// committed cash like every other non-collection consumer. Ceiling-shaped (#231 review): it
+    /// committed cash like every other non-collection consumer. Ceiling-shaped: it
     /// books what the unreserved float covers and returns it, and the vault keeps the rest pending.
     function test_managerFee_cannotBePaidOutOfCommittedCash() public {
         vm.prank(lp);
@@ -352,7 +352,7 @@ contract BufferFloorTest is ForkFixture {
     }
 }
 
-/// @notice #239: the Owner collects the manager purse `T_U`, and nothing else moves.
+/// @notice The Owner collects the manager purse `T_U`, and nothing else moves.
 contract ManagerPurseTest is ForkFixture {
     MetaVifi internal metaVifi;
 

@@ -78,7 +78,7 @@
 #
 # THE REMAINING GAP. These are Safes (verified on-chain 2026-09-29: Safe 1.5.0,
 # 2 of 3; the Owner is Safe 1.4.1, 2 of 4), but not yet behind a Zodiac Delay.
-# See DESIGN-governance.md's closing section: the enforcement surface is
+# The enforcement surface is
 # feature-complete against canon's modifier surface and is NOT feature-parity
 # with canon's threat model until the Admin and Owner act through a delay.
 [governance.84532]
@@ -237,7 +237,7 @@ rr_max = "1500000000000000000"
 # Per-venue principal cap in USDC6; zero disables deposits. The first listing in the core's life
 # skips the ramp below, once, so give that venue its intended cap here. Every later listing is
 # refused above ramp.initial_bps of AUM.
-exposure_cap = "0"
+exposure_cap = "500000000000"
 max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
 # ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.

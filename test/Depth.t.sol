@@ -462,7 +462,7 @@ contract DepthTest is ForkFixture {
         keeper.removeDepth(id, zR + residual);
     }
 
-    /// @notice The fiat-location P step (#81): both depth passages write `zF`, so each refuses
+    /// @notice The fiat-location P step: both depth passages write `zF`, so each refuses
     /// to finish while the core holds less fiat than `Z_F` books.
     /// @dev Production change this catches: either passage writing `zF` without running the
     /// shared P step, or the fiat clause leaving it.

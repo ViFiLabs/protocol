@@ -616,7 +616,7 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
     }
 }
 
-/// @notice #230: the fees are the Owner's and the epoch timing the Curator's, through `VifiGovernance`.
+/// @notice The fees are the Owner's and the epoch timing the Curator's, through `VifiGovernance`.
 contract VifiUSDCGovernanceTest is VifiUSDCFixture {
     address internal owner = address(0x0E4E4);
     address internal curator = address(0xC0A7);

@@ -9,9 +9,11 @@ interface ICustodian {
     function putFloat(uint256 amount) external;
 
     /// @notice Pays USDC out of the float to the vault
-    /// @dev Vault only. Reverts above maxDraw or while the core is paused
+    /// @dev Vault only. Reverts above maxDraw or while the core is paused. Pays less than amount when
+    /// the free float cannot absorb the venue's rounding
     /// @param amount The USDC to pay, in USDC 6 dp
-    function drawFloat(uint256 amount) external;
+    /// @return delivered The USDC sent, amount less the rounding the float could not absorb
+    function drawFloat(uint256 amount) external returns (uint256 delivered);
 
     /// @notice Holds back up to ceiling of the float for the vault's fulfilled redemptions
     /// @dev Vault only. Reserves less rather than reverting when the float is short

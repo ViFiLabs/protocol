@@ -213,7 +213,7 @@ abstract contract VARQExactIOBase is ForkFixture {
     }
 }
 
-/// @notice VARQ exact-in and exact-out in both directions (`DESIGN-varq-exact-io.md`, D120-D126):
+/// @notice VARQ exact-in and exact-out in both directions (vificore-tech-spec section 13, D120-D126):
 /// exact-out delivers exactly the output asked for at an input rounded up and within a few raw
 /// units of the least, exact-in is unchanged, and every rounding lands on the protocol's books.
 contract VARQExactIOTest is VARQExactIOBase {

@@ -63,7 +63,7 @@ contract CallbackCaller is CoreCaller {
     }
 }
 
-/// @notice PR #226 audit, finding 1: a caller whose `varqCallback` calls the permissionless
+/// @notice A caller whose `varqCallback` calls the permissionless
 /// `VifiKeeper.realizeForLoss` before paying, to run an unguarded balance-moving door mid-swap.
 contract KeeperCaller is CoreCaller {
     VifiKeeper internal keeper;
@@ -239,7 +239,7 @@ contract VARQTest is ForkFixture {
         core.contraction(id, -int256(ftIn), alice, "");
     }
 
-    /// @dev Finding 2 of the PR #226 audit: `type(int256).min` has no negation, and reverts by name
+    /// @dev `type(int256).min` has no negation, and reverts by name
     /// rather than with `Panic(0x11)`.
     function test_expansion_int256MinReverts() public {
         vm.expectRevert(VARQLib.AmountSpecifiedOutOfRange.selector);
@@ -605,7 +605,7 @@ contract VARQTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*          The lock requirement (PR #226, finding 1)         */
+    /*          The lock requirement         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The OTC-only fill that used to run outside a lock is refused there now, before the

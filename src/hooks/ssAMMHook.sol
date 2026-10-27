@@ -569,7 +569,7 @@ contract ssAMMHook is BaseCustomCurve {
         _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
     }
 
-    /// @notice Pays out the value no live or pending share owns (#81): the claims and tokens held
+    /// @notice Pays out the value no live or pending share owns: the claims and tokens held
     /// above the reserve ledger, and, once the locked `address(0)` row is the only owner left, the
     /// reserves too. Only the core may call it, inside a lock that is already open.
     /// @dev THE RESERVES MOVE ONLY WHEN NO GUARANTOR REMAINS. While any share is active or pending
@@ -701,7 +701,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev AN EXACT INPUT THAT PRICES TO NOTHING SETTLES AT ZERO, it is not refused. The pool
     /// keeps the input and pays no output, which costs the pool nothing; whether a trade that
     /// returns nothing is worth sending is the swapper's question, answered by its router's
-    /// `amountOutMinimum` (#101). Only the exact-output cliff below stays refused, because there
+    /// `amountOutMinimum`. Only the exact-output cliff below stays refused, because there
     /// the pool would hand over output for no input.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;

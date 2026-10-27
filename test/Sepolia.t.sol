@@ -203,7 +203,7 @@ contract SepoliaDeploymentTest is Test {
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
         hook = _deployHookFor(SSAMM_A);
         // The Issuer's genesis stake and fiat leg, which `createCurrency` pulls inside its lock
-        // (D116, issue #336). On the real cNGN, minting the fiat is the step gated behind the operator's
+        // (D116). On the real cNGN, minting the fiat is the step gated behind the operator's
         // whitelist.
         uint256 seedFiat = Math.ceilDiv(g.wF, 1e12);
         uint256 stake = GenesisMath.issuerUsdc(PROVISION);
@@ -231,7 +231,7 @@ contract SepoliaDeploymentTest is Test {
             vpammFee: 0,
             vpammTickSpacing: TICK_SPACING
         });
-        // The Issuer's consent to exactly this currency (#235), signed over Permit2's typed data.
+        // The Issuer's consent to exactly this currency, signed over Permit2's typed data.
         VifiKeeper.IssuerPermit memory permit = VifiKeeper.IssuerPermit({
             usdcAmount: stake, rwaAmount: seedFiat, nonce: 0, deadline: block.timestamp, signature: ""
         });

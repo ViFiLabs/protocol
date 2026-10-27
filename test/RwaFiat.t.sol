@@ -19,7 +19,7 @@ interface IERC20Decimals {
 }
 
 /// @notice The rules the code assumes of every rwaFiat token, checked on cNGN, the only rwaFiat
-/// set for Base mainnet (issue #308).
+/// set for Base mainnet.
 /// @dev The ssAMM book records the amount it asks for. It never compares balances before and after.
 /// A token that takes a fee, burns on transfer or rebases would leave the book out of step with
 /// what the PoolManager holds. These tests read the real cNGN code on the pinned fork.
@@ -111,7 +111,7 @@ contract MisbehavingFiat is ERC20 {
 }
 
 /// @notice What the Guarantor book does when its rwaFiat token breaks the rules in
-/// `RwaFiatTest`, driven through the real keeper and PoolManager path (issue #308).
+/// `RwaFiatTest`, driven through the real keeper and PoolManager path.
 /// @dev The tests pin that the book pays out no fiat that it does not hold. With a fee on
 /// transfer, the core receives less than it must pay the book, so the deposit and the genesis seed
 /// revert. After a negative rebase, custody is under the ledger, and the exit that needs the

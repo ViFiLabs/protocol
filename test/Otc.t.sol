@@ -260,7 +260,7 @@ contract OtcTest is ForkFixture {
     /// @notice The forward fill's fee rounds UP, as the P1 entry path's does:
     /// `fee = ceil(f.filled*gamma)` (`OtcLib.sol:204`), so a fill one unit under the old
     /// floor's cliff (`ceilDiv(1e18, gamma)`, 334 micro-units at 30 bps) still pays one unit.
-    /// The SPL-Swap fee-to-zero class is closed on the parked-book path too (#101).
+    /// The SPL-Swap fee-to-zero class is closed on the parked-book path too.
     function test_forward_everyNonzeroFillPaysAtLeastOneUnit() public {
         rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT);
@@ -370,7 +370,7 @@ contract OtcTest is ForkFixture {
     /// @notice The reverse fill's fee rounds UP too: `OtcLib._bookReverse` derives
     /// `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD` (`OtcLib.sol:304`) and then charges
     /// `fee = ceil(gross*gamma)` (`:305`), so a gross under the old floor's cliff still pays one
-    /// unit (#101).
+    /// unit.
     /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly and the
     /// fee is the only rounding: the same 334-unit cliff the entry and forward-fill tests pin.
     function test_reverse_everyNonzeroFillPaysAtLeastOneUnit() public {

@@ -95,7 +95,7 @@ contract ssAMMLiquidityTest is ForkFixture {
 
     /// @dev The book records the amount it asked for. This pins that the real cNGN delivered all of
     /// it: the book, the PoolManager's custody and the depositor's loss move by the same amount. A
-    /// fee or a burn on transfer would break the first equality (issue #308).
+    /// fee or a burn on transfer would break the first equality.
     function test_addLiquidity_booksExactlyTheFiatThatReachedThePoolManager() public {
         IERC20 fiat = IERC20(Addresses.CNGN);
         uint256 bookBefore = _fiatReserve();
@@ -268,7 +268,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     }
 
     /// @dev The mirror of the deposit check: on exit the book, the PoolManager's custody and the
-    /// owner's gain all move by the same fiat amount (issue #308).
+    /// owner's gain all move by the same fiat amount.
     function test_remove_booksExactlyTheFiatThatLeftThePoolManager() public {
         IERC20 fiat = IERC20(Addresses.CNGN);
         uint256 shares = _join(bob, JOIN);
@@ -496,7 +496,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                The unowned residue (#81)                   */
+    /*                The unowned residue                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice Tokens sent straight to the hook never enter the reserve ledger, so no share owns
