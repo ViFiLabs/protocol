@@ -44,6 +44,7 @@ import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {IDepth} from "src/interfaces/core/IDepth.sol";
 import {IAirlock} from "src/interfaces/core/IAirlock.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
+import {IAdmin} from "src/interfaces/core/IAdmin.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
@@ -890,21 +891,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return i_governance;
     }
 
-    /// @inheritdoc IBindings
+    /// @inheritdoc IAdmin
     function setVault(address vault_) external onlyGovernance {
         if (vault != address(0)) revert VaultAlreadySet();
         if (vault_ == address(0)) revert ZeroVault();
         vault = vault_;
     }
 
-    /// @inheritdoc IBindings
+    /// @inheritdoc IAdmin
     function setFactory(address factory_) external onlyGovernance {
         if (factory != address(0)) revert FactoryAlreadySet();
         if (factory_ == address(0)) revert ZeroFactory();
         factory = factory_;
     }
 
-    /// @inheritdoc IBindings
+    /// @inheritdoc IAdmin
     function setKeeper(address keeper_) external onlyGovernance {
         if (keeper != address(0)) revert KeeperAlreadySet();
         if (keeper_ == address(0)) revert ZeroKeeper();
