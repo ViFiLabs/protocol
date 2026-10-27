@@ -77,7 +77,7 @@ If the cancel reverts with `AccessManagerNotScheduled`, the action is no longer 
 A cancel stops this one scheduling. The Curator Safe can schedule the same action again, and the Guardian would have to cancel it again.
 
 - **The action was a mistake:** the proposer corrects it and schedules it again, announced as usual.
-- **The Curator Safe may be compromised:** cancelling is not enough. Ask the Owner Safe's signers to revoke the Curator role, which takes effect at once. Until then, watch for new schedulings and cancel each one. Escalate to the security contact.
+- **The Curator Safe may be compromised:** cancelling is not enough. Ask the Owner Safe's signers to [remove the Curator](owner.md#remove-a-curator-or-allocator), which takes effect at once. Until then, watch for new schedulings and cancel each one. Escalate to the security contact.
 
 ### Contacts
 

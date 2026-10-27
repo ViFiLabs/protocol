@@ -15,4 +15,5 @@ Each page states the commit and network it was checked against. Contract address
 |---|---|
 | Any signer | [How to check and sign a ViFi Safe transaction](signers/how-to-sign.md) |
 | Guardian signer | [Emergency pause](signers/emergency-pause.md), [Cancel a scheduled Curator action](signers/cancel-a-scheduled-action.md) |
+| Owner signer | [Owner Safe: roles and fees](signers/owner.md) |
 | Proposer (engineer) | [Prepare and post a ViFi Safe transaction](operators/prepare-a-safe-transaction.md) |
