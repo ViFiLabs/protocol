@@ -364,9 +364,9 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 # USDC is required where the network maps none (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
-# eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
-# TerminationLib carries one of its own for AirlockLib; WaterfallLib carries one of
-# its own for AycLib. `forge script` resolves that graph in dependency order and
+# link-time placeholders for all seven delegatecalled libraries, TerminationLib
+# carries its own for AirlockLib, WaterfallLib and AycLib, and WaterfallLib
+# carries its own for AycLib. `forge script` resolves that graph in dependency order and
 # prepends the library deployments to the broadcast by itself, via CREATE2 -- so
 # their addresses are a pure function of their bytecode and a REDEPLOY reuses them
 # with no flag either (measured: 8 transactions on the first run, 5 on the second).

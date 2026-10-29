@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
@@ -133,6 +135,16 @@ library DataTypes {
         Checkpointed, // a new breach was recorded and the grace window started
         Curing, // a recorded breach is still inside its grace window
         Closed // the grace window passed; enforceTermination terminates the currency on this outcome
+    }
+
+    /// @notice What the loss and termination paths in TerminationLib need from the core and cannot read for
+    /// themselves: two immutables and the float's books, passed by value
+    struct CoreContext {
+        IPoolManager poolManager; // the core's PoolManager
+        IERC20 usdc; // the core's USDC
+        uint256 aU; // the float, USDC 6 dp
+        uint256 aResU; // the part of the float reserved for burned vault shares, USDC 6 dp
+        uint256 tU; // manager fees booked and not yet collected, USDC 6 dp
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

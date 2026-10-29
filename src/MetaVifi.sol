@@ -382,7 +382,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Refuses every operating function on a terminated currency
-    /// @dev It gates external functions only. _mint, _mintLegs, _deployToHeadroom and CoreLib.burn carry no
+    /// @dev It gates external functions only. _mint, _mintLegs, CoreLib.deployToHeadroom and CoreLib.burn carry no
     /// check, because termination calls them itself, so any new external caller of them must take this
     /// modifier. Without it, pushToHub would succeed and strand float in a closed currency's hub. An unknown id
     /// passes here and reverts UnknownCurrency in the body
@@ -832,6 +832,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IRegistry
+    /// @dev The genesis itself runs in AirlockLib.registerCurrency, which returns the new float
     function registerCurrency(bytes32 id, DataTypes.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external
         onlyFactory
@@ -846,65 +847,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             revert ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
         }
         thetaMinOf[id] = thetaMin;
-        // The tokens, the vpAMM key and its token order arrive separately and money moves against all
-        // of them, so checkKeys checks them against each other. The ssAMM and VARQ hooks each bind
-        // their own key, the vpAMM hook is the one the factory names, and the VARQ pool charges no fee.
-        AirlockLib.checkKeys(id, c, address(usdc));
-        // The pooled redemption tokens are WAD and the float is USDC 6 dp; the division rounds down
-        // and the core keeps the remainder.
-        uint256 draw = g.xR / USDC_TO_WAD;
-        // The genesis buffer leg, booked to hU below.
-        uint256 hub = g.cU / USDC_TO_WAD;
-        // Checked as one claim on the float, not two: a genesis that could fund the mint but not
-        // the buffer is refused outright rather than half-executed.
-        {
-            uint256 committed = draw + hub - GenesisMath.issuerUsdc(c.provision);
-            // Bounded by custody (maxDraw(), which refuses while an unbooked loss stands) and by
-            // cash reserved for fulfilled redemptions (deployableFloat()); the lower applies.
-            // Open: whether to derive one ceiling from the other.
-            uint256 custody = maxDraw();
-            uint256 queued = deployableFloat();
-            uint256 max = custody < queued ? custody : queued;
-            if (committed > max) revert DrawExceedsMax(committed, max);
-
-            aU -= committed;
-        }
-
-        c.ft.mint(address(this), g.f0);
-        c.rt.mint(address(this), g.xR);
-        (uint128 liq, uint256 paid0, uint256 paid1) =
-            AirlockLib.mintvpAMM(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
-        // Defense in depth: v4 already rejects a zero liquidity delta on a fresh pool, but a genesis
-        // must never debit the float and deploy nothing.
-        if (liq == 0) revert NoLiquidityMinted(id);
-
-        // Published in one store, after the mint, so nothing reached during the mint sees a
-        // half-built entry. The ledger fields are overwritten so they stay the core's to write;
-        // zR and zF are minted less pooled, never a balance read. Open: a re-entrant
-        // registerCurrency at the same id passes CurrencyExists; only the factory reaches it.
-        (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
-        c.sU = draw;
-        c.xR = rtPooled; // the redemption tokens the pool actually took
-        c.zR = g.xR - rtPooled;
-        c.zF = g.f0 - ftPooled - g.wF;
-        c.hU = hub;
-        // Genesis charges no fee, so both fee books start at zero. Zeroed rather than trusted: a
-        // nonzero value would credit fee income nobody paid and count it into navL().
-        c.qU = 0;
-        c.bU = 0;
-        // Likewise the termination fields, which only termination may write: an entry must not
-        // arrive already closed or with a locked rate.
-        c.terminated = false;
-        c.lockedD = 0;
-        currencies[id] = c;
-        currencyIds.push(id);
-
-        // Moves the genesis buffer from the hub into headroom, by the same path a live deploy takes.
-        _deployToHeadroom(currencies[id], hub);
-
-        // Genesis is the first writer of zR and zF, so the location checks hold from the first
-        // state the currency publishes.
-        _assertLocations(currencies[id]);
+        // The genesis draw is bounded by custody (maxDraw(), which refuses while an unbooked loss
+        // stands) and by cash reserved for fulfilled redemptions (deployableFloat()); the lower
+        // applies. Open: whether to derive one ceiling from the other.
+        uint256 custody = maxDraw();
+        uint256 queued = deployableFloat();
+        aU = AirlockLib.registerCurrency(
+            currencies, currencyIds, poolManager, id, c, g, address(usdc), aU, custody < queued ? custody : queued
+        );
     }
 
     /// @inheritdoc IRealizer
@@ -914,54 +864,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev Pulls depth from the live currencies to cover the loss past the vault's books, writes their hubs
     /// down by what it raised, and terminates any currency that could not cover its share. Shared by
-    /// realizeForLoss and the mark's escalation so the two cannot drift. It lives here rather than in
-    /// WaterfallLib so the library reports a shortfall and never calls back into the core
+    /// realizeForLoss and the mark's escalation so the two cannot drift. Body in TerminationLib.raise, which
+    /// returns the float for this function to write back
     function _raise() internal returns (uint256 realized, uint256 unmet) {
-        // Unlike _realizationNeed, zero liquid capacity does not revert here: the forced termination
-        // below is the only way to close a currency in that state.
-        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
-        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
-        uint256 need = residual - vaultClaim;
-        uint256 total = liquidCapacityTotal();
-
-        uint256 n = currencyIds.length;
-        uint256 remaining = need;
-        // Pass 0 asks each currency for its pro-rata share, capped at its capacity; pass 1 sweeps
-        // what the caps and floors left behind, in registration order. total == 0 skips both: there
-        // is nothing to apportion, and pass 0 would divide by zero.
-        for (uint256 pass = 0; pass < 2 && total != 0; pass++) {
-            for (uint256 i = 0; i < n && remaining > 0; i++) {
-                bytes32 id = currencyIds[i];
-                uint256 capacity = liquidCapacity(id);
-                // The same split realizationShare reports.
-                uint256 want = pass == 0 ? Math.mulDiv(need, capacity, total) : remaining;
-                if (want > capacity) want = capacity;
-                if (want > remaining) want = remaining;
-                if (want == 0) continue;
-
-                // liquidCapacity is in USDC 6 dp at par, so scaling by USDC_TO_WAD gives redemption
-                // tokens. A terminated currency has zero capacity, so it never gets here.
-                (, uint256 raised) = AirlockLib.removeDepth(currencies, poolManager, id, want * USDC_TO_WAD);
-                remaining -= raised;
-            }
-        }
-
-        realized = need - remaining;
-        // Write the hubs down by what was raised, spread over the live currencies in proportion to
-        // their escrow. The pulls above only moved dollars into the hubs.
-        WaterfallLib.absorbStage(currencies, currencyIds, realized, VaultStage.HubUsd);
-        // Lower the marks of the venues still carrying losses.
-        AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
-        // What the passes could not place, need - realized.
-        unmet = remaining;
-
-        emit IRealizer.Realized(residual, realized, unmet);
-
-        // Close what the raise could not cover. After the write-down, so the passes above are not
-        // disturbed; _forceTermination skips any currency that should not close.
-        for (uint256 i = 0; i < n; i++) {
-            _forceTermination(currencyIds[i]);
-        }
+        (realized, unmet, aU) = TerminationLib.raise(currencies, currencyIds, ayc, aycMarked, _coreContext());
     }
 
     /// @inheritdoc ITerminator
@@ -1064,39 +970,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _syncTheta(id);
     }
 
-    /// @dev Terminates id once its pro-rata share of the loss past the vault's books exceeds what it can
-    /// raise, or once no live currency has any depth left. Called for every currency at the end of _raise
-    /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
-    /// _impairmentResidual, not _realizationNeed, whose reverts fire in exactly the states this runs in. Its
-    /// inputs read live vpAMM reserves, which a swap earlier in the same transaction can move
-    function _forceTermination(bytes32 id) internal {
-        if (currencies[id].terminated) return;
-
-        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
-        if (residual <= vaultClaim) return;
-
-        uint256 capacity = liquidCapacity(id);
-        uint256 total = liquidCapacityTotal();
-        // With no liquid capacity left anywhere, every live currency is past its share.
-        if (total != 0 && Math.mulDiv(residual - vaultClaim, capacity, total) <= capacity) return;
-
-        _runTermination(id);
-    }
-
     /// @notice Terminates id: marks the ledger, locks the rate, unwinds the vpAMM position, exercises the parked
     /// books and splits the escrow. The escrow keeps what circulating fiat tokens are owed at the locked rate,
     /// the rent book stays, and the vault's share goes to the float
-    /// @dev Every termination path runs through here so the float the library returns is written back in one
-    /// place; a dropped write-back would strand the vault's whole take
+    /// @dev declareTermination and enforceTermination run through here so the float the library returns is
+    /// written back in one place; a dropped write-back would strand the vault's whole take. The forced
+    /// terminations inside _raise reach TerminationLib.runTermination directly and come back with _raise's float
     /// @param id The currency the calling path decided to close
     /// @return vaultTake The dollars the vault's share paid to the float, USDC 6 dp
     function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
-        // Final mark before closing. The unabsorbed shortfall is dropped on purpose: escalating
-        // here would re-enter the raise that may be closing this currency. It stays readable as
-        // maxDraw() < aU.
-        _markLedger();
-        DataTypes.Currency storage c = _currency(id);
-        (vaultTake, aU) = TerminationLib.terminate(poolManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
+        (vaultTake, aU) = TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
     }
 
     /// @dev The user-funded mint behind expansion: takes the fee off usdcIn, books the two fee shares, and mints
@@ -1174,11 +1057,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// holds at least the parked fiat it books. Runs last in every operation that moves either
     function _assertLocations(DataTypes.Currency storage c) internal view {
         CoreLib.assertLocations(c);
-    }
-
-    /// @dev Moves d of the hub into the escrow, raising the headroom. The callers bound d
-    function _deployToHeadroom(DataTypes.Currency storage c, uint256 d) internal {
-        CoreLib.deployToHeadroom(c, d);
     }
 
     /// @dev Books what a venue round trip kept against the unreserved float, which bears the cost of putting
@@ -1264,6 +1142,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return WaterfallLib.impairmentResidual(
             currencies, currencyIds, lossAbsorbingFloat, protectedClaims, usdc, ayc, aycMarked
         );
+    }
+
+    /// @dev The immutables and float books TerminationLib reads, by value: a delegatecalled library cannot read
+    /// the core's immutables, and the float is not a storage pointer
+    function _coreContext() internal view returns (DataTypes.CoreContext memory) {
+        return DataTypes.CoreContext({poolManager: poolManager, usdc: usdc, aU: aU, aResU: aResU, tU: tU});
     }
 
     /// @dev The ledger half of the mark, shared by markYield and termination's final mark. Only the unreserved

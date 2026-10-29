@@ -7,20 +7,23 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {AycLib} from "src/lib/AycLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
-/// @notice Termination and what follows it: the terminal unwind, holders' claims, Guarantor rent, and
-/// each currency's theta and breach clock. Run by delegatecall from MetaVifi
+/// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
+/// claims, Guarantor rent, and each currency's theta and breach clock. Run by delegatecall from MetaVifi
 /// @dev External library functions, so their code stays out of MetaVifi, which sits near the contract
-/// size limit. Each termination door keeps its own guard on MetaVifi and calls terminate, the effect
-/// they all share, so it is written once
-/// @dev terminate returns the new float rather than writing it, since aU cannot be a storage pointer. A
-/// dropped return compiles and silently strands the vault's take
+/// size limit. Each termination door keeps its own guard on MetaVifi and reaches terminate, the effect
+/// they all share, through runTermination, so it is written once
+/// @dev raise, runTermination and terminate return the new float rather than writing it, since aU cannot be a
+/// storage pointer. A dropped return compiles and silently strands the vault's take
 library TerminationLib {
     using SafeERC20 for IERC20;
     using ThetaClockLib for DataTypes.ThetaClock;
@@ -173,6 +176,142 @@ library TerminationLib {
         return Math.mulDiv(ftIsCurrency0 ? r1 * s1 : r0 * s0, 1e18, wF);
     }
 
+    /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
+    /// books, writes their hubs down by what it raised, and terminates any currency that could not cover its
+    /// share. Returns what was raised, what was not, and the new float for the caller to write back
+    /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the forced
+    /// termination at the end is the only way to close a currency in that state
+    function raise(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) external returns (uint256 realized, uint256 unmet, uint256 newAU) {
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+        if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
+        uint256 need = residual - vaultClaim;
+
+        unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need);
+        realized = need - unmet;
+        // Write the hubs down by what was raised, spread over the live currencies in proportion to
+        // their escrow. The pulls only moved dollars into the hubs.
+        WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
+        // Lower the marks of the venues still carrying losses.
+        AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
+
+        emit IRealizer.Realized(residual, realized, unmet);
+
+        // Close what the raise could not cover. After the write-down, so the pulls are not disturbed;
+        // _forceTermination skips any currency that should not close.
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            _forceTermination(currencies, currencyIds, ayc, aycMarked, ctx, currencyIds[i]);
+        }
+        newAU = ctx.aU;
+    }
+
+    /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate
+    /// locked now. Returns the vault's take and the new float, which the caller must write back
+    function runTermination(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        bytes32 id
+    ) public returns (uint256 vaultTake, uint256 newAU) {
+        // Final mark before closing. The unabsorbed shortfall is dropped on purpose: escalating
+        // here would re-enter the raise that may be closing this currency. It stays readable as
+        // maxDraw() < aU. Only the unreserved float absorbs a loss, as in MetaVifi._markLedger.
+        (, uint256 free,) = WaterfallLib.markYield(
+            currencies, currencyIds, aycMarked, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, ctx.usdc, ayc
+        );
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
+        (vaultTake, newAU) =
+            terminate(ctx.poolManager, c, id, free + ctx.aResU, CoreLib.pR(c) + CoreLib.rho(ctx.poolManager, c));
+    }
+
+    /// @dev Pass 0 asks each currency for its pro-rata share of need, capped at its capacity; pass 1 sweeps
+    /// what the caps and floors left behind, in registration order. Returns what neither pass placed
+    function _pullDepth(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        IPoolManager poolManager,
+        uint256 need
+    ) private returns (uint256 remaining) {
+        uint256 total = _liquidCapacityTotal(currencies, currencyIds, poolManager);
+        uint256 n = currencyIds.length;
+        remaining = need;
+        // total == 0 skips both passes: there is nothing to apportion, and pass 0 would divide by zero.
+        for (uint256 pass = 0; pass < 2 && total != 0; pass++) {
+            for (uint256 i = 0; i < n && remaining > 0; i++) {
+                bytes32 id = currencyIds[i];
+                uint256 capacity = AirlockLib.liquidCapacity(currencies, poolManager, id);
+                // The same split MetaVifi.realizationShare reports.
+                uint256 want = pass == 0 ? Math.mulDiv(need, capacity, total) : remaining;
+                if (want > capacity) want = capacity;
+                if (want > remaining) want = remaining;
+                if (want == 0) continue;
+
+                // liquidCapacity is in USDC 6 dp at par, so scaling by USDC_TO_WAD gives redemption
+                // tokens. A terminated currency has zero capacity, so it never gets here.
+                (, uint256 raised) = AirlockLib.removeDepth(currencies, poolManager, id, want * USDC_TO_WAD);
+                remaining -= raised;
+            }
+        }
+    }
+
+    /// @dev Terminates id once its pro-rata share of the loss past the vault's books exceeds what it can
+    /// raise, or once no live currency has any depth left, and writes the new float into ctx
+    /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
+    /// the impairment residual, not MetaVifi._realizationNeed, whose reverts fire in exactly the states this
+    /// runs in. Its inputs read live vpAMM reserves, which a swap earlier in the same transaction can move
+    function _forceTermination(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        bytes32 id
+    ) private {
+        if (currencies[id].terminated) return;
+
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+        if (residual <= vaultClaim) return;
+
+        uint256 capacity = AirlockLib.liquidCapacity(currencies, ctx.poolManager, id);
+        uint256 total = _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
+        // With no liquid capacity left anywhere, every live currency is past its share.
+        if (total != 0 && Math.mulDiv(residual - vaultClaim, capacity, total) <= capacity) return;
+
+        (, ctx.aU) = runTermination(currencies, currencyIds, ayc, aycMarked, ctx, id);
+    }
+
+    /// @dev MetaVifi._impairmentResidual over ctx's float books: the unbooked loss and the vault claim in
+    /// front of it, USDC 6 dp
+    function _impairmentResidual(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) private view returns (uint256 residual, uint256 vaultClaim) {
+        return WaterfallLib.impairmentResidual(
+            currencies, currencyIds, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, ctx.usdc, ayc, aycMarked
+        );
+    }
+
+    /// @dev MetaVifi.liquidCapacityTotal: the liquid capacity summed over the registry, USDC 6 dp
+    function _liquidCapacityTotal(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        IPoolManager poolManager
+    ) private view returns (uint256 total) {
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            total += AirlockLib.liquidCapacity(currencies, poolManager, currencyIds[i]);
+        }
+    }
+
     /// @dev terminate's working values, kept in memory to stay inside the stack limit of the
     /// unoptimized coverage build
     struct WindDownLocals {
@@ -196,7 +335,7 @@ library TerminationLib {
     /// the float. Returns the vault's take and the new float, which the caller must write back
     /// @dev lockedD is computed once by the caller before anything moves, so every step uses the same rate
     function terminate(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 id, uint256 aU, uint256 lockedD)
-        external
+        public
         returns (uint256 vaultTake, uint256 newAU)
     {
         // === Snapshots, before the unwind. wF must be read here, since the unwind empties the pool
