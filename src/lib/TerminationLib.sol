@@ -188,25 +188,25 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) external returns (uint256 realized, uint256 unmet, uint256 newAU) {
-        (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
-        if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
-        uint256 need = residual - vaultClaim;
+        // Scoped so the coverage build, which compiles without via_ir, keeps the closing loop's call in reach.
+        {
+            (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+            if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
+            uint256 need = residual - vaultClaim;
 
-        unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need);
-        realized = need - unmet;
-        // Write the hubs down by what was raised, spread over the live currencies in proportion to
-        // their escrow. The pulls only moved dollars into the hubs.
-        WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
-        // Lower the marks of the venues still carrying losses.
-        AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
+            unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need);
+            realized = need - unmet;
+            // Write the hubs down by what was raised, spread over the live currencies in proportion to
+            // their escrow. The pulls only moved dollars into the hubs.
+            WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
+            // Lower the marks of the venues still carrying losses.
+            AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
 
-        emit IRealizer.Realized(residual, realized, unmet);
-
-        // Close what the raise could not cover. After the write-down, so the pulls are not disturbed;
-        // _forceTermination skips any currency that should not close.
-        for (uint256 i = 0; i < currencyIds.length; i++) {
-            _forceTermination(currencies, currencyIds, ayc, aycMarked, ctx, currencyIds[i]);
+            emit IRealizer.Realized(residual, realized, unmet);
         }
+
+        // Close what the raise could not cover. After the write-down, so the pulls are not disturbed.
+        _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
         newAU = ctx.aU;
     }
 
@@ -258,6 +258,20 @@ library TerminationLib {
                 (, uint256 raised) = AirlockLib.removeDepth(currencies, poolManager, id, want * USDC_TO_WAD);
                 remaining -= raised;
             }
+        }
+    }
+
+    /// @dev Runs _forceTermination over every registered currency, in registration order; it skips any
+    /// currency that should not close
+    function _forceTerminations(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) private {
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            _forceTermination(currencies, currencyIds, ayc, aycMarked, ctx, currencyIds[i]);
         }
     }
 

@@ -55,28 +55,21 @@ library AirlockLib {
         uint256 draw = g.xR / USDC_TO_WAD;
         // The genesis buffer leg, booked to hU below.
         uint256 hub = g.cU / USDC_TO_WAD;
-        // Checked as one claim on the float, not two: a genesis that could fund the mint but not
-        // the buffer is refused outright rather than half-executed.
-        uint256 committed = draw + hub - GenesisMath.issuerUsdc(c.provision);
-        if (committed > max) revert MetaVifi.DrawExceedsMax(committed, max);
-        newAU = aU - committed;
+        {
+            // Checked as one claim on the float, not two: a genesis that could fund the mint but not
+            // the buffer is refused outright rather than half-executed.
+            uint256 committed = draw + hub - GenesisMath.issuerUsdc(c.provision);
+            if (committed > max) revert MetaVifi.DrawExceedsMax(committed, max);
+            newAU = aU - committed;
+        }
 
-        c.ft.mint(address(this), g.f0);
-        c.rt.mint(address(this), g.xR);
-        (uint128 liq, uint256 paid0, uint256 paid1) = _mintvpAMM(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
-        // Defense in depth: v4 already rejects a zero liquidity delta on a fresh pool, but a genesis
-        // must never debit the float and deploy nothing.
-        if (liq == 0) revert MetaVifi.NoLiquidityMinted(id);
+        _mintGenesis(poolManager, id, c, g);
 
         // Published in one store, after the mint, so nothing reached during the mint sees a
-        // half-built entry. The ledger fields are overwritten so they stay the core's to write;
-        // zR and zF are minted less pooled, never a balance read. Open: a re-entrant
-        // registerCurrency at the same id passes CurrencyExists; only the factory reaches it.
-        (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+        // half-built entry. The ledger fields are overwritten so they stay the core's to write.
+        // Open: a re-entrant registerCurrency at the same id passes CurrencyExists; only the
+        // factory reaches it.
         c.sU = draw;
-        c.xR = rtPooled; // the redemption tokens the pool actually took
-        c.zR = g.xR - rtPooled;
-        c.zF = g.f0 - ftPooled - g.wF;
         c.hU = hub;
         // Genesis charges no fee, so both fee books start at zero. Zeroed rather than trusted: a
         // nonzero value would credit fee income nobody paid and count it into navL().
@@ -95,6 +88,28 @@ library AirlockLib {
         // Genesis is the first writer of zR and zF, so the location checks hold from the first
         // state the currency publishes.
         CoreLib.assertLocations(currencies[id]);
+    }
+
+    /// @dev registerCurrency's mint: mints both legs to the core, opens the vpAMM position and writes the
+    /// pooled and parked books into c. Its own frame, so registerCurrency fits the coverage build's stack
+    function _mintGenesis(
+        IPoolManager poolManager,
+        bytes32 id,
+        DataTypes.Currency memory c,
+        GenesisMath.Genesis memory g
+    ) private {
+        c.ft.mint(address(this), g.f0);
+        c.rt.mint(address(this), g.xR);
+        (uint128 liq, uint256 paid0, uint256 paid1) = _mintvpAMM(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
+        // Defense in depth: v4 already rejects a zero liquidity delta on a fresh pool, but a genesis
+        // must never debit the float and deploy nothing.
+        if (liq == 0) revert MetaVifi.NoLiquidityMinted(id);
+
+        // zR and zF are minted less pooled, never a balance read.
+        (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+        c.xR = rtPooled; // the redemption tokens the pool actually took
+        c.zR = g.xR - rtPooled;
+        c.zF = g.f0 - ftPooled - g.wF;
     }
 
     /// @dev registerCurrency's key checks; reverts KeyMismatch on any failure. The vpAMM key must pair the
