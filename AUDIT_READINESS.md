@@ -149,7 +149,7 @@ nSLOC by directory, largest first. The complexity column is the same tool's scor
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | None today: no proxy. The team may add upgradeability to the hooks. Seven libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib` (`Deploy.checkLibraryLinks`). |
 | Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The core owns its vpAMM position in the PoolManager directly (salt 0, `AirlockLib`), not as an NFT. The ssAMM has no v4 position: its hook keeps an internal reserve ledger and a `shares` row for each Guarantor. Core maths uses 18 decimals and rounds in favour of the protocol. |
-| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 24,537 B of 24,576 B: 39 B spare, and the test harness has 4 B, so a fix that adds code can break deployability. |
+| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 21,503 B of 24,576 B: 3,073 B spare, and the test harness has 3,040 B. The genesis and the loss raise run in `AirlockLib` and `TerminationLib`, which is what freed the bytes. |
 
 ## 6. Actors & Roles
 
