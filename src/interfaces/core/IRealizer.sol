@@ -7,19 +7,26 @@ interface IRealizer {
     /// @dev Emitted by realizeForLoss, and by markYield when its loss escalates
     /// @param residual The unbooked loss at the call, in USDC 6 dp
     /// @param realized The amount raised from positions and written down, in USDC 6 dp
-    /// @param unmet The part of the loss no live currency could cover, in USDC 6 dp
+    /// @param unmet The part of the loss past the Guarantors' rent and every holder's claim, in USDC 6 dp
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
+
+    /// @notice Emitted when a loss past the Vault's books and every position writes a currency's rent down
+    /// @param ccy The currency whose rent book was written down
+    /// @param amount The rent written off, in USDC 6 dp
+    event RentWrittenDown(bytes32 indexed ccy, uint256 amount);
 
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
     /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
-    /// unwind depth and terminate currencies
+    /// unwind depth, terminate currencies and write the Guarantors' rent down
     /// @return y The gain recognized, in USDC 6 dp
     function markYield() external returns (uint256 y);
 
     /// @notice Pulls depth out of every live currency, pro rata, until the AYC loss is covered
-    /// @dev VifiKeeper only
+    /// @dev VifiKeeper only. A currency that cannot cover its share is terminated. What the positions cannot
+    /// cover writes every currency's Guarantor rent down, in proportion to its rent. Past the rent, holders'
+    /// claims are paid at a reduced rate by claimFiat rather than written down here
     /// @return realized The amount raised and written down, in USDC 6 dp
-    /// @return unmet The part of the loss no live currency could cover, in USDC 6 dp
+    /// @return unmet The part of the loss past the Guarantors' rent and every holder's claim, in USDC 6 dp
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);
 
     /// @notice Returns what the AYC position at venue was worth at its last mark

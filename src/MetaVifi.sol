@@ -889,7 +889,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         whenTerminated(id)
         returns (uint256 usdcOut)
     {
-        usdcOut = TerminationLib.claimFiat(currencies, id, fiatAmount);
+        usdcOut = TerminationLib.claimFiat(currencies, currencyIds, ayc, aycMarked, _coreContext(), id, fiatAmount);
         // The dollars may sit at the AYC venue, so top up from it as drawFloat does; the float bears
         // the friction.
         _bookFriction(_makeDeliverable(usdcOut));

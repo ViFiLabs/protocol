@@ -206,6 +206,7 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - The mainnet role holders and delays are not set (issue #307). The team creates the Safes and sets the delays before the mainnet deploy, not before the audit.
 - The team reviewed the reentrancy and CEI paths of the direct doors and found no exploitable bug (issue #56). The review is the plan on the branch `docs/reentrancy-cei-plan`. It is not merged into `main`, and it reads the code at `bc3fd31`. It ranks every external-call site, and it tests two paths with a hostile rwaFiat token. This is not a guarantee that there are no reentrancy bugs. The plan lists the hostile-token tests that are still to write.
 - The team waives the stateful invariant suite over the core's money flows until after the audit (issue #341). The auditors should treat it as not done.
+- I7 is measured, not asserted (issue #184). Between a venue loss and the next `markYield`, `contraction` and `claimRent` still pay in full; only `claimFiat` reads the loss at the call. A loss past the rent stays in the impairment residual until every holder of a closed currency has claimed, so `fulfillEpoch` stays shut while any such claim is unclaimed.
 - A step to zero from a nonzero cap closes a venue for good. A venue listed at zero is open. It books losses and no gain, and no later step raises its cap. Its real yield reaches idle USDC through `fund` and is never booked as yield. It returns only by emptying, delisting and listing again.
 
 ## 9. Invariants
@@ -225,7 +226,7 @@ The formulas are in core-maths. This table says what each invariant protects.
 | I4 | Headroom: the USD supply never falls below the R supply. | `CoreLib` reverts `HeadroomNegative` when it computes the headroom. |
 | I5 | Coverage: the R supply equals the value of everything that backs it (theorem, Prop 1). | Follows from I2 and I3. No runtime check. |
 | I6 | Removal bound: the pool keeps enough R to serve an exit of the whole circulating supply. | `AirlockLib` reverts `RemovalExceedsResidual`. |
-| I7 | Backing: the USD that the vault answers for never exceeds the value of its USDC and AYC. | Tests only (`Ayc.t.sol`, `Impairment.t.sol`). Runtime ruling: issue #184. |
+| I7 | Backing: the USD that the vault answers for never exceeds the value of its USDC and AYC. | Measured, never asserted (issue #184, ruling 1): the gap is the impairment residual. `markYield` books it through the float, the escrow stages, the positions and then the Guarantors' rent (`TerminationLib.raise`). Past the rent, `claimFiat` pays every holder the same coverage share (`TerminationLib.claimFiat`). Tests: `Ayc.t.sol`, `Impairment.t.sol`, `Termination.t.sol`. |
 | I8 | ssAMM reserves are owned by the Guarantor shares. | By construction at the hook. `test/ssAMMInvariant.t.sol`. |
 | I9, I10 | Wrapper sum, proxy mirror. | Retired (FT is a real ERC-20). |
 
