@@ -23,3 +23,7 @@
 [submodule "lib/uniswap-hooks"]
 	path = lib/uniswap-hooks
 	url = https://github.com/openzeppelin/uniswap-hooks
+[submodule "lib/v4-hooks-public"]
+	path = lib/v4-hooks-public
+	url = https://github.com/ViFiLabs/v4-hooks-public
+	branch = vifi/overridable-fee-config

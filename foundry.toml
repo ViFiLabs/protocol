@@ -168,6 +168,14 @@ remappings = [
     # Reclaim verifier sources from the earlier MVP, pinned by this repository.
     # Proof types terminate at OracleZk; the gate imports only IOracleZk.
     "@reclaim/=lib/reclaim-contracts/",
+    # Spike for issue #170 only (branch spike/170-stablepairhook, never merged). Context
+    # remappings scope Uniswap's StablePairHook imports to its own files, so they cannot
+    # collide with the `@openzeppelin/` prefix above.
+    "@stablepair/=lib/v4-hooks-public/src/",
+    "lib/v4-hooks-public/:@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
+    "lib/v4-hooks-public/:@uniswap/v4-periphery/=lib/v4-periphery/",
+    "lib/v4-hooks-public/:@uniswap/blocknumberish/=lib/v4-hooks-public/lib/blocknumberish/",
+    "lib/v4-hooks-public/:solady/=lib/v4-hooks-public/lib/solady/src/",
 ]
 
 # The seed is fixed and shared by default, pr and ci (mirrored in .env as
