@@ -1554,8 +1554,10 @@ contract TerminationTest is ForkFixture {
         assertApproxEqAbs(paidFirst, paidFirstSecond, 1, "the first holder is paid the same in either order");
         assertApproxEqAbs(paidSecond, paidSecondFirst, 1, "and so is the second");
 
-        uint256 claimFirst = Math.mulDiv(fiatFirst, 1e18, meta.currency(a).lockedD) / 1e12;
-        assertEq(paidSecondFirst, _coverage(a, fiatSecond, standing, uncovered), "canon's share, first");
+        uint256 lockedD = meta.currency(a).lockedD;
+        uint256 claimFirst = Math.mulDiv(fiatFirst, 1e18, lockedD) / 1e12;
+        uint256 claimSecond = Math.mulDiv(fiatSecond, 1e18, lockedD) / 1e12;
+        assertEq(paidSecondFirst, Math.mulDiv(claimSecond, standing - uncovered, standing), "canon's share, first");
         assertApproxEqAbs(
             paidFirstSecond,
             Math.mulDiv(claimFirst, standing - uncovered, standing),
@@ -1676,11 +1678,6 @@ contract TerminationTest is ForkFixture {
         uint256 shares = vault.balanceOf(address(adapter));
         uint256 target = BackingBound.mU(meta, ids) - _idle() - residual;
         deal(address(vault), address(adapter), Math.mulDiv(shares, target, vault.previewRedeem(shares)));
-    }
-
-    function _coverage(bytes32 id, uint256 fiat, uint256 standing, uint256 uncovered) internal view returns (uint256) {
-        uint256 claim = Math.mulDiv(fiat, 1e18, meta.currency(id).lockedD) / 1e12;
-        return Math.mulDiv(claim, standing - uncovered, standing);
     }
 
     /// @dev One currency with two outside holders, then a loss past the Vault claim, every position and

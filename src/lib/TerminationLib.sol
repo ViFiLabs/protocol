@@ -248,9 +248,9 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) private returns (uint256 unmet) {
-        (uint256 past, uint256 capacity, uint256 rent, uint256 fiat) =
-            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
-        past = past > capacity ? past - capacity : 0;
+        // capacity is unused here: _pullDepth and _forceTerminations already ran in this same raise, so
+        // every live currency's liquid capacity is already spent by the time this runs.
+        (uint256 past,, uint256 rent, uint256 fiat) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
         uint256 cut = Math.min(past, rent);
         uint256 remaining = cut;
         // Shares round up, so one pass takes the whole cut: no share can exceed its own rent while the cut
