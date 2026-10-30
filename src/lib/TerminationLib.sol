@@ -30,17 +30,22 @@ library TerminationLib {
 
     /// @dev Returns the rent earned by holder's ssAMM position and debits it from the Guarantors' fee
     /// share; the door pays it. The hook settles what the holder is owed; the core holds the dollars
-    /// @dev Capped at the Guarantors' fee share, which is what was actually collected, so a rounding gap
-    /// never pays out another Guarantor's rent. No termination gate: termination leaves that share out
-    /// of the vault's take, so rent stays claimable afterwards
+    /// @dev Capped at the rent the book was ever owed, so a rounding gap never pays out another Guarantor's
+    /// rent. After a loss writes the book down, each claim is paid the share of its rent the book still
+    /// holds, and the rest of the claim leaves the written-off rent: the share stays the same for the next
+    /// claim, so the order of claims changes nothing. No termination gate: termination leaves the rent
+    /// out of the vault's take, so it stays claimable afterwards
     function claimRent(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address holder)
         external
         returns (uint256 usdcOut)
     {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
 
-        usdcOut = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
-        if (usdcOut > c.bU) usdcOut = c.bU;
+        uint256 claim = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
+        uint256 owed = c.bU + c.bLossU;
+        if (claim > owed) claim = owed;
+        usdcOut = owed == 0 ? 0 : Math.mulDiv(claim, c.bU, owed);
+        c.bLossU -= claim - usdcOut;
         c.bU -= usdcOut;
 
         emit IRent.RentClaimed(id, holder, usdcOut);
@@ -255,6 +260,7 @@ library TerminationLib {
             uint256 take = Math.min(Math.mulDiv(cut, c.bU, rent, Math.Rounding.Ceil), remaining);
             if (take == 0) continue;
             c.bU -= take;
+            c.bLossU += take;
             remaining -= take;
             emit IRealizer.RentWrittenDown(currencyIds[i], take);
         }

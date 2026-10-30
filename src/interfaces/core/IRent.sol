@@ -10,7 +10,9 @@ interface IRent {
     event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
     /// @notice Pays holder the rent their position in id has accrued
-    /// @dev Permissionless; the payout always goes to holder, not the caller
+    /// @dev Permissionless; the payout always goes to holder, not the caller. Once a loss past the Vault's
+    /// books and every position has written id's rent down, each Guarantor is paid the same share of its
+    /// rent, whatever the order of claims, and the rest of its rent is written off as it claims
     /// @param id The currency the rent accrued in
     /// @param holder The Guarantor to pay
     /// @return usdcOut The amount paid, in USDC 6 dp

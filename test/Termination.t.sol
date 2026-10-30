@@ -1315,6 +1315,50 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.claimRent(id, issuer), 0, "double paid");
     }
 
+    /// @dev STAGE 4 WRITES THE RENT BOOK DOWN, AND THE GUARANTORS SHARE THE CUT RATHER THAN RACE FOR WHAT
+    /// IS LEFT. Two Guarantors, a loss that takes about half the book, and the claims run in both
+    /// orders from the same state: each is paid the same, and that is its rent times the share of the
+    /// book that survived. `B_U`'s decrement alone would pay the first claimant in full and leave the
+    /// second the remainder -- canon's Fiat ruling, first come first served, one stage up.
+    /// @dev Killed by: capping the payout at `B_U` alone (the first claimant takes 100%); by
+    /// retiring only the payout from the book (the cut never leaves and the second claimant pays for
+    /// the first).
+    function test_claimRent_paysEveryGuarantorTheSameShareAfterAWriteDown() public {
+        bytes32 id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        address second = makeAddr("secondGuarantor");
+        _addGuarantor(id, second, 1_000e18);
+        _accrueRent(id, MINT_IN);
+        meta.deployIdle(meta.adapters(0), _idle());
+        bytes32[] memory ids = _ids(id);
+        uint256 rent = meta.currency(id).bU;
+        _loseVenueShares(_frontOfTheRent(ids) + rent / 2, ids);
+        keeper.markYield();
+        keeper.markYield();
+
+        DataTypes.Currency memory c = meta.currency(id);
+        assertTrue(c.terminated, "not vacuous: the loss reached past every position");
+        assertGt(c.bU, 0, "and the book kept part of the rent");
+        assertGt(c.bLossU, 0, "and lost part of it");
+        assertEq(c.bU + c.bLossU, rent, "and the two halves are the whole book");
+
+        ssAMMHook rentHook = ssAMMHook(address(c.ssammKey.hooks));
+        uint256 owedIssuer = rentHook.claimableRent(issuer);
+        uint256 owedSecond = rentHook.claimableRent(second);
+        assertGt(owedSecond, 0, "not vacuous: the second Guarantor earned rent");
+
+        uint256 snap = vm.snapshotState();
+        uint256 issuerFirst = meta.claimRent(id, issuer);
+        uint256 secondAfter = meta.claimRent(id, second);
+        vm.revertToState(snap);
+        uint256 secondFirst = meta.claimRent(id, second);
+        uint256 issuerAfter = meta.claimRent(id, issuer);
+
+        assertApproxEqAbs(issuerFirst, issuerAfter, 1, "the issuer is paid the same in either order");
+        assertApproxEqAbs(secondFirst, secondAfter, 1, "and so is the second Guarantor");
+        assertEq(issuerFirst, Math.mulDiv(owedIssuer, c.bU, rent), "the rent times the share the book kept");
+        assertEq(secondFirst, Math.mulDiv(owedSecond, c.bU, rent), "for each of them");
+    }
+
     /// @dev AND IT WORKS AFTER TERMINATION, which is D96's own statement: the accrual freezes at the
     /// touch and `B_U` survives the unwind -- the partition leaves it out of the Vault's take -- so
     /// residual rent is collectable on a closed venue with no lifecycle gate in the way.
@@ -1598,6 +1642,22 @@ contract TerminationTest is ForkFixture {
         for (uint256 i = 0; i < ids.length; i++) {
             total += meta.currency(ids[i]).bU;
         }
+    }
+
+    /// @dev Everything that absorbs a loss before the rent, MEASURED rather than summed: the float, the
+    /// escrow stages and the liquid capacity, plus what the closes themselves release to the float --
+    /// cancelling a closed currency's parked R moves its dollars there. A throwaway loss past all of it
+    /// is marked to rest, and what it left past the front is read back off the books.
+    function _frontOfTheRent(bytes32[] memory ids) internal returns (uint256 front) {
+        uint256 snap = vm.snapshotState();
+        uint256 loss = _vaultClaim(ids) + _capacityTotal() + _rent(ids) + SHORTFALL;
+        uint256 rent = _rent(ids);
+        _loseVenueShares(loss, ids);
+        keeper.markYield();
+        keeper.markYield();
+        assertEq(_rent(ids), 0, "the throwaway loss reached past the rent");
+        front = loss - rent - (_mU(ids) - _valueAum());
+        vm.revertToState(snap);
     }
 
     function _claimAll(bytes32 id, address holder, uint256 fiat) internal returns (uint256 paid) {
