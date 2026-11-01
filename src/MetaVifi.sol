@@ -155,9 +155,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
     /// @notice The loss passes what the vault's books can absorb, and no live currency has depth left to realize
     error NoLiquidCapacity(uint256 unmet);
-    /// @notice A holder's claim would be cut while a live currency still has depth to realize; the raise
-    /// has to run first
-    error ForcedRealizationRequired(uint256 pastVaultClaim, uint256 capacity);
+    /// @notice A holder's claim would be cut while a currency is still live; the raise has to close it first
+    error ForcedRealizationRequired(uint256 pastVaultClaim, uint256 rent);
     /// @notice declareTermination was called on a currency the Guardian has not co-signed
     error NotCosigned(bytes32 id);
     /// @notice A claim was made on a currency that is not terminated; a live currency exits through contraction

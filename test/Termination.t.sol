@@ -1593,6 +1593,46 @@ contract TerminationTest is ForkFixture {
         assertEq(_claimAll(dead, holder, fiat), claim, "and the claim goes through, in full");
     }
 
+    /// @dev A LIVE CURRENCY WITH NO LIQUID CAPACITY STILL STANDS IN FRONT OF THE HOLDERS. Its position
+    /// equity past the liquid gauge is realized only when the raise closes it, so until then a claim
+    /// may not be cut. A first loss the positions cover exactly drains the sibling's gauge and leaves it
+    /// live; a second loss past the rent then refuses the claim, and the raise closes the sibling.
+    /// @dev Killed by: gating on the liquid capacity (it reads zero, so the claim is cut before the
+    /// sibling's equity absorbs anything); by counting a live currency's holders among the fiat claims
+    /// (the share is spread over holders who are never cut, and the loss stays unabsorbed).
+    function test_claimFiat_refusesWhileALiveCurrencyWithNoCapacityStandsInFront() public {
+        (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), _idle());
+        bytes32[] memory ids = _ids(dead, live);
+        _loseVenueShares(_vaultClaim(ids) + _capacityTotal(), ids);
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(live).terminated, "not vacuous: the positions covered the first loss");
+        assertEq(_capacityTotal(), 0, "and the sibling has no liquid capacity left");
+
+        _loseVenueShares(_vaultClaim(ids) + _rent(ids) + SHORTFALL, ids);
+        vm.prank(holder);
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.claimFiat(dead, fiat);
+
+        keeper.markYield();
+        keeper.markYield();
+        assertTrue(meta.currency(live).terminated, "the raise closed the sibling");
+        assertEq(_rent(ids), 0, "and the loss reached past the rent");
+
+        // Every holder now stands in a closed currency, and each claim is paid the share of their
+        // escrow that custody still covers.
+        uint256 standing = meta.currency(dead).sU + meta.currency(live).sU;
+        uint256 uncovered = _mU(ids) - _valueAum();
+        assertGt(uncovered, 0, "not vacuous: the holders carry a loss");
+        uint256 claim = Math.mulDiv(fiat, 1e18, meta.currency(dead).lockedD) / 1e12;
+        assertEq(
+            _claimAll(dead, holder, fiat),
+            Math.mulDiv(claim, standing - uncovered, standing),
+            "the closed holders' share"
+        );
+    }
+
     /// @dev Stage 5 never fires while something senior to the holders can still absorb the loss: with
     /// the loss past the Vault claim and every position but inside the rent, a claim is paid in full
     /// even before any mark books the rent down.
