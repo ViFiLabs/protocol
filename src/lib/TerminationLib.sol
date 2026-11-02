@@ -73,10 +73,13 @@ library TerminationLib {
             _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
         usdcOut = claim;
         if (past > rent) {
+            uint256 uncovered = past - rent; // what the holders' claims absorb, USDC 6 dp
+            // The raise's pulls each round down, two per currency, so a covered loss can leave this much.
+            // Without it, that dust would keep a live currency in front of the holders for good.
+            uint256 roundingTolerance = 2 * currencyIds.length;
             // A live currency's position equity stands in front of the holders, so the raise closes it first.
-            // The tolerance covers the raise's rounding.
-            if (live && past - rent > 2 * currencyIds.length) revert MetaVifi.ForcedRealizationRequired(past, rent);
-            usdcOut = past - rent >= fiat ? 0 : Math.mulDiv(claim, fiat - (past - rent), fiat);
+            if (live && uncovered > roundingTolerance) revert MetaVifi.ForcedRealizationRequired(past, rent);
+            usdcOut = uncovered >= fiat ? 0 : Math.mulDiv(claim, fiat - uncovered, fiat);
         }
 
         // Effect before the burn and the payout. The escrow retires the whole claim.
