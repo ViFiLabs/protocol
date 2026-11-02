@@ -226,24 +226,40 @@ library AycLib {
         if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IAYCRegistry.AdapterPriceAging(venue, age, maxAge);
     }
 
-    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2.
-    /// A venue with no trusted loss keeps its mark. Any amount caused by another asset stays
-    /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC
+    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2,
+    /// in proportion to each venue's loss. A venue with no trusted loss keeps its mark. Any amount
+    /// caused by another asset stays unassigned: a later AYC recovery cannot restore a loss that did
+    /// not come from AYC
     function lowerWatermarksForRaise(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
         uint256 realized
     ) external {
-        uint256 remaining = realized;
+        uint256 totalLoss;
+        for (uint256 i = 0; i < registry.venues.length; i++) {
+            totalLoss += _trustedLoss(registry, marked, registry.venues[i]);
+        }
+        uint256 assigned = Math.min(realized, totalLoss);
+        uint256 remaining = assigned;
+        // Shares round up, so one pass assigns the whole amount.
         for (uint256 i = 0; i < registry.venues.length && remaining != 0; i++) {
             address venue = registry.venues[i];
-            uint256 prior = marked[venue];
-            (uint256 live, bool trusted) = read(registry, marked, venue);
-            if (!trusted || live >= prior) continue;
-            uint256 reduction = Math.min(remaining, prior - live);
-            marked[venue] = prior - reduction;
+            uint256 loss = _trustedLoss(registry, marked, venue);
+            if (loss == 0) continue;
+            uint256 reduction = Math.min(Math.mulDiv(assigned, loss, totalLoss, Math.Rounding.Ceil), remaining);
+            marked[venue] -= reduction;
             remaining -= reduction;
         }
+    }
+
+    /// @dev A trusted venue's value below its mark, USDC 6 dp; zero for an untrusted venue
+    function _trustedLoss(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) private view returns (uint256) {
+        (uint256 live, bool trusted) = read(registry, marked, venue);
+        return trusted && live < marked[venue] ? marked[venue] - live : 0;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

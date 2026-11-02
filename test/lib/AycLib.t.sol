@@ -38,19 +38,22 @@ contract AycLibTest is Test {
         core.deployIdle(address(second), CAP);
     }
 
+    /// @dev 60 of an 80 loss is assigned 30:50, so each venue's mark falls by its share: 22.5 and 37.5.
+    /// Killed by: assigning in registration order (the first venue takes its whole 30 and a later
+    /// recovery at the second never books).
     function test_lowerWatermarksForRaise_assignsOnlyRemainingReadableLosses() public {
         _fundBoth();
         first.lose(30e6);
         second.lose(50e6);
 
         core.lowerWatermarksForRaise(60e6);
-        assertEq(core.aycMarked(address(first)), 70e6);
-        assertEq(core.aycMarked(address(second)), 70e6);
+        assertEq(core.aycMarked(address(first)), 77.5e6, "the first venue's share of the loss");
+        assertEq(core.aycMarked(address(second)), 62.5e6, "and the second's");
 
         second.setUnreadable(true);
         core.lowerWatermarksForRaise(20e6);
         assertEq(core.aycMarked(address(first)), 70e6, "a fully assigned loss cannot be assigned again");
-        assertEq(core.aycMarked(address(second)), 70e6, "an unreadable venue keeps its mark");
+        assertEq(core.aycMarked(address(second)), 62.5e6, "an unreadable venue keeps its mark");
     }
 
     function test_lowerWatermarksForRaise_leavesHealthyVenueUnchanged() public {
