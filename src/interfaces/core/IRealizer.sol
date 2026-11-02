@@ -10,8 +10,7 @@ interface IRealizer {
     /// @param unmet The part of the loss past the Guarantors' rent and every holder's claim, in USDC 6 dp
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
-    /// @notice Emitted when a loss lowers a currency's rent book, because the vault and every position could not
-    /// cover it
+    /// @notice Emitted when a loss lowers a currency's rent book
     /// @param ccy The currency whose rent book was written down
     /// @param amount The rent written off, in USDC 6 dp
     event RentWrittenDown(bytes32 indexed ccy, uint256 amount);
@@ -24,8 +23,7 @@ interface IRealizer {
 
     /// @notice Pulls depth out of every live currency, pro rata, until the AYC loss is covered
     /// @dev VifiKeeper only. A currency that cannot cover its share is terminated. What the positions cannot
-    /// cover writes every currency's Guarantor rent down, in proportion to its rent. Past the rent, holders'
-    /// claims are paid at a reduced rate by claimFiat rather than written down here
+    /// cover writes the Guarantors' rent down, in proportion to each currency's rent
     /// @return realized The amount raised and written down, in USDC 6 dp
     /// @return unmet The part of the loss past the Guarantors' rent and every holder's claim, in USDC 6 dp
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);
