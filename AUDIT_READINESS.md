@@ -222,7 +222,7 @@ The formulas are in core-maths. This table says what each invariant protects.
 | I1 | Escrow: every dollar the VFE answers for sits in exactly one bucket. | Computed as the sum of the buckets (`ViFiLens`). Summed in `test/BackingBound.sol`. |
 | I2 | Fiat supply: no currency circulates unaccounted. | The circulating supply is derived from `ft.totalSupply()`. |
 | I3 | R location: all redemption tokens (R) sit in the pool or the parked book. Users hold none. | `CoreLib.assertLocations` reverts `RLocationInvariantViolated`. `test/RLocationInvariant.t.sol`. |
-| I4 | Headroom: the USD supply never falls below the R supply. | `CoreLib` reverts `HeadroomNegative` when it computes the headroom. Expansions and depth additions cap above-par issuance by available headroom and continue at par once the headroom limit or oracle crossing is reached. |
+| I4 | Headroom: the USD supply never falls below the R supply. | `CoreLib` reverts `HeadroomNegative` when it computes the headroom. Expansions and depth additions apply the pre-trade funding rate up to the oracle crossing, then issue the remainder at par. Above-par issuance spends at most the available headroom and returns to par when that limit binds. Below-par issuance adds to headroom. |
 | I5 | Coverage: the R supply equals the value of everything that backs it (theorem, Prop 1). | Follows from I2 and I3. No runtime check. |
 | I6 | Removal bound: the pool keeps enough R to serve an exit of the whole circulating supply. | `AirlockLib` reverts `RemovalExceedsResidual`. |
 | I7 | Backing: the USD that the vault answers for never exceeds the value of its USDC and AYC. | Tests only (`Ayc.t.sol`, `Impairment.t.sol`). Runtime ruling: issue #184. |

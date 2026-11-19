@@ -2,9 +2,9 @@
 
 Review baseline `47de00c`.
 
-| Finding | Outcome | Fix commit | Regression |
+| Finding | Outcome | Commits | Regression |
 |---|---|---|---|
-| [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | This commit (`fix(vpamm): stop the funding subsidy at the equilibrium crossing`) | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized` and `test_expansion_stopsAtTheOracleCrossingWhenThrottled`). |
+| [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `test(vpamm): cover the exact headroom tie at the crossing and re-record snapshots`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
 
 ## ViFi #393 verification
 
@@ -13,3 +13,10 @@ Review baseline `47de00c`.
 - The Python bisection tests cover both funding directions. The MSML comparison at `835fe7f` reached both crossings and the headroom limit over 2,000 cases, with a worst relative expansion error of `4.754e-16`.
 - PR-profile gas snapshots were refreshed for the Universal Router and contraction benchmarks. Routed expansion used 161 fewer gas units for exact input and 34 fewer for exact output.
 - `MetaVifi` runtime grew from 24,537 to 24,739 bytes (+202), 163 bytes above EIP-170. `MetaVifiHarness` grew by 200 bytes and `VARQLib` grew by 329 bytes. Runtime size recovery is tracked by the fix plan after PR #379 is rebased.
+
+## ViFi #393 follow-up verification
+
+- All three headroom boundary tests passed under the PR profile. The fixture opened with one RT in supply and one dollar in headroom, then varied the subsidy needed to reach the crossing by exactly one WAD wei on either side.
+- The PR-profile bytecode snapshot test passed with `FORGE_SNAPSHOT_CHECK=true`. Both snapshot files record `MetaVifi` at 24,739 bytes. The harness measures 24,772 bytes and `AycLib` measures 6,951 bytes.
+- The full tracked PR suite passed 899 tests and recorded 35 failures. The failures were 32 RPC errors, both deferred EIP-170 assertions, and a revert in `LambdaInvariantTest.setUp`. The ignored local PoC directory was excluded from both runs.
+- The coverage run passed 811 tests and recorded 34 failures. It measured 95.5% of `src/` lines (2,753 of 2,884) with `FORGE_ALLOW_FAILURE=true` to collect coverage from the tests that ran. The run reported 33 RPC failures and one vault-claim revert. A standard `make coverage` run exited on RPC failures before writing coverage.

@@ -118,6 +118,11 @@ abstract contract LambdaFixture is ForkFixture {
     /// so the P7 tests have something to deploy -- `Depth.t.sol`'s `_genesis`, whose comment
     /// explains why the hub is filled that way rather than left behind by registration.
     function _genesis() internal returns (bytes32 id) {
+        id = _genesis(PROVISION, PREMIUM);
+        meta.pushToHub(id, GENESIS_HUB);
+    }
+
+    function _genesis(uint256 provision, uint256 premium) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         id = _admit(
@@ -126,8 +131,8 @@ abstract contract LambdaFixture is ForkFixture {
                 rwaFiat: Addresses.CNGN,
                 rateSource: address(src),
                 issuer: issuer,
-                provision: PROVISION,
-                premium: PREMIUM,
+                provision: provision,
+                premium: premium,
                 buffer: BUFFER,
                 gamma: GAMMA,
                 thetaMin: THETA_MIN,
@@ -140,7 +145,6 @@ abstract contract LambdaFixture is ForkFixture {
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
-        meta.pushToHub(id, GENESIS_HUB);
     }
 
     /// @dev Drives `expansion` inside the swapper's lock: `Expansion.t.sol`'s helper.
@@ -342,6 +346,50 @@ contract LambdaTest is LambdaFixture {
 
     function test_expansion_stopsAtTheOracleCrossingWhenThrottled() public {
         _assertExpansionAtTheCrossing(DEVALUED_RATE);
+    }
+
+    function test_expansion_landsAtTheExactHeadroomTie() public {
+        bytes32 id = _expandAtHeadroomTie(2e18, 1e18, 1e18, 0);
+        assertEq(_pR(meta, id), 1e18, "the tie lands at the oracle");
+        assertEq(_cU(meta, id), 0, "the tie spends all headroom");
+        assertEq(lens.lambda(id), 1e18, "the next mint issues at par");
+    }
+
+    function test_expansion_exhaustsHeadroomOneWadWeiBeforeTheCrossing() public {
+        bytes32 id = _expandAtHeadroomTie(2e18 + 1, 1e18, 1e18 + 1, 0);
+        assertGe(_pR(meta, id), 1e18, "the rate stays at or above the oracle");
+        assertEq(_cU(meta, id), 0, "the budget binds first");
+        assertEq(lens.lambda(id), 1e18, "the next mint issues at par");
+    }
+
+    function test_expansion_leavesOneWadWeiOfHeadroomAtTheCrossing() public {
+        bytes32 id = _expandAtHeadroomTie(2e18 + 1, 1e18 + 1, 1e18 - 1, 1);
+        assertEq(_pR(meta, id), 1e18 + 1, "the crossing lands at the oracle");
+        assertGt(_cU(meta, id), 0, "the crossing leaves headroom");
+    }
+
+    function _expandAtHeadroomTie(
+        uint256 genesisRate,
+        uint256 oracleRate,
+        uint256 crossingSubsidy,
+        uint256 remainingHeadroom
+    ) internal returns (bytes32 id) {
+        // The genesis produces one RT and one dollar of headroom, so one wei of lambda changes the cap by one wei.
+        src.setRate(genesisRate);
+        id = _genesis(2e6, 0.1e18);
+        src.setRate(oracleRate);
+
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 lam = lens.lambda(id);
+        assertEq(supply, 1e18, "pre-trade RT supply");
+        assertEq(_cU(meta, id) * USDC_TO_WAD, 1e18, "pre-trade budget");
+        assertGt(lam, 1e18, "strengthening currency");
+        assertEq(Math.mulDiv(supply, lam - 1e18, 1e18), crossingSubsidy, "subsidy needed to reach the crossing");
+
+        _expansion(id, 2e6, makeAddr("user"));
+
+        DataTypes.Currency memory c = meta.currency(id);
+        assertEq(c.sU * USDC_TO_WAD - c.rt.totalSupply(), remainingHeadroom, "post-trade WAD headroom");
     }
 
     function test_addDepth_stopsAtTheOracleCrossing() public {
