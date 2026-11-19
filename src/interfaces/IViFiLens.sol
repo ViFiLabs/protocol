@@ -101,8 +101,8 @@ interface IViFiLens {
     /// @notice Returns the funding rate a mint of id would apply now: redemption tokens issued per dollar
     /// @dev Below 1e18 a mint issues fewer redemption tokens per dollar and refills the purse; above it, more,
     /// paid from the purse. Returns 1e18 while the rate is stale, or when it would be above 1e18 with the purse
-    /// effectively empty. A pre-trade spot quote: each mint moves it, and a large mint above 1e18 can settle at a
-    /// blended rate between this quote and 1e18. Reverts with MetaVifi.CurrencyTerminated for a terminated
+    /// effectively empty. Each mint moves this pre-trade quote. A mint that reaches the oracle crossing or
+    /// exhausts headroom issues its remainder at par. Reverts with MetaVifi.CurrencyTerminated for a terminated
     /// currency and MetaVifi.ReferenceRateZero when the rate source has no rate
     /// @param id The currency id
     /// @return rate The funding rate, WAD

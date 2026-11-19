@@ -49,6 +49,7 @@ library VARQLib {
         uint256 rate; // the reference rate, WAD
         uint256 lam; // the funding rate, WAD
         uint256 budget; // the currency's headroom in WAD, 0 when lam is at or below 1e18
+        uint256 sR; // the pre-trade redemption-token supply, WAD
         uint256 xR; // the vpAMM's virtual R reserve, rounded up
         uint256 yF; // the vpAMM's virtual F reserve, rounded down
     }
@@ -337,7 +338,8 @@ library VARQLib {
         SizingLocals memory s;
         s.rate = c.rateSource.rate(id); // the same read the mint makes later in this call
         s.lam = CoreLib.lambda(c, id, s.rate);
-        s.budget = s.lam <= 1e18 ? 0 : CoreLib.headroom(c) * USDC_TO_WAD;
+        s.budget = CoreLib.fundingBudget(c, s.lam);
+        if (s.lam != 1e18) s.sR = c.rt.totalSupply();
         {
             PoolId pid = c.vpammKey.toId();
             (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
@@ -352,7 +354,7 @@ library VARQLib {
                 s.yF = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96);
             }
         }
-        uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.xR, s.yF);
+        uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.sR, s.xR, s.yF);
         return VARQMath.grossUp(Math.ceilDiv(u, USDC_TO_WAD) + PAD, c.gamma);
     }
 

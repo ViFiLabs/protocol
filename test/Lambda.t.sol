@@ -6,7 +6,7 @@ import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi, EPSILON} from "src/MetaVifi.sol";
+import {MetaVifi, EPSILON, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -17,7 +17,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// @notice Canon's funding rule `lambda` (Definition 6, `core-maths.md:236`) at its active
 /// instance `lambda = FR^n`, `n = 1` -- the repricing dial this POC pinned at WAD until the
 /// purse `C_U` existed for its premium to land in.
-/// @dev THE RULE IS ONE MULTIPLICATION AND THE TESTS ARE ABOUT WHERE IT IS *NOT* APPLIED.
+/// @dev These tests cover the distinct fiat and redemption legs and the limits on funding.
 /// Theorem 1's P1 row (`:597`) reads `+Delta_U | +Delta_U*lambda | ...` and P7's (`:603`)
 /// `+u | +u*lambda | ...`: `lambda` sits on `Delta S_R` ALONE and `Delta S_F` is `Delta_U*O_R`
 /// at every lambda. Scaling both legs is the obvious wrong turn, and it is a QUIET one --
@@ -44,7 +44,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// included, and `nav()` with it, which is what `VifiUSDC` prices against, so the vifiUSDC
 /// valuation bricked with it and no un-mint existed. The budget tests below are written as
 /// LIVENESS tests for that reason: each one reads `navL()` after the trade it makes.
-contract LambdaTest is ForkFixture {
+abstract contract LambdaFixture is ForkFixture {
     MetaVifiHarness internal meta;
     /// @dev `lambda` is a lens read since it moved off the core for EIP-170; every quote below is
     /// still checked against what the core really mints.
@@ -94,7 +94,7 @@ contract LambdaTest is ForkFixture {
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         src = new ControlledRateSource("CTL", INIT_RATE);
         meta = _deployGovernedHarness(RR_MAX);
@@ -148,7 +148,9 @@ contract LambdaTest is ForkFixture {
         fundUSDC(address(router), usdcIn);
         ftOut = router.expansion(id, usdcIn, to);
     }
+}
 
+contract LambdaTest is LambdaFixture {
     /// @dev Canon's `FR = P_R/O_R` (Definition 5, `:224`) computed OUTSIDE the contract, off
     /// the two public views the contract publishes separately. Every assertion on `lambda`
     /// below compares against this rather than against a second copy of `lambda`'s own
@@ -332,6 +334,40 @@ contract LambdaTest is ForkFixture {
 
         assertGt(_cU(meta, id), purseBefore, "a devaluation GROWS the purse (I1's whole point)");
         assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P1's C_U column, to the 6dp floor");
+    }
+
+    function test_expansion_stopsAtTheOracleCrossingWhenSubsidized() public {
+        _assertExpansionAtTheCrossing(800e18);
+    }
+
+    function test_expansion_stopsAtTheOracleCrossingWhenThrottled() public {
+        _assertExpansionAtTheCrossing(DEVALUED_RATE);
+    }
+
+    function test_addDepth_stopsAtTheOracleCrossing() public {
+        bytes32 id = _genesis();
+        uint256 supply = meta.currency(id).rt.totalSupply() / USDC_TO_WAD;
+        uint256 usdcIn = supply + 1_000e6;
+        meta.pushToHub(id, usdcIn - GENESIS_HUB);
+        src.setRate(800e18);
+
+        keeper.addDepth(id, usdcIn);
+
+        assertApproxEqAbs(_pR(meta, id), 800e18, 1, "depth additions settle at the oracle");
+        assertGt(_cU(meta, id), 0, "crossing leaves unused headroom");
+    }
+
+    function _assertExpansionAtTheCrossing(uint256 oracleRate) internal {
+        bytes32 id = _genesis();
+        src.setRate(oracleRate);
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 purse = _cU(meta, id);
+
+        _expansion(id, 2 * supply / USDC_TO_WAD, makeAddr("user"));
+
+        assertApproxEqAbs(_pR(meta, id), oracleRate, 1, "expansion settles at the oracle");
+        if (oracleRate < INIT_RATE) assertGt(_cU(meta, id), 0, "crossing leaves unused headroom");
+        else assertGt(_cU(meta, id), purse, "throttle refills headroom");
     }
 
     /// @notice The pinned build as a special case of the live one: at `FR = 1` the premium

@@ -4,8 +4,9 @@ pragma solidity 0.8.30;
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {
     /// @notice Mints id's tokens with hub dollars and adds the largest balanced slice to its vpAMM position
-    /// @dev Keeper only; the Allocator reaches it through VifiKeeper. The mint pays the same issuance rate an
-    /// expansion does, so it can spend the currency's headroom. What the pool does not take stays in the
+    /// @dev Keeper only; the Allocator reaches it through VifiKeeper. Like expansion, the mint uses the
+    /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.
+    /// What the pool does not take stays in the
     /// parked books. Reverts above the hub balance, or while id is paused or terminated
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp

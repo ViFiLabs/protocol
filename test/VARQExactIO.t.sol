@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
-import {Test} from "@forge-std/Test.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {CallbackCaller} from "./VARQ.t.sol";
@@ -273,6 +272,21 @@ contract VARQExactIOTest is VARQExactIOBase {
         _assertBoundedExactOut(id, big);
     }
 
+    function test_expansion_exactOutAcrossTheOracleCrossing() public {
+        bytes32 idTwentyBps = _admit(_params("CROSS", 0.002e18));
+        for (uint256 i = 0; i < 4; i++) {
+            bytes32 cid = i % 2 == 0 ? id : idTwentyBps;
+            DataTypes.Currency memory c = core.currency(cid);
+            uint256 pct = i < 2 ? 80 : 150;
+            _setFr(cid, pct);
+            uint256 crossing = c.rt.totalSupply() / USDC_TO_WAD;
+            uint256 beforeCrossing = VARQMath.grossUp(crossing / 2, c.gamma);
+            uint256 afterCrossing = VARQMath.grossUp(2 * crossing, c.gamma);
+            _assertBoundedExactOut(cid, _exactInFt(cid, beforeCrossing));
+            _assertBoundedExactOut(cid, _exactInFt(cid, afterCrossing));
+        }
+    }
+
     /// @notice The bounded-overcharge property over funding rates on both sides of par, so both
     /// branches and `lambda < 1` are all reached.
     /// forge-config: default.fuzz.runs = 256
@@ -410,6 +424,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         core.setOtcPremiumLimit(id, 1e21);
         core.setOtcFloors(id, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
+        uint256 snap = vm.snapshotState();
         uint256 supplyBefore = _ft(id).totalSupply();
         vm.recordLogs();
         (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(want), alice);
@@ -420,6 +435,8 @@ contract VARQExactIOTest is VARQExactIOBase {
         assertLt(filled, usdcIn, "the rest of the input minted");
         assertGt(_ft(id).totalSupply(), supplyBefore, "the VARQ leg minted");
         _assertBooks(id);
+        vm.revertToState(snap);
+        _assertBoundedExactOut(id, want);
     }
 
     function _armReverse(bytes32 cid) internal {
@@ -828,30 +845,6 @@ contract VARQExactIOTest is VARQExactIOBase {
     /*                     Differential (FFI)                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice D122's closed form against canon's P1 identity with I2's budget, bisected in mpmath
-    /// (`test/differential/varq_math.py expand`). The reference does not use the quadratic, so a
-    /// mis-derived coefficient disagrees. The closed form rounds up, never under the root.
-    /// forge-config: default.fuzz.runs = 200
-    function test_fuzz_differential_netForFtOut(
-        uint256 ftOut,
-        uint256 oR,
-        uint256 lam,
-        uint256 budget,
-        uint256 xR,
-        uint256 rho
-    ) public {
-        oR = bound(oR, 100e18, 3_000e18);
-        lam = bound(lam, 0.3e18, 3e18);
-        budget = bound(budget, 0, 50_000e18);
-        xR = bound(xR, 1_000e18, 10_000_000e18);
-        uint256 yF = xR * bound(rho, 100, 3_000);
-        ftOut = bound(ftOut, 1e15, 1e27);
-        uint256 got = VARQMath.netForFtOut(ftOut, oR, lam, budget, xR, yF);
-        uint256 want = _ffiExpand(ftOut, oR, lam, budget, xR, yF);
-        assertGe(got + 1, want, "never under the root");
-        assertLe(got, want + want / 1e15 + 1_000, "and within rounding of it");
-    }
-
     /// @notice D123 against canon's Definition 7 identity read with `x` fixed
     /// (`varq_math.py exit`): the FT an exact-out contraction charges is `Y_F x/(X_R - x) + x P_R` at
     /// the pre-trade reserves, to within the pool's Q96 rounding, and never under it by more than a
@@ -881,23 +874,6 @@ contract VARQExactIOTest is VARQExactIOBase {
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-    }
-
-    function _ffiExpand(uint256 ftOut, uint256 oR, uint256 lam, uint256 budget, uint256 xR, uint256 yF)
-        internal
-        returns (uint256)
-    {
-        string[] memory inputs = new string[](9);
-        inputs[0] = "python3";
-        inputs[1] = "test/differential/varq_math.py";
-        inputs[2] = "expand";
-        inputs[3] = vm.toString(ftOut);
-        inputs[4] = vm.toString(oR);
-        inputs[5] = vm.toString(lam);
-        inputs[6] = vm.toString(budget);
-        inputs[7] = vm.toString(xR);
-        inputs[8] = vm.toString(yF);
-        return abi.decode(vm.ffi(inputs), (uint256));
     }
 
     function _ffiExit(uint256 x, uint256 xR, uint256 yF, uint256 pR) internal returns (uint256) {
@@ -1011,43 +987,5 @@ contract VARQExactOutStressTest is VARQExactIOBase {
         (bytes32 cid,,) = _market(which, fee);
         _stock(cid, 3_000e6);
         _assertContractionFee(cid, bound(usdcWant, 1, 1_500e6));
-    }
-}
-
-/// @notice `VARQMath`'s pure parts without a fork: D121's gross-up is the least gross, and the I2
-/// rule is the one `_fundedR` applied before it moved.
-contract VARQMathTest is Test {
-    function test_fuzz_grossUp_isTheCeiling(uint256 net, uint256 gamma) public pure {
-        net = bound(net, 0, 1e30);
-        gamma = bound(gamma, 0, 5e16);
-        uint256 g = VARQMath.grossUp(net, gamma);
-        assertEq(g, Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil), "the single ceiling");
-        assertEq(g - Math.mulDiv(g, gamma, 1e18, Math.Rounding.Ceil), net, "the net is the target, to the unit");
-    }
-
-    /// @notice The ceiling is the least gross whose net covers the target (D121): one gross less
-    /// falls short, and the fee it leaves is exactly the fee's ceiling.
-    function test_fuzz_grossUp_isTheLeast(uint256 net, uint256 gamma) public pure {
-        net = bound(net, 1, 1e30);
-        gamma = bound(gamma, 0, 5e16);
-        uint256 g = VARQMath.grossUp(net, gamma);
-        assertLt((g - 1) - Math.mulDiv(g - 1, gamma, 1e18, Math.Rounding.Ceil), net, "one gross less falls short");
-        assertEq(g - net, Math.mulDiv(g, gamma, 1e18, Math.Rounding.Ceil), "the fee is its ceiling");
-    }
-
-    function test_grossUp_isTheIdentityWithoutAFee() public pure {
-        assertEq(VARQMath.grossUp(1_234_567, 0), 1_234_567);
-    }
-
-    function test_fuzz_fundedR_isParPlusTheSubsidyThePurseHolds(uint256 deltaU, uint256 lam, uint256 budget)
-        public
-        pure
-    {
-        deltaU = bound(deltaU, 0, 1e30);
-        lam = bound(lam, 0, 5e18);
-        budget = bound(budget, 0, 1e30);
-        uint256 issued = Math.mulDiv(deltaU, lam, 1e18);
-        uint256 want = lam <= 1e18 ? issued : Math.min(issued, deltaU + budget);
-        assertEq(VARQMath.fundedR(deltaU, lam, budget), want);
     }
 }

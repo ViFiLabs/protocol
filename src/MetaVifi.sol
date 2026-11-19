@@ -1149,8 +1149,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev Mints a VARQ pair into id's parked books against usdcIn of new escrow, with no funding attached:
     /// expansion pays it from the caller and addDepth from the hub. The fiat leg is usdcIn at the oracle rate
-    /// at every lambda; lambda scales the redemption leg only, which is capped by the headroom budget and
-    /// rounds down. Headroom is derived from escrow and redemption supply, so it needs no separate credit
+    /// at every lambda. The redemption leg rounds down and resumes at par once the crossing or headroom
+    /// limit binds. Headroom is derived from escrow and redemption supply, so it needs no separate credit
     /// @dev The budget is read before any effect, because the effects change what it reads. The two mints are
     /// the core's own tokens minted to itself, so they call out to nothing
     function _mintLegs(DataTypes.Currency storage c, bytes32 id, uint256 usdcIn)
@@ -1370,9 +1370,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return CoreLib.lambda(c, id, rate);
     }
 
-    /// @dev The redemption tokens an issuance of deltaU mints at funding rate lam, WAD: par plus as much subsidy
-    /// as the headroom can fund, so the headroom never goes negative. It reads the headroom before the trade, so
-    /// callers call it before their own effects. Body in CoreLib.fundedR, shared with VARQLib
+    /// @dev The redemption tokens an issuance of deltaU mints, WAD. Reads pre-trade supply and headroom
+    /// for the crossing and subsidy limits, so callers call it before their own effects
     function _fundedR(DataTypes.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
         return CoreLib.fundedR(c, deltaU, lam);
     }

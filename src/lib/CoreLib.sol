@@ -75,11 +75,15 @@ library CoreLib {
         return fr;
     }
 
-    /// @dev Returns the redemption tokens an issuance of deltaU mints at funding rate lam, capped by the live
-    /// headroom, WAD. VARQMath.fundedR is the rule. Shared with VARQLib so exact-out mints apply the same rule
+    /// @dev Returns the redemption tokens a mint issues at lam until the crossing or the headroom limit, WAD
     function fundedR(DataTypes.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
-        // The headroom in WAD: the most redemption tokens above par it can fund
-        return VARQMath.fundedR(deltaU, lam, lam <= 1e18 ? 0 : headroom(c) * USDC_TO_WAD);
+        if (lam == 1e18) return deltaU;
+        return VARQMath.fundedR(deltaU, lam, fundingBudget(c, lam), c.rt.totalSupply());
+    }
+
+    /// @dev The headroom available to fund above-par issuance, dollars in WAD
+    function fundingBudget(DataTypes.Currency storage c, uint256 lam) internal view returns (uint256) {
+        return lam <= 1e18 ? 0 : headroom(c) * USDC_TO_WAD;
     }
 
     /// @notice Returns the reserve ratio: escrowed dollars over redemption supply, WAD
