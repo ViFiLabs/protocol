@@ -101,9 +101,10 @@ interface IVifiUSDC {
     function setEpochTiming(uint64 cooldown, uint64 epochLength) external;
 
     /// @notice Sets the four vault fees
-    /// @dev Owner only. Zero is always allowed. Fees already earned are accrued at the old rates first.
-    /// Turning the performance fee on starts it from the higher of the high-water mark and the current share
-    /// price; the mark never falls, and a first deposit into an empty vault at a higher price raises it
+    /// @dev Owner only. With shares outstanding, marks venue yield before accruing fees at the old rates.
+    /// If a venue loss awaits marking, the Owner must have the keeper mark the loss first.
+    /// Turning the performance fee on starts it from the higher of the high-water mark and the marked share
+    /// price. The high-water mark never falls, and a first deposit into an empty vault at a higher price raises it.
     /// @param entryFeeBps The fee on deposits, at most 100 bps
     /// @param exitFeeBps The fee on redemption proceeds, at most 100 bps
     /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps

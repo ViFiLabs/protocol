@@ -132,7 +132,8 @@ contract VifiUSDC is
         if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
         if (_perfFeeBps > MAX_PERF_FEE_BPS) revert FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
 
-        // Accrue at the old rates first, or a change would bill elapsed time at a rate not then in force.
+        if (totalSupply() != 0) _markBeforePricing();
+        // Accrue fees on marked gain and elapsed time at the rates in effect before this call.
         _accrueTimeFees();
 
         if (perfFeeBps == 0 && _perfFeeBps != 0) {
@@ -187,7 +188,7 @@ contract VifiUSDC is
     {
         _prepareDeposit();
         _checkDeposit(assets);
-        uint256 fee = Math.mulDiv(assets, entryFeeBps, BPS);
+        uint256 fee = _entryFee(assets);
         shares = _convertToShares(assets - fee, Math.Rounding.Floor);
         if (shares == 0) revert ZeroShares();
         _settleDeposit(assets, fee, shares, receiver);
@@ -204,7 +205,7 @@ contract VifiUSDC is
         if (shares == 0) revert ZeroShares();
         assets = _grossForShares(shares, liveNav());
         _checkDeposit(assets);
-        _settleDeposit(assets, Math.mulDiv(assets, entryFeeBps, BPS), shares, receiver);
+        _settleDeposit(assets, _entryFee(assets), shares, receiver);
     }
 
     /// @inheritdoc IERC7540Redeem
@@ -217,6 +218,9 @@ contract VifiUSDC is
         _requireNotPaused();
         if (shares == 0) revert ZeroShares();
         if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
+        if (controller == address(0) || controller == address(this)) {
+            revert Errors.Vault__InvalidController(controller);
+        }
 
         uint64 epoch = rollOpenEpoch();
         _transfer(owner, address(this), shares);
@@ -250,12 +254,12 @@ contract VifiUSDC is
         uint256 supply = totalSupply();
 
         // Priced before the burn, while the escrowed shares are still in supply.
-        // Deviates: priced on the NAV net of earlier epochs' unpaid obligations, not the gross NAV,
-        // which still counts cash owed to earlier claimants and would price this batch too high.
+        // Price on NAV net of amounts still owed to earlier claimants, including funded claims
+        // that have yet to be collected.
         uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 
         uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
-        uint256 fee = Math.mulDiv(grossObligations, exitFeeBps, BPS);
+        uint256 fee = Math.mulDiv(grossObligations, exitFeeBps, BPS, Math.Rounding.Ceil);
 
         current.pE = price;
         current.obligation = grossObligations - fee;
@@ -462,10 +466,15 @@ contract VifiUSDC is
         return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
     }
 
-    /// @dev The gross USDC a mint of shares costs at netNav, entry fee included, rounded up
+    /// @dev The fee charged on gross USDC, rounded up to a raw unit.
+    function _entryFee(uint256 assets) internal view returns (uint256) {
+        return Math.mulDiv(assets, entryFeeBps, BPS, Math.Rounding.Ceil);
+    }
+
+    /// @dev The minimum gross USDC that leaves enough net assets after the rounded-up entry fee.
     function _grossForShares(uint256 shares, uint256 netNav) internal view returns (uint256) {
         uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
-        return net == 0 ? 0 : Math.mulDiv(net - 1, BPS, BPS - entryFeeBps) + 1;
+        return Math.mulDiv(net, BPS, BPS - entryFeeBps, Math.Rounding.Ceil);
     }
 
     /// @dev Whether a deposit or mint can go through: not paused, no frozen silent venue, no loss awaiting
@@ -705,7 +714,7 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function previewDeposit(uint256 assets) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return _toShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), _previewNav(), Math.Rounding.Floor);
+        return _toShares(assets - _entryFee(assets), _previewNav(), Math.Rounding.Floor);
     }
 
     /// @inheritdoc IVifiUSDC

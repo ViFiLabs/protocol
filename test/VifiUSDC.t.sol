@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiUSDCStorage} from "src/vault/VifiUSDCStorage.sol";
@@ -254,6 +255,43 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotAuthorized.selector, alice));
         vault.requestRedeem(1e18, alice, alice);
+    }
+
+    function test_requestRedeem_rejectsTheZeroController() public {
+        _assertInvalidController(address(0));
+    }
+
+    function test_requestRedeem_rejectsTheVaultAsController() public {
+        _assertInvalidController(address(vault));
+    }
+
+    function _assertInvalidController(address controller) internal {
+        uint256 shares = _deposit(alice, 100e6);
+        (uint64 cutoff,,,,,) = vault.epochAt(1);
+        vm.warp(cutoff);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__InvalidController.selector, controller));
+        vault.requestRedeem(shares, controller, alice);
+
+        assertEq(vault.balanceOf(alice), shares);
+        assertEq(vault.balanceOf(address(vault)), 0);
+        assertEq(vault.openEpochIndex(), 1);
+        assertEq(vault.pendingRedeemRequest(1, controller), 0);
+    }
+
+    function test_operator_canRequestForAThirdPartyController() public {
+        _deposit(alice, 100e6);
+        vm.prank(alice);
+        vault.setOperator(bob, true);
+
+        vm.prank(bob);
+        uint256 requestId = vault.requestRedeem(40e18, carol, alice);
+        assertEq(vault.pendingRedeemRequest(requestId, carol), 40e18);
+
+        _fulfilNext();
+        vm.prank(carol);
+        assertEq(vault.redeem(40e18, carol, carol), 40e6);
     }
 
     function test_operator_mayRequestOnBehalf() public {
