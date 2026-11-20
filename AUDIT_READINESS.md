@@ -168,6 +168,8 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 
 `pause(isGlobal, ccy, duration)` is Guardian only. It stops the core or one currency. The duration is capped by the immutable `pauseMax()` (canon: 7 days). It ends by itself. There is no `unpause`.
 
+Termination closes the currency's ssAMM swaps. Guarantors can request removal and release their shares after the cooldown, or use `claimBook` to take active and pending shares in kind immediately. They can still collect accrued rent. FT holders can burn FT through `claimFiat` to collect USDC at the locked rate.
+
 ## 7. Protocol Risks
 
 | Risk | Auditors evaluate? | Notes |
@@ -189,6 +191,8 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 The code does not enforce these rules on-chain. A pause or blacklist by the rwaFiat issuer can block the deposits and payouts of that token.
 
 cNGN meets the three rules at Base block 50,753,601: a transfer and a `transferFrom` deliver the full amount and leave the supply unchanged, a year and a million blocks change no balance, and `decimals()` is 6. cNGN is an ERC-1967 proxy. Its implementation is `0x941360b66CcB94012e85225639476B43999C6cf3`, and its proxy admin `0x639e6756f129B3bb67961488E10daD3A3380aF83` can replace the logic, so the result holds for that implementation only. The implementation has a `pause()` function, and the token is not paused at that block. The Curator checks every later rwaFiat token before naming it: see "Adding a currency" in [script/README.md](./script/README.md).
+
+Guarantors carry their rwaFiat's credit risk at par. If the wrapper fails while the currency is live, arbitrage can trade the failed token for the book's vFiat before a pause or termination takes effect. The exposure stays with the Guarantor book. Wrapper failure is handled through a governance termination decision. The theta clock responds to changes in booked reserve coverage, which can stay constant through a wrapper failure. [Wrapper-death runbook](https://github.com/ViFiLabs/protocol_design_docs/blob/main/runbook/02-wrapper-death-termination.tex)
 
 ## 8. Known Issues
 

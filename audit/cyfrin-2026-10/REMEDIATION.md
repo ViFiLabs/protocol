@@ -5,6 +5,7 @@ Review baseline `47de00c`.
 | Finding | Outcome | Commits | Regression |
 |---|---|---|---|
 | [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `61f046d`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
+| [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | `fix(ssamm): refuse swaps on terminated currencies` | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
 
 ## ViFi #393 verification
 
@@ -26,3 +27,9 @@ Review baseline `47de00c`.
 - The prior coverage failure in [`VifiUSDCIntegration.t.sol`](../../test/vault/VifiUSDCIntegration.t.sol), `test_claim_realCoreSuspendsImpairedReservations`, logged `EvmError: Revert` with no decoded reason. The isolated test passed on `47de00c` in a detached worktree and on `61f046d` under identical default coverage settings.
 - The PR profile passed 1,342 tests. The only two failures were the deferred EIP-170 assertions for `MetaVifi` (24,739 bytes) and `MetaVifiHarness` (24,772 bytes).
 - `make coverage` passed all 1,337 tests and measured 99.1% line coverage in `src/` (2,859 of 2,884). Both full runs completed without RPC failures.
+
+## ViFi #401 verification
+
+- The swap regression failed on `47de00c` and passed with the guard under default coverage settings. Both swap directions and both exact modes return the wrapped `CurrencyTerminated` error. The tests check unchanged reserves and token balances, successful live swaps, and caller authorization.
+- The focused PR profile passed 104 tests across the ssAMM, rwaFiat, termination claims, and snapshot checks. The new invariant ran 1,500 handler calls with zero reverts. Tests exercise liquidity requests and releases, active and pending book claims, rent and fiat claims, and sweeps after termination.
+- PR-profile snapshot results matched the committed values. `MetaVifi` runtime bytecode matched byte for byte at 24,739 bytes. `TerminationLib` grew from 7,854 to 7,894 bytes (+40).

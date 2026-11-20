@@ -149,7 +149,11 @@ library TerminationLib {
     ) private returns (DataTypes.ThetaClock memory k, bool opened) {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         k = clocks[id];
-        if (c.terminated) return (k, false);
+        if (c.terminated) {
+            // The ssAMM hook syncs inside every swap on its pool. Refusing its call also refuses the swap.
+            if (msg.sender == address(c.ssammKey.hooks)) revert MetaVifi.CurrencyTerminated(id);
+            return (k, false);
+        }
 
         bool below = _theta(c, poolManager) < thetaMinOf[id];
         (uint40 breachedAt, uint40 since, bool wasBelow) = (k.breachedAt, k.since, k.below);
