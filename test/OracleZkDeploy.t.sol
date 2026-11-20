@@ -6,6 +6,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
@@ -36,8 +39,8 @@ contract OracleZkDeployWrapper {
         return Deploy.oracleGate(governance);
     }
 
-    function currencyRateSource(string memory toml, address supplied) external view returns (IRateSource) {
-        return Deploy.currencyRateSource(toml, supplied);
+    function currencyRateSource(string memory toml, MetaVifi core) external view returns (IRateSource) {
+        return Deploy.currencyRateSource(toml, core);
     }
 }
 
@@ -180,23 +183,29 @@ contract OracleZkDeployTest is Test {
     function test_currencyRateSource_requiresAFreshBoundAdmission() public {
         OracleGate gate = _deploy();
         string memory toml = vm.readFile("config/kes.config.toml");
-        vm.expectRevert(bytes("rate source"));
-        wrapper.currencyRateSource(toml, address(0));
+        MetaVifi core = MetaVifi(address(wrapper));
+        bytes memory factoryCall = abi.encodeCall(IBindings.factory, ());
+        vm.mockCall(address(core), factoryCall, abi.encode(address(0)));
+        vm.expectRevert(bytes("factory"));
+        wrapper.currencyRateSource(toml, core);
+
+        vm.mockCall(address(core), factoryCall, abi.encode(address(configWrapper)));
+        vm.mockCall(address(configWrapper), abi.encodeCall(ViFiFactory.oracleGate, ()), abi.encode(address(gate)));
         vm.expectRevert(bytes("oracle registration"));
-        wrapper.currencyRateSource(toml, address(gate));
+        wrapper.currencyRateSource(toml, core);
 
         Deploy.registerOracle(gate, _kes());
         vm.expectRevert(bytes("oracle proof request unbound"));
-        wrapper.currencyRateSource(toml, address(gate));
+        wrapper.currencyRateSource(toml, core);
 
         (bytes32 id, DataTypes.RateProofRequestParams memory request) = configWrapper.resolveProofRequest(toml);
         request.verifier = address(this); // The official verifier has no code off-chain.
         Deploy.bindProofRequest(gate, id, request);
-        assertEq(address(wrapper.currencyRateSource(toml, address(gate))), address(gate));
+        assertEq(address(wrapper.currencyRateSource(toml, core)), address(gate));
 
         vm.warp(block.timestamp + 3 days + 1);
         vm.expectRevert(bytes("oracle stale at admission"));
-        wrapper.currencyRateSource(toml, address(gate));
+        wrapper.currencyRateSource(toml, core);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

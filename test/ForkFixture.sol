@@ -133,11 +133,16 @@ abstract contract ForkFixture is Test {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
     }
 
+    function _fixtureGate() internal returns (OracleGate) {
+        if (address(oracleGate) == address(0)) oracleGate = new OracleGate(address(new AccessManager(address(this))));
+        return oracleGate;
+    }
+
     /// @dev The test's one OracleGate, created on first use like the chain's. Each currency is
     /// admitted once at the fixture genesis rate and bound to a placeholder proof request, which the
     /// factory requires; these tests publish no proofs.
     function _gateFor(string memory currencyName) internal returns (address) {
-        if (address(oracleGate) == address(0)) oracleGate = new OracleGate(address(new AccessManager(address(this))));
+        _fixtureGate();
         bytes32 id = keccak256(bytes(currencyName));
         if (oracleGate.rate(id) == 0) {
             oracleGate.registerCurrency(
@@ -148,6 +153,10 @@ abstract contract ForkFixture is Test {
             );
         }
         return address(oracleGate);
+    }
+
+    function _mockOracleRate(address gate, bytes32 id, uint256 rate) internal {
+        vm.mockCall(gate, abi.encodeCall(IRateSource.rate, (id)), abi.encode(rate));
     }
 
     function _rateSourceFor(string memory currencyName, address ngnGate) internal returns (address) {
@@ -556,8 +565,12 @@ abstract contract ForkFixture is Test {
     /// @dev The production deploy order (D108): the core exists, the door is mined with its
     /// address, and the factory takes the door. Every suite builds its factory here.
     function _deployFactory(MetaVifi core) internal returns (ViFiFactory) {
+        return _deployFactory(core, address(_fixtureGate()));
+    }
+
+    function _deployFactory(MetaVifi core, address gate) internal returns (ViFiFactory) {
         vpammDoor = _deployvpAMMHookFor(core);
-        return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor));
+        return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor), gate);
     }
 
     /// @dev One mined `vpAMMHook` for `core`, through `Deploy.minevpAMMHook`, resuming from

@@ -159,7 +159,7 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 |-------|-------|-------|
 | **Admin** | Role table, target closure, one-shot pointer doors. Appoints the Owner and the Guardian. | None |
 | **Owner** | Appoints the Curator and the Allocator. Sets vifiUSDC fees. Collects the manager purse. | None |
-| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet: the team sets it before the mainnet deploy (issue #307). |
+| **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies against the OracleGate pinned when the factory is deployed (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet: the team sets it before the mainnet deploy (issue #307). |
 | **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
@@ -245,7 +245,7 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 | Dependency | Use | Risk | Notes |
 |------------|-----|------|-------|
 | Uniswap v4, OpenZeppelin, `uniswap-hooks` | Pools, swaps, positions, `AccessManager`, `ERC4626`, hooks | Medium | Addresses in `src/utils/Addresses.sol`. Vendored submodules. |
-| Reclaim Protocol | ZK proofs for oracle rates | High | Witness network trust. `OracleZk` checks origin. `OracleGate` applies policy. |
+| Reclaim Protocol | ZK proofs for oracle rates | High | Witness network trust. `OracleZk` checks origin. `OracleGate` applies policy and is the only rate source for currencies admitted by the factory. The core binds its factory once, so replacing the gate requires deploying a new core. |
 | Morpho Vaults V2 (Steakhouse Prime USDC) | Default AYC venue | Medium | Liquidity limit is unobservable. |
 | Sky PSM3 and sUSDS | Second AYC venue | Medium | Finite inventory. Can refuse large deposits. |
 | Circle USDC | The asset of the vault and the AYC venues | Medium | Can pause or blacklist. |

@@ -9,6 +9,8 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -26,13 +28,7 @@ import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
-/// @dev A test-only gate for core math cases that need large rate moves. The
-/// first is `test_createCurrency_refusesASeedWhoseRwaLegFloorsToZero`: the real NGN/USD feed on the
-/// pinned block reports O_R ~= 1333, far too large for the floor-to-zero input to reproduce,
-/// since W_F scales with O_R and the smallest nonzero provision still clears 1e12 of rwaFiat
-/// at that rate. The second is the rate MOVING after `createCurrency`, while `seedAmounts` must
-/// keep answering the genesis figure, which the feed cannot do at a pinned block at all. Hence
-/// the setter.
+/// @dev A rate source for funding math tests that need to move the accepted rate and freshness.
 contract ControlledRateSource is IRateSource {
     bytes32 public currencyId;
     uint256 internal r;
@@ -244,6 +240,12 @@ contract FactoryTest is ForkFixture {
         return _create(PROVISION, PREMIUM, BUFFER);
     }
 
+    function test_constructor_refusesAGateWithoutCode() public {
+        address codelessGate = makeAddr("codeless gate");
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate);
+    }
+
     function test_createCurrency_requiresAFreshAdmissionOnTheGate() public {
         ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
             currencyName: "REQ",
@@ -266,6 +268,24 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
         _admit(p);
 
+        p.rateSource = address(new ControlledRateSource("REQ", NGN_GENESIS_RATE));
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        vm.prank(address(keeper));
+        factory.createCurrency(p);
+
+        OracleGate foreign = new OracleGate(address(new AccessManager(address(this))));
+        bytes32 id = keccak256("REQ");
+        foreign.registerCurrency(
+            id, NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
+        );
+        foreign.bindProofRequest(
+            id, DataTypes.RateProofRequestParams(address(this), "https://test.example/", keccak256("fixture"))
+        );
+        p.rateSource = address(foreign);
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        vm.prank(address(keeper));
+        factory.createCurrency(p);
+
         p.rateSource = rateSource; // The chain's gate, which has not admitted REQ yet.
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
         _admit(p);
@@ -287,7 +307,8 @@ contract FactoryTest is ForkFixture {
 
         p.currencyName = "REQ";
         p.rateSource = _gateFor("REQ");
-        _admit(p);
+        assertEq(factory.oracleGate(), p.rateSource);
+        assertEq(address(meta.currency(_admit(p)).rateSource), p.rateSource);
     }
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
@@ -1382,13 +1403,14 @@ contract FactoryTest is ForkFixture {
     /// Proposition 7(iii) bounds `I_R` against `O_R`, and this test needs a rate it can move
     /// in both directions while both endpoints stay feasible.
     function test_seedAmounts_readsTheGenesisRateAfterTheRateFalls() public {
-        ControlledRateSource src = new ControlledRateSource("DOWN", 1_000e18);
-        bytes32 id = _createWithRate("DOWN", address(src), 50e18);
+        address gate = _gateFor("DOWN");
+        _mockOracleRate(gate, keccak256("DOWN"), 1_000e18);
+        bytes32 id = _createWithRate("DOWN", gate, 50e18);
         DataTypes.Currency memory c = meta.currency(id);
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
-        src.setRate(500e18);
+        _mockOracleRate(gate, id, 500e18);
 
         (uint256 wF,) = factory.seedAmounts(id);
         assertEq(wF, ftReserve, "the genesis W_F, not one re-derived at the live rate");
@@ -1397,13 +1419,14 @@ contract FactoryTest is ForkFixture {
 
     /// @dev The other direction: a risen rate would re-derive a `W_F` larger than was ever minted.
     function test_seedAmounts_readsTheGenesisRateAfterTheRateRises() public {
-        ControlledRateSource src = new ControlledRateSource("UP", 1_000e18);
-        bytes32 id = _createWithRate("UP", address(src), 50e18);
+        address gate = _gateFor("UP");
+        _mockOracleRate(gate, keccak256("UP"), 1_000e18);
+        bytes32 id = _createWithRate("UP", gate, 50e18);
         DataTypes.Currency memory c = meta.currency(id);
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
-        src.setRate(2_000e18);
+        _mockOracleRate(gate, id, 2_000e18);
 
         (uint256 wF,) = factory.seedAmounts(id);
         assertEq(wF, ftReserve, "the seed is the genesis W_F, whatever the rate has since done");

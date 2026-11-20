@@ -167,7 +167,9 @@ contract SepoliaDeploymentTest is Test {
         (address door, uint256 doorSalt) = Deploy.minevpAMMHook(address(this), pm, address(meta), hookSalt);
         hookSalt = doorSalt + 1;
         assertEq(address(Deploy.getvpAMMHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
-        factory = Deploy.factory(meta, MAX_GAMMA, door);
+        rateSource = Deploy.oracleGate(address(governance));
+        Deploy.bindOracleGate(governance, address(rateSource));
+        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource));
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
@@ -192,8 +194,6 @@ contract SepoliaDeploymentTest is Test {
 
         // 4. The currency: admitted to the chain's oracle gate, per-currency hook mined and
         //    deployed, then the registration that draws the provision.
-        rateSource = Deploy.oracleGate(address(governance));
-        Deploy.bindOracleGate(governance, address(rateSource));
         string memory ngnToml = vm.readFile("config/ngn.config.toml");
         Deploy.registerOracle(rateSource, Deploy.resolveZkOracle(ngnToml));
         (bytes32 ngnId, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(ngnToml);

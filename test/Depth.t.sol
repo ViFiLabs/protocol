@@ -2,7 +2,6 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -273,12 +272,13 @@ contract DepthTest is ForkFixture {
     /// circulating claim `V_F(W_F)` -- and that difference is exactly what `navL()` gains.
     /// Asserted as an identity, not merely a direction, so this cannot pass on a coincidence.
     function test_addDepth_movesNavLByTheDilutionOfTheCirculatingClaimWhenTheRateHasMoved() public {
-        ControlledRateSource src = new ControlledRateSource("CTL", 1_000e18);
+        address gate = _gateFor("CTL");
+        _mockOracleRate(gate, keccak256("CTL"), 1_000e18);
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = _createCurrency("CTL", PROVISION, address(src), 50e18);
+        bytes32 id = _createCurrency("CTL", PROVISION, gate, 50e18);
         meta.pushToHub(id, GENESIS_HUB); // the float leg, for `_genesis`'s reason
 
-        src.setRate(2_000e18); // O_R now above P_R: the currency has devalued
+        _mockOracleRate(gate, id, 2_000e18); // O_R now above P_R: the currency has devalued
 
         uint256 nav = meta.navL();
         uint256 wF = _circulatingF(id);

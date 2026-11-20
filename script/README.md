@@ -359,15 +359,16 @@ Curator who names an address that never signed, or changes any parameter after i
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
-make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
+make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
+make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
 **6b, the Issuer's permit** (issue #235, issue #336). The Issuer signs one Permit2
 `PermitBatchWitnessTransferFrom` for the USDC stake and the rwaFiat seed, in that order. Its
 witness is the whole `CurrencyParams` the admission registers, hook addresses included, and
 the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no transaction and
-writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads.
+writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads. Both commands
+use the OracleGate pinned by the core's factory.
 
 - **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
   `GenesisMath.issuerUsdc` of USDC and `ViFiFactory.seedAmounts` of rwaFiat. The USDC is first, so

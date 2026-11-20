@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
-import {ControlledRateSource} from "./Factory.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
@@ -225,15 +224,13 @@ contract RealizationTest is ForkFixture {
 
     /// @dev A fresh strengthening rate and a funded P7 leave more parked R than parked fiat
     /// can exercise, with P_R below rho. All books are reached through the protocol's doors;
-    /// the controlled source supplies the accepted rate, as in `Lambda.t.sol`.
+    /// the pinned gate supplies the mocked rate.
     function _fiatLimitedCurrency() internal returns (bytes32 id) {
-        ControlledRateSource source = new ControlledRateSource("NGN", NGN_GENESIS_RATE);
-        rateSource = address(source);
         id = _funded();
         _fillFloat(1_400_000e6);
         meta.pushToHub(id, 1_300_000e6);
         meta.deployHubToHeadroom(id, 1_250_000e6);
-        source.setRate(50e18);
+        _mockOracleRate(rateSource, id, 50e18);
         keeper.addDepth(id, 50_000e6);
         meta.deployIdle(meta.adapters(0), _idle());
 

@@ -101,7 +101,7 @@ abstract contract LambdaFixture is ForkFixture {
         lens = new ViFiLens(meta);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setVault(lp);
-        factory = _deployFactory(meta);
+        factory = _deployFactory(meta, address(src));
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }

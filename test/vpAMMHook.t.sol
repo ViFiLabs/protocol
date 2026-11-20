@@ -139,7 +139,7 @@ contract vpAMMHookTest is ForkFixture {
                 ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, wrong);
+        new ViFiFactory(core, MAX_GAMMA, wrong, address(oracleGate));
     }
 
     /// @notice The broadcast route `DeployVifi` runs: mine against the canonical CREATE2 proxy, then
@@ -168,7 +168,7 @@ contract vpAMMHookTest is ForkFixture {
                 ViFiFactory.vpAMMHookCoreMismatch.selector, address(foreign), otherCore, address(core)
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, address(foreign));
+        new ViFiFactory(core, MAX_GAMMA, address(foreign), address(oracleGate));
     }
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than

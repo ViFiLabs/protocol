@@ -131,13 +131,16 @@ contract ViFiFactory {
     /// no per-pool state. MetaVifi.registerCurrency reads it here and refuses a vpAMM key naming any other.
     address public immutable vpammHook;
 
+    address internal immutable i_oracleGate;
+
     /// @dev The PoolManager is read off MetaVifi rather than passed in, so the factory cannot open a pool
     /// on a PoolManager the core does not use, where navL could not see it.
     /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain;
     /// _checkHookPermissions checks their shape at registration. The vpAMM hook serves every currency, so
     /// it is taken and checked once here. It is mined against the core's address, so the core deploys
     /// first, the hook second and this factory third.
-    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_) {
+    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_, address _oracleGate) {
+        require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
         _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
         address doorCore = vpAMMHook(vpammHook_).metaVifi();
@@ -146,6 +149,7 @@ contract ViFiFactory {
         poolManager = meta_.poolManager();
         i_maxGamma = maxGamma_;
         vpammHook = vpammHook_;
+        i_oracleGate = _oracleGate;
     }
 
     /// @notice Builds one currency and registers it in the core.
@@ -162,6 +166,7 @@ contract ViFiFactory {
     /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
+        require(p.rateSource == i_oracleGate, Errors.Factory__OracleGateRequired());
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert ssAMMFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
@@ -178,10 +183,9 @@ contract ViFiFactory {
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
         // proves only the first; a currency goes live only once its proof request is bound as well.
-        require(p.rateSource.code.length != 0, Errors.Factory__OracleGateRequired());
-        uint256 oR = IRateSource(p.rateSource).rate(id);
-        require(oR != 0 && !IRateSource(p.rateSource).isStale(id), Errors.Factory__OracleGateRequired());
-        require(IOracleGate(p.rateSource).isBound(id), Errors.Factory__ProofRequestUnbound());
+        uint256 oR = IRateSource(i_oracleGate).rate(id);
+        require(oR != 0 && !IRateSource(i_oracleGate).isStale(id), Errors.Factory__OracleGateRequired());
+        require(IOracleGate(i_oracleGate).isBound(id), Errors.Factory__ProofRequestUnbound());
         GenesisMath.Genesis memory g = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer);
 
         // The registration is built in the memory struct it is handed, never in separate locals:
@@ -195,7 +199,7 @@ contract ViFiFactory {
         (c.vpammKey, c.ftIsCurrency0) = _openvpAMM(p, address(c.ft), address(c.rt));
         c.varqKey = _openVARQ(p.varqHook, address(c.ft), oR);
 
-        c.rateSource = IRateSource(p.rateSource);
+        c.rateSource = IRateSource(i_oracleGate);
         c.rwaFiat = p.rwaFiat;
         c.issuer = p.issuer;
         c.provision = p.provision;
@@ -221,6 +225,11 @@ contract ViFiFactory {
         private
     {
         meta.registerCurrency(id, c, g, thetaMin);
+    }
+
+    /// @notice The OracleGate pinned for every currency admitted by this factory.
+    function oracleGate() public view returns (address) {
+        return i_oracleGate;
     }
 
     /// @notice The genesis seed of the currency's ssAMM: the Issuer's genesis fiat and the rwaFiat that pairs

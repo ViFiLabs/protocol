@@ -402,6 +402,17 @@ library Deploy {
         require(p.issuer != address(0), "issuer");
     }
 
+    /// @notice Build admission or issuer-permit params using the core's pinned OracleGate.
+    function resolveAdmissionCurrency(
+        string memory toml,
+        uint256 chainId,
+        MetaVifi core,
+        address ssammHook_,
+        address varqHook_
+    ) internal view returns (ViFiFactory.CurrencyParams memory) {
+        return resolveCurrency(toml, chainId, address(_factoryOracleGate(core)), ssammHook_, varqHook_);
+    }
+
     /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
     /// `[currency.ssamm].commitment_lock` (D117).
     /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
@@ -809,7 +820,9 @@ library Deploy {
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
         g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
-        g.factory = factory(g.metaVifi, p.maxGamma, g.door);
+        g.oracleGate = oracleGate(address(g.governance));
+        bindOracleGate(g.governance, address(g.oracleGate));
+        g.factory = factory(g.metaVifi, p.maxGamma, g.door, address(g.oracleGate));
         bindGovernance(g.governance, g.metaVifi);
         bindFactory(g.metaVifi, g.factory);
         g.keeper = keeper(g.metaVifi, g.factory);
@@ -819,8 +832,6 @@ library Deploy {
         applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
-        g.oracleGate = oracleGate(address(g.governance));
-        bindOracleGate(g.governance, address(g.oracleGate));
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
     }
 
@@ -888,8 +899,8 @@ library Deploy {
     /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, so the core comes first, the
     /// door second and the factory third. The factory's constructor checks the door's permission
     /// bits, so a wrong address reverts here.
-    function factory(MetaVifi meta, uint256 maxGamma, address door) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta, maxGamma, door);
+    function factory(MetaVifi meta, uint256 maxGamma, address door, address gate) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma, door, gate);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -1395,15 +1406,20 @@ library Deploy {
         gov.setTargetFunctionRole(gate, curated, gov.CURATOR_ROLE());
     }
 
-    /// @dev A currency may be created only against a gate that has admitted it, is fresh, and has
-    /// its proof request bound. The factory refuses each too; this names the step to run.
-    function currencyRateSource(string memory toml, address supplied) internal view returns (IRateSource source) {
-        require(supplied.code.length != 0, "rate source");
+    /// @dev A currency may be created only once the pinned gate has a fresh rate and a bound proof request.
+    function currencyRateSource(string memory toml, MetaVifi core) internal view returns (IRateSource source) {
+        OracleGate gate = _factoryOracleGate(core);
         bytes32 id = _currencyId(toml);
-        require(IRateSource(supplied).rate(id) != 0, "oracle registration");
-        require(!IRateSource(supplied).isStale(id), "oracle stale at admission");
-        require(IOracleGate(supplied).isBound(id), "oracle proof request unbound");
-        return IRateSource(supplied);
+        require(gate.rate(id) != 0, "oracle registration");
+        require(!gate.isStale(id), "oracle stale at admission");
+        require(gate.isBound(id), "oracle proof request unbound");
+        return IRateSource(address(gate));
+    }
+
+    function _factoryOracleGate(MetaVifi core) private view returns (OracleGate) {
+        address boundFactory = core.factory();
+        require(boundFactory.code.length != 0, "factory");
+        return OracleGate(ViFiFactory(boundFactory).oracleGate());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
