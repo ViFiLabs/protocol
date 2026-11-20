@@ -6,6 +6,7 @@ Review baseline `47de00c`.
 |---|---|---|---|
 | [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `61f046d`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
 | [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | Fix `c652b5c`. Funded follow-up `042f916`. | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
+| [Cyfrin #14](https://github.com/Cyfrin/audit-2026-10-vifi/issues/14) / [ViFi #402](https://github.com/ViFiLabs/protocol/issues/402) | Fixed. The factory admits currencies only against its immutable OracleGate and still requires a fresh rate and a bound proof request. Admission and issuer signing read the gate from the factory. | `7428d66` | [`Factory.t.sol`](../../test/Factory.t.sol) (`test_createCurrency_requiresAFreshAdmissionOnTheGate`). |
 | [Cyfrin #18](https://github.com/Cyfrin/audit-2026-10-vifi/issues/18) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. A newer unchanged oracle print refreshes freshness and keeps the movement already spent in the window. Deployment and retune proposals validate the window and freshness settings. | `ff8b471` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_poke_refreshesAnUnchangedPrintAfterBudgetRetune`). |
 | [Cyfrin #19](https://github.com/Cyfrin/audit-2026-10-vifi/issues/19) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. Registration and every retune require the move budget to cover the band. | `fb8dcfe` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_registerCurrency_refusesBandAboveMoveBudget` and `test_setGuard_requiresTheBudgetToCoverTheBand`). |
 
@@ -32,10 +33,17 @@ Review baseline `47de00c`.
 
 ## ViFi #401 verification
 
-- Claude's review reported that the funded swaps settled on `47de00c` and moved the book. The regression passed with the guard under default coverage settings. Both swap directions and both exact modes return the wrapped `CurrencyTerminated` error. The tests check unchanged reserves and token balances, successful live swaps, and caller authorization.
+- On `47de00c`, the funded swaps settle and move the book. The regression passed with the guard under default coverage settings. Both swap directions and both exact modes return the wrapped `CurrencyTerminated` error. The tests check unchanged reserves and token balances, successful live swaps, and caller authorization.
 - The focused PR profile passed 104 tests across the ssAMM, rwaFiat, termination claims, and snapshot checks. The new invariant ran 1,500 handler calls with zero reverts. Tests exercise liquidity requests and releases, active and pending book claims, rent and fiat claims, and sweeps after termination.
 - PR-profile snapshot results matched the committed values. `MetaVifi` runtime bytecode matched byte for byte at 24,739 bytes. `TerminationLib` grew from 7,854 to 7,894 bytes (+40).
 - The funded PR-profile follow-up checks the wrapped swap error directly. The fixture flags any attempt to settle either input leg. All four requests returned the wrapped termination error, the reserves and balances stayed intact, and 1,500 invariant calls completed with zero handler reverts. The router holds both assets and settles via its own ERC-20 transfers.
+
+## ViFi #402 verification
+
+- On `47de00c`, `createCurrency` admits a foreign rate source, as shown by the source excerpt in Cyfrin's report. The new regression requires the four-argument factory constructor introduced by the fix. The baseline has a three-argument constructor, so the new regression cannot compile against it. [Cyfrin #14](https://github.com/Cyfrin/audit-2026-10-vifi/issues/14)
+- The factory regression rejects a substitute rate contract and a second, fresh and bound OracleGate, then admits the currency against the pinned gate. Separate tests reject a codeless constructor dependency and verify that the proposal uses the pinned gate.
+- The focused PR run passed 212 tests, and all 13 Universal Router tests passed with snapshot checking enabled. `make coverage` passed 1,351 tests and measured 99.2% line coverage in `src/` (2,868 of 2,892).
+- The PR-profile runtime snapshot measures `ViFiFactory` at 10,977 bytes, up from 10,788 bytes. The Universal Router gas snapshots matched their recorded values.
 
 ## ViFi #397 unchanged-print verification (Cyfrin #18)
 
