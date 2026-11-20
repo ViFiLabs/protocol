@@ -4,7 +4,7 @@ Review baseline `47de00c`.
 
 | Finding | Outcome | Commits | Regression |
 |---|---|---|---|
-| [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `test(vpamm): cover the exact headroom tie at the crossing and re-record snapshots`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
+| [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `61f046d`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
 
 ## ViFi #393 verification
 
@@ -20,3 +20,9 @@ Review baseline `47de00c`.
 - The PR-profile bytecode snapshot test passed with `FORGE_SNAPSHOT_CHECK=true`. Both snapshot files record `MetaVifi` at 24,739 bytes. The harness measures 24,772 bytes and `AycLib` measures 6,951 bytes.
 - The full tracked PR suite passed 899 tests and recorded 35 failures. The failures were 32 RPC errors, both deferred EIP-170 assertions, and a revert in `LambdaInvariantTest.setUp`. The ignored local PoC directory was excluded from both runs.
 - The coverage run passed 811 tests and recorded 34 failures. It measured 95.5% of `src/` lines (2,753 of 2,884) with `FORGE_ALLOW_FAILURE=true` to collect coverage from the tests that ran. The run reported 33 RPC failures and one vault-claim revert. A standard `make coverage` run exited on RPC failures before writing coverage.
+
+## ViFi #393 closing checks (2026-11-20)
+
+- The prior coverage failure in [`VifiUSDCIntegration.t.sol`](../../test/vault/VifiUSDCIntegration.t.sol), `test_claim_realCoreSuspendsImpairedReservations`, logged `EvmError: Revert` with no decoded reason. The isolated test passed on `47de00c` in a detached worktree and on `61f046d` under identical default coverage settings.
+- The PR profile passed 1,342 tests. The only two failures were the deferred EIP-170 assertions for `MetaVifi` (24,739 bytes) and `MetaVifiHarness` (24,772 bytes).
+- `make coverage` passed all 1,337 tests and measured 99.1% line coverage in `src/` (2,859 of 2,884). Both full runs completed without RPC failures.
