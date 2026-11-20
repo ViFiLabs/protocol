@@ -784,8 +784,8 @@ contract TerminatedSsAMMHandler is Test {
     uint256 public rejectedSwaps;
     bool public unexpectedResult;
 
-    constructor(IPoolManager _poolManager, PoolKey memory _key, address _ft, bytes32 _id) {
-        i_swapper = new ssAMMSwapRouter(_poolManager);
+    constructor(ssAMMSwapRouter _swapper, IPoolManager _poolManager, PoolKey memory _key, address _ft, bytes32 _id) {
+        i_swapper = _swapper;
         i_poolManager = _poolManager;
         i_ftIsCurrency0 = V4Currency.unwrap(_key.currency0) == _ft;
         key = _key;
@@ -846,10 +846,22 @@ contract ssAMMSwapTerminationTest is ssAMMLiquidityFixture {
 
     function setUp() public override {
         super.setUp();
-        _terminate(id);
         DataTypes.Currency memory c = core.currency(id);
-        assertTrue(c.terminated, "the currency has closed");
-        handler = new TerminatedSsAMMHandler(core.poolManager(), c.ssammKey, address(c.ft), id);
+        ssAMMSwapRouter swapper = new ssAMMSwapRouter(core.poolManager());
+        fundUSDC(address(router), ROUTE_IN);
+        router.expansion(id, ROUTE_IN, address(swapper));
+        fundCNGN(address(swapper), 100_000e6);
+        assertGe(c.ft.balanceOf(address(swapper)), 100_000e18, "router has FT for both swap modes");
+        assertGe(IERC20(c.rwaFiat).balanceOf(address(swapper)), 100_000e6, "router has rwaFiat for both swap modes");
+
+        _terminate(id);
+        assertTrue(core.currency(id).terminated, "the currency has closed");
+        // Confirm the patched gate before routing funded swaps into the terminated pool.
+        vm.prank(address(c.ssammKey.hooks));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        core.syncTheta(id);
+
+        handler = new TerminatedSsAMMHandler(swapper, core.poolManager(), c.ssammKey, address(c.ft), id);
         terminatedBook = handler.bookHash();
 
         bytes4[] memory selectors = new bytes4[](1);

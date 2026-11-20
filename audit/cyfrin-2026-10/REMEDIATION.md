@@ -30,6 +30,7 @@ Review baseline `47de00c`.
 
 ## ViFi #401 verification
 
-- The swap regression failed on `47de00c` and passed with the guard under default coverage settings. Both swap directions and both exact modes return the wrapped `CurrencyTerminated` error. The tests check unchanged reserves and token balances, successful live swaps, and caller authorization.
+- The original unfunded regression failed on `47de00c` at token settlement, before the swap could complete. The regression passed with the guard under default coverage settings. Both swap directions and both exact modes return the wrapped `CurrencyTerminated` error. The tests check unchanged reserves and token balances, successful live swaps, and caller authorization.
 - The focused PR profile passed 104 tests across the ssAMM, rwaFiat, termination claims, and snapshot checks. The new invariant ran 1,500 handler calls with zero reverts. Tests exercise liquidity requests and releases, active and pending book claims, rent and fiat claims, and sweeps after termination.
 - PR-profile snapshot results matched the committed values. `MetaVifi` runtime bytecode matched byte for byte at 24,739 bytes. `TerminationLib` grew from 7,854 to 7,894 bytes (+40).
+- The funded PR-profile follow-up confirms the termination gate before routing any swap requests. All four requests returned the wrapped termination error, the reserves and balances stayed intact, and 1,500 invariant calls completed with zero handler reverts. The router holds both assets and settles via its own ERC-20 transfers.
