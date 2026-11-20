@@ -254,7 +254,7 @@ contract VifiUSDC is
         uint256 supply = totalSupply();
 
         // Priced before the burn, while the escrowed shares are still in supply.
-        // Price on NAV net of amounts still owed to earlier claimants, including funded claims
+        // Deviates: price on NAV net of amounts still owed to earlier claimants, including funded claims
         // that have yet to be collected.
         uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 

@@ -5,7 +5,7 @@ Review baseline `47de00c`.
 | Finding | Outcome | Commits | Regression |
 |---|---|---|---|
 | [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `61f046d`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
-| [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | Fix `c652b5c`. Funded follow-up `042f916`. | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
+| [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | Fix `c652b5c`. Funded follow-ups `042f916` and `59863f9`. | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
 | [Cyfrin #14](https://github.com/Cyfrin/audit-2026-10-vifi/issues/14) / [ViFi #402](https://github.com/ViFiLabs/protocol/issues/402) | Fixed. The factory admits currencies only against its immutable OracleGate and still requires a fresh rate and a bound proof request. Admission and issuer signing read the gate from the factory. | `7428d66` | [`Factory.t.sol`](../../test/Factory.t.sol) (`test_createCurrency_requiresAFreshAdmissionOnTheGate`). |
 | [Cyfrin #16](https://github.com/Cyfrin/audit-2026-10-vifi/issues/16) / [ViFi #387](https://github.com/ViFiLabs/protocol/issues/387) | Fixed. With shares outstanding, `setFees` marks yield, accrues at the old rates, and uses the marked price when enabling the performance fee. The keeper must mark a pending venue loss first. | `98a9087` | [`vault/VifiUSDC.t.sol`](../../test/vault/VifiUSDC.t.sol) (`test_setFees_marksBeforeEnablingThePerformanceFee` and `test_setFees_accruesUnmarkedYieldAtTheOldPerformanceRate`). |
 | [Cyfrin #18](https://github.com/Cyfrin/audit-2026-10-vifi/issues/18) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. A newer unchanged oracle print refreshes freshness and keeps the movement already spent in the window. Deployment and retune proposals validate the window and freshness settings. | `ff8b471` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_poke_refreshesAnUnchangedPrintAfterBudgetRetune`). |
@@ -62,9 +62,16 @@ Review baseline `47de00c`.
 
 ## ViFi #334, #388 and #387 verification
 
+The baseline results below were recorded in the review on `47de00c`.
+
+- The Cyfrin #22 regressions failed because both requests went through and moved the owner's shares. The baseline lacks `Vault__InvalidController`, so the port matched the revert data using `bytes4(keccak256("Vault__InvalidController(address)"))` and the controller argument.
+- The Cyfrin #21 regressions failed because the baseline floors the fees.
+- The Cyfrin #16 regressions failed because `setFees` does not mark yield.
+- `VifiUSDCAuditInvariantTest` failed its controller, fee rounding, and pre-activation yield properties.
+
 - Both controller refusals preserve the owner's balance and the open epoch. An authorized operator can still request for a valid third-party controller, who can collect the payout.
 - Entry and exit fee fuzz tests cover rates from zero to the cap. An epoch with one raw USDC unit of gross proceeds has a zero obligation after the fee and lets the queue advance. A later strike still excludes a funded, uncollected earlier obligation from NAV.
-- Fee-setting tests cover activation after unmarked yield, a rate increase after unmarked yield, an earlier high-water mark, an unmarked loss, and configuration before the first deposit.
-- The focused PR run passed 150 tests. The vault snapshot check passed 42 tests. The PR invariant campaign completed 1,500 calls with zero handler reverts.
+- Fee-setting tests cover activation after unmarked yield, a rate increase after unmarked yield, an earlier high-water mark, an unmarked loss, and configuration before the first deposit. The outstanding-epoch regression checks that `setFees` marks yield and accrues at the old rate, preserves the struck price and obligation, and reserves available float before booking queued fees.
+- The focused PR run passed 150 tests. The initial vault snapshot check passed 42 tests, and all 43 passed after the outstanding-epoch case was added. The PR invariant campaign completed 1,500 calls with zero handler reverts.
 - `make coverage` passed all 1,362 tests with 99.2% line coverage in `src/` (2,873 of 2,897).
 - The PR-profile runtime snapshot measures `VifiUSDC` at 16,374 bytes, down from 16,441 bytes.

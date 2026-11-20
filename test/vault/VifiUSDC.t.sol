@@ -170,6 +170,43 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertEq(metaVifi.purse(), bookedFee);
     }
 
+    function test_setFees_marksYieldAndFundsThePricedEpochBeforeBookingFees() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 100, 0, 1_000);
+        _request(alice, 100e18);
+        metaVifi.setDeliverableCap(40e6, true);
+        _fulfilNext();
+
+        (,,, uint256 struckPrice, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 99e6);
+        assertEq(paid, 40e6);
+        assertEq(vault.pendingManagerFees(), 1e6);
+
+        metaVifi.setDeliverableCap(60e6, true);
+        metaVifi.setUnmarkedGain(100e6);
+        vault.setFees(0, 100, 0, 2_000);
+
+        (,,, uint256 priceAfter, uint256 obligationAfter, uint256 paidAfter) = vault.epochAt(1);
+        assertEq(metaVifi.unmarkedGain(), 0);
+        assertEq(priceAfter, struckPrice);
+        assertEq(obligationAfter, obligation);
+        assertEq(vault.outstandingObligationTotal(), obligation);
+        assertEq(paidAfter, 60e6);
+        assertEq(metaVifi.aResU(), paidAfter);
+        assertEq(vault.settlementEpochIndex(), 1);
+        assertEq(metaVifi.purse(), 0);
+
+        uint256 pending = vault.pendingManagerFees();
+        assertApproxEqAbs(pending, 11e6, 1, "the exit fee plus performance at the old rate");
+        metaVifi.setDeliverableCap(obligation + pending, true);
+        vault.fund();
+        (,,,,, paidAfter) = vault.epochAt(1);
+        assertEq(paidAfter, obligation);
+        assertEq(vault.settlementEpochIndex(), 2);
+        assertEq(vault.pendingManagerFees(), 0);
+        assertEq(metaVifi.purse(), pending);
+    }
+
     function test_setFees_refusesWhileALossAwaitsMarking() public {
         _deposit(alice, 100e6);
         metaVifi.setUnbookedLoss(5e6);
