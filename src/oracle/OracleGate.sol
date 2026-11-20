@@ -99,19 +99,20 @@ contract OracleGate is OracleGateStorage {
         }
         uint256 moveBps = Math.mulDiv(deviation, BPS, anchor, Math.Rounding.Ceil);
         uint256 currentAccum = block.timestamp >= state.windowEnd ? 0 : state.moveAccumBps;
-        if (currentAccum + moveBps > state.guard.moveBudgetBps) {
+        uint256 nextAccum = currentAccum + moveBps;
+        if (moveBps != 0 && nextAccum > state.guard.moveBudgetBps) {
             return _reject(currencyId, DataTypes.RejectReason.MOVE_BUDGET, printRate);
         }
 
         _rollWindow(state);
-        // forge-lint: disable-next-line(unsafe-typecast) , the sum passed the moveBudgetBps check, at most 5_000
-        state.moveAccumBps = uint64(currentAccum + moveBps);
+        // forge-lint: disable-next-line(unsafe-typecast) , a nonzero move passed the budget check and a zero move preserves a previously capped sum
+        state.moveAccumBps = uint64(nextAccum);
         // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
         state.acceptedRate = uint128(printRate);
         // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
         state.acceptedAt = uint64(block.timestamp);
         state.acceptedPublishedAt = publishedAt;
-        emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
+        emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, nextAccum);
         return (true, printRate, DataTypes.RejectReason.NONE);
     }
 

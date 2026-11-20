@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -15,6 +16,10 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 contract OracleZkConfigWrapper {
     function resolveZkOracle(string memory toml) external view returns (Deploy.ZkOracleParams memory) {
         return Deploy.resolveZkOracle(toml);
+    }
+
+    function oracleGuardCall(OracleGate gate, string memory toml) external view returns (SafeBatch.Call[] memory) {
+        return Deploy.oracleGuardCall(gate, toml);
     }
 
     function resolveProofRequest(string memory toml)
@@ -84,6 +89,43 @@ contract OracleZkDeployTest is Test {
             assertEq(gate.rate(p.currencyId), vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate")));
             (address verifier,,) = OracleZk(gate.zk()).proofRequests(p.currencyId);
             assertEq(verifier, address(0));
+        }
+    }
+
+    function test_OracleTimingChecks_refuseWindowsThatOutlastFreshness() public {
+        OracleGate gate = _deploy();
+        string memory toml = vm.readFile("config/kes.config.toml");
+        Deploy.registerOracle(gate, configWrapper.resolveZkOracle(toml));
+        string memory invalid = vm.replace(toml, "tau_stale = 259200", "tau_stale = 172799");
+
+        vm.expectRevert(bytes("oracle timing"));
+        configWrapper.resolveZkOracle(invalid);
+        vm.expectRevert(bytes("oracle timing"));
+        configWrapper.oracleGuardCall(gate, invalid);
+
+        string memory equal = vm.replace(toml, "tau_stale = 259200", "tau_stale = 172800");
+        assertEq(configWrapper.resolveZkOracle(equal).guard.tauStale, 2 days);
+        assertEq(configWrapper.oracleGuardCall(gate, equal).length, 1);
+    }
+
+    function test_shippedConfigs_buildAndExecuteEveryGuardRetune() public {
+        OracleGate gate = _deploy();
+        string[6] memory names = ["ars", "brl", "cop", "kes", "ngn", "ttd"];
+        for (uint256 i = 0; i < names.length; i++) {
+            string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
+            Deploy.ZkOracleParams memory p = configWrapper.resolveZkOracle(toml);
+
+            vm.expectRevert(bytes("oracle registration"));
+            configWrapper.oracleGuardCall(gate, toml);
+            Deploy.registerOracle(gate, p);
+
+            SafeBatch.Call[] memory calls = configWrapper.oracleGuardCall(gate, toml);
+            assertEq(calls.length, 1);
+            assertEq(calls[0].to, address(gate));
+            assertEq(calls[0].value, 0);
+            assertEq(calls[0].data, abi.encodeCall(IOracleGate.setGuard, (p.currencyId, p.guard)));
+            (bool applied,) = calls[0].to.call(calls[0].data);
+            assertTrue(applied, names[i]);
         }
     }
 

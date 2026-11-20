@@ -146,7 +146,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
-.PHONY: propose-rebind-proof-request bind-proof-request
+.PHONY: propose-rebind-proof-request bind-proof-request propose-retune-oracle-guard
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: propose-step-adapter-cap
@@ -161,7 +161,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	prepare-sepolia-fiat prepare-sepolia-fiat-simulate \
 	deploy-vifi deploy-vifi-simulate deploy-vifi-resume deploy-lens deploy-lens-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
-	propose-currency-admission propose-rebind-proof-request \
+	propose-currency-admission propose-rebind-proof-request propose-retune-oracle-guard \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
 	propose-step-adapter-cap
@@ -626,6 +626,11 @@ propose-currency-admission: check-rpc check-keeper check-oracle-gate
 
 propose-rebind-proof-request: check-rpc check-oracle-gate check-governance
 	@$(FORGE) script script/propose/ProposeRebindProofRequest.s.sol:ProposeRebindProofRequest \
+		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+propose-retune-oracle-guard: check-rpc check-oracle-gate check-governance
+	@$(FORGE) script script/propose/ProposeRetuneOracleGuard.s.sol:ProposeRetuneOracleGuard \
 		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 

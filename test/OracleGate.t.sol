@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Test} from "@forge-std/Test.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -255,6 +257,36 @@ contract OracleGateTest is OracleFixture {
         assertEq(_state().moveAccumBps, 2_000);
     }
 
+    function test_poke_refreshesAnUnchangedPrintAfterBudgetRetune() public {
+        uint64 start = uint64(block.timestamp);
+        assertTrue(publish(CCY, at(11_000), start));
+        vm.warp(start + 1);
+        assertTrue(publish(CCY, at(12_100), start + 1));
+        uint64 end = _state().windowEnd;
+        gate.setMoveBudgetBps(CCY, 1_500);
+        assertEq(_state().moveAccumBps, 2_000);
+
+        vm.warp(start + 2);
+        assertTrue(publish(CCY, at(12_100), start + 2), "unchanged print should refresh");
+        DataTypes.OracleGateState memory refreshed = _state();
+        assertEq(refreshed.acceptedAt, start + 2);
+        assertEq(refreshed.acceptedPublishedAt, start + 2);
+        assertEq(refreshed.moveAccumBps, 2_000);
+        assertEq(refreshed.windowEnd, end);
+
+        vm.warp(start + 3);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(12_101));
+        assertFalse(publish(CCY, at(12_101), start + 3));
+        assertEq(_state().acceptedAt, refreshed.acceptedAt);
+        assertEq(_state().moveAccumBps, refreshed.moveAccumBps);
+
+        vm.warp(end);
+        assertTrue(publish(CCY, at(12_100), end));
+        assertEq(_state().moveAccumBps, 0);
+        assertEq(_state().windowEnd, end + guard.tauM);
+    }
+
     function test_poke_rejectsMissingAndExpiredPrints() public {
         uint64 start = uint64(block.timestamp);
         (,, DataTypes.RejectReason reason) = gate.poke(CCY);
@@ -380,5 +412,69 @@ contract OracleGateTest is OracleFixture {
 
     function _state() internal view returns (DataTypes.OracleGateState memory) {
         return gate.currencyState(CCY);
+    }
+}
+
+contract OracleZeroMoveHandler is Test {
+    OracleGate internal immutable i_gate;
+    bytes32 internal immutable i_currency;
+    uint256 public refreshes;
+
+    constructor(OracleGate _gate, bytes32 _currency) {
+        i_gate = _gate;
+        i_currency = _currency;
+    }
+
+    function refresh(uint256 elapsedSeed) external {
+        DataTypes.OracleGateState memory before = i_gate.currencyState(i_currency);
+        uint64 publishedAt = uint64(vm.getBlockTimestamp() + bound(elapsedSeed, 1, 2 days));
+        vm.warp(publishedAt);
+        vm.mockCall(
+            i_gate.zk(),
+            abi.encodeCall(IOracleZk.latestPrint, (i_currency)),
+            abi.encode(before.acceptedRate, publishedAt)
+        );
+
+        (bool accepted,,) = i_gate.poke(i_currency);
+        DataTypes.OracleGateState memory afterRefresh = i_gate.currencyState(i_currency);
+        assertTrue(accepted, "a newer unchanged print is accepted");
+        assertEq(afterRefresh.acceptedAt, publishedAt);
+        assertEq(afterRefresh.moveAccumBps, publishedAt < before.windowEnd ? before.moveAccumBps : 0);
+        refreshes++;
+    }
+}
+
+/// forge-config: default.invariant.fail-on-revert = true
+/// forge-config: pr.invariant.fail-on-revert = true
+/// forge-config: ci.invariant.fail-on-revert = true
+/// forge-config: nightly.invariant.fail-on-revert = true
+/// forge-config: debug.invariant.fail-on-revert = true
+contract OracleZeroMoveInvariantTest is OracleFixture {
+    OracleZeroMoveHandler internal handler;
+    uint256 internal anchor;
+
+    function setUp() public {
+        deployOracle();
+        uint64 start = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(11_000), start));
+        vm.warp(start + 1);
+        assertTrue(publish(CCY, at(12_100), start + 1));
+        gate.setMoveBudgetBps(CCY, 1_500);
+        anchor = gate.rate(CCY);
+
+        handler = new OracleZeroMoveHandler(gate, CCY);
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = OracleZeroMoveHandler.refresh.selector;
+        targetContract(address(handler));
+        targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
+    }
+
+    function invariant_zeroMovePrintsPreserveTheRateAndRefreshFreshness() public view {
+        assertEq(gate.rate(CCY), anchor);
+        assertFalse(gate.isStale(CCY));
+    }
+
+    function afterInvariant() public view {
+        assertGt(handler.refreshes(), 0, "the campaign refreshed the oracle");
     }
 }

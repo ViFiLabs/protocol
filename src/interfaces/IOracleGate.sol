@@ -58,8 +58,8 @@ interface IOracleGate is IRateSource {
     /// @dev Permissionless. The gate reads the print from its own OracleZk, so a caller cannot supply a rate;
     /// it can only ask the gate to judge a print that is already proven. OracleZk.publishRate calls this in
     /// the publishing transaction, and anyone may call it again, for example after a Curator retune, to
-    /// re-judge a rejected print. Reverts only for an unregistered currency; a rejected print changes no
-    /// state
+    /// re-judge a rejected print. A newer unchanged print can refresh freshness without spending budget.
+    /// Reverts only for an unregistered currency. A rejected print changes no state
     /// @param currencyId The registered currency
     /// @return accepted True when the print passed the freshness, band and move-budget checks
     /// @return newRate The accepted rate, fiat per USD, WAD; zero when rejected. A proof establishes where a
@@ -69,7 +69,8 @@ interface IOracleGate is IRateSource {
 
     /// @notice Sets all of a currency's guard values at once, within their compiled bounds
     /// @dev Curator only. Keeps the accepted rate, the clock, the spent budget and the current window end. A
-    /// changed tauM applies after the current window. No tuning call clears spent budget
+    /// changed tauM applies after the current window. No tuning call clears spent budget. A spent budget can
+    /// leave the currency stale when tauM plus tauO exceeds tauStale
     /// @param currencyId The registered currency
     /// @param limits The bps limits and durations in seconds; tauStale must exceed tauO
     function setGuard(bytes32 currencyId, DataTypes.OracleGuardParams calldata limits) external;
@@ -93,7 +94,8 @@ interface IOracleGate is IRateSource {
     function setTauO(bytes32 currencyId, uint64 tauO) external;
 
     /// @notice Sets a currency's move window within its compiled bounds
-    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
+    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time. A spent budget
+    /// can leave the currency stale when tauM plus tauO exceeds tauStale
     /// @param currencyId The registered currency
     /// @param tauM The length of future fixed windows, in seconds
     function setTauM(bytes32 currencyId, uint64 tauM) external;

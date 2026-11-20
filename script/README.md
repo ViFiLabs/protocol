@@ -461,6 +461,17 @@ each target, created addresses, and the observed result in `deployments/<chainId
 currency's float USDC in the table above, the core's USDC balance rose by its Issuer USDC, and
 `navL()` did not change.
 
+## Retuning an oracle guard
+
+Update the currency file's `[zk_oracle]` guard values and generate the Curator Safe proposal.
+
+```
+make propose-retune-oracle-guard ORACLE_GATE=<OracleGate> GOVERNANCE=<VifiGovernance> CURRENCY=ngn CHAIN_ID=84532
+```
+
+Both admission and retune proposals require `tau_m + tau_o <= tau_stale`. The retune applies
+all guard values together through `setGuard`.
+
 ## Rebinding a proof request
 
 When a bank changes its API, update the feeder's request, paste the new `request_parameters` line

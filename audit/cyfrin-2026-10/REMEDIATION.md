@@ -6,6 +6,7 @@ Review baseline `47de00c`.
 |---|---|---|---|
 | [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `61f046d`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
 | [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | `fix(ssamm): refuse swaps on terminated currencies` | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
+| [Cyfrin #18](https://github.com/Cyfrin/audit-2026-10-vifi/issues/18) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. A newer unchanged oracle print refreshes freshness and keeps the movement already spent in the window. Deployment and retune proposals validate the window and freshness settings. | `fix(oracle): accept unchanged prints after a budget retune` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_poke_refreshesAnUnchangedPrintAfterBudgetRetune`). |
 
 ## ViFi #393 verification
 
@@ -34,3 +35,9 @@ Review baseline `47de00c`.
 - The focused PR profile passed 104 tests across the ssAMM, rwaFiat, termination claims, and snapshot checks. The new invariant ran 1,500 handler calls with zero reverts. Tests exercise liquidity requests and releases, active and pending book claims, rent and fiat claims, and sweeps after termination.
 - PR-profile snapshot results matched the committed values. `MetaVifi` runtime bytecode matched byte for byte at 24,739 bytes. `TerminationLib` grew from 7,854 to 7,894 bytes (+40).
 - The funded PR-profile follow-up confirms the termination gate before routing any swap requests. All four requests returned the wrapped termination error, the reserves and balances stayed intact, and 1,500 invariant calls completed with zero handler reverts. The router holds both assets and settles via its own ERC-20 transfers.
+
+## ViFi #397 unchanged-print verification (Cyfrin #18)
+
+- The ordinary same-rate refresh regression failed on `47de00c` and passed with the fix under default coverage settings. The current window retains its spent movement, a positive move still obeys the budget, and advancement to the next window resets the accumulator.
+- The focused PR suites passed 60 tests after using the Foundry timestamp getter in the invariant fixture. The invariant completed 1,500 calls with zero handler reverts. The deployment resolver and proposal builder reject excessive combined timing, accept equality, and accept all six shipped currency configs.
+- PR-profile snapshots were refreshed. `OracleGate` runtime grew from 5,956 to 5,959 bytes (+3).

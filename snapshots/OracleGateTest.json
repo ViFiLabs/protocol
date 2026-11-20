@@ -1,9 +1,9 @@
 {
-  "OracleGate bytecode size": "5956",
+  "OracleGate bytecode size": "5959",
   "OracleGate.bindProofRequest": "139012",
   "OracleGate.isBound": "11209",
   "OracleGate.isStale": "5014",
-  "OracleGate.poke": "43286",
+  "OracleGate.poke": "43210",
   "OracleGate.rate": "2844",
   "OracleGate.registerCurrency": "131037",
   "OracleGate.setBandBps": "50046",

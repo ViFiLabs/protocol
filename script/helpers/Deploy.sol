@@ -1323,6 +1323,7 @@ library Deploy {
             tauM: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_m")),
             tauStale: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_stale"))
         });
+        require(uint256(p.guard.tauM) + p.guard.tauO <= p.guard.tauStale, "oracle timing");
     }
 
     /// @notice The proof request the admission batch (and a later `bind-proof-request` rebind) binds, from the currency file.
@@ -1468,6 +1469,20 @@ library Deploy {
         calls = new SafeBatch.Call[](1);
         calls[0] = SafeBatch.Call({
             to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.bindProofRequest, (currencyId, request))
+        });
+    }
+
+    /// @notice Builds the Curator call to apply the configured guard to a registered currency.
+    function oracleGuardCall(OracleGate gate, string memory toml)
+        internal
+        view
+        returns (SafeBatch.Call[] memory calls)
+    {
+        ZkOracleParams memory p = resolveZkOracle(toml);
+        require(gate.rate(p.currencyId) != 0, "oracle registration");
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.setGuard, (p.currencyId, p.guard))
         });
     }
 
