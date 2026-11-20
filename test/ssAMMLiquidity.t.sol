@@ -841,6 +841,8 @@ contract TerminatedSsAMMHandler is Test {
 /// forge-config: nightly.invariant.fail-on-revert = true
 /// forge-config: debug.invariant.fail-on-revert = true
 contract ssAMMSwapTerminationTest is ssAMMLiquidityFixture {
+    error UnexpectedSettlement();
+
     TerminatedSsAMMHandler internal handler;
     bytes32 internal terminatedBook;
 
@@ -856,10 +858,11 @@ contract ssAMMSwapTerminationTest is ssAMMLiquidityFixture {
 
         _terminate(id);
         assertTrue(core.currency(id).terminated, "the currency has closed");
-        // Confirm the patched gate before routing funded swaps into the terminated pool.
-        vm.prank(address(c.ssammKey.hooks));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        core.syncTheta(id);
+        // The rejection must surface before either input leg reaches settlement.
+        bytes memory transferToManager = abi.encodeWithSelector(IERC20.transfer.selector, address(core.poolManager()));
+        bytes memory settlement = abi.encodeWithSelector(UnexpectedSettlement.selector);
+        vm.mockCallRevert(address(c.ft), transferToManager, settlement);
+        vm.mockCallRevert(c.rwaFiat, transferToManager, settlement);
 
         handler = new TerminatedSsAMMHandler(swapper, core.poolManager(), c.ssammKey, address(c.ft), id);
         terminatedBook = handler.bookHash();
