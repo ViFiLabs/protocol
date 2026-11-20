@@ -49,7 +49,7 @@ abstract contract OracleGateStorage is IOracleGate {
         i_zk = address(new OracleZk());
     }
 
-    /// @dev Reverts unless every guard value is within its range and tauStale exceeds tauO.
+    /// @dev Checks the guard ranges, timing, and whether the budget covers the band.
     function _validateGuard(DataTypes.OracleGuardParams memory limits) internal pure {
         require(limits.bandBps >= BAND_BPS_MIN && limits.bandBps <= BAND_BPS_MAX, Errors.OracleGate__BandOutOfRange());
         require(
@@ -63,5 +63,6 @@ abstract contract OracleGateStorage is IOracleGate {
             Errors.OracleGate__TauStaleOutOfRange()
         );
         require(limits.tauStale > limits.tauO, Errors.OracleGate__IncoherentTiming());
+        require(limits.bandBps <= limits.moveBudgetBps, Errors.OracleGate__BandAboveMoveBudget());
     }
 }

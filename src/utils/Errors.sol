@@ -61,6 +61,7 @@ library Errors {
     error OracleGate__TauMOutOfRange();
     error OracleGate__TauStaleOutOfRange();
     error OracleGate__IncoherentTiming();
+    error OracleGate__BandAboveMoveBudget();
 
     error ReclaimProofUtils__MalformedJson();
     error ReclaimProofUtils__MalformedRate();

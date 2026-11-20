@@ -5,8 +5,9 @@ Review baseline `47de00c`.
 | Finding | Outcome | Commits | Regression |
 |---|---|---|---|
 | [Cyfrin #2](https://github.com/Cyfrin/audit-2026-10-vifi/issues/2) / [ViFi #393](https://github.com/ViFiLabs/protocol/issues/393) | Fixed. VARQ expansions and depth additions return to par at the oracle crossing or when the subsidy reaches available headroom. Exact-output sizing uses the same funding curve. | Fix `1638d08`. Follow-up `61f046d`. | [LambdaTest](../../test/Lambda.t.sol) (`test_expansion_stopsAtTheOracleCrossingWhenSubsidized`, `test_expansion_stopsAtTheOracleCrossingWhenThrottled`, `test_expansion_landsAtTheExactHeadroomTie`, and its one-WAD-wei neighbors). |
-| [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | `fix(ssamm): refuse swaps on terminated currencies` | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
-| [Cyfrin #18](https://github.com/Cyfrin/audit-2026-10-vifi/issues/18) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. A newer unchanged oracle print refreshes freshness and keeps the movement already spent in the window. Deployment and retune proposals validate the window and freshness settings. | `fix(oracle): accept unchanged prints after a budget retune` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_poke_refreshesAnUnchangedPrintAfterBudgetRetune`). |
+| [Cyfrin #8](https://github.com/Cyfrin/audit-2026-10-vifi/issues/8) / [ViFi #401](https://github.com/ViFiLabs/protocol/issues/401) | Fixed. The bound ssAMM hook's theta sync rejects swaps after termination. Guarantor exits and claims remain available. | Fix `c652b5c`. Funded follow-up `042f916`. | [`ssAMMLiquidity.t.sol`](../../test/ssAMMLiquidity.t.sol) (`test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes`). |
+| [Cyfrin #18](https://github.com/Cyfrin/audit-2026-10-vifi/issues/18) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. A newer unchanged oracle print refreshes freshness and keeps the movement already spent in the window. Deployment and retune proposals validate the window and freshness settings. | `ff8b471` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_poke_refreshesAnUnchangedPrintAfterBudgetRetune`). |
+| [Cyfrin #19](https://github.com/Cyfrin/audit-2026-10-vifi/issues/19) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. Registration and every retune require the move budget to cover the band. | `fix(oracle): require the move budget to cover the band` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_registerCurrency_refusesBandAboveMoveBudget` and `test_setGuard_requiresTheBudgetToCoverTheBand`). |
 
 ## ViFi #393 verification
 
@@ -41,3 +42,9 @@ Review baseline `47de00c`.
 - The ordinary same-rate refresh regression failed on `47de00c` and passed with the fix under default coverage settings. The current window retains its spent movement, a positive move still obeys the budget, and advancement to the next window resets the accumulator.
 - The focused PR suites passed 60 tests after using the Foundry timestamp getter in the invariant fixture. The invariant completed 1,500 calls with zero handler reverts. The deployment resolver and proposal builder reject excessive combined timing, accept equality, and accept all six shipped currency configs.
 - PR-profile snapshots were refreshed. `OracleGate` runtime grew from 5,956 to 5,959 bytes (+3).
+
+## ViFi #397 band-limit verification (Cyfrin #19)
+
+- The registration and retune regressions failed on `47de00c` and passed with the validator under default coverage settings. The tests cover the paired retune, both individual setters, and equality between the band and its budget.
+- The combined focused PR run passed 94 tests, including the currency admission suite and 10,000 fresh-window fuzz cases. The stateful retune and refresh campaign completed 1,500 calls with zero handler reverts.
+- The PR-profile gas snapshots were refreshed. This finding grew `OracleGate` from 5,959 to 5,996 bytes (+37).

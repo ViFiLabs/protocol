@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
@@ -53,6 +54,17 @@ contract OracleGateTest is OracleFixture {
         limits.tauStale = limits.tauO;
         vm.expectRevert(Errors.OracleGate__IncoherentTiming.selector);
         gate.registerCurrency(id, genesisRate, limits);
+    }
+
+    function test_registerCurrency_refusesBandAboveMoveBudget() public {
+        bytes32 id = keccak256("NGN");
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.moveBudgetBps = limits.bandBps - 1;
+        _assertBandAboveMoveBudget(abi.encodeCall(IOracleGate.registerCurrency, (id, genesisRate, limits)));
+
+        limits.moveBudgetBps = limits.bandBps;
+        gate.registerCurrency(id, genesisRate, limits);
+        assertEq(gate.currencyState(id).guard.bandBps, limits.moveBudgetBps);
     }
 
     /// @dev The genesis rate is a governance seed: it needs no proof and no source. Until a source is
@@ -329,6 +341,30 @@ contract OracleGateTest is OracleFixture {
         assertEq(gate.rate(CCY), offered);
     }
 
+    function test_fuzz_poke_freshBudgetCoversTheBand(uint256 bandSeed, uint256 budgetSeed, uint256 rateSeed, bool rises)
+        public
+    {
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = uint64(bound(bandSeed, gate.BAND_BPS_MIN(), gate.BAND_BPS_MAX()));
+        limits.moveBudgetBps =
+            uint64(bound(budgetSeed, Math.max(limits.bandBps, gate.MOVE_BPS_MIN()), gate.MOVE_BPS_MAX()));
+        uint256 anchorRate = bound(rateSeed, 1e18, 10_000e18);
+        bytes32 id = keccak256("BAND");
+        gate.registerCurrency(id, anchorRate, limits);
+
+        uint256 deviation = Math.mulDiv(anchorRate, limits.bandBps, 10_000);
+        uint256 edgeRate = rises ? anchorRate + deviation : anchorRate - deviation;
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (id)),
+            abi.encode(edgeRate, uint64(vm.getBlockTimestamp()))
+        );
+        (bool accepted, uint256 observedRate,) = gate.poke(id);
+        assertTrue(accepted, "the band's edge fits in a fresh window");
+        assertEq(observedRate, edgeRate);
+        assertEq(gate.currencyState(id).moveAccumBps, Math.ceilDiv(deviation * 10_000, anchorRate));
+    }
+
     function test_poke_gas() public {
         oracle.publishRate(CCY, abi.encode(proofFor(rateText(at(11_500)), uint32(block.timestamp))));
         gate.setBandBps(CCY, 2_000);
@@ -365,6 +401,22 @@ contract OracleGateTest is OracleFixture {
         gate.setMoveBudgetBps(CCY, 5_000);
         gate.setTauM(CCY, 6 hours);
         assertEq(_state().moveAccumBps, 0);
+    }
+
+    function test_setGuard_requiresTheBudgetToCoverTheBand() public {
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = 1_600;
+        limits.moveBudgetBps = 1_599;
+        _assertBandAboveMoveBudget(abi.encodeCall(IOracleGate.setGuard, (CCY, limits)));
+
+        gate.setMoveBudgetBps(CCY, guard.bandBps);
+        _assertBandAboveMoveBudget(abi.encodeCall(IOracleGate.setBandBps, (CCY, guard.bandBps + 1)));
+        _assertBandAboveMoveBudget(abi.encodeCall(IOracleGate.setMoveBudgetBps, (CCY, guard.bandBps - 1)));
+
+        limits.moveBudgetBps = limits.bandBps;
+        gate.setGuard(CCY, limits);
+        assertEq(_state().guard.bandBps, limits.bandBps);
+        assertEq(_state().guard.moveBudgetBps, limits.moveBudgetBps);
     }
 
     function test_setters_revertForAnUnregisteredCurrency() public {
@@ -410,6 +462,12 @@ contract OracleGateTest is OracleFixture {
         new OracleGate(address(0));
     }
 
+    function _assertBandAboveMoveBudget(bytes memory callData) internal {
+        (bool ok, bytes memory reason) = address(gate).call(callData);
+        assertFalse(ok, "a band above the move budget must be refused");
+        assertEq(reason, abi.encodeWithSelector(Errors.OracleGate__BandAboveMoveBudget.selector));
+    }
+
     function _state() internal view returns (DataTypes.OracleGateState memory) {
         return gate.currencyState(CCY);
     }
@@ -418,11 +476,22 @@ contract OracleGateTest is OracleFixture {
 contract OracleZeroMoveHandler is Test {
     OracleGate internal immutable i_gate;
     bytes32 internal immutable i_currency;
+    address internal immutable i_curator;
     uint256 public refreshes;
 
-    constructor(OracleGate _gate, bytes32 _currency) {
+    constructor(OracleGate _gate, bytes32 _currency, address _curator) {
         i_gate = _gate;
         i_currency = _currency;
+        i_curator = _curator;
+    }
+
+    function retune(uint256 bandSeed, uint256 budgetSeed) external {
+        DataTypes.OracleGuardParams memory limits = i_gate.currencyState(i_currency).guard;
+        limits.bandBps = uint64(bound(bandSeed, i_gate.BAND_BPS_MIN(), i_gate.BAND_BPS_MAX()));
+        limits.moveBudgetBps =
+            uint64(bound(budgetSeed, Math.max(limits.bandBps, i_gate.MOVE_BPS_MIN()), i_gate.MOVE_BPS_MAX()));
+        vm.prank(i_curator);
+        i_gate.setGuard(i_currency, limits);
     }
 
     function refresh(uint256 elapsedSeed) external {
@@ -462,16 +531,19 @@ contract OracleZeroMoveInvariantTest is OracleFixture {
         gate.setMoveBudgetBps(CCY, 1_500);
         anchor = gate.rate(CCY);
 
-        handler = new OracleZeroMoveHandler(gate, CCY);
-        bytes4[] memory selectors = new bytes4[](1);
+        handler = new OracleZeroMoveHandler(gate, CCY, address(this));
+        bytes4[] memory selectors = new bytes4[](2);
         selectors[0] = OracleZeroMoveHandler.refresh.selector;
+        selectors[1] = OracleZeroMoveHandler.retune.selector;
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
-    function invariant_zeroMovePrintsPreserveTheRateAndRefreshFreshness() public view {
-        assertEq(gate.rate(CCY), anchor);
+    function invariant_zeroMovePrintsStayFreshAndGuardStaysAdmissible() public view {
+        DataTypes.OracleGateState memory state = gate.currencyState(CCY);
+        assertEq(state.acceptedRate, anchor);
         assertFalse(gate.isStale(CCY));
+        assertLe(state.guard.bandBps, state.guard.moveBudgetBps);
     }
 
     function afterInvariant() public view {

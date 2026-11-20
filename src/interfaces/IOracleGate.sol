@@ -72,19 +72,20 @@ interface IOracleGate is IRateSource {
     /// changed tauM applies after the current window. No tuning call clears spent budget. A spent budget can
     /// leave the currency stale when tauM plus tauO exceeds tauStale
     /// @param currencyId The registered currency
-    /// @param limits The bps limits and durations in seconds; tauStale must exceed tauO
+    /// @param limits The bps limits and durations in seconds. tauStale must exceed tauO and the
+    /// per-print band must fit within the move budget
     function setGuard(bytes32 currencyId, DataTypes.OracleGuardParams calldata limits) external;
 
     /// @notice Sets a currency's per-print band within its compiled bounds
     /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
     /// @param currencyId The registered currency
-    /// @param bandBps The maximum absolute change of one print, in bps
+    /// @param bandBps The maximum absolute change of one print, in bps, at most the move budget
     function setBandBps(bytes32 currencyId, uint64 bandBps) external;
 
     /// @notice Sets a currency's move budget within its compiled bounds
     /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
     /// @param currencyId The registered currency
-    /// @param moveBudgetBps The maximum total absolute change per window, in bps
+    /// @param moveBudgetBps The maximum total absolute change per window, in bps, at least the per-print band
     function setMoveBudgetBps(bytes32 currencyId, uint64 moveBudgetBps) external;
 
     /// @notice Sets a currency's maximum observation age within its compiled bounds
