@@ -101,13 +101,14 @@ library DataTypes {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice One currency's theta breach clock, packed into one slot.
-    /// @dev `ThetaClockLib` moves it. All times are Unix seconds.
+    /// @dev `ThetaClockLib` moves it. Timestamps are Unix seconds and durations are seconds. Read the net
+    /// breach time through `ThetaClockLib.breachTime`, not from `belowFor` alone.
     struct ThetaClock {
         uint40 breachedAt; // Start of the open breach record; zero means no record.
         uint40 since; // Start of the current stretch: below the floor if `below`, else a recovery.
-        uint40 heldSince; // Start of the recovery that the current stretch below interrupted.
-        uint40 belowFor; // Seconds below the floor in the stretches that ended, paused time included.
-        uint40 pausedFor; // Paused seconds inside stretches below the floor.
+        uint40 heldSince; // Start of the recovery that the current stretch below cut; zero = none.
+        uint40 belowFor; // Net breach total saved when the last stretch below ended, capped at the grace window.
+        uint40 pausedFor; // Paused seconds settled inside the current stretch below the floor.
         uint40 pauseStartedAt; // Start of the pauses not yet settled against the stretch below; zero = none.
         bool below; // True while theta is below the floor.
     }
@@ -129,10 +130,10 @@ library DataTypes {
 
     /// @notice Where a currency stands on its theta breach clock, as the clock's sync reports it
     enum ThetaOutcome {
-        Sound, // theta is at or above the floor; any breach on record was cleared
+        Sound, // no breach record is open: theta is at or above the floor and any saved total has run out
         Checkpointed, // a new breach was recorded and the grace window started
-        Curing, // a recorded breach is still inside its grace window
-        Closed // the grace window passed; enforceTermination terminates the currency on this outcome
+        Curing, // a breach record is open and termination is not due
+        Closed // below the floor with a net breach total at or above the grace window
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -44,10 +44,11 @@ interface ITerminator {
     /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     function declareTermination(bytes32 id) external returns (uint256 vaultTake);
 
-    /// @notice Terminates id once its theta has stayed below the floor for the whole grace window
-    /// @dev VifiKeeper only. Never reverts on theta: it checkpoints a new breach, reports a breach
-    /// still curing, clears a cured one, or terminates. It does revert while the protocol or id is
-    /// paused, and once id is terminated
+    /// @notice Terminates id when theta is below its floor and its net breach time reaches the grace window
+    /// @dev VifiKeeper only. Never reverts on theta: it checkpoints a new breach, reports one still curing,
+    /// clears one that has run out, or terminates. Time below the floor counts net of paused time, and a
+    /// stretch below saves at most one grace window. Each second above the floor takes half a second off
+    /// the saved total, rounded up. Reverts while the protocol or id is paused, and once id is terminated
     /// @param id The currency to check
     /// @return outcome What the call did
     /// @return vaultTake The amount the Vault's share was paid to the float when it terminates, else zero
@@ -75,8 +76,10 @@ interface ITerminator {
     /// @return The floor below which a breach starts, WAD
     function thetaMinOf(bytes32 id) external view returns (uint256);
 
-    /// @notice Returns when id's current theta breach was first measured
+    /// @notice Returns when id's open theta breach record was first measured
+    /// @dev The record clears at the first clock update after time above the floor has run its net breach
+    /// time down to zero, so until then this can still return a record with nothing left on it
     /// @param id The currency
-    /// @return The timestamp of the breach, or zero if there is none
+    /// @return The timestamp of the record, or zero if no record is open
     function thetaBreachedAtOf(bytes32 id) external view returns (uint256);
 }

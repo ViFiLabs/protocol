@@ -259,6 +259,35 @@ contract ThetaStraddle is IUnlockCallback {
     }
 }
 
+/// @dev The audit report's flash-loan closer, with the loan replaced by USDC it is handed. In one
+/// call it expands, so the new fiat takes theta under the floor, and then runs the rule door. The
+/// expansion and the door each open their own lock, so no nesting refusal stops it.
+contract ThetaFlashDipper {
+    using SafeERC20 for IERC20;
+
+    MetaVifi internal immutable meta;
+    VifiKeeper internal immutable keeper;
+    TestSwapper internal immutable router;
+
+    constructor(MetaVifi meta_, VifiKeeper keeper_, TestSwapper router_) {
+        meta = meta_;
+        keeper = keeper_;
+        router = router_;
+    }
+
+    /// @return thetaRead The theta the door read, after the expansion.
+    /// @return outcome The door's answer.
+    function dipAndEnforce(bytes32 id, uint256 usdcIn)
+        external
+        returns (uint256 thetaRead, DataTypes.ThetaOutcome outcome)
+    {
+        meta.usdc().safeTransfer(address(router), usdcIn);
+        router.expand(id, -int256(usdcIn), address(this));
+        thetaRead = meta.theta(id);
+        (outcome,) = keeper.enforceTermination(id);
+    }
+}
+
 contract TerminationTest is ForkFixture {
     /// @dev The venue's plausibility ceiling, 20% over the cost basis -- `Impairment.t.sol`'s and
     /// `Ayc.t.sol`'s. Only gains are clamped, so no impairment below is shaped by it.
@@ -1872,29 +1901,30 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the rule door closed it");
     }
 
-    /// @dev BACKFILL CANCELS IT ONCE IT HOLDS. The door that reads a cured venue stops the clock
-    /// rather than closing it, and the record clears one grace window later, so a month later
-    /// there is no clock left to have run.
+    /// @dev Once a backfill lifts theta, a recovery of five seconds exhausts a three-second breach.
     function test_enforceTermination_backfillCancelsIt() public {
         bytes32 id = _belowTheta();
+        vm.warp(vm.getBlockTimestamp() + 3);
 
-        // The backfill: the book is deep again, which is what clearing the fixture's mock means.
         vm.clearMockedCalls();
-        assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
+        assertGt(meta.theta(id), THETA_MIN, "the backfill lifted theta");
 
         (DataTypes.ThetaOutcome cured,) = keeper.enforceTermination(id);
-        assertEq(uint256(cured), uint256(DataTypes.ThetaOutcome.Curing), "the cure must hold first");
+        assertEq(uint256(cured), uint256(DataTypes.ThetaOutcome.Curing), "the recovery just started");
 
-        vm.warp(block.timestamp + GRACE_WINDOW);
+        vm.warp(vm.getBlockTimestamp() + 4);
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one breach second remains");
+
+        vm.warp(vm.getBlockTimestamp() + 1);
         (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the cure held");
-        assertEq(meta.thetaBreachedAtOf(id), 0, "and it cleared the record");
+        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "recovery exhausted the breach");
+        assertEq(meta.thetaBreachedAtOf(id), 0);
 
-        vm.warp(block.timestamp + 30 days);
-
+        vm.warp(vm.getBlockTimestamp() + 30 days);
         (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Sound), "a month later there is still nothing due");
-        assertFalse(meta.currency(id).terminated, "the venue stayed open");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Sound));
+        assertFalse(meta.currency(id).terminated);
     }
 
     /// @dev PAUSED TIME TOLLS THE WINDOW: canon's pause "delays but never consumes the cure period".
@@ -2102,6 +2132,7 @@ contract TerminationTest is ForkFixture {
         (DataTypes.ThetaOutcome opened,) = keeper.enforceTermination(id);
         assertEq(uint256(opened), uint256(DataTypes.ThetaOutcome.Checkpointed), "the breach is on record");
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
+        vm.warp(breachedAt + 1);
 
         ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
         uint256 notional = 3 * PROVISION * 1e12;
@@ -2115,11 +2146,8 @@ contract TerminationTest is ForkFixture {
         assertLt(meta.theta(id), THETA_MIN, "the venue is still broken once the transaction is over");
     }
 
-    /// @dev A ONE-BLOCK LIFT ACROSS TRANSACTIONS ONLY DELAYS THE CLOSE BY ITS LENGTH. A sale lifts
-    /// theta above the floor two seconds before the deadline, and the buy-back drops it two
-    /// seconds later. Each is its own transaction, so no per-transaction rule can see the pair. The
-    /// clock stops for the two seconds and runs again, and the door closes two seconds late.
-    function test_enforceTermination_aOneBlockLiftDelaysTheCloseByItsLength() public {
+    /// @dev A two-second recovery stops accrual and subtracts one second from the breach.
+    function test_enforceTermination_aTwoSecondLiftDelaysTheCloseByThreeSeconds() public {
         bytes32 id = _terminable();
         _expansion(id, 1_000e6, makeAddr("holder"));
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
@@ -2138,20 +2166,125 @@ contract TerminationTest is ForkFixture {
         router.expand(id, -int256(usdcOut), address(this));
         assertLt(meta.theta(id), THETA_MIN, "and the buy-back dropped it again");
 
-        vm.warp(breachedAt + GRACE_WINDOW + 1);
+        vm.warp(breachedAt + GRACE_WINDOW + 2);
         (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
-        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "the lift stopped the clock");
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one recovered second still remains");
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and cleared nothing");
 
-        vm.warp(breachedAt + GRACE_WINDOW + 2);
+        vm.warp(breachedAt + GRACE_WINDOW + 3);
         (DataTypes.ThetaOutcome late,) = keeper.enforceTermination(id);
-        assertEq(uint256(late), uint256(DataTypes.ThetaOutcome.Closed), "two seconds late");
+        assertEq(uint256(late), uint256(DataTypes.ThetaOutcome.Closed), "three seconds late");
     }
 
-    /// @dev A DIP THAT IS UNWOUND CANNOT CLOSE A HEALTHY CURRENCY. A sale of fiat into the ssAMM book
-    /// drains the rwa leg below the floor, and the buy-back two seconds later restores it. One grace
-    /// window later the same dip comes again, and the door reads it while theta is down. The clock
-    /// holds two seconds from the first dip and nothing from the second, so nothing closes.
+    /// @dev One second above the floor takes one second off a full window, so the buy-back's dip,
+    /// read at its own timestamp, cannot close the currency. Held for one more second, it does.
+    function test_enforceTermination_aFreshDipAfterRecoveryDoesNotClose() public {
+        bytes32 id = _terminable();
+        _expansion(id, 1_000e6, makeAddr("holder"));
+        _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
+        keeper.enforceTermination(id);
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+
+        vm.warp(breachedAt + GRACE_WINDOW);
+        uint256 notional = 3 * PROVISION * 1e12;
+        deal(address(meta.currency(id).ft), address(router), notional);
+        uint256 usdcOut = router.contract_(id, -int256(notional), address(this));
+        assertGe(meta.theta(id), THETA_MIN, "the sale lifted theta");
+
+        vm.warp(vm.getBlockTimestamp() + 1);
+        IERC20(Addresses.USDC).transfer(address(router), usdcOut);
+        router.expand(id, -int256(usdcOut), address(this));
+        assertLt(meta.theta(id), THETA_MIN, "the buy-back dipped theta");
+
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "a zero-second dip does not close it");
+        assertFalse(meta.currency(id).terminated);
+
+        vm.warp(vm.getBlockTimestamp() + 1);
+        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
+        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Closed), "a dip held one second does");
+    }
+
+    /// @dev THE FLASH-LOAN CLOSE FROM THE AUDIT REPORT, AS A REGRESSION. A currency stood below its
+    /// floor for a full window plus a day and nobody closed it. A trader's sale lifts theta, and a
+    /// day later one call expands with lent USDC and runs the door. The saved window has run down
+    /// by half a day, so the dip that lasts no time cannot close it. The dip held for that half day
+    /// does, which is the residual a holder's own capital still buys.
+    function test_enforceTermination_aFlashDipAfterADayOfRecoveryCannotClose() public {
+        bytes32 id = _terminable();
+        _expansion(id, 1_000e6, makeAddr("holder"));
+        _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
+        keeper.enforceTermination(id);
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+
+        vm.warp(breachedAt + GRACE_WINDOW + 1 days);
+        uint256 notional = 3 * PROVISION * 1e12;
+        deal(address(meta.currency(id).ft), address(router), notional);
+        uint256 usdcOut = router.contract_(id, -int256(notional), address(this));
+        assertGe(meta.theta(id), THETA_MIN, "not vacuous: the sale lifted theta");
+
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        ThetaFlashDipper dipper = new ThetaFlashDipper(meta, keeper, router);
+        IERC20(Addresses.USDC).transfer(address(dipper), usdcOut);
+        (uint256 thetaRead, DataTypes.ThetaOutcome outcome) = dipper.dipAndEnforce(id, usdcOut);
+
+        assertLt(thetaRead, THETA_MIN, "not vacuous: the door read theta under the floor");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the zero-second dip closes nothing");
+        assertFalse(meta.currency(id).terminated, "the currency is live");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the record still stands");
+
+        vm.warp(vm.getBlockTimestamp() + 12 hours - 1);
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one second short of the half day");
+
+        vm.warp(vm.getBlockTimestamp() + 1);
+        (DataTypes.ThetaOutcome late,) = keeper.enforceTermination(id);
+        assertEq(uint256(late), uint256(DataTypes.ThetaOutcome.Closed), "held for half the recovery, it closes");
+        assertTrue(meta.currency(id).terminated);
+    }
+
+    /// @dev A BREACH THAT NEVER LIFTS IS DUE ON THE WINDOW'S LAST SECOND, as before the run-down.
+    function test_enforceTermination_aContinuousBreachIsDueExactlyAtTheGraceWindow() public {
+        bytes32 id = _belowTheta();
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+
+        vm.warp(breachedAt + GRACE_WINDOW - 1);
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one second short");
+        assertFalse(meta.currency(id).terminated);
+
+        vm.warp(breachedAt + GRACE_WINDOW);
+        (DataTypes.ThetaOutcome due,) = keeper.enforceTermination(id);
+        assertEq(uint256(due), uint256(DataTypes.ThetaOutcome.Closed), "due at the grace window");
+        assertTrue(meta.currency(id).terminated);
+    }
+
+    /// @dev A LIFT AND A DIP IN ONE TIMESTAMP RUN NOTHING DOWN. At the window's end a straddle
+    /// lifts theta, the door reads it above, and the buy-back dips it again. The return lasted no
+    /// time, so the next read at the same timestamp still closes the currency.
+    function test_enforceTermination_aReturnInOneTimestampDoesNotDelayTheClose() public {
+        bytes32 id = _terminable();
+        _expansion(id, 1_000e6, makeAddr("holder"));
+        _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
+        keeper.enforceTermination(id);
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+
+        vm.warp(breachedAt + GRACE_WINDOW);
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        uint256 notional = 3 * PROVISION * 1e12;
+        deal(address(meta.currency(id).ft), address(straddle), notional);
+        (uint256 thetaRead, DataTypes.ThetaOutcome lifted) = straddle.varq(id, id, notional);
+
+        assertGe(thetaRead, THETA_MIN, "not vacuous: the door read theta above the floor");
+        assertEq(uint256(lifted), uint256(DataTypes.ThetaOutcome.Curing), "above the floor nothing is due");
+        assertLt(meta.theta(id), THETA_MIN, "the buy-back dipped it again");
+
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Closed), "the return ran nothing off");
+        assertTrue(meta.currency(id).terminated);
+    }
+
+    /// @dev A three-second recovery exhausts the two-second breach before a fresh dip.
     function test_enforceTermination_aDipThatIsUnwoundCannotCloseAHealthyCurrency() public {
         bytes32 id = _terminable();
         assertGe(meta.theta(id), THETA_MIN, "the currency starts healthy");
@@ -2167,81 +2300,82 @@ contract TerminationTest is ForkFixture {
         uint256 ftBack = straddle.ssamm(id, true, rwaOut);
         assertGe(meta.theta(id), THETA_MIN, "the buy-back restored it");
 
-        vm.warp(block.timestamp + GRACE_WINDOW);
+        vm.warp(vm.getBlockTimestamp() + 3);
         straddle.ssamm(id, false, ftBack);
         assertLt(meta.theta(id), THETA_MIN, "the second dip");
+        assertEq(meta.thetaBreachedAtOf(id), vm.getBlockTimestamp(), "the new breach starts at the dip");
         (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
-        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "two short dips are not a grace window");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the new breach has accrued no time");
         assertFalse(meta.currency(id).terminated, "nothing closed");
     }
 
-    /// @dev A ROUND TRIP AT ONE TIMESTAMP DOES NOT RESTART THE CURE HOLD. A dip and its buy-back
-    /// two seconds later open a record and start the hold. A day later a second dip and buy-back
-    /// land at one timestamp. The record still clears one grace window after the first buy-back.
-    function test_enforceTermination_aRoundTripInOneTimestampKeepsTheHold() public {
+    /// @dev A dip that unwinds immediately preserves the ongoing recovery's rounding.
+    function test_enforceTermination_aRoundTripInOneTimestampPreservesRecovery() public {
         bytes32 id = _terminable();
         ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
         deal(address(meta.currency(id).ft), address(straddle), _ftToDrainTheBook(id));
 
         uint256 rwaOut = straddle.ssamm(id, false, _ftToDrainTheBook(id));
-        vm.warp(block.timestamp + 2);
+        vm.warp(vm.getBlockTimestamp() + 4);
         uint256 ftBack = straddle.ssamm(id, true, rwaOut);
-        uint256 heldFrom = vm.getBlockTimestamp();
-        assertGe(meta.theta(id), THETA_MIN, "the hold starts");
+        uint256 liftedAt = vm.getBlockTimestamp();
+        assertGe(meta.theta(id), THETA_MIN, "recovery starts");
 
-        vm.warp(heldFrom + 1 days);
+        vm.warp(liftedAt + 1);
         rwaOut = straddle.ssamm(id, false, ftBack);
-        assertLt(meta.theta(id), THETA_MIN, "not vacuous: the second dip took theta under the floor");
+        assertLt(meta.theta(id), THETA_MIN, "the second dip took theta under the floor");
         straddle.ssamm(id, true, rwaOut);
-        assertGe(meta.theta(id), THETA_MIN, "and the buy-back at the same timestamp restored it");
+        assertGe(meta.theta(id), THETA_MIN, "the same-timestamp buy-back restored theta");
 
-        vm.warp(heldFrom + GRACE_WINDOW);
-        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the hold kept its start");
-        assertEq(meta.thetaBreachedAtOf(id), 0, "and cleared the record");
+        vm.warp(liftedAt + 6);
+        (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one breach second remains");
+
+        vm.warp(liftedAt + 7);
+        (DataTypes.ThetaOutcome recovered,) = keeper.enforceTermination(id);
+        assertEq(uint256(recovered), uint256(DataTypes.ThetaOutcome.Sound), "the recovery kept its start");
+        assertEq(meta.thetaBreachedAtOf(id), 0);
     }
 
-    /// @dev A LIFT BY A SWAP MUST HOLD A FULL GRACE WINDOW TO CLEAR THE RECORD. The book is restored,
-    /// and then a sale of rwaFiat into it is the write that lifts theta. One second short of the
-    /// window the record stands; at the window it clears. The clear at exactly that time also shows
-    /// that the swap moved the clock: had it not, the recovery would date from the door's own read.
-    function test_enforceTermination_aLiftBySwapMustHoldAGraceWindowToClearTheRecord() public {
+    /// @dev The recovery starts at the swap that first lifts theta.
+    function test_enforceTermination_datesRecoveryFromTheLiftingSwap() public {
         bytes32 id = _belowTheta();
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
+        vm.warp(breachedAt + 4);
         vm.clearMockedCalls();
         ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
         fundCNGN(address(straddle), 1e6);
 
         straddle.ssamm(id, true, 1e6);
-        uint256 liftedAt = block.timestamp;
-        assertGt(meta.theta(id), THETA_MIN, "not vacuous: theta is above the floor");
+        uint256 liftedAt = vm.getBlockTimestamp();
+        assertGt(meta.theta(id), THETA_MIN, "theta is above the floor");
 
-        vm.warp(liftedAt + GRACE_WINDOW - 1);
+        vm.warp(liftedAt + 6);
         (DataTypes.ThetaOutcome early,) = keeper.enforceTermination(id);
-        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one second short of the hold");
-        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "the record stands");
+        assertEq(uint256(early), uint256(DataTypes.ThetaOutcome.Curing), "one breach second remains");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt);
 
-        vm.warp(liftedAt + GRACE_WINDOW);
-        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the cure held");
-        assertEq(meta.thetaBreachedAtOf(id), 0, "and cleared the record");
+        vm.warp(liftedAt + 7);
+        (DataTypes.ThetaOutcome recovered,) = keeper.enforceTermination(id);
+        assertEq(uint256(recovered), uint256(DataTypes.ThetaOutcome.Sound));
+        assertEq(meta.thetaBreachedAtOf(id), 0);
     }
 
-    /// @dev A GUARANTOR DEPOSIT IS A WRITE THAT MOVES THE CLOCK TOO. The recovery dates from the
-    /// deposit, so the record clears one grace window after it.
-    function test_enforceTermination_aLiftByDepositMustHoldAGraceWindowToClearTheRecord() public {
+    /// @dev A Guarantor deposit that lifts theta also starts the recovery.
+    function test_enforceTermination_datesRecoveryFromTheLiftingDeposit() public {
         bytes32 id = _belowTheta();
+        vm.warp(vm.getBlockTimestamp() + 4);
         vm.clearMockedCalls();
         ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
         deal(address(meta.currency(id).ft), address(straddle), 1e18);
         fundCNGN(address(straddle), 1e6);
 
         DataTypes.ThetaOutcome outcome = straddle.liquidity(id, 1e18, 1e6);
-        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the deposit alone clears nothing");
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the recovery just started");
 
-        vm.warp(block.timestamp + GRACE_WINDOW);
-        (DataTypes.ThetaOutcome held,) = keeper.enforceTermination(id);
-        assertEq(uint256(held), uint256(DataTypes.ThetaOutcome.Sound), "the cure held");
+        vm.warp(vm.getBlockTimestamp() + 7);
+        (DataTypes.ThetaOutcome recovered,) = keeper.enforceTermination(id);
+        assertEq(uint256(recovered), uint256(DataTypes.ThetaOutcome.Sound));
     }
 
     /// @dev ONLY THE CURRENCY'S OWN HOOK MAY MOVE ITS CLOCK FROM OUTSIDE A WRITE.
