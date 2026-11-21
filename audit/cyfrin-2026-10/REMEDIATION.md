@@ -12,6 +12,7 @@ Review baseline `47de00c`.
 | [Cyfrin #19](https://github.com/Cyfrin/audit-2026-10-vifi/issues/19) / [ViFi #397](https://github.com/ViFiLabs/protocol/issues/397) | Fixed. Registration and every retune require the move budget to cover the band. | `fb8dcfe` | [`OracleGate.t.sol`](../../test/OracleGate.t.sol) (`test_registerCurrency_refusesBandAboveMoveBudget` and `test_setGuard_requiresTheBudgetToCoverTheBand`). |
 | [Cyfrin #21](https://github.com/Cyfrin/audit-2026-10-vifi/issues/21) / [ViFi #388](https://github.com/ViFiLabs/protocol/issues/388) | Fixed. The entry fee and the aggregate epoch exit fee round up to a raw USDC unit. Mint sizing and deposit previews use the same rounding as execution. | `98a9087` | [`vault/VifiUSDC.t.sol`](../../test/vault/VifiUSDC.t.sol) (`test_fuzz_entryAndExitFeesRoundUp` and `test_fuzz_mint_exactSharesAndMinimumGrossCost`). |
 | [Cyfrin #22](https://github.com/Cyfrin/audit-2026-10-vifi/issues/22) / [ViFi #334](https://github.com/ViFiLabs/protocol/issues/334) | Fixed. `requestRedeem` rejects the zero address and the vault itself as controllers before moving shares or opening an epoch. | `98a9087` | [`VifiUSDC.t.sol`](../../test/VifiUSDC.t.sol) (`test_requestRedeem_rejectsTheZeroController` and `test_requestRedeem_rejectsTheVaultAsController`). |
+| [Cyfrin #34](https://github.com/Cyfrin/audit-2026-10-vifi/issues/34) / [ViFi #395](https://github.com/ViFiLabs/protocol/issues/395) | Fixed. A stretch below the theta floor saves its net breach time, capped at the grace window. Time above the floor runs the saved total down at half rate, rounded up once per stretch above, and the record clears at zero. A dip that lasts no time cannot close a currency that has spent time above the floor since its last stretch below. A dip held for half that time still closes it; its profit comes from the termination lock reading spot `rho` (issue #374). Pause handling is unchanged. | `7b11b22` | [`Termination.t.sol`](../../test/Termination.t.sol) (`test_enforceTermination_aFlashDipAfterADayOfRecoveryCannotClose`) and [`ThetaClock.t.sol`](../../test/ThetaClock.t.sol) (`test_due_aFreshDipAfterOneSecondOfRecoveryIsNotDue` and `ThetaClockInvariantTest`). |
 
 ## ViFi #393 verification
 
@@ -75,3 +76,20 @@ The baseline results below were recorded in the review on `47de00c`.
 - The focused PR run passed 150 tests. The initial vault snapshot check passed 42 tests, and all 43 passed after the outstanding-epoch case was added. The PR invariant campaign completed 1,500 calls with zero handler reverts.
 - `make coverage` passed all 1,362 tests with 99.2% line coverage in `src/` (2,873 of 2,897).
 - The PR-profile runtime snapshot measures `VifiUSDC` at 16,374 bytes, down from 16,441 bytes.
+
+## ViFi #395 verification
+
+The baseline results below were recorded in a detached worktree on `47de00c`, with the two new test files copied in. No symbol needed porting.
+
+- The Cyfrin #34 regression `test_enforceTermination_aFlashDipAfterADayOfRecoveryCannotClose` failed: the expansion and the door in one call returned `Closed`, because the saved total kept its full grace window through the day above the floor. `test_enforceTermination_aFreshDipAfterRecoveryDoesNotClose` failed the same way after one second above.
+- Six other door tests failed on the rule change: the record did not run down or clear, and a two-second lift delayed the close by two seconds instead of three. In all, 8 of 30 door and theta tests failed and 22 passed.
+- `ThetaClock.t.sol` passed 11 tests and failed 23. The failures cover the half-rate run-down, the cap, the clear at zero, rounding once per recovery, the per-second model, the split-history fuzz and all five invariants.
+- The tests that passed on both commits check behaviour that must not change: a continuous breach is due exactly at the grace window, a lift and a dip at one timestamp run nothing down, the record opens at the crossing, and pauses inside one stretch below the floor toll the union of both scopes once.
+
+With the fix:
+
+- The PR profile passed all 34 `ThetaClock.t.sol` tests and all 125 `Termination.t.sol` tests. With the keeper, ssAMM liquidity, governance gate and pause suites, 287 tests passed.
+- The per-second model fuzz and the split-history fuzz each ran 10,000 cases of 48 actions. The split history syncs in the middle of every wait and renews each pause to its own deadline, and the net time and due result did not change.
+- The stateful clock campaign completed 1,500 calls with zero handler reverts. It checks net time and the due result against an independent per-second model, the cap, the clear at zero, and that a zero-second dip after a recovery is never due.
+- `make coverage` on a clean checkout of `7b11b22` passed all 1,382 tests with 99.1% line coverage in `src/` (2,880 of 2,905). `ThetaClockLib` and `TerminationLib` have full line coverage.
+- `TerminationLib` runtime grew from 7,894 to 8,304 bytes (+410). `MetaVifi`, `VifiKeeper` and `ssAMMHook` runtime bytecode did not change.
