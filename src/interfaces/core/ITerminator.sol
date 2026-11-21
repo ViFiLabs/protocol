@@ -48,7 +48,8 @@ interface ITerminator {
     /// @dev VifiKeeper only. Never reverts on theta: it checkpoints a new breach, reports one still curing,
     /// clears one that has run out, or terminates. Time below the floor counts net of paused time, and a
     /// stretch below saves at most one grace window. Each second above the floor takes half a second off
-    /// the saved total, rounded up. Reverts while the protocol or id is paused, and once id is terminated
+    /// the saved total, rounded up once per stretch above. Reverts while the protocol or id is paused, and
+    /// once id is terminated
     /// @param id The currency to check
     /// @return outcome What the call did
     /// @return vaultTake The amount the Vault's share was paid to the float when it terminates, else zero
