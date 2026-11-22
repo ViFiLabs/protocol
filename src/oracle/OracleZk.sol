@@ -75,6 +75,13 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             publishedAt > s_prints[currencyId].publishedAt,
             Errors.OracleZk__ProofNotNewer(publishedAt, s_prints[currencyId].publishedAt)
         );
+        // The verifier takes its witnesses from whatever epoch the claim names, so a witness set it has
+        // retired could still sign a fresh claim. Only its current epoch may authorize a print.
+        uint32 epoch = Reclaim(request.verifier).currentEpoch();
+        require(
+            proof.signedClaim.claim.epoch == epoch,
+            Errors.OracleZk__ClaimEpochNotCurrent(proof.signedClaim.claim.epoch, epoch)
+        );
 
         // A signed timestamp is part of the claim. Strict increase prevents replay per currency.
         // forge-lint: disable-next-line(unsafe-typecast) , parseRate refuses zero and anything above uint128, so the cast is exact

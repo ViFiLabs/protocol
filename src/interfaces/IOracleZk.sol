@@ -28,14 +28,16 @@ interface IOracleZk {
     /// method and response extraction rules. A valid proof establishes where a rate came from, not that it
     /// is economically correct; the gate applies policy
     /// @param currencyId The currency, as keccak256(bytes(currencyName)), as in ViFiFactory
-    /// @param request The Reclaim verifier (a proof it reverts on is invalid), the HTTPS prefix ending in a
-    /// slash, and the keccak256 of the exact request JSON bytes
+    /// @param request The Reclaim verifier (a proof it reverts on is invalid; it must expose currentEpoch,
+    /// or every publish reverts), the HTTPS prefix ending in a slash, and the keccak256 of the exact request
+    /// JSON bytes
     function registerProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request) external;
 
     /// @notice Publishes a source-attested rate for a currency and asks the gate to judge it
     /// @dev Permissionless: anyone holding a valid proof may submit. Reverts on any provenance failure: a bad
-    /// proof, the wrong request, a missing or malformed rate, or a signed time that is not newer than the
-    /// stored one or lies in the future. Applies no ViFi policy: a print that fails the gate's guard stays
+    /// proof, the wrong request, a missing or malformed rate, a signed time that is not newer than the
+    /// stored one or lies in the future, or a claim that does not name the verifier's current epoch, so a
+    /// proof signed before a witness rotation must be fetched again. Applies no ViFi policy: a print that fails the gate's guard stays
     /// published and rejected, and the accepted rate is unchanged. Rate text uses a dot for decimals and
     /// optional, correctly grouped thousands commas
     /// @param currencyId The registered currency

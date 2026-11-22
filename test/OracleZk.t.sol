@@ -1,18 +1,33 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Test} from "@forge-std/Test.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
+import {Claims} from "@reclaim/Claims.sol";
+import {StringUtils} from "@reclaim/StringUtils.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
+// A verifier stand-in reports the epoch the fixture's proofs name, as the deployed verifier does.
+abstract contract EpochVerifier {
+    uint32 public immutable currentEpoch;
+
+    constructor(uint32 _epoch) {
+        currentEpoch = _epoch;
+    }
+}
+
 // The deployed Base verifier is `nonpayable`: a verifier that writes storage must still work.
-contract WritingVerifier {
+contract WritingVerifier is EpochVerifier {
     uint256 public calls;
+
+    constructor(uint32 _epoch) EpochVerifier(_epoch) {}
 
     function verifyProof(Reclaim.Proof calldata) external {
         calls++;
@@ -21,10 +36,10 @@ contract WritingVerifier {
 
 // The deployed Reclaim verifier's shape: `returns (bool)` but never sets it, so a valid proof
 // answers `false`, and a bad proof reverts with a reason.
-contract OfficialShapeVerifier {
+contract OfficialShapeVerifier is EpochVerifier {
     bool internal immutable valid;
 
-    constructor(bool _valid) {
+    constructor(bool _valid, uint32 _epoch) EpochVerifier(_epoch) {
         valid = _valid;
     }
 
@@ -34,11 +49,11 @@ contract OfficialShapeVerifier {
     }
 }
 
-contract ReentrantVerifier {
+contract ReentrantVerifier is EpochVerifier {
     OracleZk internal immutable oracle;
     bytes32 internal immutable currencyId;
 
-    constructor(OracleZk _oracle, bytes32 _currencyId) {
+    constructor(OracleZk _oracle, bytes32 _currencyId, uint32 _epoch) EpochVerifier(_epoch) {
         oracle = _oracle;
         currencyId = _currencyId;
     }
@@ -48,7 +63,14 @@ contract ReentrantVerifier {
     }
 }
 
+// A verifier that accepts every proof but has no epoch getter.
+contract EpochlessVerifier {
+    function verifyProof(Reclaim.Proof calldata) external {}
+}
+
 contract OracleZkTest is OracleFixture {
+    uint256 internal constant REPLACEMENT_KEY = 0xB0B;
+
     function setUp() public {
         deployOracle();
     }
@@ -206,7 +228,7 @@ contract OracleZkTest is OracleFixture {
     }
 
     function test_publishRate_acceptsAWritingVerifier() public {
-        WritingVerifier writing = new WritingVerifier();
+        WritingVerifier writing = new WritingVerifier(verifier.currentEpoch());
         bytes32 id = _sourceWithVerifier(address(writing));
         oracle.publishRate(id, abi.encode(proofFor("129", uint32(vm.getBlockTimestamp()))));
         assertEq(writing.calls(), 1);
@@ -215,13 +237,13 @@ contract OracleZkTest is OracleFixture {
 
     /// @dev The deployed verifier answers `false` for a valid proof, so the answer must not decide.
     function test_publishRate_acceptsTheDeployedVerifiersFalseAnswer() public {
-        bytes32 id = _sourceWithVerifier(address(new OfficialShapeVerifier(true)));
+        bytes32 id = _sourceWithVerifier(address(new OfficialShapeVerifier(true, verifier.currentEpoch())));
         oracle.publishRate(id, abi.encode(proofFor("129", uint32(vm.getBlockTimestamp()))));
         assertEq(gate.currencyState(id).acceptedPublishedAt, vm.getBlockTimestamp());
     }
 
     function test_publishRate_bubblesAVerifierRefusalAndRollsBack() public {
-        bytes32 id = _sourceWithVerifier(address(new OfficialShapeVerifier(false)));
+        bytes32 id = _sourceWithVerifier(address(new OfficialShapeVerifier(false, verifier.currentEpoch())));
         bytes memory proof = abi.encode(proofFor("129", uint32(vm.getBlockTimestamp())));
         vm.expectRevert(bytes("Signature not appropriate"));
         oracle.publishRate(id, proof);
@@ -231,7 +253,7 @@ contract OracleZkTest is OracleFixture {
     }
 
     function test_publishRate_verifierCannotReenter() public {
-        bytes32 id = _sourceWithVerifier(address(new ReentrantVerifier(oracle, CCY)));
+        bytes32 id = _sourceWithVerifier(address(new ReentrantVerifier(oracle, CCY, verifier.currentEpoch())));
         bytes memory proof = abi.encode(proofFor("129", uint32(vm.getBlockTimestamp())));
         vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
         oracle.publishRate(id, proof);
@@ -240,15 +262,107 @@ contract OracleZkTest is OracleFixture {
         assertEq(gate.currencyState(id).acceptedPublishedAt, 0);
     }
 
+    /// @dev Reclaim rotates a leaked witness key out by adding an epoch. The retired key can still sign a
+    /// claim that names its old epoch with a current timestamp; that claim must be refused and change nothing.
+    function test_publishRate_refusesAClaimSignedForARetiredEpoch() public {
+        uint32 retiredEpoch = verifier.currentEpoch();
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(REPLACEMENT_KEY), "replacement");
+        verifier.addNewEpoch(witnesses, 1);
+        uint32 newEpoch = verifier.currentEpoch();
+        assertEq(newEpoch, retiredEpoch + 1);
+
+        uint32 timestamp = uint32(vm.getBlockTimestamp());
+        string memory text = rateText(at(11_000));
+        bytes32 stateBefore = keccak256(abi.encode(gate.currencyState(CCY)));
+
+        bytes memory retired = abi.encode(_proofAtEpoch(text, timestamp, retiredEpoch, WITNESS_KEY));
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ClaimEpochNotCurrent.selector, retiredEpoch, newEpoch));
+        oracle.publishRate(CCY, retired);
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, 0, "nothing is stored");
+        assertEq(storedAt, 0, "the ordering is untouched");
+        assertEq(keccak256(abi.encode(gate.currencyState(CCY))), stateBefore, "the gate state is untouched");
+        assertEq(gate.rate(CCY), genesisRate, "the rate is unchanged");
+
+        // The retired key cannot sign for the epoch that replaced it.
+        vm.expectRevert(bytes("Signature not appropriate"));
+        oracle.publishRate(CCY, abi.encode(_proofAtEpoch(text, timestamp, newEpoch, WITNESS_KEY)));
+
+        // A claim the current witness signs for the current epoch publishes.
+        oracle.publishRate(CCY, abi.encode(_proofAtEpoch(text, timestamp, newEpoch, REPLACEMENT_KEY)));
+        (stored, storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, at(11_000));
+        assertEq(storedAt, timestamp);
+    }
+
+    /// @dev A claim naming epoch zero makes the verifier use its newest epoch. Zero is still not the
+    /// current epoch's number, so the claim is refused.
+    function test_publishRate_refusesAClaimNamingEpochZero() public {
+        uint32 timestamp = uint32(vm.getBlockTimestamp());
+        bytes memory proof = abi.encode(_proofAtEpoch("129", timestamp, 0, WITNESS_KEY));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.OracleZk__ClaimEpochNotCurrent.selector, 0, verifier.currentEpoch())
+        );
+        oracle.publishRate(CCY, proof);
+    }
+
+    /// @dev A bound verifier that has no epoch getter fails closed: no proof publishes.
+    function test_publishRate_failsClosedOnAVerifierWithoutAnEpoch() public {
+        bytes32 id = _sourceWithVerifier(address(new EpochlessVerifier()));
+        bytes memory proof = abi.encode(proofFor("129", uint32(vm.getBlockTimestamp())));
+        (bool ok, bytes memory reason) = address(oracle).call(abi.encodeCall(IOracleZk.publishRate, (id, proof)));
+        assertFalse(ok, "the publish must revert");
+        assertEq(reason.length, 0, "the missing getter reverts with no data");
+        (uint256 rate,) = oracle.latestPrint(id);
+        assertEq(rate, 0);
+    }
+
     function test_publishRate_gas() public {
         Reclaim.Proof memory proof = proofFor("129", uint32(vm.getBlockTimestamp()));
         oracle.publishRate(CCY, abi.encode(proof));
         vm.snapshotGasLastCall("OracleZk.publishRate");
     }
 
+    /// @dev A proof of the bound request signed by `key`, naming `epoch`.
+    function _proofAtEpoch(string memory rate, uint32 timestamp, uint32 epoch, uint256 key)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        proof = proofFor(rate, timestamp);
+        proof.signedClaim.claim.epoch = epoch;
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 sig) = vm.sign(key, digest);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, sig, v);
+    }
+
     function _sourceWithVerifier(address v) internal returns (bytes32 id) {
         id = bytes32(uint256(uint160(v)));
         gate.registerCurrency(id, genesisRate, guard);
         gate.bindProofRequest(id, source(v));
+    }
+}
+
+/// @notice Reads the epoch getter OracleZk relies on from the deployed Base verifier.
+contract OracleZkBaseVerifierTest is Test {
+    function setUp() public {
+        vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+    }
+
+    function test_fork_theBaseVerifierReportsItsCurrentEpoch() public {
+        Reclaim deployed = Reclaim(Addresses.RECLAIM_VERIFIER);
+        uint32 epoch = deployed.currentEpoch();
+        assertGt(epoch, 0, "the verifier has an epoch");
+        Reclaim.Epoch memory current = deployed.fetchEpoch(epoch);
+        assertEq(current.id, epoch, "the current epoch is stored under its number");
+        assertEq(deployed.fetchEpoch(0).id, epoch, "epoch zero resolves to the newest epoch");
+        assertGt(current.witnesses.length, 0, "the current epoch has witnesses");
+        emit log_named_uint("currentEpoch", epoch);
+        emit log_named_uint("witnesses", current.witnesses.length);
+        emit log_named_uint("minimumWitnessesForClaimCreation", current.minimumWitnessesForClaimCreation);
     }
 }

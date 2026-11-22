@@ -52,6 +52,7 @@ library Errors {
     error OracleZk__RateNotInProof();
     error OracleZk__InvalidTimestamp();
     error OracleZk__ProofNotNewer(uint64 offered, uint64 stored);
+    error OracleZk__ClaimEpochNotCurrent(uint32 claimEpoch, uint32 currentEpoch);
 
     error OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId);
     error OracleGate__CurrencyNotRegistered(bytes32 currencyId);
