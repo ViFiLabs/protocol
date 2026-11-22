@@ -101,8 +101,11 @@ library DataTypes {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice One currency's theta breach clock, packed into one slot.
-    /// @dev `ThetaClockLib` moves it. Timestamps are Unix seconds and durations are seconds. Read the net
-    /// breach time through `ThetaClockLib.breachTime`, not from `belowFor` alone.
+    /// @dev `ThetaClockLib` moves it. A stretch is an unbroken period with theta on one side of the floor.
+    /// Besides `belowFor`, only the open stretch and the recovery it cut are stored. When a stretch below
+    /// ends, it and the recovery it cut are folded into `belowFor`. A stretch below that lasted no time
+    /// is dropped instead, and the recovery it cut goes on. Timestamps are Unix seconds and durations are
+    /// seconds. Read the net breach time through `ThetaClockLib.breachTime`, not from `belowFor` alone.
     struct ThetaClock {
         uint40 breachedAt; // Start of the open breach record; zero means no record.
         uint40 since; // Start of the current stretch: below the floor if `below`, else a recovery.
@@ -110,7 +113,7 @@ library DataTypes {
         uint40 belowFor; // Net breach total saved when the last stretch below ended, capped at the grace window.
         uint40 pausedFor; // Paused seconds settled inside the current stretch below the floor.
         uint40 pauseStartedAt; // Start of the pauses not yet settled against the stretch below; zero = none.
-        bool below; // True while theta is below the floor.
+        bool below; // True while the open stretch is below the floor; else a recovery, or no record if breachedAt = 0.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

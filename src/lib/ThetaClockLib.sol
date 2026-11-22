@@ -81,6 +81,8 @@ library ThetaClockLib {
     {
         if (!k.below) return _afterRecovery(k.belowFor, t - k.since);
 
+        // A dip that cut a recovery has not folded that recovery's credit into belowFor yet, so it is
+        // applied here, rounded once over the whole recovery.
         uint256 saved = k.heldSince != 0 ? _afterRecovery(k.belowFor, k.since - k.heldSince) : k.belowFor;
         // The paused time sits inside the open stretch, so it never exceeds the stretch's length.
         uint256 netBelow = t - k.since - k.pausedFor - _pausedSince(k, t, cUntil, gUntil);
