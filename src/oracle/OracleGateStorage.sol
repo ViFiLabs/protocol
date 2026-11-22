@@ -26,9 +26,12 @@ abstract contract OracleGateStorage is IOracleGate {
     uint64 public constant TAU_M_MIN = 6 hours;
     uint64 public constant TAU_M_MAX = 7 days;
 
-    /// @notice The range the Curator may set for the acceptance age after which a rate is stale
+    /// @notice The range the Curator may set for the live age after which a rate is stale
     uint64 public constant TAU_STALE_MIN = 24 hours;
     uint64 public constant TAU_STALE_MAX = 14 days;
+
+    /// @notice How long an accepted print waits before the gate serves it as the live rate
+    uint64 public constant ACTIVATION_DELAY = 1 hours;
 
     uint256 internal constant BPS = 10_000;
 

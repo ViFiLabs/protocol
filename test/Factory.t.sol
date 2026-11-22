@@ -59,6 +59,11 @@ contract ControlledRateSource is IRateSource {
     function isStale(bytes32 id) external view returns (bool) {
         return id != currencyId || stale;
     }
+
+    /// @dev Moves its rate at once, so nothing is ever pending.
+    function isPending(bytes32) external pure returns (bool) {
+        return false;
+    }
 }
 
 /// @dev An 18-decimal fiat leg: the case where the ssAMM's decimal gap CLOSES. Every other

@@ -38,7 +38,9 @@ interface IOTCDesk {
     );
 
     /// @notice Sets the premium over the oracle rate that OTC fills for ccy execute at
-    /// @dev Allocator only. A zero limit is rejected
+    /// @dev Allocator only. A zero limit is rejected. The desk does not fill while the oracle rate is stale
+    /// or while an accepted oracle print is pending; a print stays pending until a poke of the oracle gate
+    /// commits it, also after its activation delay has passed
     /// @param ccy The currency
     /// @param premiumLimit The premium, in fiat per USD, WAD
     function setOtcPremiumLimit(bytes32 ccy, uint256 premiumLimit) external;

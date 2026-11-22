@@ -68,25 +68,33 @@ library DataTypes {
     /// @notice The Curator-tunable guard for one currency.
     /// @dev Each value moves only inside the gate's compiled bounds, and tauStale must exceed tauO.
     struct OracleGuardParams {
-        uint64 bandBps; // Maximum move of one print against the accepted rate, bps.
+        uint64 bandBps; // Maximum move of one print against the live rate, bps.
         uint64 moveBudgetBps; // Maximum sum of absolute moves per window, bps.
         uint64 tauO; // Maximum age of a print's observation, seconds.
         uint64 tauM; // Length of the fixed move window, seconds.
-        uint64 tauStale; // Maximum age of the last acceptance before lambda = 1, seconds.
+        uint64 tauStale; // Maximum age of the live rate, from when it went live, before lambda = 1, seconds.
     }
 
-    /// @notice Everything the gate keeps for one currency: its guard, its anchor, and its window.
-    /// @dev A zero acceptedRate means the currency is not registered.
+    /// @notice Everything the gate keeps for one currency: its guard, its live rate, its pending print,
+    /// and its move window.
+    /// @dev A zero acceptedRate means the currency is not registered. An accepted print waits in the
+    /// pending fields and goes live at pendingDeadline; a poke then copies it into the accepted fields.
+    /// Until that poke, the stored accepted fields can lag the rate the gate serves.
     struct OracleGateState {
         OracleGuardParams guard;
-        uint128 acceptedRate; // Fiat per USD, 18 decimals.
-        uint64 acceptedAt; // Last acceptance, Unix seconds; registration starts this clock.
+        uint128 acceptedRate; // Live rate, fiat per USD, 18 decimals.
+        uint64 acceptedAt; // When the live rate went live, Unix seconds; registration starts this clock.
         uint64 acceptedPublishedAt; // Signed time behind acceptedRate; zero at genesis.
         uint64 windowEnd; // End of the current move window, Unix seconds.
-        uint64 moveAccumBps; // Absolute moves spent in the current window, bps, rounded up.
+        uint64 moveAccumBps; // Absolute moves charged in the current window, bps, rounded up.
+        uint128 pendingRate; // Accepted print waiting to go live, fiat per USD, 18 decimals; zero if none.
+        uint64 pendingDeadline; // When the pending print goes live, Unix seconds; a replacement keeps it.
+        uint64 pendingPublishedAt; // Signed time behind pendingRate.
+        uint64 pendingChargeWindowEnd; // windowEnd of the window that holds the pending print's charge.
+        uint32 pendingChargeBps; // The pending print's move from the live rate, bps, rounded up.
     }
 
-    /// @notice Why the gate kept its last accepted rate instead of the latest print.
+    /// @notice Why the gate did not accept the latest print, keeping its live rate and any pending print.
     enum RejectReason {
         NONE,
         NO_PRINT,

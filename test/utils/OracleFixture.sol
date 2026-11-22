@@ -103,9 +103,24 @@ abstract contract OracleFixture is Test {
         return string.concat(vm.toString(wad / 1e18), ".", string(digits));
     }
 
-    /// @dev Publishes a signed print of `rate` at `timestamp`; true when the gate accepted it.
+    /// @dev Publishes a signed print of `rate` at `timestamp`; true when the gate accepted it, as the
+    /// pending print or, for an unchanged rate, as the live rate.
     function publish(bytes32 currencyId, uint256 rate, uint64 timestamp) internal returns (bool accepted) {
         oracle.publishRate(currencyId, abi.encode(proofFor(rateText(rate), uint32(timestamp))));
-        return gate.currencyState(currencyId).acceptedPublishedAt == timestamp;
+        return gate.lastAcceptedPublishedAt(currencyId) == timestamp;
+    }
+
+    /// @dev Warps to the pending print's deadline, if one is ahead, and pokes, so the pending print is
+    /// the stored live rate.
+    function activate(bytes32 currencyId) internal {
+        uint64 deadline = gate.currencyState(currencyId).pendingDeadline;
+        if (deadline > vm.getBlockTimestamp()) vm.warp(deadline);
+        gate.poke(currencyId);
+    }
+
+    /// @dev Publishes a print and, if the gate accepted it, makes it the stored live rate.
+    function publishLive(bytes32 currencyId, uint256 rate, uint64 timestamp) internal returns (bool accepted) {
+        accepted = publish(currencyId, rate, timestamp);
+        if (accepted) activate(currencyId);
     }
 }

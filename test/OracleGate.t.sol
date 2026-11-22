@@ -7,12 +7,41 @@ import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
+import {Reclaim} from "@reclaim/Reclaim.sol";
+import {Claims} from "@reclaim/Claims.sol";
+import {StringUtils} from "@reclaim/StringUtils.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
+/// @notice Publishes two genuine proofs and reads the gate's rate after each, all in one call, the way a
+/// trade inside the publisher's own transaction would see it.
+contract SelectivePublisherProbe {
+    function publishTwiceAndRead(
+        OracleZk zk,
+        IRateSource source,
+        bytes32 id,
+        bytes calldata older,
+        bytes calldata newer
+    ) external returns (uint256 afterOlder, uint256 afterNewer) {
+        zk.publishRate(id, older);
+        afterOlder = source.rate(id);
+        zk.publishRate(id, newer);
+        afterNewer = source.rate(id);
+    }
+}
+
 contract OracleGateTest is OracleFixture {
+    string internal constant NEW_PREFIX = "https://www.replacement-source.example/";
+    string internal constant NEW_REQUEST =
+        '{"method":"GET","responseMatches":[],"url":"https://www.replacement-source.example/fx/kes"}';
+
+    uint64 internal delay;
+
     function setUp() public {
         deployOracle();
+        delay = gate.ACTIVATION_DELAY();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -121,6 +150,8 @@ contract OracleGateTest is OracleFixture {
 
         string memory context = '{"extractedParameters":{"rate":"129.35"}}';
         oracle.publishRate(CCY, abi.encode(signedProof("http", moved, context, uint32(block.timestamp))));
+        assertEq(gate.rate(CCY), genesisRate, "the accepted print waits its delay");
+        vm.warp(vm.getBlockTimestamp() + delay);
         assertEq(gate.rate(CCY), 129.35e18);
     }
 
@@ -211,20 +242,24 @@ contract OracleGateTest is OracleFixture {
     }
 
     function test_poke_acceptsBoundPrintAndRefreshesClock() public {
-        uint64 timestamp = uint64(block.timestamp);
-        assertTrue(publish(CCY, at(11_000), timestamp));
+        uint64 timestamp = uint64(vm.getBlockTimestamp());
+        assertTrue(publishLive(CCY, at(11_000), timestamp));
         assertEq(gate.rate(CCY), at(11_000));
         assertEq(_state().moveAccumBps, 1_000);
-        vm.warp(uint256(timestamp) + guard.tauStale + 1);
+        assertEq(_state().acceptedAt, timestamp + delay, "the clock starts when the print goes live");
+        vm.warp(uint256(timestamp) + delay + guard.tauStale + 1);
         assertTrue(gate.isStale(CCY));
-        assertTrue(publish(CCY, at(11_000), timestamp + guard.tauStale + 1));
+        uint64 refreshAt = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(11_000), refreshAt), "an unchanged print goes live at once");
         assertFalse(gate.isStale(CCY));
+        assertEq(_state().acceptedAt, refreshAt);
     }
 
     function test_poke_returnsTheAcceptedRateAndWindowTotal() public {
+        uint64 timestamp = uint64(vm.getBlockTimestamp());
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IOracleGate.PrintAccepted(CCY, at(10_500), uint64(block.timestamp), 500);
-        assertTrue(publish(CCY, at(10_500), uint64(block.timestamp)));
+        emit IOracleGate.PrintAccepted(CCY, at(10_500), timestamp, 500, timestamp + delay);
+        assertTrue(publish(CCY, at(10_500), timestamp));
         (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(CCY);
         assertFalse(accepted);
         assertEq(newRate, 0);
@@ -240,10 +275,9 @@ contract OracleGateTest is OracleFixture {
     }
 
     function test_poke_rejectsWalkBeyondBudgetWithoutMutatingWindow() public {
-        uint64 start = uint64(block.timestamp);
-        assertTrue(publish(CCY, at(11_000), start));
-        vm.warp(uint256(start) + 1);
-        assertTrue(publish(CCY, at(12_100), start + 1));
+        uint64 start = uint64(vm.getBlockTimestamp());
+        assertTrue(publishLive(CCY, at(11_000), start));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
         uint64 oldWindow = _state().windowEnd;
         vm.warp(uint256(oldWindow) + 1);
         // A rejected print must not reset the accumulator, even after rollover.
@@ -257,39 +291,40 @@ contract OracleGateTest is OracleFixture {
     }
 
     function test_poke_rejectsBudgetInsideWindow() public {
-        uint64 start = uint64(block.timestamp);
-        assertTrue(publish(CCY, at(11_000), start));
-        vm.warp(uint256(start) + 1);
-        assertTrue(publish(CCY, at(12_100), start + 1));
-        vm.warp(uint256(start) + 2);
+        uint64 start = uint64(vm.getBlockTimestamp());
+        assertTrue(publishLive(CCY, at(11_000), start));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
+        uint64 third = uint64(vm.getBlockTimestamp()) + 1;
+        vm.warp(third);
         vm.expectEmit(true, false, false, true, address(gate));
         emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(13_310));
-        assertFalse(publish(CCY, at(13_310), start + 2));
+        assertFalse(publish(CCY, at(13_310), third));
         assertEq(gate.rate(CCY), at(12_100));
         assertEq(_state().moveAccumBps, 2_000);
     }
 
     function test_poke_refreshesAnUnchangedPrintAfterBudgetRetune() public {
-        uint64 start = uint64(block.timestamp);
-        assertTrue(publish(CCY, at(11_000), start));
-        vm.warp(start + 1);
-        assertTrue(publish(CCY, at(12_100), start + 1));
+        uint64 start = uint64(vm.getBlockTimestamp());
+        assertTrue(publishLive(CCY, at(11_000), start));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
         uint64 end = _state().windowEnd;
         gate.setMoveBudgetBps(CCY, 1_500);
         assertEq(_state().moveAccumBps, 2_000);
 
-        vm.warp(start + 2);
-        assertTrue(publish(CCY, at(12_100), start + 2), "unchanged print should refresh");
+        uint64 refreshAt = uint64(vm.getBlockTimestamp()) + 1;
+        vm.warp(refreshAt);
+        assertTrue(publish(CCY, at(12_100), refreshAt), "unchanged print should refresh");
         DataTypes.OracleGateState memory refreshed = _state();
-        assertEq(refreshed.acceptedAt, start + 2);
-        assertEq(refreshed.acceptedPublishedAt, start + 2);
+        assertEq(refreshed.acceptedAt, refreshAt, "an unchanged print is live at once");
+        assertEq(refreshed.acceptedPublishedAt, refreshAt);
+        assertEq(refreshed.pendingRate, 0, "nothing waits");
         assertEq(refreshed.moveAccumBps, 2_000);
         assertEq(refreshed.windowEnd, end);
 
-        vm.warp(start + 3);
+        vm.warp(refreshAt + 1);
         vm.expectEmit(true, false, false, true, address(gate));
         emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(12_101));
-        assertFalse(publish(CCY, at(12_101), start + 3));
+        assertFalse(publish(CCY, at(12_101), refreshAt + 1));
         assertEq(_state().acceptedAt, refreshed.acceptedAt);
         assertEq(_state().moveAccumBps, refreshed.moveAccumBps);
 
@@ -311,13 +346,15 @@ contract OracleGateTest is OracleFixture {
     }
 
     /// @dev The band-walk: a real cliff beyond `b` is rejected, the Curator widens `b`, and anyone
-    /// re-judges the same proven print without a new proof.
+    /// re-judges the same proven print without a new proof. It then waits its delay like any print.
     function test_poke_reJudgesARejectedPrintAfterRetune() public {
-        assertFalse(publish(CCY, at(11_500), uint64(block.timestamp)));
+        assertFalse(publish(CCY, at(11_500), uint64(vm.getBlockTimestamp())));
         gate.setBandBps(CCY, 2_000);
         vm.prank(address(0xBEEF));
         (bool accepted,,) = gate.poke(CCY);
         assertTrue(accepted);
+        assertEq(gate.rate(CCY), genesisRate);
+        activate(CCY);
         assertEq(gate.rate(CCY), at(11_500));
         assertEq(_state().moveAccumBps, 1_500);
     }
@@ -337,7 +374,9 @@ contract OracleGateTest is OracleFixture {
 
     function test_fuzz_poke_admitsInBandMove(uint256 offered) public {
         offered = bound(offered, at(9_000), at(11_000));
-        assertTrue(publish(CCY, offered, uint64(block.timestamp)));
+        assertTrue(publish(CCY, offered, uint64(vm.getBlockTimestamp())));
+        assertEq(gate.rate(CCY), offered == genesisRate ? offered : genesisRate, "a move waits its delay");
+        vm.warp(vm.getBlockTimestamp() + delay);
         assertEq(gate.rate(CCY), offered);
     }
 
@@ -370,6 +409,389 @@ contract OracleGateTest is OracleFixture {
         gate.setBandBps(CCY, 2_000);
         gate.poke(CCY);
         vm.snapshotGasLastCall("OracleGate.poke");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Activation                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_poke_holdsAnAcceptedPrintPendingUntilTheDeadline() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_500), t));
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, at(10_500));
+        assertEq(state.pendingDeadline, t + delay);
+        assertEq(state.pendingPublishedAt, t);
+        assertEq(state.pendingChargeBps, 500);
+        assertEq(state.pendingChargeWindowEnd, state.windowEnd);
+        assertEq(state.moveAccumBps, 500, "the pending print is charged when it is accepted");
+        assertEq(state.acceptedRate, genesisRate);
+        assertTrue(gate.isPending(CCY));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), t);
+
+        vm.warp(t + delay - 1);
+        assertEq(gate.rate(CCY), genesisRate, "one second before the deadline the live rate is served");
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_500), "at the deadline the pending print is served");
+        assertTrue(gate.isPending(CCY), "and it counts as pending until a poke commits it");
+        assertEq(_state().acceptedRate, genesisRate, "storage still holds the old live rate");
+
+        // A late poke commits the print as live from its deadline, not from the poke.
+        vm.warp(t + delay + 5 hours);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintActivated(CCY, at(10_500), t);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted, "no newer print was published");
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.ALREADY_ACCEPTED));
+        state = _state();
+        assertEq(state.acceptedRate, at(10_500));
+        assertEq(state.acceptedAt, t + delay);
+        assertEq(state.acceptedPublishedAt, t);
+        assertEq(state.pendingRate, 0);
+        assertEq(state.pendingDeadline, 0);
+        assertEq(state.pendingPublishedAt, 0);
+        assertEq(state.pendingChargeWindowEnd, 0);
+        assertEq(state.pendingChargeBps, 0);
+        assertEq(state.moveAccumBps, 500, "the charge stays spent");
+        assertFalse(gate.isPending(CCY));
+    }
+
+    /// @dev A trade inside the publisher's own transaction sees only the live rate, whichever genuine
+    /// proofs it publishes and in whatever order. The newer proof replaces the older one, and the older
+    /// one can never be published again.
+    function test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint() public {
+        uint32 t0 = uint32(vm.getBlockTimestamp());
+        vm.warp(t0 + 10);
+        bytes memory older = abi.encode(proofFor(rateText(at(11_000)), t0 + 1));
+        bytes memory newer = abi.encode(proofFor(rateText(genesisRate + 1), t0 + 5));
+        SelectivePublisherProbe probe = new SelectivePublisherProbe();
+        (uint256 afterOlder, uint256 afterNewer) = probe.publishTwiceAndRead(oracle, gate, CCY, older, newer);
+        assertEq(afterOlder, genesisRate, "the older print does not price the transaction");
+        assertEq(afterNewer, genesisRate, "nor does the newer one");
+        assertEq(_state().pendingRate, genesisRate + 1, "the newer print replaced the older one");
+        assertEq(_state().pendingDeadline, t0 + 10 + delay);
+        assertEq(_state().moveAccumBps, 1, "only the newer print's move is charged");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t0 + 1, t0 + 5));
+        oracle.publishRate(CCY, older);
+        vm.warp(t0 + 10 + delay);
+        assertEq(gate.rate(CCY), genesisRate + 1);
+    }
+
+    function test_poke_aReplacementKeepsTheFirstDeadlineAndTakesBackTheReplacedCharge() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_900), t));
+        assertEq(_state().moveAccumBps, 900);
+
+        uint64 t2 = t + 30 minutes;
+        vm.warp(t2);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintAccepted(CCY, at(9_700), t2, 300, t + delay);
+        assertTrue(publish(CCY, at(9_700), t2), "a reversal in band of the live rate replaces the print");
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, at(9_700));
+        assertEq(state.pendingPublishedAt, t2);
+        assertEq(state.pendingDeadline, t + delay, "the first deadline is kept");
+        assertEq(state.pendingChargeBps, 300, "the whole move from the live rate is charged");
+        assertEq(state.moveAccumBps, 300, "the replaced charge was taken back first");
+
+        vm.warp(t + delay - 1);
+        assertEq(gate.rate(CCY), genesisRate);
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(9_700), "the replacement goes live at the first deadline");
+    }
+
+    /// @dev A replacement one wei from the live rate is still a move: it is charged one bps, rounded
+    /// up, and the total falls from the replaced print's charge to that one bps.
+    function test_poke_aReplacementBackTowardsTheLiveRateLowersTheTotal() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(11_000), t));
+        assertEq(_state().moveAccumBps, 1_000);
+        vm.warp(t + 1);
+        assertTrue(publish(CCY, genesisRate + 1, t + 1));
+        assertEq(_state().pendingChargeBps, 1);
+        assertEq(_state().moveAccumBps, 1);
+        assertEq(_state().pendingDeadline, t + delay);
+    }
+
+    function test_poke_aReplacementAcrossAWindowRolloverKeepsTheFirstDeadline() public {
+        uint64 end = _state().windowEnd;
+        uint64 t = end - 30 minutes;
+        vm.warp(t);
+        assertTrue(publish(CCY, at(10_500), t));
+        assertEq(_state().moveAccumBps, 500, "charged to the window that ends at end");
+
+        uint64 t2 = end + 10 minutes;
+        vm.warp(t2);
+        assertTrue(publish(CCY, at(10_800), t2));
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.windowEnd, end + guard.tauM, "the window rolled");
+        assertEq(state.moveAccumBps, 800, "the ended window gives nothing back and the new one pays the move");
+        assertEq(state.pendingChargeWindowEnd, end + guard.tauM);
+        assertEq(state.pendingDeadline, t + delay, "the first deadline is kept across the rollover");
+
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_800));
+    }
+
+    /// @dev A newer reading more than one band from the live rate does not replace the pending print.
+    /// The pending print goes live first, and the newer reading goes live one delay later.
+    function test_poke_aMoveBeyondTheLiveBandWaitsASecondDelay() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_900), t));
+        vm.warp(t + 10 minutes);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, at(11_200));
+        assertFalse(publish(CCY, at(11_200), t + 10 minutes), "12% from the live rate is out of band");
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, at(10_900), "a refused print leaves the pending print in place");
+        assertEq(state.pendingDeadline, t + delay);
+        assertEq(state.moveAccumBps, 900);
+
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_900), "the pending print goes live first");
+        (bool accepted,,) = gate.poke(CCY);
+        assertTrue(accepted, "the poke commits it and judges the stored newer print against it");
+        state = _state();
+        assertEq(state.acceptedRate, at(10_900));
+        assertEq(state.pendingRate, at(11_200));
+        assertEq(state.pendingDeadline, t + 2 * delay, "the newer print waits its own delay");
+        uint256 step = Math.mulDiv(at(11_200) - at(10_900), 10_000, at(10_900), Math.Rounding.Ceil);
+        assertEq(state.pendingChargeBps, step);
+        assertEq(state.moveAccumBps, 900 + step);
+
+        vm.warp(t + 2 * delay - 1);
+        assertEq(gate.rate(CCY), at(10_900));
+        vm.warp(t + 2 * delay);
+        assertEq(gate.rate(CCY), at(11_200));
+    }
+
+    function test_poke_aReplacementOverTheBudgetLeavesThePendingPrint() public {
+        assertTrue(publishLive(CCY, at(11_000), uint64(vm.getBlockTimestamp())));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
+        assertEq(_state().moveAccumBps, 2_000);
+        uint256 live = gate.rate(CCY);
+        uint256 pending = live * 10_450 / 10_000;
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, pending, t));
+        assertEq(_state().moveAccumBps, 2_450);
+
+        uint256 newer = live * 10_600 / 10_000;
+        vm.warp(t + 10 minutes);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, newer);
+        assertFalse(publish(CCY, newer, t + 10 minutes), "2,000 + 600 bps passes the 2,500 bps budget");
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, pending);
+        assertEq(state.pendingChargeBps, 450);
+        assertEq(state.moveAccumBps, 2_450, "the refused replacement takes nothing back");
+        assertEq(state.pendingDeadline, t + delay);
+    }
+
+    function test_poke_anUnchangedPrintSupersedesThePendingPrint() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_500), t));
+        uint64 t2 = t + 10 minutes;
+        vm.warp(t2);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintAccepted(CCY, genesisRate, t2, 0, t2);
+        assertTrue(publish(CCY, genesisRate, t2));
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, 0, "the pending print is gone");
+        assertEq(state.acceptedAt, t2, "the unchanged print is live at once");
+        assertEq(state.acceptedPublishedAt, t2);
+        assertEq(state.moveAccumBps, 0, "the superseded charge was taken back");
+        assertFalse(gate.isPending(CCY));
+
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), genesisRate, "the superseded print never goes live");
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t, t2));
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(at(10_500)), uint32(t))));
+    }
+
+    /// @dev A pending print does not refresh the live rate's freshness. Its own age counts from its
+    /// deadline, when it went live.
+    function test_isStale_countsFromWhenTheRateWentLive() public {
+        uint64 registeredAt = _state().acceptedAt;
+        uint64 t = registeredAt + guard.tauStale - 10 minutes;
+        vm.warp(t);
+        assertTrue(publish(CCY, at(10_500), t));
+        vm.warp(registeredAt + guard.tauStale + 1);
+        assertTrue(gate.isStale(CCY), "a pending print does not refresh the live rate");
+        assertEq(gate.rate(CCY), genesisRate);
+        vm.warp(t + delay);
+        assertFalse(gate.isStale(CCY), "the print is fresh once it is live");
+        vm.warp(t + delay + guard.tauStale);
+        assertFalse(gate.isStale(CCY));
+        vm.warp(t + delay + guard.tauStale + 1);
+        assertTrue(gate.isStale(CCY), "its age counts from its deadline");
+    }
+
+    function test_setGuard_keepsAPendingPrintAsItWasJudged() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_900), t));
+        gate.setBandBps(CCY, 500);
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_900), "a retune does not re-judge the pending print");
+    }
+
+    /// @dev Prints reach the gate in any order and at any age, including older than one it accepted.
+    /// The gate accepts only prints newer than the newest it accepted, and the rate it serves never
+    /// moves back in publication time.
+    function test_fuzz_poke_theLiveRateNeverStepsBackInPublicationTime(uint256 seed) public {
+        uint64 served = _servedPublishedAt();
+        uint64 newest = gate.lastAcceptedPublishedAt(CCY);
+        for (uint256 i = 0; i < 24; i++) {
+            uint256 r = uint256(keccak256(abi.encode(seed, i)));
+            vm.warp(vm.getBlockTimestamp() + r % (2 * delay));
+            uint64 publishedAt = uint64(vm.getBlockTimestamp() - (r >> 64) % (3 * delay));
+            uint256 liveRate = gate.rate(CCY);
+            uint256 printRate = (r >> 128) % 8 == 0 ? liveRate : liveRate * (8_800 + (r >> 136) % 2_401) / 10_000;
+            vm.mockCall(
+                address(oracle), abi.encodeCall(IOracleZk.latestPrint, (CCY)), abi.encode(printRate, publishedAt)
+            );
+            (bool accepted,,) = gate.poke(CCY);
+            if (accepted) {
+                assertGt(publishedAt, newest, "only a newer print is accepted");
+                newest = publishedAt;
+            }
+            assertEq(gate.lastAcceptedPublishedAt(CCY), newest);
+            uint64 nowServed = _servedPublishedAt();
+            assertGe(nowServed, served, "the served rate never steps back");
+            assertLe(nowServed, newest);
+            served = nowServed;
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Rebinding the source                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The old source spends 2,000 bps, then a third 10% print is stored and refused on the budget
+    /// shortly before the window ends. Returns the live rate, when it went live, and the window end.
+    function _storeARetiredPrint() internal returns (uint256 accepted, uint64 liveAt, uint32 retiredAt, uint64 end) {
+        end = _state().windowEnd;
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        vm.warp(t0 + 20);
+        assertTrue(publishLive(CCY, at(11_000), t0 + 10), "first print accepted");
+        assertTrue(publishLive(CCY, gate.rate(CCY) * 11_000 / 10_000, uint64(vm.getBlockTimestamp())));
+        accepted = gate.rate(CCY);
+        liveAt = _state().acceptedAt;
+        assertEq(_state().moveAccumBps, 2_000, "2,000 bps spent");
+        retiredAt = uint32(end - 100);
+        vm.warp(retiredAt);
+        assertFalse(publish(CCY, accepted * 11_000 / 10_000, retiredAt), "rejected on the move budget");
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, accepted * 11_000 / 10_000, "the refused print is stored");
+    }
+
+    /// @dev After the Curator retires a source, nothing it proved can become the live rate, and its
+    /// stored print does not hold back the new source.
+    function test_bindProofRequest_aRetiredPrintIsNeverJudged() public {
+        (uint256 accepted, uint64 liveAt, uint32 retiredAt, uint64 end) = _storeARetiredPrint();
+        _bindNewSource();
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, 0, "the retired print is deleted");
+        assertEq(storedAt, 0);
+        assertEq(gate.rate(CCY), accepted, "the live rate is kept");
+        assertEq(_state().acceptedAt, liveAt, "and so is its clock");
+
+        vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(accepted), retiredAt + 1)));
+
+        vm.warp(end);
+        vm.prank(makeAddr("anyone"));
+        (bool ok,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(ok, "after the window rolls there is nothing to activate");
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(gate.rate(CCY), accepted);
+        assertEq(_state().acceptedAt, liveAt, "the staleness clock does not restart");
+
+        // The new source may publish a reading older than the retired print, as long as it is newer
+        // than the live rate.
+        oracle.publishRate(CCY, abi.encode(_newSourceProof(accepted, retiredAt - 50)));
+        assertEq(_state().acceptedPublishedAt, retiredAt - 50, "an unchanged new-source print is live");
+    }
+
+    function test_bindProofRequest_aRetiredPrintCannotDelayTheStaleFallback() public {
+        (uint256 accepted, uint64 liveAt, uint32 retiredAt,) = _storeARetiredPrint();
+        _bindNewSource();
+        uint256 staleAt = uint256(liveAt) + guard.tauStale + 1;
+        uint256 lastActivation = uint256(retiredAt) + guard.tauO;
+        assertLt(lastActivation, staleAt, "the retired print would have been activatable before the stale moment");
+
+        vm.warp(lastActivation);
+        (bool ok,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(ok);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        vm.warp(staleAt);
+        assertTrue(gate.isStale(CCY), "the stale fallback starts on time");
+        assertEq(gate.rate(CCY), accepted);
+    }
+
+    function test_bindProofRequest_dropsAPendingPrintFromTheRetiredSource() public {
+        uint64 t = uint64(vm.getBlockTimestamp()) + 1 hours;
+        vm.warp(t);
+        assertTrue(publish(CCY, at(10_500), t));
+        vm.warp(t + 30 minutes);
+        _bindNewSource();
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, 0, "the pending print is dropped");
+        assertEq(state.pendingDeadline, 0);
+        assertEq(state.moveAccumBps, 0, "its charge is taken back from the open window");
+        assertEq(state.acceptedRate, genesisRate);
+        assertFalse(gate.isPending(CCY));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), 0, "the floor is the live rate's again");
+
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), genesisRate, "the dropped print never goes live");
+
+        // A reading newer than the live rate but older than the dropped print publishes.
+        oracle.publishRate(CCY, abi.encode(_newSourceProof(at(10_200), uint32(t - 1))));
+        assertEq(_state().pendingRate, at(10_200));
+        assertEq(_state().moveAccumBps, 200);
+    }
+
+    function test_bindProofRequest_atTheActivationBoundary() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_500), t));
+        uint256 snapshot = vm.snapshotState();
+
+        vm.warp(t + delay - 1);
+        _bindNewSource();
+        assertEq(gate.rate(CCY), genesisRate, "one second before the deadline the pending print is dropped");
+        assertEq(_state().moveAccumBps, 0);
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), genesisRate);
+
+        vm.revertToState(snapshot);
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_500), "at the deadline the gate already serves it");
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintActivated(CCY, at(10_500), t);
+        _bindNewSource();
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.acceptedRate, at(10_500), "a served print is kept as the live rate");
+        assertEq(state.acceptedAt, t + delay);
+        assertEq(state.pendingRate, 0);
+        assertEq(state.moveAccumBps, 500, "its charge stays spent");
+        assertEq(gate.rate(CCY), at(10_500), "the served rate does not step back");
+    }
+
+    function test_bindProofRequest_takesNoChargeBackFromAnEndedWindow() public {
+        uint64 end = _state().windowEnd;
+        uint64 t = end - 10 minutes;
+        vm.warp(t);
+        assertTrue(publish(CCY, at(10_500), t));
+        vm.warp(end + 5 minutes);
+        _bindNewSource();
+        assertEq(_state().pendingRate, 0);
+        assertEq(_state().moveAccumBps, 500, "the ended window's total is left as it was");
+        assertEq(_state().windowEnd, end);
+
+        oracle.publishRate(CCY, abi.encode(_newSourceProof(at(10_300), uint32(end + 5 minutes))));
+        assertEq(_state().moveAccumBps, 300, "the next print starts the new window from zero");
+        assertEq(_state().windowEnd, end + guard.tauM);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -471,6 +893,31 @@ contract OracleGateTest is OracleFixture {
     function _state() internal view returns (DataTypes.OracleGateState memory) {
         return gate.currencyState(CCY);
     }
+
+    /// @dev The signed time behind the rate the gate serves now.
+    function _servedPublishedAt() internal view returns (uint64) {
+        DataTypes.OracleGateState memory state = _state();
+        if (state.pendingRate != 0 && vm.getBlockTimestamp() >= state.pendingDeadline) {
+            return state.pendingPublishedAt;
+        }
+        return state.acceptedPublishedAt;
+    }
+
+    /// @dev A proof of the replacement request, signed by the same witness set.
+    function _newSourceProof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
+        string memory context = string.concat(
+            '{"contextAddress":"0x0","contextMessage":"","extractedParameters":{"rate":"',
+            rateText(rate),
+            '"},"providerHash":"0x4e2a4f1d5b0c7a1f9e5c3d2b8a6f4e1c0d9b7a5f3e1c2d4b6a8f0e2c4d6b8a0f"}'
+        );
+        return signedProof("http", NEW_REQUEST, context, timestamp);
+    }
+
+    function _bindNewSource() internal {
+        gate.bindProofRequest(
+            CCY, DataTypes.RateProofRequestParams(address(verifier), NEW_PREFIX, keccak256(bytes(NEW_REQUEST)))
+        );
+    }
 }
 
 contract OracleZeroMoveHandler is Test {
@@ -525,9 +972,8 @@ contract OracleZeroMoveInvariantTest is OracleFixture {
     function setUp() public {
         deployOracle();
         uint64 start = uint64(vm.getBlockTimestamp());
-        assertTrue(publish(CCY, at(11_000), start));
-        vm.warp(start + 1);
-        assertTrue(publish(CCY, at(12_100), start + 1));
+        assertTrue(publishLive(CCY, at(11_000), start));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
         gate.setMoveBudgetBps(CCY, 1_500);
         anchor = gate.rate(CCY);
 
@@ -548,5 +994,206 @@ contract OracleZeroMoveInvariantTest is OracleFixture {
 
     function afterInvariant() public view {
         assertGt(handler.refreshes(), 0, "the campaign refreshed the oracle");
+    }
+}
+
+/// @notice Drives the gate through real OracleZk publications: prints in and out of band, in any order
+/// newer than the gate's floor, pokes, waits across deadlines and windows, and source rebinds.
+/// @dev Every action is shaped so it cannot revert. The ghosts record what one step of the served rate
+/// looked like, so the invariants can check it after the fact.
+contract OraclePendingHandler is Test {
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant WITNESS_KEY = 0xA11CE;
+    /// @dev Prints land within this many bps of the served rate, wider than the shipped 1,000 bps band.
+    uint256 internal constant SPREAD_BPS = 1_500;
+    /// @dev The oldest print the handler publishes, in seconds; prints older than tauO are refused anyway.
+    uint256 internal constant MAX_AGE = 2 hours;
+    /// @dev The longest gap between the two prints of a pair, well inside the activation delay.
+    uint256 internal constant MAX_GAP = 30 minutes;
+    string internal constant ALT_REQUEST =
+        '{"method":"GET","url":"https://www.centralbank.go.ke/api/v2/usd","responseMatches":[]}';
+
+    OracleGate internal immutable i_gate;
+    OracleZk internal immutable i_zk;
+    Reclaim internal immutable i_verifier;
+    bytes32 internal immutable i_currency;
+    address internal immutable i_curator;
+    string internal s_url;
+    string internal s_request;
+    bool internal s_onAlt;
+
+    uint256 public servedRate;
+    uint64 public servedPublishedAt;
+    uint256 public steps;
+    uint256 public bandBreaches;
+    uint256 public stepBacks;
+    uint256 public replacements;
+    uint256 public rejections;
+    uint256 public rebinds;
+
+    constructor(
+        OracleGate _gate,
+        Reclaim _verifier,
+        bytes32 _currency,
+        address _curator,
+        string memory _url,
+        string memory _request
+    ) {
+        i_gate = _gate;
+        i_zk = OracleZk(_gate.zk());
+        i_verifier = _verifier;
+        i_currency = _currency;
+        i_curator = _curator;
+        s_url = _url;
+        s_request = _request;
+        (servedRate, servedPublishedAt) = _served();
+    }
+
+    function publish(uint256 rateSeed, uint256 ageSeed) external {
+        _publish(rateSeed, ageSeed);
+        _observe();
+    }
+
+    /// @dev A print, then a newer reading a few minutes later, inside the first one's delay.
+    function publishPair(uint256 rateSeed, uint256 newerRateSeed, uint256 gapSeed) external {
+        _publish(rateSeed, type(uint256).max);
+        _observe();
+        vm.warp(vm.getBlockTimestamp() + bound(gapSeed, 1, MAX_GAP));
+        _publish(newerRateSeed, type(uint256).max);
+        _observe();
+    }
+
+    function _publish(uint256 rateSeed, uint256 ageSeed) internal {
+        uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
+        if (vm.getBlockTimestamp() <= floor) vm.warp(uint256(floor) + 1);
+        // Mostly fresh prints: no older than MAX_AGE, and always newer than the floor.
+        uint256 oldest = Math.max(uint256(floor) + 1, vm.getBlockTimestamp() - MAX_AGE);
+        uint64 publishedAt = uint64(bound(ageSeed, oldest, vm.getBlockTimestamp()));
+        uint256 printRate = servedRate * bound(rateSeed, BPS - SPREAD_BPS, BPS + SPREAD_BPS) / BPS;
+        DataTypes.OracleGateState memory before = i_gate.currencyState(i_currency);
+        bool replacing = before.pendingRate != 0 && vm.getBlockTimestamp() < before.pendingDeadline;
+
+        i_zk.publishRate(i_currency, abi.encode(_proof(printRate, uint32(publishedAt))));
+
+        if (i_gate.lastAcceptedPublishedAt(i_currency) != publishedAt) rejections++;
+        else if (replacing && i_gate.currencyState(i_currency).pendingRate != 0) replacements++;
+    }
+
+    function poke() external {
+        i_gate.poke(i_currency);
+        _observe();
+    }
+
+    function wait(uint256 seed) external {
+        vm.warp(vm.getBlockTimestamp() + bound(seed, 1, 6 hours));
+        _observe();
+    }
+
+    function rebind() external {
+        s_onAlt = !s_onAlt;
+        bytes32 hash = keccak256(bytes(s_onAlt ? ALT_REQUEST : s_request));
+        vm.prank(i_curator);
+        i_gate.bindProofRequest(i_currency, DataTypes.RateProofRequestParams(address(i_verifier), s_url, hash));
+        rebinds++;
+        _observe();
+    }
+
+    /// @dev Records one step of the served rate: it must stay within one band of the rate it replaced and
+    /// must never move back in publication time.
+    function _observe() internal {
+        (uint256 rate, uint64 publishedAt) = _served();
+        if (publishedAt < servedPublishedAt) stepBacks++;
+        if (rate != servedRate) {
+            steps++;
+            uint256 deviation = rate > servedRate ? rate - servedRate : servedRate - rate;
+            uint64 bandBps = i_gate.currencyState(i_currency).guard.bandBps;
+            if (deviation > Math.mulDiv(servedRate, bandBps, BPS)) bandBreaches++;
+        }
+        (servedRate, servedPublishedAt) = (rate, publishedAt);
+    }
+
+    function _served() internal view returns (uint256 rate, uint64 publishedAt) {
+        DataTypes.OracleGateState memory state = i_gate.currencyState(i_currency);
+        if (state.pendingRate != 0 && vm.getBlockTimestamp() >= state.pendingDeadline) {
+            return (state.pendingRate, state.pendingPublishedAt);
+        }
+        return (state.acceptedRate, state.acceptedPublishedAt);
+    }
+
+    function _proof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory proof) {
+        string memory context = string.concat('{"extractedParameters":{"rate":"', _rateText(rate), '"}}');
+        proof.claimInfo = Claims.ClaimInfo("http", s_onAlt ? ALT_REQUEST : s_request, context);
+        proof.signedClaim.claim = Claims.CompleteClaimData({
+            identifier: Claims.hashClaimInfo(proof.claimInfo),
+            owner: address(this),
+            timestampS: timestamp,
+            epoch: i_verifier.currentEpoch()
+        });
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 sig) = vm.sign(WITNESS_KEY, digest);
+        proof.signedClaim.signatures = new bytes[](1);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, sig, v);
+    }
+
+    function _rateText(uint256 wad) internal pure returns (string memory) {
+        bytes memory fraction = bytes(vm.toString(wad % 1e18 + 1e18));
+        bytes memory digits = new bytes(18);
+        for (uint256 i = 0; i < 18; i++) {
+            digits[i] = fraction[i + 1];
+        }
+        return string.concat(vm.toString(wad / 1e18), ".", string(digits));
+    }
+}
+
+/// forge-config: default.invariant.fail-on-revert = true
+/// forge-config: pr.invariant.fail-on-revert = true
+/// forge-config: ci.invariant.fail-on-revert = true
+/// forge-config: nightly.invariant.fail-on-revert = true
+/// forge-config: debug.invariant.fail-on-revert = true
+contract OraclePendingInvariantTest is OracleFixture {
+    OraclePendingHandler internal handler;
+
+    function setUp() public {
+        deployOracle();
+        handler = new OraclePendingHandler(gate, verifier, CCY, address(this), url, request);
+        bytes4[] memory selectors = new bytes4[](5);
+        selectors[0] = OraclePendingHandler.publish.selector;
+        selectors[1] = OraclePendingHandler.publishPair.selector;
+        selectors[2] = OraclePendingHandler.poke.selector;
+        selectors[3] = OraclePendingHandler.wait.selector;
+        selectors[4] = OraclePendingHandler.rebind.selector;
+        targetContract(address(handler));
+        targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
+    }
+
+    function invariant_aWindowNeverSpendsMoreThanItsBudget() public view {
+        DataTypes.OracleGateState memory state = gate.currencyState(CCY);
+        assertLe(state.moveAccumBps, state.guard.moveBudgetBps);
+    }
+
+    function invariant_oneActivationMovesTheLiveRateByAtMostOneBand() public view {
+        assertEq(handler.bandBreaches(), 0, "a served step passed the band");
+        DataTypes.OracleGateState memory state = gate.currencyState(CCY);
+        if (state.pendingRate == 0) return;
+        uint256 live = state.acceptedRate;
+        uint256 deviation = state.pendingRate > live ? state.pendingRate - live : live - state.pendingRate;
+        assertLe(deviation, Math.mulDiv(live, state.guard.bandBps, 10_000), "the pending print is in band");
+        assertEq(state.pendingChargeBps, Math.mulDiv(deviation, 10_000, live, Math.Rounding.Ceil));
+    }
+
+    function invariant_theLiveRateNeverGoesBackInPublicationTime() public view {
+        assertEq(handler.stepBacks(), 0, "the served rate moved back in publication time");
+        DataTypes.OracleGateState memory state = gate.currencyState(CCY);
+        if (state.pendingRate != 0) assertGt(state.pendingPublishedAt, state.acceptedPublishedAt);
+    }
+
+    function afterInvariant() public view {
+        assertGt(handler.steps(), 0, "the campaign moved the served rate");
+        assertGt(handler.replacements(), 0, "the campaign replaced a pending print");
+        assertGt(handler.rejections(), 0, "the campaign saw a refused print");
+        assertGt(handler.rebinds(), 0, "the campaign rebound the source");
     }
 }

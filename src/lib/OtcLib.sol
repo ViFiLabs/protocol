@@ -6,6 +6,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
@@ -89,8 +90,8 @@ library OtcLib {
     /// @notice The branch expansion tries first: fills as much of usdIn as the parked FT allows. Returns
     /// the USDC filled and the FT delivered; the core sends the rest through VARQ
     /// @dev Fills only when the fill rate gives more FT per USD than the supply ratio; equality does not
-    /// fill. A zero return is a fall-through, not a refusal: no premium set, a stale rate, the trigger not
-    /// crossed, or the parked FT at or below its floor. The fill never sells the parked FT below its
+    /// fill. A zero return is a fall-through, not a refusal: no premium set, a stale rate, a pending oracle
+    /// print, the trigger not crossed, or the parked FT at or below its floor. The fill never sells the parked FT below its
     /// floor. It books the fill and moves no tokens; the core collects and pays the whole swap once
     function tryForward(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
@@ -116,8 +117,8 @@ library OtcLib {
         uint256 premiumLimit = otcOf[ccy].premiumLimit;
         if (premiumLimit == 0) return (0, 0);
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
-        // A stale rate falls to the normal path, as in _tryForward.
-        if (c.rateSource.isStale(ccy)) return (0, 0);
+        // A rate the desk does not fill at falls to the normal path, as in _tryForward.
+        if (_rateClosed(c, ccy)) return (0, 0);
         uint256 p = c.rateSource.rate(ccy) + premiumLimit;
         uint256 usdIn = VARQMath.grossUp(Math.mulDiv(ftOut, 1e6, p, Math.Rounding.Ceil), c.gamma);
         (filled, otcFt) = _tryForward(otcOf, rentPerShare, currencies, ccy, usdIn);
@@ -143,8 +144,9 @@ library OtcLib {
             if (o.premiumLimit == 0) return (0, 0);
 
             c = CoreLib.currency(currencies, ccy);
-            // The premium is over a live oracle rate; on a stale rate the fill falls to the normal path.
-            if (c.rateSource.isStale(ccy)) return (0, 0);
+            // The premium is over a fresh oracle rate with no newer print waiting; otherwise the fill falls
+            // to the normal path.
+            if (_rateClosed(c, ccy)) return (0, 0);
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (0, 0);
 
@@ -214,8 +216,8 @@ library OtcLib {
         uint256 premiumLimit = otcOf[ccy].premiumLimit;
         if (premiumLimit == 0) return (0, 0);
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
-        // A stale rate falls to the normal path, as in _tryForward.
-        if (c.rateSource.isStale(ccy)) return (0, 0);
+        // A rate the desk does not fill at falls to the normal path, as in _tryForward.
+        if (_rateClosed(c, ccy)) return (0, 0);
         uint256 p = c.rateSource.rate(ccy) + premiumLimit;
         uint256 fiatIn = Math.mulDiv(VARQMath.grossUp(usdcOut, c.gamma), p, 1e6, Math.Rounding.Ceil);
         (filled, otcUsdc) = _tryReverse(otcOf, rentPerShare, currencies, ccy, fiatIn);
@@ -240,8 +242,8 @@ library OtcLib {
             if (o.premiumLimit == 0) return (0, 0);
 
             c = CoreLib.currency(currencies, ccy);
-            // A stale rate falls to the normal path, as in _tryForward.
-            if (c.rateSource.isStale(ccy)) return (0, 0);
+            // A rate the desk does not fill at falls to the normal path, as in _tryForward.
+            if (_rateClosed(c, ccy)) return (0, 0);
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p >= CoreLib.pR(c)) return (0, 0);
 
@@ -283,6 +285,14 @@ library OtcLib {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Internals                         */
     /*.•°:°.´+˚.*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+
+    /// @dev True when the desk must not fill: the rate is stale, or an accepted print is pending. A print
+    /// counts as pending until a poke commits it, also after its deadline, so the desk never fills at a
+    /// rate that a newer accepted print is about to replace
+    function _rateClosed(DataTypes.Currency storage c, bytes32 ccy) private view returns (bool) {
+        IRateSource source = c.rateSource;
+        return source.isStale(ccy) || source.isPending(ccy);
+    }
 
     /// @dev The parked FT a forward fill may not sell below: floorZF of the genesis parked FT, recomputed
     /// from the currency's registration parameters rather than stored

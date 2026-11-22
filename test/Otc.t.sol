@@ -14,6 +14,7 @@ import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
 
 /// @notice Canon's OTC routing (call 2026-09-23): the shared entry branches into the parked-book
 /// rows on a strict, direction-aware trigger, prices at the effective FMR, and never takes a
@@ -365,6 +366,83 @@ contract OtcTest is ForkFixture {
         _asRouter(id, fiatIn, user, false);
         assertLt(meta.currency(id).zF - zFBefore, fiatIn, "the parked book took no fill, only the D111 leftover");
         assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
+    }
+
+    /// @dev The desk does not fill while an accepted print waits, so it never fills at a rate a newer
+    /// print is about to replace. The print counts as pending until a poke commits it: at its deadline the
+    /// gate already serves it, and the desk still waits for the commit.
+    function test_expansion_fallsThroughWhileAPrintIsPending() public {
+        meta.setOtcPremiumLimit(id, 1e21);
+        assertGt(_fmr(id), _pR(meta, id), "not vacuous: the trigger would fire");
+        _bindTestWitness(id);
+        uint32 t = uint32(vm.getBlockTimestamp());
+        uint256 newRate = oracleGate.rate(id) * 10_100 / 10_000;
+        OracleZk(oracleGate.zk()).publishRate(id, _testRateProof(id, newRate, t));
+        assertTrue(oracleGate.isPending(id), "the print is pending");
+
+        _assertForwardFallsThrough();
+        vm.warp(uint256(t) + oracleGate.ACTIVATION_DELAY());
+        assertEq(oracleGate.rate(id), newRate, "at the deadline the gate serves the print");
+        assertTrue(oracleGate.isPending(id), "and it is still pending until a poke");
+        _assertForwardFallsThrough();
+
+        oracleGate.poke(id);
+        assertFalse(oracleGate.isPending(id));
+        uint256 zFBefore = meta.currency(id).zF;
+        _asRouter(id, 1_000e6, user, true);
+        assertLt(meta.currency(id).zF, zFBefore, "after the commit the desk fills again");
+    }
+
+    function test_contraction_fallsThroughWhileAPrintIsPending() public {
+        meta.setOtcPremiumLimit(id, 1e18);
+        meta.pushToHub(id, 40_000e6);
+        uint256 pRNow = _pR(meta, id);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+        assertLt(_fmr(id), pRNow, "not vacuous: the mirror trigger would fire");
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isPending.selector), abi.encode(true));
+
+        uint256 hUBefore = meta.currency(id).hU;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e18, user, false);
+        assertEq(meta.currency(id).hU, hUBefore, "the Hub paid no fill");
+        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
+    }
+
+    /// @dev Both exact-output doors read the same rate as the exact-input fills, so both stand aside too.
+    function test_exactOut_fallsThroughWhileAPrintIsPending() public {
+        meta.setOtcPremiumLimit(id, 1e21);
+        fundUSDC(address(router), 20_000e6);
+        uint256 hUBefore = meta.currency(id).hU;
+        uint256 snapshot = vm.snapshotState();
+        router.expand(id, int256(100e18), user);
+        assertGt(meta.currency(id).hU, hUBefore, "control: with no print pending the forward door fills");
+        vm.revertToState(snapshot);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isPending.selector), abi.encode(true));
+        router.expand(id, int256(100e18), user);
+        assertEq(meta.currency(id).hU, hUBefore, "the forward exact-output door booked no fill into the Hub");
+        vm.clearMockedCalls();
+
+        meta.setOtcPremiumLimit(id, 1e18);
+        meta.pushToHub(id, 40_000e6);
+        uint256 pRNow = _pR(meta, id);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+        deal(address(meta.currency(id).ft), address(router), 100_000e18);
+        hUBefore = meta.currency(id).hU;
+        snapshot = vm.snapshotState();
+        router.contract_(id, int256(10e6), user);
+        assertLt(meta.currency(id).hU, hUBefore, "control: with no print pending the reverse door fills");
+        vm.revertToState(snapshot);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isPending.selector), abi.encode(true));
+        router.contract_(id, int256(10e6), user);
+        assertEq(meta.currency(id).hU, hUBefore, "the reverse exact-output door stands aside");
+    }
+
+    function _assertForwardFallsThrough() internal {
+        uint256 zFBefore = meta.currency(id).zF;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e6, user, true);
+        assertEq(meta.currency(id).zF, zFBefore, "the parked book is untouched");
+        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path minted");
     }
 
     /// @notice The reverse fill's fee rounds UP too: `OtcLib._bookReverse` derives

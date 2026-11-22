@@ -49,6 +49,8 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             Errors.OracleZk__InvalidProofRequest()
         );
         s_proofRequests[currencyId] = request;
+        // A print proven under the replaced request must not be judged again or hold back the new source.
+        delete s_prints[currencyId];
         emit IOracleZk.ProofRequestBound(currencyId, request.verifier, request.trustedUrlPrefix, request.parametersHash);
     }
 
@@ -71,10 +73,10 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         uint256 rate = ReclaimProofUtils.parseRate(rawRate);
         uint64 publishedAt = proof.signedClaim.claim.timestampS;
         require(publishedAt != 0 && publishedAt <= block.timestamp, Errors.OracleZk__InvalidTimestamp());
-        require(
-            publishedAt > s_prints[currencyId].publishedAt,
-            Errors.OracleZk__ProofNotNewer(publishedAt, s_prints[currencyId].publishedAt)
-        );
+        // Proofs are ordered against the newest print the gate accepted, pending or live, not against the
+        // stored print. A stored print the gate rejected must not block an older proof it has not judged.
+        uint64 floor = IOracleGate(i_gate).lastAcceptedPublishedAt(currencyId);
+        require(publishedAt > floor, Errors.OracleZk__ProofNotNewer(publishedAt, floor));
         // The verifier takes its witnesses from whatever epoch the claim names, so a witness set it has
         // retired could still sign a fresh claim. Only its current epoch may authorize a print.
         uint32 epoch = Reclaim(request.verifier).currentEpoch();
@@ -83,7 +85,8 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             Errors.OracleZk__ClaimEpochNotCurrent(proof.signedClaim.claim.epoch, epoch)
         );
 
-        // A signed timestamp is part of the claim. Strict increase prevents replay per currency.
+        // A signed timestamp is part of the claim, so an accepted print can never be published again. A
+        // rejected one can, and the gate judges it again, as a poke would.
         // forge-lint: disable-next-line(unsafe-typecast) , parseRate refuses zero and anything above uint128, so the cast is exact
         s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt);
         _verify(request.verifier, proof);

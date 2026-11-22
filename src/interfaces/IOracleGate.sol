@@ -4,21 +4,34 @@ pragma solidity 0.8.30;
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
-/// @notice Interface for the oracle gate, which judges proven prints and holds each currency's accepted rate
+/// @notice Interface for the oracle gate, which judges proven prints and holds each currency's live rate
+/// @dev An accepted print waits ACTIVATION_DELAY before the gate serves it, so a print published inside a
+/// transaction never prices that transaction. A print that does not change the rate goes live at once
 interface IOracleGate is IRateSource {
     /// @notice Emitted when the gate admits a currency at its governance genesis rate
     /// @param currencyId The currency, as keccak256(bytes(currencyName))
     /// @param genesisRate Fiat per USD, WAD. Not a proven print
     event OracleCurrencyRegistered(bytes32 indexed currencyId, uint256 genesisRate);
 
-    /// @notice Emitted when the gate accepts a proven print as the currency's rate
+    /// @notice Emitted when the gate accepts a proven print, as the pending print or, if unchanged, as the
+    /// live rate
     /// @param currencyId The currency
     /// @param rate The accepted rate, fiat per USD, WAD
     /// @param publishedAt The proof's signed observation time, Unix seconds
-    /// @param windowTotal The move spent in the current window after this print, in bps
-    event PrintAccepted(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 windowTotal);
+    /// @param windowTotal The move charged in the current window after this print, in bps
+    /// @param activatesAt When the gate starts to serve the print, Unix seconds; now for an unchanged print
+    event PrintAccepted(
+        bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 windowTotal, uint256 activatesAt
+    );
 
-    /// @notice Emitted when the gate judges a proven print and keeps the last accepted rate
+    /// @notice Emitted when a poke commits a pending print whose delay has passed as the live rate
+    /// @dev The views serve the print from its deadline on, before this event
+    /// @param currencyId The currency
+    /// @param rate The live rate, fiat per USD, WAD
+    /// @param publishedAt The print's signed observation time, Unix seconds
+    event PrintActivated(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt);
+
+    /// @notice Emitted when the gate judges a proven print and keeps its live rate and any pending print
     /// @param currencyId The currency
     /// @param reason Which guard check refused it
     /// @param offeredRate The refused print, fiat per USD, WAD; zero for NO_PRINT
@@ -30,12 +43,12 @@ interface IOracleGate is IRateSource {
     /// @param moveBudgetBps The maximum sum of moves per window, in bps
     /// @param tauO The maximum print age, in seconds
     /// @param tauM The move window length, in seconds
-    /// @param tauStale The acceptance age after which the rate is stale, in seconds
+    /// @param tauStale The live age after which the rate is stale, in seconds
     event GuardTuned(
         bytes32 indexed currencyId, uint256 bandBps, uint256 moveBudgetBps, uint256 tauO, uint256 tauM, uint256 tauStale
     );
 
-    /// @notice Admits a currency, seeding its accepted rate and guard. No proof is needed
+    /// @notice Admits a currency, seeding its live rate and guard. No proof is needed
     /// @dev Curator only, one call per currency. The genesis rate is a governance decision taken as given,
     /// and it starts the staleness clock now, so a currency with no accepted proof degrades after tauStale.
     /// Proofs can move the rate only after bindProofRequest
@@ -49,69 +62,92 @@ interface IOracleGate is IRateSource {
     /// @dev Curator only. A later call replaces the request, so a currency survives its source changing its
     /// API. Only a proof of the exact bound request can publish, so a submitter cannot pick another number
     /// from the same site. Until the first call, OracleZk refuses every publish for the currency and the gate
-    /// holds the genesis rate. The factory admits a currency only once this is bound (isBound)
+    /// holds the genesis rate. The factory admits a currency only once this is bound (isBound). Each call
+    /// deletes OracleZk's stored print and the gate's pending print, and takes the pending print's charge
+    /// back if its window is still open. It keeps the live rate and its clock, including a pending print
+    /// whose delay has passed, which the gate already serves. A new proof must then be newer than the live rate
     /// @param currencyId The registered currency
     /// @param request The Reclaim verifier, the HTTPS prefix, and the hash of the exact request JSON
     function bindProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request) external;
 
-    /// @notice Judges a currency's latest published print, accepting it or holding the last rate
+    /// @notice Commits a pending print whose delay has passed, then judges the currency's latest published
+    /// print against the live rate
     /// @dev Permissionless. The gate reads the print from its own OracleZk, so a caller cannot supply a rate;
     /// it can only ask the gate to judge a print that is already proven. OracleZk.publishRate calls this in
-    /// the publishing transaction, and anyone may call it again, for example after a Curator retune, to
-    /// re-judge a rejected print. A newer unchanged print can refresh freshness without spending budget.
-    /// Reverts only for an unregistered currency. A rejected print changes no state
+    /// the publishing transaction. Anyone may call it again: after a Curator retune to re-judge a rejected
+    /// print, or after a deadline to commit the pending print, which the OTC desk waits for. The band and
+    /// the move budget are measured from the live rate. An accepted print becomes the pending print and goes
+    /// live ACTIVATION_DELAY later. A newer accepted print replaces the pending one and keeps its deadline;
+    /// the replaced print's charge is taken back first if its window is still open. A print that fails
+    /// leaves the pending print in place, and a later poke judges it against that print once it is live. A
+    /// newer unchanged print goes live at once, refreshes freshness without spending budget and replaces any
+    /// pending print. Reverts only for an unregistered currency. A rejected print changes no state other
+    /// than the commit
     /// @param currencyId The registered currency
-    /// @return accepted True when the print passed the freshness, band and move-budget checks
-    /// @return newRate The accepted rate, fiat per USD, WAD; zero when rejected. A proof establishes where a
-    /// rate came from, not that it is correct
+    /// @return accepted True when the print passed the freshness, band and move-budget checks. False with
+    /// ALREADY_ACCEPTED when no newer print exists, also for a poke that only commits a pending print
+    /// @return newRate The accepted rate, fiat per USD, WAD; zero when rejected. Unless it equals the live
+    /// rate, the gate serves it only from the deadline in PrintAccepted. A proof establishes where a rate
+    /// came from, not that it is correct
     /// @return reason Why the print was rejected; NONE on acceptance
     function poke(bytes32 currencyId) external returns (bool accepted, uint256 newRate, DataTypes.RejectReason reason);
 
     /// @notice Sets all of a currency's guard values at once, within their compiled bounds
-    /// @dev Curator only. Keeps the accepted rate, the clock, the spent budget and the current window end. A
+    /// @dev Curator only. Keeps the live rate, the clock, the spent budget and the current window end. A
     /// changed tauM applies after the current window. No tuning call clears spent budget. A spent budget can
-    /// leave the currency stale when tauM plus tauO exceeds tauStale
+    /// leave the currency stale when tauM plus tauO exceeds tauStale. A pending print stays pending as it was
+    /// judged and goes live at its deadline; the new guard applies to the next print
     /// @param currencyId The registered currency
     /// @param limits The bps limits and durations in seconds. tauStale must exceed tauO and the
     /// per-print band must fit within the move budget
     function setGuard(bytes32 currencyId, DataTypes.OracleGuardParams calldata limits) external;
 
     /// @notice Sets a currency's per-print band within its compiled bounds
-    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
+    /// @dev Curator only. Does not clear the spent move budget or restart the live clock
     /// @param currencyId The registered currency
     /// @param bandBps The maximum absolute change of one print, in bps, at most the move budget
     function setBandBps(bytes32 currencyId, uint64 bandBps) external;
 
     /// @notice Sets a currency's move budget within its compiled bounds
-    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
+    /// @dev Curator only. Does not clear the spent move budget or restart the live clock
     /// @param currencyId The registered currency
     /// @param moveBudgetBps The maximum total absolute change per window, in bps, at least the per-print band
     function setMoveBudgetBps(bytes32 currencyId, uint64 moveBudgetBps) external;
 
     /// @notice Sets a currency's maximum observation age within its compiled bounds
-    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
+    /// @dev Curator only. Does not clear the spent move budget or restart the live clock
     /// @param currencyId The registered currency
     /// @param tauO The maximum signed observation age, in seconds
     function setTauO(bytes32 currencyId, uint64 tauO) external;
 
     /// @notice Sets a currency's move window within its compiled bounds
-    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time. A spent budget
+    /// @dev Curator only. Does not clear the spent move budget or restart the live clock. A spent budget
     /// can leave the currency stale when tauM plus tauO exceeds tauStale
     /// @param currencyId The registered currency
     /// @param tauM The length of future fixed windows, in seconds
     function setTauM(bytes32 currencyId, uint64 tauM) external;
 
     /// @notice Sets a currency's staleness bound within its compiled bounds
-    /// @dev Curator only. Does not clear the spent move budget or refresh the acceptance time
+    /// @dev Curator only. Does not clear the spent move budget or restart the live clock
     /// @param currencyId The registered currency
-    /// @param tauStale The maximum acceptance age before funding degrades, in seconds
+    /// @param tauStale The maximum live age before funding degrades, in seconds
     function setTauStale(bytes32 currencyId, uint64 tauStale) external;
 
-    /// @notice Returns a currency's full gate state: guard, anchor, clock and move window
-    /// @dev The accepted rate may be stale; check isStale before trusting it for funding
+    /// @notice Returns a currency's full stored gate state: guard, live rate, pending print, clock and move
+    /// window
+    /// @dev Raw storage, not the served rate. Once a pending print's deadline has passed, rate and isStale
+    /// serve it while these fields still show it as pending, until a poke commits it. Read rate and isStale
+    /// for pricing and funding
     /// @param currencyId The currency
     /// @return state The stored state; all zero if the currency is not registered
     function currencyState(bytes32 currencyId) external view returns (DataTypes.OracleGateState memory state);
+
+    /// @notice Returns the signed time of the newest print the gate has accepted, pending or live
+    /// @dev OracleZk refuses a proof that is not newer than this, so a print the gate rejected never blocks
+    /// an older proof the gate has not judged
+    /// @param currencyId The currency
+    /// @return publishedAt Unix seconds; zero before the first accepted print
+    function lastAcceptedPublishedAt(bytes32 currencyId) external view returns (uint64 publishedAt);
 
     /// @notice Returns the chain's OracleZk, deployed by this gate's constructor
     /// @return value The OracleZk address

@@ -61,7 +61,12 @@ contract OracleGate is OracleGateStorage {
             acceptedPublishedAt: 0,
             // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + tauM addition is checked uint64 arithmetic
             windowEnd: uint64(block.timestamp) + limits.tauM,
-            moveAccumBps: 0
+            moveAccumBps: 0,
+            pendingRate: 0,
+            pendingDeadline: 0,
+            pendingPublishedAt: 0,
+            pendingChargeWindowEnd: 0,
+            pendingChargeBps: 0
         });
         emit IOracleGate.OracleCurrencyRegistered(currencyId, genesisRate);
         emit IOracleGate.GuardTuned(
@@ -74,23 +79,32 @@ contract OracleGate is OracleGateStorage {
         external
         onlyGovernance
     {
-        _registered(currencyId);
-        // This gate's own OracleZk validates the request and replaces any earlier one.
+        DataTypes.OracleGateState storage state = _registered(currencyId);
+        // A pending print whose delay has passed is already the served rate, so it stays as the live rate.
+        // One still inside its delay came from the old request and must never go live, so it is dropped.
+        _activate(currencyId, state);
+        _dropPending(state);
+        // This gate's own OracleZk validates the request, replaces any earlier one and drops its stored print.
         IOracleZk(i_zk).registerProofRequest(currencyId, request);
     }
 
     /// @inheritdoc IOracleGate
     function poke(bytes32 currencyId) external returns (bool accepted, uint256 newRate, DataTypes.RejectReason reason) {
         DataTypes.OracleGateState storage state = _registered(currencyId);
+        // A pending print whose delay has passed is already the served rate. It becomes the live rate the
+        // next print is judged against.
+        _activate(currencyId, state);
         (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
         if (printRate == 0) return _reject(currencyId, DataTypes.RejectReason.NO_PRINT, 0);
         // One print is judged once; a second poke must not spend the move budget again.
-        if (publishedAt <= state.acceptedPublishedAt) {
+        if (publishedAt <= _lastAcceptedPublishedAt(state)) {
             return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
         }
         if (block.timestamp - publishedAt > state.guard.tauO) {
             return _reject(currencyId, DataTypes.RejectReason.STALE_PUBLICATION, printRate);
         }
+        // A print that would replace a pending one is still measured from the live rate. Measured from the
+        // pending print instead, a chain of replacements could move the live rate by many bands at once.
         uint256 anchor = state.acceptedRate;
         uint256 deviation = printRate > anchor ? printRate - anchor : anchor - printRate;
         // The band check runs before the mulDiv below, which keeps moveBps bounded for any print.
@@ -99,7 +113,8 @@ contract OracleGate is OracleGateStorage {
         }
         uint256 moveBps = Math.mulDiv(deviation, BPS, anchor, Math.Rounding.Ceil);
         uint256 currentAccum = block.timestamp >= state.windowEnd ? 0 : state.moveAccumBps;
-        uint256 nextAccum = currentAccum + moveBps;
+        // A replacement first takes the replaced print's charge back, so a window pays once per activation.
+        uint256 nextAccum = currentAccum - _pendingChargeInWindow(state) + moveBps;
         // A retune can leave the budget below the movement already spent in this window. A print with
         // no movement still passes and refreshes freshness, so a steady rate keeps the currency fresh.
         // Any move is refused until the window ends, and the spent total is kept until then.
@@ -110,12 +125,28 @@ contract OracleGate is OracleGateStorage {
         _rollWindow(state);
         // forge-lint: disable-next-line(unsafe-typecast) , a nonzero move passed the budget check and a zero move preserves a previously capped sum
         state.moveAccumBps = uint64(nextAccum);
+        if (moveBps == 0) {
+            // An unchanged rate moves no price, so it refreshes the live rate at once and supersedes any
+            // pending print, whose charge was taken back above.
+            _clearPending(state);
+            // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
+            state.acceptedAt = uint64(block.timestamp);
+            state.acceptedPublishedAt = publishedAt;
+            emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, nextAccum, block.timestamp);
+            return (true, printRate, DataTypes.RejectReason.NONE);
+        }
+        // A replacement keeps the first pending print's deadline, so newer prints cannot postpone activation.
+        if (state.pendingRate == 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + ACTIVATION_DELAY addition is checked uint64 arithmetic
+            state.pendingDeadline = uint64(block.timestamp) + ACTIVATION_DELAY;
+        }
         // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
-        state.acceptedRate = uint128(printRate);
-        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
-        state.acceptedAt = uint64(block.timestamp);
-        state.acceptedPublishedAt = publishedAt;
-        emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, nextAccum);
+        state.pendingRate = uint128(printRate);
+        state.pendingPublishedAt = publishedAt;
+        state.pendingChargeWindowEnd = state.windowEnd;
+        // forge-lint: disable-next-line(unsafe-typecast) , moveBps passed the band check, so it is at most BAND_BPS_MAX
+        state.pendingChargeBps = uint32(moveBps);
+        emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, nextAccum, state.pendingDeadline);
         return (true, printRate, DataTypes.RejectReason.NONE);
     }
 
@@ -164,14 +195,25 @@ contract OracleGate is OracleGateStorage {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IRateSource
-    function rate(bytes32 currencyId) external view returns (uint256) {
-        return s_states[currencyId].acceptedRate;
+    function rate(bytes32 currencyId) external view returns (uint256 value) {
+        (value,) = _live(s_states[currencyId]);
     }
 
     /// @inheritdoc IRateSource
     function isStale(bytes32 currencyId) external view returns (bool) {
         DataTypes.OracleGateState storage state = s_states[currencyId];
-        return block.timestamp - state.acceptedAt > state.guard.tauStale;
+        (, uint256 liveAt) = _live(state);
+        return block.timestamp - liveAt > state.guard.tauStale;
+    }
+
+    /// @inheritdoc IRateSource
+    function isPending(bytes32 currencyId) external view returns (bool) {
+        return s_states[currencyId].pendingRate != 0;
+    }
+
+    /// @inheritdoc IOracleGate
+    function lastAcceptedPublishedAt(bytes32 currencyId) external view returns (uint64) {
+        return _lastAcceptedPublishedAt(s_states[currencyId]);
     }
 
     /// @inheritdoc IOracleGate
@@ -215,6 +257,56 @@ contract OracleGate is OracleGateStorage {
         uint256 windows = (block.timestamp - windowEnd) / state.guard.tauM + 1;
         // forge-lint: disable-next-line(unsafe-typecast) , the new end is at most one tauM past block.timestamp
         state.windowEnd = windowEnd + uint64(windows * state.guard.tauM);
+    }
+
+    /// @dev Makes a pending print whose delay has passed the live rate. It went live at its deadline, which
+    /// is what the views already served, so the clock starts there.
+    function _activate(bytes32 currencyId, DataTypes.OracleGateState storage state) internal {
+        uint128 pendingRate = state.pendingRate;
+        if (pendingRate == 0 || block.timestamp < state.pendingDeadline) return;
+        uint64 publishedAt = state.pendingPublishedAt;
+        state.acceptedRate = pendingRate;
+        state.acceptedAt = state.pendingDeadline;
+        state.acceptedPublishedAt = publishedAt;
+        _clearPending(state);
+        emit IOracleGate.PrintActivated(currencyId, pendingRate, publishedAt);
+    }
+
+    /// @dev Drops a pending print and takes its charge back out of the window that holds it.
+    function _dropPending(DataTypes.OracleGateState storage state) internal {
+        if (state.pendingRate == 0) return;
+        // forge-lint: disable-next-line(unsafe-typecast) , the charge sits inside the current window's total, so the difference fits
+        state.moveAccumBps = uint64(state.moveAccumBps - _pendingChargeInWindow(state));
+        _clearPending(state);
+    }
+
+    function _clearPending(DataTypes.OracleGateState storage state) internal {
+        state.pendingRate = 0;
+        state.pendingDeadline = 0;
+        state.pendingPublishedAt = 0;
+        state.pendingChargeWindowEnd = 0;
+        state.pendingChargeBps = 0;
+    }
+
+    /// @dev The pending print's charge while the window it was charged to is still open, else zero. Once
+    /// that window has ended the charge is not in the current total, so nothing is taken back.
+    function _pendingChargeInWindow(DataTypes.OracleGateState storage state) internal view returns (uint256) {
+        if (state.pendingRate == 0 || block.timestamp >= state.windowEnd) return 0;
+        return state.pendingChargeWindowEnd == state.windowEnd ? state.pendingChargeBps : 0;
+    }
+
+    /// @dev The served rate and when it went live: a pending print once its delay has passed, which no poke
+    /// may have committed yet, otherwise the stored live rate.
+    function _live(DataTypes.OracleGateState storage state) internal view returns (uint256, uint256) {
+        uint256 pendingRate = state.pendingRate;
+        if (pendingRate != 0 && block.timestamp >= state.pendingDeadline) return (pendingRate, state.pendingDeadline);
+        return (state.acceptedRate, state.acceptedAt);
+    }
+
+    /// @dev The signed time of the newest print the gate has accepted. A pending print is always newer
+    /// than the live one, so it sets the floor while it waits.
+    function _lastAcceptedPublishedAt(DataTypes.OracleGateState storage state) internal view returns (uint64) {
+        return state.pendingRate != 0 ? state.pendingPublishedAt : state.acceptedPublishedAt;
     }
 
     /// @dev Emits the rejection and returns poke's result for it: not accepted, zero rate.

@@ -23,6 +23,10 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
+import {Reclaim} from "@reclaim/Reclaim.sol";
+import {Claims} from "@reclaim/Claims.sol";
+import {StringUtils} from "@reclaim/StringUtils.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
@@ -53,6 +57,11 @@ abstract contract ForkFixture is Test {
     /// from any suite's fixture rather than needing a state built for it. `Headroom.t.sol`
     /// deploys its own core at `RR^max = 2` where it needs the at-the-cap boundary instead.
     uint256 internal constant RR_MAX = 1.5e18;
+
+    /// @dev The test witness `_bindTestWitness` registers, and the one request its proofs carry.
+    uint256 internal constant TEST_WITNESS_KEY = 0xA11CE;
+    string internal constant TEST_PROOF_REQUEST =
+        '{"url":"https://test.example/fx","method":"GET","responseMatches":[]}';
 
     /// @dev Canon's fee rate `gamma` (`core-maths.md:107`) for every currency the suite
     /// registers, WAD — and it is ZERO, so every figure asserted outside `Fees.t.sol` is a
@@ -157,6 +166,54 @@ abstract contract ForkFixture is Test {
 
     function _mockOracleRate(address gate, bytes32 id, uint256 rate) internal {
         vm.mockCall(gate, abi.encodeCall(IRateSource.rate, (id)), abi.encode(rate));
+    }
+
+    /// @dev The fixture gate's currency bound to a local Reclaim verifier with one test witness, so a
+    /// test can publish real proofs through OracleZk.
+    function _bindTestWitness(bytes32 id) internal {
+        Reclaim verifier = new Reclaim();
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(TEST_WITNESS_KEY), "test-only");
+        verifier.addNewEpoch(witnesses, 1);
+        oracleGate.bindProofRequest(
+            id,
+            DataTypes.RateProofRequestParams(
+                address(verifier), "https://test.example/", keccak256(bytes(TEST_PROOF_REQUEST))
+            )
+        );
+    }
+
+    /// @dev A proof of the test request for `id`, rate `wad`, signed at `timestamp` by the test witness.
+    function _testRateProof(bytes32 id, uint256 wad, uint32 timestamp) internal view returns (bytes memory) {
+        Reclaim.Proof memory proof;
+        string memory context =
+            string.concat('{"extractedParameters":{"rate":"', _testRateText(wad), '"},"providerHash":"0x01"}');
+        proof.claimInfo = Claims.ClaimInfo("http", TEST_PROOF_REQUEST, context);
+        (address verifier,,) = OracleZk(oracleGate.zk()).proofRequests(id);
+        proof.signedClaim.claim = Claims.CompleteClaimData({
+            identifier: Claims.hashClaimInfo(proof.claimInfo),
+            owner: address(this),
+            timestampS: timestamp,
+            epoch: Reclaim(verifier).currentEpoch()
+        });
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 sig) = vm.sign(TEST_WITNESS_KEY, digest);
+        proof.signedClaim.signatures = new bytes[](1);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, sig, v);
+        return abi.encode(proof);
+    }
+
+    /// @dev The page text for an 18-decimal rate.
+    function _testRateText(uint256 wad) internal pure returns (string memory) {
+        bytes memory fraction = bytes(vm.toString(wad % 1e18 + 1e18));
+        bytes memory digits = new bytes(18);
+        for (uint256 i = 0; i < 18; i++) {
+            digits[i] = fraction[i + 1];
+        }
+        return string.concat(vm.toString(wad / 1e18), ".", string(digits));
     }
 
     function _rateSourceFor(string memory currencyName, address ngnGate) internal returns (address) {

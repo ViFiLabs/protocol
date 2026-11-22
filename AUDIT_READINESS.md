@@ -163,7 +163,7 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 | **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
 | **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
-| **Anyone** | `expansion`, `contraction`, `markYield`, `realizeForLoss`, `enforceTermination`, `convertExcessHeadroom`, `publishRate` (with a Reclaim proof), Guarantor liquidity, vifiUSDC deposits and redemptions. | n/a |
+| **Anyone** | `expansion`, `contraction`, `markYield`, `realizeForLoss`, `enforceTermination`, `convertExcessHeadroom`, `publishRate` (with a Reclaim proof), `OracleGate.poke` (judges the stored print and commits a pending print whose delay has passed), Guarantor liquidity, vifiUSDC deposits and redemptions. | n/a |
 | **Issuer** | Named by the Curator. Funds the genesis USDC stake (10% of the provision) and the rwaFiat seed. Consents with one Permit2 batch signature. | n/a |
 
 `pause(isGlobal, ccy, duration)` is Guardian only. It stops the core or one currency. The duration is capped by the immutable `pauseMax()` (canon: 7 days). It ends by itself. There is no `unpause`.
@@ -178,7 +178,7 @@ Termination closes the currency's ssAMM swaps. Guarantors can request removal an
 | Rogue admin takes user funds | Accepted for v1 | Same reason. The Admin can remap any door instantly. The Owner cannot touch the core except the purse. |
 | Odd tokens (fee-on-transfer, rebasing, pausable, blacklist) | Yes, for rwaFiat | USDC, Morpho shares and sUSDS are known. Each currency adds an rwaFiat token that the Curator chooses. See the rwaFiat assumptions below. |
 | External pause or blacklist | Yes | USDC can pause or blacklist. A venue can limit withdrawals. |
-| Oracle | Yes | Reclaim proofs. The gate applies a band, a move budget and staleness limits. |
+| Oracle | Yes | Reclaim proofs. The gate applies a band, a move budget, staleness limits and a one-hour activation delay. |
 | External venue | Yes | A venue can misreport, go silent or fail to pay (issue #115). |
 | EIP compliance | Yes | ERC-4626, ERC-7540 and ERC-2612 on vifiUSDC. |
 
@@ -207,6 +207,8 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - `navL()` and the buffer floor read vpAMM spot marks. A routed swap moves them.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.
+- `OracleGate` serves an accepted print only one hour (`ACTIVATION_DELAY`) after it accepts it, so a print published inside a transaction never prices that transaction. Until then the live rate is served. A newer print inside the hour replaces the pending one only if it passes the band and the move budget measured from the live rate, and it keeps the first deadline. The protection relies on a newer reading being published within the hour: if nobody publishes one, the older reading goes live for every trader. A newer reading more than one band from the live rate does not replace the pending print: the pending print goes live first, and the newer reading one delay later. A print that does not change the rate goes live at once. `tau_stale` counts from when a rate goes live, and a pending print does not refresh it. A retune does not re-judge a pending print. A change of proof request deletes the stored and the pending print, and keeps the live rate, including a pending print whose delay has passed.
+- The OTC desk does not fill while an oracle print is pending. A print stays pending until someone calls the permissionless `OracleGate.poke`, also after its deadline, so after each activation the desk stays shut until a keeper pokes.
 - `OracleGate` measures freshness from the signed claim time, not from the time the source observed the rate. If the source stalls, new proofs stay fresh and the `tau_stale` fallback does not start. Accepted for the audit (issue #351, Low: it needs the official source to fail without notice).
 - The mainnet role holders and delays are not set (issue #307). The team creates the Safes and sets the delays before the mainnet deploy, not before the audit.
 - The team reviewed the reentrancy and CEI paths of the direct doors and found no exploitable bug (issue #56). The review is the plan on the branch `docs/reentrancy-cei-plan`. It is not merged into `main`, and it reads the code at `bc3fd31`. It ranks every external-call site, and it tests two paths with a hostile rwaFiat token. This is not a guarantee that there are no reentrancy bugs. The plan lists the hostile-token tests that are still to write.
@@ -246,7 +248,7 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 | Dependency | Use | Risk | Notes |
 |------------|-----|------|-------|
 | Uniswap v4, OpenZeppelin, `uniswap-hooks` | Pools, swaps, positions, `AccessManager`, `ERC4626`, hooks | Medium | Addresses in `src/utils/Addresses.sol`. Vendored submodules. |
-| Reclaim Protocol | ZK proofs for oracle rates | High | Witness network trust. `OracleZk` checks origin. `OracleGate` applies policy and is the only rate source for currencies admitted by the factory. The core binds its factory once, so replacing the gate requires deploying a new core. |
+| Reclaim Protocol | ZK proofs for oracle rates | High | Witness network trust. `OracleZk` checks origin, and that the claim names the verifier's current epoch, so a witness set Reclaim has rotated out cannot sign a print. Every bound verifier must expose `currentEpoch()`; the Base verifier reports epoch 1 (one witness). `OracleGate` applies policy and is the only rate source for currencies admitted by the factory. The core binds its factory once, so replacing the gate requires deploying a new core. |
 | Morpho Vaults V2 (Steakhouse Prime USDC) | Default AYC venue | Medium | Liquidity limit is unobservable. |
 | Sky PSM3 and sUSDS | Second AYC venue | Medium | Finite inventory. Can refuse large deposits. |
 | Circle USDC | The asset of the vault and the AYC venues | Medium | Can pause or blacklist. |
@@ -268,7 +270,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan of the 406 external and public function declarations in `src/`, interfaces included, finds 10 with no NatSpec. Two need it: `SplitLeg.mint` and `burn`. The others are `vpAMMHook.getHookPermissions` and the small interfaces declared inline in `MetaVifi.sol` and `VifiUSDC.sol`. |
 | Compiler warnings | 11: three in `src/`, three in `script/` (out of scope), five in vendored code (below). |
-| Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 122). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
+| Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 132). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Done as a plan on the branch `docs/reentrancy-cei-plan` (issue #56, section 8). It found no exploitable bug, and it is not a guarantee. Two paths are tested with a hostile rwaFiat token. The FREI-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
 | Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec did a paid audit, and Cyfrin is next (section 11). |
@@ -304,7 +306,7 @@ Tool results on 2026-10-27 at the audit commit `ba7913f` (Foundry `1.8.1`).
 | Question | Answer |
 |----------|--------|
 | Bug bounty, monitoring | No bug bounty (the protocol is pre-launch). Monitoring is not configured. |
-| Suggested monitoring targets | `OracleGate.isStale`, pause events, scheduled and executed Curator operations, role grants, `AdapterUnreadable` and `AdapterCapStepped` events, `VenueCannotPay` and `FrictionExceedsFloat` reverts, termination declarations |
+| Suggested monitoring targets | `OracleGate.isStale`, a pending print past its deadline that no `poke` has committed (`OracleGate.isPending` with the deadline in `currencyState`), pause events, scheduled and executed Curator operations, role grants, `AdapterUnreadable` and `AdapterCapStepped` events, `VenueCannotPay` and `FrictionExceedsFloat` reverts, termination declarations |
 | Incident response team | The protocol team. |
 
 ## 15. Open Items Before the Audit
