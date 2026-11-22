@@ -100,6 +100,9 @@ contract OracleGate is OracleGateStorage {
         uint256 moveBps = Math.mulDiv(deviation, BPS, anchor, Math.Rounding.Ceil);
         uint256 currentAccum = block.timestamp >= state.windowEnd ? 0 : state.moveAccumBps;
         uint256 nextAccum = currentAccum + moveBps;
+        // A retune can leave the budget below the movement already spent in this window. A print with
+        // no movement still passes and refreshes freshness, so a steady rate keeps the currency fresh.
+        // Any move is refused until the window ends, and the spent total is kept until then.
         if (moveBps != 0 && nextAccum > state.guard.moveBudgetBps) {
             return _reject(currencyId, DataTypes.RejectReason.MOVE_BUDGET, printRate);
         }

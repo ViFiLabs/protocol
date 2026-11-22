@@ -1334,6 +1334,9 @@ library Deploy {
             tauM: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_m")),
             tauStale: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_stale"))
         });
+        // A spent move budget refuses every moving print until the window ends. This bound keeps that
+        // wait, plus the age a print may have, inside tauStale for a window that starts under these
+        // values. A window already open at a retune keeps its old end.
         require(uint256(p.guard.tauM) + p.guard.tauO <= p.guard.tauStale, "oracle timing");
     }
 
