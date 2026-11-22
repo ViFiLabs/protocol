@@ -534,6 +534,30 @@ contract OracleGateTest is OracleFixture {
         assertEq(gate.rate(CCY), at(10_800));
     }
 
+    /// @dev A retune after the charged window ended rolls the window, so the current window does not hold
+    /// the pending print's charge. A replacement, and a rebind, then take nothing back from it.
+    function test_poke_aReplacementAfterARetuneRolledTheWindowTakesNothingBack() public {
+        uint64 end = _state().windowEnd;
+        uint64 t = end - 10 minutes;
+        vm.warp(t);
+        assertTrue(publish(CCY, at(10_500), t));
+        vm.warp(end + 5 minutes);
+        gate.setGuard(CCY, guard);
+        assertEq(_state().windowEnd, end + guard.tauM, "the retune rolled the ended window");
+        assertEq(_state().moveAccumBps, 0);
+        assertEq(_state().pendingChargeWindowEnd, end, "the charge sits in the ended window");
+        uint256 snapshot = vm.snapshotState();
+
+        assertTrue(publish(CCY, at(10_800), end + 5 minutes));
+        assertEq(_state().moveAccumBps, 800, "nothing is taken back from the new window");
+        assertEq(_state().pendingDeadline, t + delay);
+
+        vm.revertToState(snapshot);
+        _bindNewSource();
+        assertEq(_state().pendingRate, 0);
+        assertEq(_state().moveAccumBps, 0, "a rebind takes nothing back either");
+    }
+
     /// @dev A newer reading more than one band from the live rate does not replace the pending print.
     /// The pending print goes live first, and the newer reading goes live one delay later.
     function test_poke_aMoveBeyondTheLiveBandWaitsASecondDelay() public {
