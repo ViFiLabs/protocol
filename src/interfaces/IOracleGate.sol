@@ -77,8 +77,10 @@ interface IOracleGate is IRateSource {
     /// the publishing transaction. Anyone may call it again: after a Curator retune to re-judge a rejected
     /// print, or after a deadline to commit the pending print, which the OTC desk waits for. The band and
     /// the move budget are measured from the live rate. An accepted print becomes the pending print and goes
-    /// live ACTIVATION_DELAY later. A newer accepted print replaces the pending one and keeps its deadline;
-    /// the replaced print's charge is taken back first if its window is still open. A print that fails
+    /// live ACTIVATION_DELAY later by time alone: rate and isStale serve it from its deadline with or without
+    /// a poke, while isPending stays true until a poke commits it. A newer accepted print replaces the
+    /// pending one and keeps its deadline; the replaced print's charge is taken back first if its window is
+    /// still open. A print that fails
     /// leaves the pending print in place, and a later poke judges it against that print once it is live. A
     /// newer unchanged print goes live at once, refreshes freshness without spending budget and replaces any
     /// pending print. Reverts only for an unregistered currency. A rejected print changes no state other
@@ -95,8 +97,8 @@ interface IOracleGate is IRateSource {
     /// @notice Sets all of a currency's guard values at once, within their compiled bounds
     /// @dev Curator only. Keeps the live rate, the clock, the spent budget and the current window end. A
     /// changed tauM applies after the current window. No tuning call clears spent budget. A spent budget can
-    /// leave the currency stale when tauM plus tauO exceeds tauStale. A pending print stays pending as it was
-    /// judged and goes live at its deadline; the new guard applies to the next print
+    /// leave the currency stale when tauM plus tauO plus ACTIVATION_DELAY exceeds tauStale. A pending print
+    /// stays pending as it was judged and goes live at its deadline; the new guard applies to the next print
     /// @param currencyId The registered currency
     /// @param limits The bps limits and durations in seconds. tauStale must exceed tauO and the
     /// per-print band must fit within the move budget
@@ -122,7 +124,7 @@ interface IOracleGate is IRateSource {
 
     /// @notice Sets a currency's move window within its compiled bounds
     /// @dev Curator only. Does not clear the spent move budget or restart the live clock. A spent budget
-    /// can leave the currency stale when tauM plus tauO exceeds tauStale
+    /// can leave the currency stale when tauM plus tauO plus ACTIVATION_DELAY exceeds tauStale
     /// @param currencyId The registered currency
     /// @param tauM The length of future fixed windows, in seconds
     function setTauM(bytes32 currencyId, uint64 tauM) external;

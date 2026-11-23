@@ -6,6 +6,9 @@ import {Errors} from "src/utils/Errors.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 
+/// @dev The gate's activation delay, declared once here so deploy scripts can read it as well.
+uint64 constant ORACLE_ACTIVATION_DELAY = 1 hours;
+
 abstract contract OracleGateStorage is IOracleGate {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Constant Variables                    */
@@ -31,7 +34,7 @@ abstract contract OracleGateStorage is IOracleGate {
     uint64 public constant TAU_STALE_MAX = 14 days;
 
     /// @notice How long an accepted print waits before the gate serves it as the live rate
-    uint64 public constant ACTIVATION_DELAY = 1 hours;
+    uint64 public constant ACTIVATION_DELAY = ORACLE_ACTIVATION_DELAY;
 
     uint256 internal constant BPS = 10_000;
 

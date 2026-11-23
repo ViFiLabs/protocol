@@ -36,6 +36,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
+import {ORACLE_ACTIVATION_DELAY} from "src/oracle/OracleGateStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -1335,9 +1336,11 @@ library Deploy {
             tauStale: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_stale"))
         });
         // A spent move budget refuses every moving print until the window ends. This bound keeps that
-        // wait, plus the age a print may have, inside tauStale for a window that starts under these
-        // values. A window already open at a retune keeps its old end.
-        require(uint256(p.guard.tauM) + p.guard.tauO <= p.guard.tauStale, "oracle timing");
+        // wait, plus the age a print may have and the delay before an accepted print goes live, inside
+        // tauStale for a window that starts under these values. A window already open at a retune keeps
+        // its old end.
+        uint256 longestFreshGap = uint256(p.guard.tauM) + p.guard.tauO + ORACLE_ACTIVATION_DELAY;
+        require(longestFreshGap <= p.guard.tauStale, "oracle timing");
     }
 
     /// @notice The proof request the admission batch (and a later `bind-proof-request` rebind) binds, from the currency file.

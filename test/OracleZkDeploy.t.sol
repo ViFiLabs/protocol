@@ -99,15 +99,23 @@ contract OracleZkDeployTest is Test {
         OracleGate gate = _deploy();
         string memory toml = vm.readFile("config/kes.config.toml");
         Deploy.registerOracle(gate, configWrapper.resolveZkOracle(toml));
-        string memory invalid = vm.replace(toml, "tau_stale = 259200", "tau_stale = 172799");
+        // KES: tauM and tauO are one day each, so the bound is two days plus the activation delay.
+        uint256 bound = 2 days + gate.ACTIVATION_DELAY();
+        string memory invalid =
+            vm.replace(toml, "tau_stale = 259200", string.concat("tau_stale = ", vm.toString(bound - 1)));
 
         vm.expectRevert(bytes("oracle timing"));
         configWrapper.resolveZkOracle(invalid);
         vm.expectRevert(bytes("oracle timing"));
         configWrapper.oracleGuardCall(gate, invalid);
 
-        string memory equal = vm.replace(toml, "tau_stale = 259200", "tau_stale = 172800");
-        assertEq(configWrapper.resolveZkOracle(equal).guard.tauStale, 2 days);
+        // tauM + tauO alone fits, but the delay does not.
+        string memory noDelay = vm.replace(toml, "tau_stale = 259200", "tau_stale = 172800");
+        vm.expectRevert(bytes("oracle timing"));
+        configWrapper.resolveZkOracle(noDelay);
+
+        string memory equal = vm.replace(toml, "tau_stale = 259200", string.concat("tau_stale = ", vm.toString(bound)));
+        assertEq(configWrapper.resolveZkOracle(equal).guard.tauStale, bound);
         assertEq(configWrapper.oracleGuardCall(gate, equal).length, 1);
     }
 

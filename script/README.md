@@ -470,8 +470,9 @@ Update the currency file's `[zk_oracle]` guard values and generate the Curator S
 make propose-retune-oracle-guard ORACLE_GATE=<OracleGate> GOVERNANCE=<VifiGovernance> CURRENCY=ngn CHAIN_ID=84532
 ```
 
-Both admission and retune proposals require `tau_m + tau_o <= tau_stale`. The retune applies
-all guard values together through `setGuard`.
+Both admission and retune proposals require `tau_m + tau_o + ACTIVATION_DELAY <= tau_stale`,
+where `ACTIVATION_DELAY` is the gate's one-hour wait before an accepted print goes live. The
+retune applies all guard values together through `setGuard`.
 
 ## Rebinding a proof request
 
