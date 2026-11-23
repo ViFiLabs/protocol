@@ -79,7 +79,8 @@ library DataTypes {
     /// and its move window.
     /// @dev A zero acceptedRate means the currency is not registered. An accepted print waits in the
     /// pending fields and goes live at pendingDeadline; a poke then copies it into the accepted fields.
-    /// Until that poke, the stored accepted fields can lag the rate the gate serves.
+    /// Until that poke, the stored accepted fields can lag the rate the gate serves. A Curator reset waits
+    /// in the same fields, with pendingReset set.
     struct OracleGateState {
         OracleGuardParams guard;
         uint128 acceptedRate; // Live rate, fiat per USD, 18 decimals.
@@ -90,8 +91,9 @@ library DataTypes {
         uint128 pendingRate; // Accepted print waiting to go live, fiat per USD, 18 decimals; zero if none.
         uint64 pendingDeadline; // When the pending print goes live, Unix seconds; a replacement keeps it.
         uint64 pendingPublishedAt; // Signed time behind pendingRate.
-        uint64 pendingChargeWindowEnd; // windowEnd of the window that holds the pending print's charge.
-        uint32 pendingChargeBps; // The pending print's move from the live rate, bps, rounded up.
+        uint64 pendingChargeWindowEnd; // windowEnd of the window holding the pending charge; zero for a reset.
+        uint32 pendingChargeBps; // The pending print's move from the live rate, bps, rounded up; zero for a reset.
+        bool pendingReset; // True while the pending print is a Curator reset, which no poke replaces.
     }
 
     /// @notice Why the gate did not accept the latest print, keeping its live rate and any pending print.
@@ -101,7 +103,8 @@ library DataTypes {
         ALREADY_ACCEPTED,
         STALE_PUBLICATION,
         DEVIATION,
-        MOVE_BUDGET
+        MOVE_BUDGET,
+        PENDING_RESET
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

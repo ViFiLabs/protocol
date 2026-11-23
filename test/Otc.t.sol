@@ -393,6 +393,33 @@ contract OtcTest is ForkFixture {
         assertLt(meta.currency(id).zF, zFBefore, "after the commit the desk fills again");
     }
 
+    /// @dev A Curator reset waits in the same pending slot, so the desk stands aside for its whole delay and
+    /// after its deadline until a poke commits it.
+    function test_expansion_fallsThroughWhileAResetIsPending() public {
+        meta.setOtcPremiumLimit(id, 1e21);
+        assertGt(_fmr(id), _pR(meta, id), "not vacuous: the trigger would fire");
+        _bindTestWitness(id);
+        uint32 t = uint32(vm.getBlockTimestamp());
+        uint256 step = oracleGate.rate(id) * 13_000 / 10_000;
+        OracleZk(oracleGate.zk()).publishRate(id, _testRateProof(id, step, t));
+        assertFalse(oracleGate.isPending(id), "the band refuses the step");
+        uint256 snapshot = vm.snapshotState();
+        uint256 zFBefore = meta.currency(id).zF;
+        _asRouter(id, 1_000e6, user, true);
+        assertLt(meta.currency(id).zF, zFBefore, "control: with nothing pending the desk fills");
+        vm.revertToState(snapshot);
+
+        oracleGate.resetAnchor(id, step, step);
+        assertTrue(oracleGate.isPending(id), "the reset is pending");
+        _assertForwardFallsThrough();
+        vm.warp(uint256(t) + oracleGate.ACTIVATION_DELAY());
+        assertEq(oracleGate.rate(id), step, "at its deadline the gate serves the reset");
+        assertTrue(oracleGate.isPending(id), "and it is still pending until a poke");
+        _assertForwardFallsThrough();
+        oracleGate.poke(id);
+        assertFalse(oracleGate.isPending(id));
+    }
+
     function test_contraction_fallsThroughWhileAPrintIsPending() public {
         meta.setOtcPremiumLimit(id, 1e18);
         meta.pushToHub(id, 40_000e6);

@@ -2,7 +2,10 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
@@ -819,6 +822,374 @@ contract OracleGateTest is OracleFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Re-anchoring                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Cyfrin #5. The source reprices 66% in one print, beyond the widest band. With the guard at its
+    /// compiled maximums every daily print is still refused, and the currency pins and turns stale. The
+    /// Curator then adopts the proven print in one step, and the gate serves it after the activation delay.
+    function test_resetAnchor_recoversAStepBeyondTheWidestBand() public {
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        uint256 newLevel = at(16_600);
+        uint64 t1 = t0 + 1 hours;
+        vm.warp(t1);
+        assertFalse(publish(CCY, newLevel, t1));
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = gate.BAND_BPS_MAX();
+        limits.moveBudgetBps = gate.MOVE_BPS_MAX();
+        gate.setGuard(CCY, limits);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.DEVIATION));
+        uint64 last;
+        for (uint256 i = 1; i <= 4; i++) {
+            last = t1 + uint64(i) * 1 days;
+            vm.warp(last);
+            assertFalse(publish(CCY, newLevel, last));
+        }
+        assertEq(gate.rate(CCY), genesisRate, "the finding: the gate keeps the pre-step rate");
+        assertTrue(gate.isStale(CCY), "and the currency is stale");
+
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.AnchorReset(CCY, newLevel, last);
+        gate.resetAnchor(CCY, at(16_000), at(17_000));
+        assertTrue(gate.isPending(CCY));
+        assertEq(gate.rate(CCY), genesisRate, "the reset waits its delay");
+        vm.warp(last + delay);
+        assertEq(gate.rate(CCY), newLevel, "the gate serves the proven print");
+        assertFalse(gate.isStale(CCY), "and the currency is fresh again");
+        gate.poke(CCY);
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.acceptedRate, newLevel);
+        assertEq(state.acceptedAt, last + delay);
+        assertEq(state.acceptedPublishedAt, last);
+        assertEq(state.moveAccumBps, limits.moveBudgetBps, "the reset holds the window's whole budget");
+        assertFalse(gate.isPending(CCY));
+    }
+
+    function test_resetAnchor_refusesACallerWithoutTheCuratorRoleAndAnUnregisteredCurrency() public {
+        _storeAStep(at(13_000));
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Oracle__NotAuthorized.selector, address(0xBEEF), gate.resetAnchor.selector)
+        );
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        bytes32 id = keccak256("NGN");
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__CurrencyNotRegistered.selector, id));
+        gate.resetAnchor(id, 0, type(uint256).max);
+    }
+
+    /// @dev A print inside the band goes through poke and the move budget, so the reset refuses it, up to
+    /// and including the band's edge. One wei past the edge is out of band, and the reset adopts it.
+    function test_resetAnchor_refusesAPrintInBandOfTheLiveRate() public {
+        assertTrue(publishLive(CCY, at(11_000), uint64(vm.getBlockTimestamp())));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
+        uint256 live = gate.rate(CCY);
+        uint256 edge = live + Math.mulDiv(live, guard.bandBps, 10_000);
+        uint64 t = uint64(vm.getBlockTimestamp()) + 1;
+        vm.warp(t);
+        assertFalse(publish(CCY, edge, t), "the edge print is refused by the spent budget");
+        assertEq(_state().pendingRate, 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintInBand.selector, edge, live));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+
+        vm.warp(t + 1);
+        assertFalse(publish(CCY, edge + 1, t + 1));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, edge + 1);
+    }
+
+    /// @dev A pending print past its deadline is already the served rate, so the band is measured from it,
+    /// not from the stored live rate a poke has not yet replaced.
+    function test_resetAnchor_measuresTheBandFromTheServedRate() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_900), t));
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_900));
+        // 9.2% above the served rate, and 19% above the stored live rate.
+        uint256 printRate = at(11_900);
+        vm.mockCall(address(oracle), abi.encodeCall(IOracleZk.latestPrint, (CCY)), abi.encode(printRate, t + delay));
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintInBand.selector, printRate, at(10_900)));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+    }
+
+    function test_resetAnchor_refusesAPrintOutsideTheApprovedRange() public {
+        uint256 step = at(13_000);
+        _storeAStep(step);
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.OracleGate__ResetPrintOutOfRange.selector, step, step + 1, at(14_000))
+        );
+        gate.resetAnchor(CCY, step + 1, at(14_000));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.OracleGate__ResetPrintOutOfRange.selector, step, at(12_000), step - 1)
+        );
+        gate.resetAnchor(CCY, at(12_000), step - 1);
+        gate.resetAnchor(CCY, step, step);
+        assertEq(_state().pendingRate, step, "both ends of the range are inside it");
+    }
+
+    function test_resetAnchor_refusesAPrintOlderThanTauO() public {
+        uint64 t = _storeAStep(at(13_000));
+        uint256 snapshot = vm.snapshotState();
+        vm.warp(t + guard.tauO + 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintStale.selector, t));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+
+        vm.revertToState(snapshot);
+        vm.warp(t + guard.tauO);
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingPublishedAt, t, "a print exactly tauO old is still fresh");
+    }
+
+    /// @dev The reset adopts only a print newer than the newest the gate accepted, pending or live: not a
+    /// print the gate already took, not the same print a second time, and not a print a rebind deleted.
+    function test_resetAnchor_refusesAPrintThatIsNotNewer() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_500), t));
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintNotNewer.selector, t, t));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+
+        vm.warp(t + 1);
+        _storeAStep(at(13_000));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintNotNewer.selector, t + 1, t + 1));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+
+        _bindNewSource();
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetNoPrint.selector, CCY));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+    }
+
+    /// @dev The adopted print's signed time is the order key. Before the reset an older genuine reading
+    /// still publishes; after it, that reading reverts, while the reset waits and once it is live.
+    function test_resetAnchor_anOlderReadingRevertsAfterTheReset() public {
+        uint64 t = uint64(vm.getBlockTimestamp()) + 1 hours;
+        vm.warp(t);
+        bytes memory older = abi.encode(proofFor(rateText(at(10_200)), uint32(t - 10 minutes)));
+        _storeAStep(at(13_000));
+        uint256 snapshot = vm.snapshotState();
+        oracle.publishRate(CCY, older);
+        assertEq(_state().pendingRate, at(10_200), "control: before the reset the older reading publishes");
+        vm.revertToState(snapshot);
+
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t - 10 minutes, t));
+        oracle.publishRate(CCY, older);
+        vm.warp(t + delay);
+        gate.poke(CCY);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t - 10 minutes, t));
+        oracle.publishRate(CCY, older);
+    }
+
+    /// @dev Once the reset is live, no print moves the rate before the charged window ends; an unchanged
+    /// print still refreshes, and the next window starts from zero.
+    function test_resetAnchor_aSameWindowPrintIsRefusedByTheChargedBudget() public {
+        uint64 end = _state().windowEnd;
+        uint256 step = at(13_000);
+        uint64 t = _storeAStep(step);
+        gate.resetAnchor(CCY, step, step);
+        assertEq(_state().moveAccumBps, guard.moveBudgetBps);
+
+        uint64 t2 = t + delay;
+        vm.warp(t2);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, step + 1);
+        assertFalse(publish(CCY, step + 1, t2), "one wei is a move, and the window has no budget left");
+        assertEq(_state().acceptedRate, step, "the publish committed the reset first");
+
+        vm.warp(t2 + 1);
+        assertTrue(publish(CCY, step, t2 + 1), "an unchanged print still refreshes");
+        assertEq(_state().acceptedAt, t2 + 1);
+        assertEq(_state().moveAccumBps, guard.moveBudgetBps);
+
+        vm.warp(end);
+        assertTrue(publish(CCY, step * 10_500 / 10_000, end), "the next window starts from zero");
+        assertEq(_state().moveAccumBps, 500);
+    }
+
+    /// @dev The reset waits a full delay of its own, and no print a poke judges replaces it, not even one
+    /// equal to the live rate. From its deadline it is the served rate, and it counts as pending, which keeps
+    /// the OTC desk shut, until a poke commits it.
+    function test_resetAnchor_waitsAFullDelayAndNoPokeReplacesIt() public {
+        uint256 step = at(13_000);
+        uint64 t = _storeAStep(step);
+        gate.resetAnchor(CCY, step, step);
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, step);
+        assertEq(state.pendingDeadline, t + delay);
+        assertEq(state.pendingPublishedAt, t);
+        assertTrue(state.pendingReset);
+        assertEq(state.pendingChargeBps, 0);
+        assertEq(state.pendingChargeWindowEnd, 0);
+        assertEq(state.moveAccumBps, guard.moveBudgetBps);
+        assertTrue(gate.isPending(CCY));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), t);
+
+        vm.warp(t + 10 minutes);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.PENDING_RESET, at(10_500));
+        assertFalse(publish(CCY, at(10_500), t + 10 minutes), "a print in band of the live rate waits");
+        vm.warp(t + 20 minutes);
+        assertFalse(publish(CCY, step * 10_100 / 10_000, t + 20 minutes), "a newer reading of the step waits");
+        vm.warp(t + 30 minutes);
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.PENDING_RESET, genesisRate);
+        assertFalse(publish(CCY, genesisRate, t + 30 minutes), "an unchanged print waits too");
+        state = _state();
+        assertEq(state.pendingRate, step, "the reset is still pending");
+        assertEq(state.pendingDeadline, t + delay, "with its own deadline");
+        assertEq(state.moveAccumBps, guard.moveBudgetBps, "and its charge");
+        assertEq(state.acceptedAt, t, "the refused unchanged print did not refresh the live rate");
+
+        vm.warp(t + delay - 1);
+        assertEq(gate.rate(CCY), genesisRate);
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), step, "at its deadline the gate serves the reset");
+        assertTrue(gate.isPending(CCY), "and it counts as pending until a poke");
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintActivated(CCY, step, t);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted, "the stored print is then judged against the reset");
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.DEVIATION));
+        assertFalse(gate.isPending(CCY));
+        assertEq(_state().acceptedRate, step);
+        assertEq(_state().acceptedAt, t + delay);
+    }
+
+    /// @dev The reset replaces an ordinary pending print and takes its charge back first, and the replaced
+    /// print's deadline does not carry over. The give-back shows when a retune has left the spent total above
+    /// the budget: the reset then holds the budget, not the old total.
+    function test_resetAnchor_replacesAPendingPrintAndTakesItsChargeBack() public {
+        assertTrue(publishLive(CCY, at(11_000), uint64(vm.getBlockTimestamp())));
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
+        uint256 live = gate.rate(CCY);
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, live * 10_450 / 10_000, t));
+        assertEq(_state().moveAccumBps, 2_450);
+        gate.setMoveBudgetBps(CCY, 2_000);
+        assertEq(_state().moveAccumBps, 2_450, "a retune keeps the spent total");
+
+        vm.warp(t + 30 minutes);
+        uint256 step = live * 13_000 / 10_000;
+        _storeAStep(step);
+        gate.resetAnchor(CCY, step, step);
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, step, "the reset replaced the pending print");
+        assertEq(state.pendingDeadline, t + 30 minutes + delay, "with a full delay of its own");
+        assertEq(state.moveAccumBps, 2_000, "the replaced 450 bps came back before the reset took the budget");
+
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), live, "the replaced print never goes live");
+        vm.warp(t + 30 minutes + delay);
+        assertEq(gate.rate(CCY), step);
+    }
+
+    /// @dev A reset pending its delay can be replaced only by another reset, which waits a delay of its own.
+    function test_resetAnchor_aNewerResetReplacesAPendingOneWithAFullDelay() public {
+        uint64 t = _storeAStep(at(13_000));
+        gate.resetAnchor(CCY, at(13_000), at(13_000));
+        vm.warp(t + 30 minutes);
+        assertFalse(publish(CCY, at(13_100), t + 30 minutes));
+        gate.resetAnchor(CCY, at(13_100), at(13_100));
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, at(13_100));
+        assertEq(state.pendingPublishedAt, t + 30 minutes);
+        assertEq(state.pendingDeadline, t + 30 minutes + delay);
+        assertTrue(state.pendingReset);
+        assertEq(state.moveAccumBps, guard.moveBudgetBps);
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), genesisRate, "the first reset never goes live");
+        vm.warp(t + 30 minutes + delay);
+        assertEq(gate.rate(CCY), at(13_100));
+    }
+
+    /// @dev A rebind inside the reset's delay deletes it, as it deletes any print of the retired request,
+    /// and the reset's charge stays spent. From its deadline on, a rebind commits it.
+    function test_resetAnchor_aRebindInsideTheDelayDeletesItAndKeepsTheCharge() public {
+        uint256 step = at(13_000);
+        uint64 t = _storeAStep(step);
+        gate.resetAnchor(CCY, step, step);
+        uint256 snapshot = vm.snapshotState();
+
+        vm.warp(t + delay - 1);
+        _bindNewSource();
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.pendingRate, 0);
+        assertFalse(state.pendingReset);
+        assertEq(state.acceptedRate, genesisRate);
+        assertEq(state.moveAccumBps, guard.moveBudgetBps, "the reset's charge stays spent");
+        assertFalse(gate.isPending(CCY));
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), genesisRate, "the deleted reset never goes live");
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(10_500));
+        oracle.publishRate(CCY, abi.encode(_newSourceProof(at(10_500), uint32(t + delay))));
+
+        vm.revertToState(snapshot);
+        vm.warp(t + delay);
+        _bindNewSource();
+        state = _state();
+        assertEq(state.acceptedRate, step, "from its deadline a rebind commits the reset");
+        assertEq(state.acceptedAt, t + delay);
+        assertEq(state.acceptedPublishedAt, t);
+        assertFalse(state.pendingReset);
+        assertEq(state.moveAccumBps, guard.moveBudgetBps);
+    }
+
+    /// @dev A step from -90% to +900% of the live rate, at any legal guard, from any point in the window,
+    /// with or without an ordinary print pending, adopted at any age up to tauO. Once the reset is live the
+    /// gate serves the proven print, and the window it was charged to holds exactly the budget.
+    function test_fuzz_resetAnchor_adoptsAProvenStepAtEveryLegalGuard(
+        uint256 stepSeed,
+        bool rises,
+        uint256 guardSeed,
+        uint256 stateSeed
+    ) public {
+        DataTypes.OracleGuardParams memory limits = _fuzzGuard(guardSeed);
+        bytes32 id = keccak256("RESET");
+        uint256 anchorRate = bound(stateSeed, 1e18, 100_000e18);
+        gate.registerCurrency(id, anchorRate, limits);
+        gate.bindProofRequest(id, source(address(verifier)));
+        vm.warp(vm.getBlockTimestamp() + uint256(keccak256(abi.encode(stateSeed, 1))) % limits.tauM);
+        bool withPending = uint256(keccak256(abi.encode(stateSeed, 2))) % 2 == 0;
+        if (withPending) {
+            uint256 edge = anchorRate + Math.mulDiv(anchorRate, limits.bandBps, 10_000);
+            assertTrue(publish(id, edge, uint64(vm.getBlockTimestamp())), "a band-edge print fits a fresh window");
+        }
+
+        uint256 stepBps = bound(stepSeed, limits.bandBps + 1, rises ? 90_000 : 9_000);
+        uint256 printRate = rises ? anchorRate * (10_000 + stepBps) / 10_000 : anchorRate * (10_000 - stepBps) / 10_000;
+        vm.warp(vm.getBlockTimestamp() + 1);
+        uint64 publishedAt = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(id, printRate, publishedAt), "the band refuses the step");
+        // With an ordinary print pending, the Curator acts before its deadline, so the print it replaces is
+        // still pending and the live rate is still the anchor.
+        uint256 maxAge = withPending ? delay - 2 : limits.tauO;
+        vm.warp(publishedAt + uint256(keccak256(abi.encode(stateSeed, 3))) % (maxAge + 1));
+
+        gate.resetAnchor(id, printRate, printRate);
+        DataTypes.OracleGateState memory state = gate.currencyState(id);
+        assertEq(state.moveAccumBps, limits.moveBudgetBps, "the window holds exactly the budget");
+        uint64 chargedEnd = state.windowEnd;
+        vm.warp(state.pendingDeadline);
+        assertEq(gate.rate(id), printRate, "the gate serves the proven print");
+        assertFalse(gate.isStale(id));
+        gate.poke(id);
+        state = gate.currencyState(id);
+        (uint256 proven, uint64 provenAt) = oracle.latestPrint(id);
+        assertEq(state.acceptedRate, proven, "the live rate is a proven print");
+        assertEq(state.acceptedPublishedAt, provenAt);
+        assertEq(proven, printRate);
+        if (vm.getBlockTimestamp() < chargedEnd) assertEq(state.moveAccumBps, limits.moveBudgetBps);
+    }
+
+    function test_resetAnchor_gas() public {
+        _storeAStep(at(13_000));
+        gate.resetAnchor(CCY, at(13_000), at(13_000));
+        vm.snapshotGasLastCall("OracleGate.resetAnchor");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Tuning                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -927,6 +1298,37 @@ contract OracleGateTest is OracleFixture {
         return state.acceptedPublishedAt;
     }
 
+    /// @dev Publishes a 30%-class step at now that the band refuses, so it is stored and not accepted.
+    function _storeAStep(uint256 rate) internal returns (uint64 publishedAt) {
+        publishedAt = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, rate, publishedAt), "the band refuses the step");
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, rate);
+        assertEq(storedAt, publishedAt);
+    }
+
+    /// @dev Any guard inside the compiled bounds that registration accepts.
+    function _fuzzGuard(uint256 seed) internal view returns (DataTypes.OracleGuardParams memory limits) {
+        limits.bandBps =
+            uint64(bound(uint256(keccak256(abi.encode(seed, 0))), gate.BAND_BPS_MIN(), gate.BAND_BPS_MAX()));
+        limits.moveBudgetBps = uint64(
+            bound(
+                uint256(keccak256(abi.encode(seed, 1))),
+                Math.max(limits.bandBps, gate.MOVE_BPS_MIN()),
+                gate.MOVE_BPS_MAX()
+            )
+        );
+        limits.tauO = uint64(bound(uint256(keccak256(abi.encode(seed, 2))), gate.TAU_O_MIN(), gate.TAU_O_MAX()));
+        limits.tauM = uint64(bound(uint256(keccak256(abi.encode(seed, 3))), gate.TAU_M_MIN(), gate.TAU_M_MAX()));
+        limits.tauStale = uint64(
+            bound(
+                uint256(keccak256(abi.encode(seed, 4))),
+                Math.max(limits.tauO + 1, gate.TAU_STALE_MIN()),
+                gate.TAU_STALE_MAX()
+            )
+        );
+    }
+
     /// @dev A proof of the replacement request, signed by the same witness set.
     function _newSourceProof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
         string memory context = string.concat(
@@ -941,6 +1343,121 @@ contract OracleGateTest is OracleFixture {
         gate.bindProofRequest(
             CCY, DataTypes.RateProofRequestParams(address(verifier), NEW_PREFIX, keccak256(bytes(NEW_REQUEST)))
         );
+    }
+}
+
+/// @notice Stands in for the Curator Safe: it schedules the reset, and its execution can publish a fresh
+/// proof and execute the scheduled reset in one transaction.
+contract CuratorSafeProbe {
+    function schedule(AccessManager governance, address target, bytes calldata data) external {
+        governance.schedule(target, data, 0);
+    }
+
+    function execute(AccessManager governance, address target, bytes calldata data) external {
+        governance.execute(target, data);
+    }
+
+    function publishAndExecute(
+        OracleZk zk,
+        bytes32 currencyId,
+        bytes calldata proof,
+        AccessManager governance,
+        address target,
+        bytes calldata data
+    ) external {
+        zk.publishRate(currencyId, proof);
+        governance.execute(target, data);
+    }
+}
+
+/// @notice The reset under the real governance: a delayed Curator Safe and a Guardian that can cancel.
+contract OracleResetGovernanceTest is OracleFixture {
+    uint32 internal constant CURATOR_DELAY = 12 hours;
+
+    VifiGovernance internal vifiGovernance;
+    CuratorSafeProbe internal safe;
+    address internal guardian;
+
+    function setUp() public {
+        safe = new CuratorSafeProbe();
+        guardian = makeAddr("guardian");
+        VifiGovernance.Appointment memory appointment = VifiGovernance.Appointment({
+            admin: address(this),
+            owner: address(this),
+            curator: address(safe),
+            allocator: address(this),
+            guardian: guardian
+        });
+        vifiGovernance =
+            new VifiGovernance(appointment, VifiGovernance.Delays({curator: CURATOR_DELAY, grant: 0}), 7 days);
+        deployOracleUnder(vifiGovernance);
+        bytes4[] memory curated = new bytes4[](1);
+        curated[0] = IOracleGate.resetAnchor.selector;
+        vifiGovernance.setTargetFunctionRole(address(gate), curated, vifiGovernance.CURATOR_ROLE());
+    }
+
+    /// @dev The Curator cannot call the reset at once. A scheduled reset waits the Curator delay, and the
+    /// Guardian can cancel it inside that delay, so it never executes.
+    function test_resetAnchor_waitsTheCuratorDelayAndTheGuardianCanCancel() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, at(13_000), t));
+        bytes memory data = abi.encodeCall(IOracleGate.resetAnchor, (CCY, at(12_500), at(13_500)));
+        bytes32 operation = vifiGovernance.hashOperation(address(safe), address(gate), data);
+
+        vm.prank(address(safe));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Oracle__NotAuthorized.selector, address(safe), gate.resetAnchor.selector)
+        );
+        gate.resetAnchor(CCY, at(12_500), at(13_500));
+
+        safe.schedule(vifiGovernance, address(gate), data);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotReady.selector, operation));
+        safe.execute(vifiGovernance, address(gate), data);
+
+        vm.prank(guardian);
+        vifiGovernance.cancel(address(safe), address(gate), data);
+        vm.warp(t + CURATOR_DELAY);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, operation));
+        safe.execute(vifiGovernance, address(gate), data);
+        assertEq(gate.rate(CCY), genesisRate);
+        assertFalse(gate.isPending(CCY));
+    }
+
+    /// @dev Anyone holding a genuine older reading can publish it inside the Curator delay. It is in band,
+    /// so it becomes the pending print, and a reset that reads only the stored print reverts. The Safe's one
+    /// transaction publishes a fresh official proof first, so the reset adopts it inside the approved range,
+    /// replaces the older reading, and that reading can never publish again.
+    function test_resetAnchor_aFrontRunOlderProofBlocksABareResetButNotTheAtomicPublish() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        bytes memory preStep = abi.encode(proofFor(rateText(at(10_200)), uint32(t)));
+        vm.warp(t + 1 hours);
+        assertFalse(publish(CCY, at(13_000), t + 1 hours), "the step is refused by the band");
+        bytes memory data = abi.encodeCall(IOracleGate.resetAnchor, (CCY, at(12_500), at(13_500)));
+        safe.schedule(vifiGovernance, address(gate), data);
+
+        uint64 executeAt = t + 1 hours + CURATOR_DELAY;
+        vm.warp(executeAt - 10 minutes);
+        oracle.publishRate(CCY, preStep);
+        assertEq(gate.currencyState(CCY).pendingRate, at(10_200), "the older reading is pending");
+
+        vm.warp(executeAt);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintNotNewer.selector, t, t));
+        safe.execute(vifiGovernance, address(gate), data);
+
+        // The source drifted during the delay; the range the Curator approved covers it.
+        bytes memory fresh = abi.encode(proofFor(rateText(at(13_050)), uint32(executeAt)));
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.AnchorReset(CCY, at(13_050), executeAt);
+        safe.publishAndExecute(oracle, CCY, fresh, vifiGovernance, address(gate), data);
+        DataTypes.OracleGateState memory state = gate.currencyState(CCY);
+        assertEq(state.pendingRate, at(13_050));
+        assertTrue(state.pendingReset);
+        assertEq(state.moveAccumBps, guard.moveBudgetBps, "the reset holds the whole budget");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t, executeAt));
+        oracle.publishRate(CCY, preStep);
+        vm.warp(executeAt + gate.ACTIVATION_DELAY());
+        assertEq(gate.rate(CCY), at(13_050));
     }
 }
 
@@ -1022,7 +1539,8 @@ contract OracleZeroMoveInvariantTest is OracleFixture {
 }
 
 /// @notice Drives the gate through real OracleZk publications: prints in and out of band, in any order
-/// newer than the gate's floor, pokes, waits across deadlines and windows, and source rebinds.
+/// newer than the gate's floor, pokes, waits across deadlines and windows, source rebinds, and Curator
+/// resets to a step beyond the band.
 /// @dev Every action is shaped so it cannot revert. The ghosts record what one step of the served rate
 /// looked like, so the invariants can check it after the fact.
 contract OraclePendingHandler is Test {
@@ -1030,6 +1548,10 @@ contract OraclePendingHandler is Test {
     uint256 internal constant WITNESS_KEY = 0xA11CE;
     /// @dev Prints land within this many bps of the served rate, wider than the shipped 1,000 bps band.
     uint256 internal constant SPREAD_BPS = 1_500;
+    /// @dev The largest step a reset takes, in bps of the served rate, so a long run keeps rates sane.
+    uint256 internal constant MAX_STEP_BPS = 5_000;
+    /// @dev A reset steps back towards genesis once the served rate is this many times away from it.
+    uint256 internal constant DRIFT_LIMIT = 2;
     /// @dev The oldest print the handler publishes, in seconds; prints older than tauO are refused anyway.
     uint256 internal constant MAX_AGE = 2 hours;
     /// @dev The longest gap between the two prints of a pair, well inside the activation delay.
@@ -1042,9 +1564,12 @@ contract OraclePendingHandler is Test {
     Reclaim internal immutable i_verifier;
     bytes32 internal immutable i_currency;
     address internal immutable i_curator;
+    uint256 internal immutable i_genesis;
     string internal s_url;
     string internal s_request;
     bool internal s_onAlt;
+    uint256 internal s_resetRate;
+    uint64 internal s_resetPublishedAt;
 
     uint256 public servedRate;
     uint64 public servedPublishedAt;
@@ -1054,6 +1579,9 @@ contract OraclePendingHandler is Test {
     uint256 public replacements;
     uint256 public rejections;
     uint256 public rebinds;
+    uint256 public resets;
+    uint256 public resetSteps;
+    uint256 public resetMisses;
 
     constructor(
         OracleGate _gate,
@@ -1071,6 +1599,7 @@ contract OraclePendingHandler is Test {
         s_url = _url;
         s_request = _request;
         (servedRate, servedPublishedAt) = _served();
+        i_genesis = servedRate;
     }
 
     function publish(uint256 rateSeed, uint256 ageSeed) external {
@@ -1114,6 +1643,9 @@ contract OraclePendingHandler is Test {
     }
 
     function rebind() external {
+        DataTypes.OracleGateState memory before = i_gate.currencyState(i_currency);
+        // A rebind deletes a reset still inside its delay, so that reset can never be served.
+        if (before.pendingReset && vm.getBlockTimestamp() < before.pendingDeadline) s_resetPublishedAt = 0;
         s_onAlt = !s_onAlt;
         bytes32 hash = keccak256(bytes(s_onAlt ? ALT_REQUEST : s_request));
         vm.prank(i_curator);
@@ -1122,16 +1654,41 @@ contract OraclePendingHandler is Test {
         _observe();
     }
 
-    /// @dev Records one step of the served rate: it must stay within one band of the rate it replaced and
-    /// must never move back in publication time.
+    /// @dev The source steps beyond the band of the served rate, and the Curator adopts that proof in the
+    /// same transaction, the way the Safe batches the two.
+    function reset(uint256 stepSeed, uint256 directionSeed) external {
+        uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
+        if (vm.getBlockTimestamp() <= floor) vm.warp(uint256(floor) + 1);
+        uint256 live = i_gate.rate(i_currency);
+        uint256 bandBps = i_gate.currencyState(i_currency).guard.bandBps;
+        bool rises = live < i_genesis / DRIFT_LIMIT || (live <= i_genesis * DRIFT_LIMIT && directionSeed % 2 == 0);
+        uint256 stepBps = bound(stepSeed, bandBps + 1, MAX_STEP_BPS);
+        uint256 printRate = rises ? live * (BPS + stepBps) / BPS : live * (BPS - stepBps) / BPS;
+        uint64 publishedAt = uint64(vm.getBlockTimestamp());
+
+        i_zk.publishRate(i_currency, abi.encode(_proof(printRate, uint32(publishedAt))));
+        vm.prank(i_curator);
+        i_gate.resetAnchor(i_currency, printRate, printRate);
+        (s_resetRate, s_resetPublishedAt) = (printRate, publishedAt);
+        resets++;
+        _observe();
+    }
+
+    /// @dev Records one step of the served rate: an ordinary step must stay within one band of the rate it
+    /// replaced, a reset must land on the print it adopted, and no step may move back in publication time.
     function _observe() internal {
         (uint256 rate, uint64 publishedAt) = _served();
         if (publishedAt < servedPublishedAt) stepBacks++;
         if (rate != servedRate) {
             steps++;
-            uint256 deviation = rate > servedRate ? rate - servedRate : servedRate - rate;
-            uint64 bandBps = i_gate.currencyState(i_currency).guard.bandBps;
-            if (deviation > Math.mulDiv(servedRate, bandBps, BPS)) bandBreaches++;
+            if (s_resetPublishedAt != 0 && publishedAt == s_resetPublishedAt) {
+                resetSteps++;
+                if (rate != s_resetRate) resetMisses++;
+            } else {
+                uint256 deviation = rate > servedRate ? rate - servedRate : servedRate - rate;
+                uint64 bandBps = i_gate.currencyState(i_currency).guard.bandBps;
+                if (deviation > Math.mulDiv(servedRate, bandBps, BPS)) bandBreaches++;
+            }
         }
         (servedRate, servedPublishedAt) = (rate, publishedAt);
     }
@@ -1183,12 +1740,13 @@ contract OraclePendingInvariantTest is OracleFixture {
     function setUp() public {
         deployOracle();
         handler = new OraclePendingHandler(gate, verifier, CCY, address(this), url, request);
-        bytes4[] memory selectors = new bytes4[](5);
+        bytes4[] memory selectors = new bytes4[](6);
         selectors[0] = OraclePendingHandler.publish.selector;
         selectors[1] = OraclePendingHandler.publishPair.selector;
         selectors[2] = OraclePendingHandler.poke.selector;
         selectors[3] = OraclePendingHandler.wait.selector;
         selectors[4] = OraclePendingHandler.rebind.selector;
+        selectors[5] = OraclePendingHandler.reset.selector;
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
@@ -1198,10 +1756,12 @@ contract OraclePendingInvariantTest is OracleFixture {
         assertLe(state.moveAccumBps, state.guard.moveBudgetBps);
     }
 
+    /// @dev An ordinary activation moves the served rate by at most one band. A reset is the one exception:
+    /// it may move by any amount, onto the proven print it adopted.
     function invariant_oneActivationMovesTheLiveRateByAtMostOneBand() public view {
-        assertEq(handler.bandBreaches(), 0, "a served step passed the band");
+        assertEq(handler.bandBreaches(), 0, "an ordinary served step passed the band");
         DataTypes.OracleGateState memory state = gate.currencyState(CCY);
-        if (state.pendingRate == 0) return;
+        if (state.pendingRate == 0 || state.pendingReset) return;
         uint256 live = state.acceptedRate;
         uint256 deviation = state.pendingRate > live ? state.pendingRate - live : live - state.pendingRate;
         assertLe(deviation, Math.mulDiv(live, state.guard.bandBps, 10_000), "the pending print is in band");
@@ -1214,14 +1774,28 @@ contract OraclePendingInvariantTest is OracleFixture {
         if (state.pendingRate != 0) assertGt(state.pendingPublishedAt, state.acceptedPublishedAt);
     }
 
+    /// @dev A served reset is the print it adopted. While it waits it records no charge of its own to give
+    /// back, and its window's total is the whole budget, which nothing lowers before it goes live.
+    function invariant_aResetLandsOnItsPrintAndHoldsTheBudget() public view {
+        assertEq(handler.resetMisses(), 0, "a served reset is not the print it adopted");
+        DataTypes.OracleGateState memory state = gate.currencyState(CCY);
+        if (!state.pendingReset) return;
+        assertGt(state.pendingRate, 0);
+        assertEq(state.pendingChargeBps, 0);
+        assertEq(state.pendingChargeWindowEnd, 0);
+        assertEq(state.moveAccumBps, state.guard.moveBudgetBps, "a pending reset holds the whole budget");
+    }
+
     /// @dev A random run need not reach every path: a rebind drops a pending print, and a spent window refuses
     /// moves. So each run ends with one pass of the handler's own actions down every path, from wherever the
-    /// run left the gate, and the three invariants are checked after each action.
+    /// run left the gate, and the invariants are checked after each action.
     function afterInvariant() public {
         uint256 steps = handler.steps();
         uint256 replacements = handler.replacements();
         uint256 rejections = handler.rejections();
         uint256 rebinds = handler.rebinds();
+        uint256 resets = handler.resets();
+        uint256 resetSteps = handler.resetSteps();
 
         handler.rebind();
         _checkInvariants();
@@ -1241,17 +1815,27 @@ contract OraclePendingInvariantTest is OracleFixture {
         _checkInvariants();
         handler.poke();
         _checkInvariants();
+        // A step of 30% beyond the served rate, adopted by a reset, served after its own delay, then committed.
+        handler.reset(3_000, 0);
+        _checkInvariants();
+        handler.wait(gate.ACTIVATION_DELAY());
+        _checkInvariants();
+        handler.poke();
+        _checkInvariants();
 
         // Each path is reached from this run's end state, not only somewhere in the campaign.
         assertGt(handler.steps(), steps, "the run moved the served rate");
         assertGt(handler.replacements(), replacements, "the run replaced a pending print");
         assertGt(handler.rejections(), rejections, "the run saw a refused print");
         assertGt(handler.rebinds(), rebinds, "the run rebound the source");
+        assertGt(handler.resets(), resets, "the run reset the anchor");
+        assertGt(handler.resetSteps(), resetSteps, "the run served a reset");
     }
 
     function _checkInvariants() internal view {
         invariant_aWindowNeverSpendsMoreThanItsBudget();
         invariant_oneActivationMovesTheLiveRateByAtMostOneBand();
         invariant_theLiveRateNeverGoesBackInPublicationTime();
+        invariant_aResetLandsOnItsPrintAndHoldsTheBudget();
     }
 }

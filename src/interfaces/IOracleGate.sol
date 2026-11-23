@@ -37,6 +37,14 @@ interface IOracleGate is IRateSource {
     /// @param offeredRate The refused print, fiat per USD, WAD; zero for NO_PRINT
     event PrintRejected(bytes32 indexed currencyId, DataTypes.RejectReason reason, uint256 offeredRate);
 
+    /// @notice Emitted when the Curator adopts the latest proven print beyond the band as the pending print
+    /// @dev The rate is the print OracleZk stored when the call executed, not the one in view when a delayed
+    /// call was scheduled. The gate serves it ACTIVATION_DELAY after this event
+    /// @param currencyId The currency
+    /// @param rate The adopted print, fiat per USD, WAD
+    /// @param publishedAt The print's signed observation time, Unix seconds
+    event AnchorReset(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt);
+
     /// @notice Emitted when the Curator sets a currency's guard, and at registration
     /// @param currencyId The currency
     /// @param bandBps The maximum move of one print, in bps
@@ -64,8 +72,9 @@ interface IOracleGate is IRateSource {
     /// from the same site. Until the first call, OracleZk refuses every publish for the currency and the gate
     /// holds the genesis rate. The factory admits a currency only once this is bound (isBound). Each call
     /// deletes OracleZk's stored print and the gate's pending print, and takes the pending print's charge
-    /// back if its window is still open. It keeps the live rate and its clock, including a pending print
-    /// whose delay has passed, which the gate already serves. A new proof must then be newer than the live rate
+    /// back if its window is still open; a pending reset is deleted too, and its charge stays spent. It keeps
+    /// the live rate and its clock, including a pending print whose delay has passed, which the gate already
+    /// serves. A new proof must then be newer than the live rate
     /// @param currencyId The registered currency
     /// @param request The Reclaim verifier, the HTTPS prefix, and the hash of the exact request JSON
     function bindProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request) external;
@@ -83,8 +92,10 @@ interface IOracleGate is IRateSource {
     /// still open. A print that fails
     /// leaves the pending print in place, and a later poke judges it against that print once it is live. A
     /// newer unchanged print goes live at once, refreshes freshness without spending budget and replaces any
-    /// pending print. Reverts only for an unregistered currency. A rejected print changes no state other
-    /// than the commit
+    /// pending print other than a reset. Until a resetAnchor print's deadline, every newer fresh print is
+    /// refused with PENDING_RESET and stays stored; from the deadline a poke commits the reset first and then
+    /// judges the stored print against it. Reverts only for an unregistered currency. A rejected print
+    /// changes no state other than the commit
     /// @param currencyId The registered currency
     /// @return accepted True when the print passed the freshness, band and move-budget checks. False with
     /// ALREADY_ACCEPTED when no newer print exists, also for a poke that only commits a pending print
@@ -93,6 +104,26 @@ interface IOracleGate is IRateSource {
     /// came from, not that it is correct
     /// @return reason Why the print was rejected; NONE on acceptance
     function poke(bytes32 currencyId) external returns (bool accepted, uint256 newRate, DataTypes.RejectReason reason);
+
+    /// @notice Adopts the latest proven print as the pending print when it lies outside the band of the live
+    /// rate, so the gate can follow a real step larger than the widest band in one move
+    /// @dev Curator only, so a delayed Curator schedules it and the Guardian can cancel it during the delay.
+    /// The print adopted is the one OracleZk stores when the call executes, not when it was scheduled, and
+    /// anyone can publish a newer or older proof before then. So publish a fresh proof in the same
+    /// transaction as the call, and give a range that holds every rate the Curator accepts. The print must
+    /// be nonzero, newer than the live and any pending print, no older than tauO, inside the range and
+    /// outside the band of the live rate; each refusal has its own error. The print's signed time becomes
+    /// the order key, so an older proof cannot publish afterwards. It replaces any pending print, which gives
+    /// its charge back first, and waits a full ACTIVATION_DELAY of its own: rate and isStale serve it from
+    /// its deadline, and isPending, which shuts the OTC desk, stays true until a poke commits it. It charges
+    /// the current window's whole move budget, so no ordinary print moves the rate before that window ends,
+    /// and nothing gives that charge back. No poke replaces it. A rebind before its deadline deletes it and
+    /// keeps the charge; a rebind after its deadline commits it. A proof establishes where a rate came from,
+    /// not that it is correct
+    /// @param currencyId The registered currency
+    /// @param minPrint The lowest print the Curator accepts, fiat per USD, WAD
+    /// @param maxPrint The highest print the Curator accepts, fiat per USD, WAD
+    function resetAnchor(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external;
 
     /// @notice Sets all of a currency's guard values at once, within their compiled bounds
     /// @dev Curator only. Keeps the live rate, the clock, the spent budget and the current window end. A

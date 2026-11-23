@@ -66,7 +66,8 @@ contract OracleGate is OracleGateStorage {
             pendingDeadline: 0,
             pendingPublishedAt: 0,
             pendingChargeWindowEnd: 0,
-            pendingChargeBps: 0
+            pendingChargeBps: 0,
+            pendingReset: false
         });
         emit IOracleGate.OracleCurrencyRegistered(currencyId, genesisRate);
         emit IOracleGate.GuardTuned(
@@ -103,6 +104,9 @@ contract OracleGate is OracleGateStorage {
         if (block.timestamp - publishedAt > state.guard.tauO) {
             return _reject(currencyId, DataTypes.RejectReason.STALE_PUBLICATION, printRate);
         }
+        // A Curator reset waits out its own delay. This check sits before the unchanged-print branch, which
+        // would otherwise clear it. The refused print stays stored and is judged once the reset is live.
+        if (state.pendingReset) return _reject(currencyId, DataTypes.RejectReason.PENDING_RESET, printRate);
         // A print that would replace a pending one is still measured from the live rate. Measured from the
         // pending print instead, a chain of replacements could move the live rate by many bands at once.
         uint256 anchor = state.acceptedRate;
@@ -148,6 +152,47 @@ contract OracleGate is OracleGateStorage {
         state.pendingChargeBps = uint32(moveBps);
         emit IOracleGate.PrintAccepted(currencyId, printRate, publishedAt, nextAccum, state.pendingDeadline);
         return (true, printRate, DataTypes.RejectReason.NONE);
+    }
+
+    /// @inheritdoc IOracleGate
+    function resetAnchor(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external onlyGovernance {
+        DataTypes.OracleGateState storage state = _registered(currencyId);
+        (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
+        require(printRate != 0, Errors.OracleGate__ResetNoPrint(currencyId));
+        // The print's own signed time becomes the order key, so it must be newer than any accepted print.
+        uint64 floor = _lastAcceptedPublishedAt(state);
+        require(publishedAt > floor, Errors.OracleGate__ResetPrintNotNewer(publishedAt, floor));
+        require(block.timestamp - publishedAt <= state.guard.tauO, Errors.OracleGate__ResetPrintStale(publishedAt));
+        require(
+            printRate >= minPrint && printRate <= maxPrint,
+            Errors.OracleGate__ResetPrintOutOfRange(printRate, minPrint, maxPrint)
+        );
+        // Measured from the served rate, which a matured pending print already is. A print in band of it
+        // goes through poke and its budget instead.
+        (uint256 live,) = _live(state);
+        uint256 deviation = printRate > live ? printRate - live : live - printRate;
+        require(
+            deviation > Math.mulDiv(live, state.guard.bandBps, BPS),
+            Errors.OracleGate__ResetPrintInBand(printRate, live)
+        );
+
+        _activate(currencyId, state);
+        // An ordinary pending print gives its charge back first. The reset then holds the whole budget of
+        // the current window, so no ordinary print moves the rate before that window ends. It records no
+        // charge of its own, so a replacement or a rebind gives nothing back.
+        _dropPending(state);
+        uint256 spent = block.timestamp >= state.windowEnd ? 0 : state.moveAccumBps;
+        _rollWindow(state);
+        // forge-lint: disable-next-line(unsafe-typecast) , both terms fit uint64: a stored total and a guard value
+        state.moveAccumBps = uint64(Math.max(spent, state.guard.moveBudgetBps));
+        // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
+        state.pendingRate = uint128(printRate);
+        // A reset never inherits a replaced print's deadline: it waits a full delay of its own.
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + ACTIVATION_DELAY addition is checked uint64 arithmetic
+        state.pendingDeadline = uint64(block.timestamp) + ACTIVATION_DELAY;
+        state.pendingPublishedAt = publishedAt;
+        state.pendingReset = true;
+        emit IOracleGate.AnchorReset(currencyId, printRate, publishedAt);
     }
 
     /// @inheritdoc IOracleGate
@@ -286,6 +331,7 @@ contract OracleGate is OracleGateStorage {
         state.pendingPublishedAt = 0;
         state.pendingChargeWindowEnd = 0;
         state.pendingChargeBps = 0;
+        state.pendingReset = false;
     }
 
     /// @dev The pending print's charge while the window it was charged to is still open, else zero. Once

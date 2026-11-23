@@ -29,6 +29,12 @@ abstract contract OracleFixture is Test {
     DataTypes.OracleGuardParams internal guard;
 
     function deployOracle() internal {
+        deployOracleUnder(new AccessManager(address(this)));
+    }
+
+    /// @dev The same pair under a governance the caller built. This contract must hold the admin role, so
+    /// it can register and bind before the gate's doors are mapped to any other role.
+    function deployOracleUnder(AccessManager _governance) internal {
         vm.warp(1_700_000_000);
         string memory toml = vm.readFile(CONFIG_PATH);
         url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
@@ -42,7 +48,7 @@ abstract contract OracleFixture is Test {
             tauStale: uint64(vm.parseTomlUint(toml, ".zk_oracle.tau_stale"))
         });
 
-        governance = new AccessManager(address(this));
+        governance = _governance;
         verifier = new Reclaim();
         Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
         witnesses[0] = Reclaim.Witness(vm.addr(WITNESS_KEY), "test-only");

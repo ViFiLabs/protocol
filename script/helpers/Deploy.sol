@@ -1397,10 +1397,10 @@ library Deploy {
         gate.bindProofRequest(currencyId, request);
     }
 
-    /// @dev Admin binds currency admission, source binding, and every guard setter to the Curator,
-    /// once per chain.
+    /// @dev Admin binds currency admission, source binding, every guard setter and the re-anchor to the
+    /// Curator, once per chain.
     function bindOracleGate(VifiGovernance gov, address gate) internal {
-        bytes4[] memory curated = new bytes4[](8);
+        bytes4[] memory curated = new bytes4[](9);
         curated[0] = IOracleGate.registerCurrency.selector;
         curated[1] = IOracleGate.bindProofRequest.selector;
         curated[2] = IOracleGate.setGuard.selector;
@@ -1409,6 +1409,7 @@ library Deploy {
         curated[5] = IOracleGate.setTauO.selector;
         curated[6] = IOracleGate.setTauM.selector;
         curated[7] = IOracleGate.setTauStale.selector;
+        curated[8] = IOracleGate.resetAnchor.selector;
         gov.setTargetFunctionRole(gate, curated, gov.CURATOR_ROLE());
     }
 

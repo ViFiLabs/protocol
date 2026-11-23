@@ -491,6 +491,32 @@ Curator gets one direct batch; a delayed Curator gets schedule and execute batch
 request replaces the old one. Record both transactions for a delayed call. Anyone holding a
 valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `poke(id)`.
 
+## Re-anchoring the oracle after a large step
+
+`OracleGate.poke` refuses a print that is more than the band from the live rate, and the band is
+at most 25%. When the official source steps further, no guard lets the print through, and the
+currency turns stale after `tau_stale`. The Curator Safe then adopts the proven print with
+`OracleGate.resetAnchor(id, minPrint, maxPrint)`.
+
+1. Set the range `[minPrint, maxPrint]` (fiat per USD, 18 decimals) to hold every rate the Curator
+   accepts, including the drift during the Curator delay. The reset reverts if the stored print is
+   outside the range.
+2. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
+   can cancel it in that time.
+3. Execute in one Safe transaction (one batch): first `OracleZk.publishRate(id, <fresh official
+   proof>)`, then `VifiGovernance.execute(<OracleGate>, <resetAnchor calldata>)`. An immediate Curator
+   calls `resetAnchor` directly in the second step. The reset adopts the print stored when it
+   executes, not when it was scheduled. Anyone can publish a proof during the delay, and an older
+   reading in band of the live rate makes a bare execute revert. The proof published in the same
+   transaction is the print the reset adopts.
+4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
+   desk stays shut until someone calls `poke(id)`. Every print published in that hour is refused with
+   `PENDING_RESET` and stays stored. The reset charges the window's whole move budget, so no print
+   moves the rate again before that window ends. Do not rebind the proof request in that hour: a
+   rebind deletes the reset and keeps its charge.
+5. Record the Safe and on-chain transaction hashes and the adopted rate (the `AnchorReset` event) in
+   `deployments/<chainId>.md`.
+
 ## Adding a currency
 
 The live system takes further currencies without a redeploy. A currency is one file plus steps 0

@@ -143,7 +143,7 @@ contract OracleZkDeployTest is Test {
     function test_oracleGate_deploysThePairAndBindsEveryCuratorDoor() public {
         OracleGate gate = _deploy();
         assertEq(OracleZk(gate.zk()).gate(), address(gate));
-        bytes4[8] memory curated = [
+        bytes4[9] memory curated = [
             IOracleGate.registerCurrency.selector,
             IOracleGate.bindProofRequest.selector,
             IOracleGate.setGuard.selector,
@@ -151,7 +151,8 @@ contract OracleZkDeployTest is Test {
             IOracleGate.setMoveBudgetBps.selector,
             IOracleGate.setTauO.selector,
             IOracleGate.setTauM.selector,
-            IOracleGate.setTauStale.selector
+            IOracleGate.setTauStale.selector,
+            IOracleGate.resetAnchor.selector
         ];
         for (uint256 i = 0; i < curated.length; i++) {
             assertEq(governance.getTargetFunctionRole(address(gate), curated[i]), governance.CURATOR_ROLE());

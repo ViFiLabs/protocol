@@ -64,6 +64,11 @@ library Errors {
     error OracleGate__TauStaleOutOfRange();
     error OracleGate__IncoherentTiming();
     error OracleGate__BandAboveMoveBudget();
+    error OracleGate__ResetNoPrint(bytes32 currencyId);
+    error OracleGate__ResetPrintNotNewer(uint64 publishedAt, uint64 lastAcceptedPublishedAt);
+    error OracleGate__ResetPrintStale(uint64 publishedAt);
+    error OracleGate__ResetPrintOutOfRange(uint256 printRate, uint256 minPrint, uint256 maxPrint);
+    error OracleGate__ResetPrintInBand(uint256 printRate, uint256 liveRate);
 
     error ReclaimProofUtils__MalformedJson();
     error ReclaimProofUtils__MalformedRate();
