@@ -1214,10 +1214,44 @@ contract OraclePendingInvariantTest is OracleFixture {
         if (state.pendingRate != 0) assertGt(state.pendingPublishedAt, state.acceptedPublishedAt);
     }
 
-    function afterInvariant() public view {
-        assertGt(handler.steps(), 0, "the campaign moved the served rate");
-        assertGt(handler.replacements(), 0, "the campaign replaced a pending print");
-        assertGt(handler.rejections(), 0, "the campaign saw a refused print");
-        assertGt(handler.rebinds(), 0, "the campaign rebound the source");
+    /// @dev A random run need not reach every path: a rebind drops a pending print, and a spent window refuses
+    /// moves. So each run ends with one pass of the handler's own actions down every path, from wherever the
+    /// run left the gate, and the three invariants are checked after each action.
+    function afterInvariant() public {
+        uint256 steps = handler.steps();
+        uint256 replacements = handler.replacements();
+        uint256 rejections = handler.rejections();
+        uint256 rebinds = handler.rebinds();
+
+        handler.rebind();
+        _checkInvariants();
+        // 15% below the served rate, outside the shipped 1,000 bps band.
+        handler.publish(8_500, type(uint256).max);
+        _checkInvariants();
+        // Waits out the move window, so a budget the run spent cannot refuse the pair below.
+        while (vm.getBlockTimestamp() < gate.currencyState(CCY).windowEnd) {
+            handler.wait(type(uint256).max);
+            _checkInvariants();
+        }
+        // A print 5% above the served rate, then a 2.5% one a second later that replaces it.
+        handler.publishPair(10_500, 10_250, 1);
+        _checkInvariants();
+        // Past the first print's deadline the replacement is the served rate.
+        handler.wait(gate.ACTIVATION_DELAY());
+        _checkInvariants();
+        handler.poke();
+        _checkInvariants();
+
+        // Each path is reached from this run's end state, not only somewhere in the campaign.
+        assertGt(handler.steps(), steps, "the run moved the served rate");
+        assertGt(handler.replacements(), replacements, "the run replaced a pending print");
+        assertGt(handler.rejections(), rejections, "the run saw a refused print");
+        assertGt(handler.rebinds(), rebinds, "the run rebound the source");
+    }
+
+    function _checkInvariants() internal view {
+        invariant_aWindowNeverSpendsMoreThanItsBudget();
+        invariant_oneActivationMovesTheLiveRateByAtMostOneBand();
+        invariant_theLiveRateNeverGoesBackInPublicationTime();
     }
 }
