@@ -30,6 +30,12 @@ contract MockMetaVifi {
 
     uint256 public pausedUntil;
 
+    bool public terminationPending;
+
+    function setTerminationPending(bool pending) external {
+        terminationPending = pending;
+    }
+
     /// @notice When set, the float refuses to deliver more than this, whatever `aU` says.
     /// @dev THE DIFFERENCE BETWEEN CAPACITY AND DELIVERABILITY, which is what the delay rule is
     /// about. A float can be large and still undeliverable if the dollars are sitting in a venue

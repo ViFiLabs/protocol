@@ -10,6 +10,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
@@ -20,7 +21,7 @@ abstract contract ExitValueNavFixture is ForkFixture {
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant PREMIUM = 66650670505745287797;
     uint256 internal constant SSAMM_A = 1_000;
-    uint256 internal constant SWAP_IN = 1_000_000e6;
+    uint256 internal constant SWAP_IN = 10_000e6;
     uint256 internal constant DEPOSIT_IN = 100_000e6;
 
     MetaVifi internal meta;
@@ -268,5 +269,49 @@ contract ExitValueNavEpochTest is ExitValueNavFixture {
         keeper.removeDepth(id, rPooled);
 
         assertLt(obligation, honestObligation, "the depth bracket underpays the queue before issue 390");
+    }
+}
+
+contract TerminationPendingShareGateTest is ExitValueNavFixture {
+    function test_largeExpansionHoldsDepositUntilThetaRecovers() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        uint256 amount = 1_000_000e6;
+        fundUSDC(address(router), amount);
+        uint256 ftOut = router.expansion(id, amount, address(router));
+        assertTrue(meta.terminationPending(), "the issued fiat drove theta below its floor");
+
+        fundUSDC(depositor, DEPOSIT_IN);
+        vm.startPrank(depositor);
+        IERC20(Addresses.USDC).approve(address(vault), DEPOSIT_IN);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.deposit(DEPOSIT_IN, depositor);
+        vm.stopPrank();
+
+        router.contraction(id, ftOut, address(router));
+        assertFalse(meta.terminationPending(), "the reverse swap restores the gate");
+    }
+
+    function test_cosignedTermination_blocksStrikeButLeavesVarqOpen() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        uint256 shares = vault.balanceOf(lp) / 2;
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+
+        meta.cosignTermination(id);
+        assertTrue(meta.terminationPending());
+        fundUSDC(address(router), 10_000e6);
+        uint256 ftOut = router.expansion(id, 10_000e6, address(router));
+        router.contraction(id, ftOut, address(router));
+
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.fulfillEpoch();
+
+        keeper.declareTermination(id);
+        assertFalse(meta.terminationPending());
+        vault.fulfillEpoch();
+        (,,, uint256 price,,) = vault.epochAt(1);
+        assertGt(price, 0);
     }
 }

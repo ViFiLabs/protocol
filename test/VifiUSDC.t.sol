@@ -86,6 +86,40 @@ abstract contract VifiUSDCFixture is Test {
     }
 }
 
+contract VifiUSDCTerminationGateTest is VifiUSDCFixture {
+    function test_shareOperations_revertWhileTerminationIsPending() public {
+        _deposit(alice, 1_000 * ONE_USDC);
+        metaVifi.setTerminationPending(true);
+
+        vm.startPrank(bob);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.deposit(ONE_USDC, bob);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.mint(1e18, bob);
+        vm.stopPrank();
+
+        _request(alice, vault.balanceOf(alice) / 2);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.fulfillEpoch();
+    }
+
+    function test_requestAndPricedClaim_stayOpenWhileTerminationIsPending() public {
+        _deposit(alice, 1_000 * ONE_USDC);
+        uint256 shares = vault.balanceOf(alice) / 2;
+        metaVifi.setTerminationPending(true);
+        assertEq(_request(alice, shares), 1);
+
+        metaVifi.setTerminationPending(false);
+        _fulfilNext();
+        metaVifi.setTerminationPending(true);
+        uint256 claimable = vault.maxRedeem(alice);
+        vm.prank(alice);
+        assertGt(vault.redeem(claimable, alice, alice), 0);
+    }
+}
+
 contract VifiUSDCDepositTest is VifiUSDCFixture {
     function test_firstDeposit_mintsAgainstTheVirtualOffset() public {
         uint256 shares = _deposit(alice, 1000 * ONE_USDC);

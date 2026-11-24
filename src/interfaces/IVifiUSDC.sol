@@ -79,7 +79,8 @@ interface IVifiUSDC {
     /// the payout
     /// @dev Permissionless once the epoch is eligible. Marks AYC yield through VifiKeeper first, so the price
     /// includes it. The price uses the circulating fiat's gross exit value, and the caller chooses the moment; it
-    /// is fixed once struck, and a later shortfall only delays claims. Reverts while paused, while a silent AYC
+    /// is fixed once struck, and a later shortfall only delays claims. Reverts while termination is pending,
+    /// while paused, while a silent AYC
     /// venue is frozen, while a loss awaits marking, before the eligible time, if the epoch is already priced
     /// (use fund), or from inside another core call
     function fulfillEpoch() external;
@@ -132,7 +133,8 @@ interface IVifiUSDC {
     /// @notice Deposits assets USDC and mints shares at the live NAV, after the entry fee
     /// @dev Marks AYC yield through VifiKeeper and accrues time fees first, so existing holders keep what they
     /// earned; the mark opens a v4 lock, so this cannot run inside another. NAV uses circulating fiat's gross
-    /// exit value. The Deposit event records the gross assets. Reverts while paused, while a silent AYC venue
+    /// exit value. The Deposit event records the gross assets. Reverts while termination is pending, while
+    /// paused, while a silent AYC venue
     /// is frozen, while a loss awaits marking, when the price is undefined (see maxDeposit), on a first deposit
     /// below 1 USDC, or when no shares would be minted
     /// @param assets The gross payment, USDC 6 dp
@@ -142,7 +144,7 @@ interface IVifiUSDC {
 
     /// @notice Mints exactly shares and charges their gross USDC cost
     /// @dev Marks and accrues first, with the same reverts as deposit. The cost includes the entry fee and
-    /// rounds up. NAV uses circulating fiat's gross exit value
+    /// rounds up. NAV uses circulating fiat's gross exit value; termination pending also blocks mint
     /// @param shares The shares to mint, 18 dp
     /// @param receiver The account that receives the shares
     /// @return assets The gross USDC paid, 6 dp

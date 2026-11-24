@@ -5,6 +5,9 @@ library Errors {
     error Vault__InvalidController(address controller);
     error Vault__LossNotMarked();
     error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
+    error Vault__TerminationPending();
+
+    error Core__CosignExpired(bytes32 id);
 
     error AYC__ZeroAdapter();
     error AYC__AdapterHasNoCode(address venue);

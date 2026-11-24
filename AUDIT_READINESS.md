@@ -161,9 +161,9 @@ Access control is OpenZeppelin `AccessManager`, wired by `VifiGovernance` (see i
 | **Owner** | Appoints the Curator and the Allocator. Sets vifiUSDC fees. Collects the manager purse. | None |
 | **Curator** | Lists and delists AYC venues, steps their exposure caps inside the ramp, sets OTC floors, creates currencies against the OracleGate pinned when the factory is deployed (names the Issuer), sets vault epoch timing. | The Curator execution delay, then the Guardian can cancel. Base Sepolia sets it to 0. No mainnet value yet: the team sets it before the mainnet deploy (issue #307). |
 | **Curator**, oracle re-anchor | `OracleGate.resetAnchor(id, minPrint, maxPrint)`: a one-step move of any size to the latest proven print of the bound request, when that print is outside the band of the live rate. The approved range, the Curator delay and the Guardian's cancel bound each reset. No cap limits the width of the range. The reset waits the one-hour activation delay and charges the window's whole move budget for ordinary prints. That budget does not limit another reset. A reset executed in the window's last hour loses its charge before it goes live. | The Curator execution delay, then the Guardian can cancel. |
-| **Curator**, termination | `declareTermination`, after the Guardian co-signs. | None. `VifiKeeper` checks Curator membership and skips the delay. |
+| **Curator**, termination | `declareTermination`, within seven days of the Guardian's latest co-sign. | None. `VifiKeeper` checks Curator membership and skips the delay. |
 | **Allocator** | `pushToHub`, `pullFromHub`, `deployIdle`, `deployHubToHeadroom`, `setOtcPremiumLimit`, `addDepth`, `removeDepth`. | None |
-| **Guardian** | `pause`, `cosignTermination`. Cancels scheduled Curator and Allocator operations. | None |
+| **Guardian** | `pause`, `cosignTermination`. A new co-sign restarts its seven-day validity. Cancels scheduled Curator and Allocator operations. | None |
 | **Anyone** | `expansion`, `contraction`, `markYield`, `realizeForLoss`, `enforceTermination`, `convertExcessHeadroom`, `publishRate` (with a Reclaim proof), `OracleGate.poke` (judges the stored print and commits a pending print whose delay has passed), Guarantor liquidity, vifiUSDC deposits and redemptions. | n/a |
 | **Issuer** | Named by the Curator. Funds the genesis USDC stake (10% of the provision) and the rwaFiat seed. Consents with one Permit2 batch signature. | n/a |
 
@@ -209,7 +209,10 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   per live currency. A reversible VARQ round trip at an unchanged protocol rate does not
   move that price beyond settlement rounding. `navL()`, `navLP()` and the buffer floor retain
   vpAMM spot marks, which a routed swap moves. A termination pays at the spot lock and can
-  lower the exit-value NAV; the pending-termination share gate is tracked in #389. Allocator
+  lower the exit-value NAV. `deposit`, `mint` and `fulfillEpoch` stop while any live currency has a
+  valid Guardian co-sign, theta below its floor, or a net theta breach record at least halfway to
+  the grace window. Requests, priced claims and VARQ stay open. Forced termination through a loss
+  mark has no pending window (#386), and the spot termination lock remains movable (#374). Allocator
   depth operations also move exit value; their bounds are tracked in #390.
 - The exposure-cap ramp reads live AUM, which includes venue valuations. A donation, or a deposit in the same transaction as the step, lifts the ramp bounds by their share of it. A raised cap still needs the Allocator to deploy into it.
 - The ramp checks the 40% ceiling only when a cap is written. If AUM falls later, a stored cap can exceed 40% of AUM, and the Allocator can still deploy up to it. A Curator cut waits the Curator delay; the immediate brake is the Guardian's global pause, which stops `deployIdle`.

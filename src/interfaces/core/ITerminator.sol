@@ -33,16 +33,21 @@ interface ITerminator {
     event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
 
     /// @notice Co-signs termination of id, letting the Curator terminate it
-    /// @dev Guardian only. A co-sign never expires and cannot be withdrawn; calling again only
-    /// refreshes its timestamp
+    /// @dev Guardian only. Valid for seven days; calling again restarts that window
     /// @param id The currency to co-sign
     function cosignTermination(bytes32 id) external;
 
     /// @notice Terminates a co-signed currency on the Curator's behalf
-    /// @dev VifiKeeper only. Reverts unless the Guardian has co-signed id
+    /// @dev VifiKeeper only. Reverts unless the Guardian's latest co-sign is still valid
     /// @param id The currency to terminate
     /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     function declareTermination(bytes32 id) external returns (uint256 vaultTake);
+
+    /// @notice Whether a live currency is close enough to termination to hold vault share pricing
+    /// @dev True for a valid Guardian co-sign, theta below its floor now, or net breach time at least
+    /// half the grace window. A terminated currency does not hold the gate
+    /// @return pending Whether a live currency has a pending termination
+    function terminationPending() external view returns (bool pending);
 
     /// @notice Terminates id when theta is below its floor and its net breach time reaches the grace window
     /// @dev VifiKeeper only. Never reverts on theta: it checkpoints a new breach, reports one still curing,

@@ -36,6 +36,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
+import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
@@ -231,6 +232,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice The compiled floor under the configured defend window
     /// @dev A floor rather than a ceiling: a shorter window resets the cap more often and so admits more spend
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
+
+    /// @notice The validity window for a Guardian termination co-sign
+    uint256 internal constant COSIGN_LAPSE = 7 days;
 
     /// @notice The compiled bounds on the AYC exposure ramp, which config may only tighten: shares of AUM in
     /// bps, and the shortest window between two raises
@@ -972,7 +976,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         onlyKeeper
         returns (uint256 vaultTake)
     {
-        if (cosignedAtOf[id] == 0) revert NotCosigned(id);
+        uint256 cosignedAt = cosignedAtOf[id];
+        if (cosignedAt == 0) revert NotCosigned(id);
+        if (block.timestamp - cosignedAt >= COSIGN_LAPSE) revert Errors.Core__CosignExpired(id);
         return _runTermination(id);
     }
 
@@ -1333,6 +1339,22 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc ITerminator
     function thetaBreachedAtOf(bytes32 id) external view returns (uint256) {
         return thetaClockOf[id].breachedAt;
+    }
+
+    /// @inheritdoc ITerminator
+    function terminationPending() external view returns (bool pending) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 id = currencyIds[i];
+            if (currencies[id].terminated) continue;
+            uint256 cosignedAt = cosignedAtOf[id];
+            if (cosignedAt != 0 && block.timestamp - cosignedAt < COSIGN_LAPSE) return true;
+            if (theta(id) < thetaMinOf[id]) return true;
+            if (
+                ThetaClockLib.breachTime(thetaClockOf[id], block.timestamp, pausedUntilOf[id], pausedUntil)
+                    >= i_graceWindow / 2
+            ) return true;
+        }
     }
 
     /// @inheritdoc IAYCRegistry

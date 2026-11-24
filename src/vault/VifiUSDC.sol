@@ -8,6 +8,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -248,6 +249,7 @@ contract VifiUSDC is
         if (block.timestamp < current.eligibleTime) revert EpochNotEligible(epoch, current.eligibleTime);
 
         _markBeforePricing();
+        _requireNoPendingTermination();
         _accrueTimeFees();
 
         uint256 batch = current.sharesRequested;
@@ -578,7 +580,12 @@ contract VifiUSDC is
         _requireNotFrozen();
         rollOpenEpoch();
         _markBeforePricing();
+        _requireNoPendingTermination();
         _accrueTimeFees();
+    }
+
+    function _requireNoPendingTermination() internal view {
+        if (ITerminator(i_metaVifi).terminationPending()) revert Errors.Vault__TerminationPending();
     }
 
     /// @dev Every price is set on a fresh mark. Reverts while a loss awaits marking; the keeper marks losses

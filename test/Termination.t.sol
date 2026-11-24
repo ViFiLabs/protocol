@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -3699,24 +3700,51 @@ contract TerminationTest is ForkFixture {
         meta.cosignTermination(id);
     }
 
-    /// @dev D76, and it is the hazard rather than the convenience that this pins: a co-sign
-    /// written today is still spendable a year later, by a Curator key that may have been
-    /// compromised in between. The ruling is deliberate and the open question is filed in
-    /// the docs; the test exists so that nobody can change the behaviour believing it was an
-    /// accident, and so that a future validity window fails here first.
-    function test_cosignTermination_doesNotExpire() public {
+    /// @dev The co-sign is live for seven days and expires at the boundary instant.
+    function test_cosignTermination_expiresAtSevenDays() public {
         bytes32 id = _terminable();
         address curator = _appointCurator();
         _cosign(id);
+        uint256 signedAt = meta.cosignedAtOf(id);
 
-        vm.warp(block.timestamp + 365 days);
+        vm.warp(signedAt + 7 days);
+        assertFalse(meta.terminationPending(), "the co-sign no longer holds share pricing");
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CosignExpired.selector, id));
+        keeper.declareTermination(id);
+    }
+
+    function test_cosignTermination_oneSecondBeforeLapseStillOpens() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+        _cosign(id);
+        vm.warp(meta.cosignedAtOf(id) + 7 days - 1);
+        assertTrue(meta.terminationPending());
 
         vm.prank(curator);
         keeper.declareTermination(id);
-        assertTrue(meta.currency(id).terminated, "a year-old co-sign still opens the door");
+        assertTrue(meta.currency(id).terminated);
+        assertFalse(meta.terminationPending(), "a closed currency does not hold the share gate");
     }
 
-    /// @dev Stored as a TIME and not a flag, which is what makes the non-expiry above auditable:
+    function test_cosignTermination_renewalRestartsLapse() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+        _cosign(id);
+        uint256 first = meta.cosignedAtOf(id);
+        vm.warp(first + 7 days);
+        _cosign(id);
+        assertEq(meta.cosignedAtOf(id), first + 7 days);
+        assertTrue(meta.terminationPending());
+
+        vm.warp(first + 14 days - 1);
+        vm.prank(curator);
+        keeper.declareTermination(id);
+        assertTrue(meta.currency(id).terminated);
+    }
+
+    /// @dev Stored as a TIME and not a flag, which makes the validity window auditable:
     /// a reader of a terminated VFE can see how old the authorisation it was closed on was.
     function test_cosignTermination_recordsTheTimestamp() public {
         bytes32 id = _terminable();
@@ -3726,6 +3754,44 @@ contract TerminationTest is ForkFixture {
         vm.prank(guardian);
         meta.cosignTermination(id);
         assertEq(meta.cosignedAtOf(id), block.timestamp, "and the co-sign is dated");
+    }
+
+    function test_terminationPending_readsThetaBelowTheFloorBeforeTheClockOpens() public {
+        bytes32 id = _terminable();
+        assertFalse(meta.terminationPending());
+        _thinTheBook(id, THETA_MIN / 2);
+
+        assertLt(meta.theta(id), THETA_MIN);
+        assertEq(meta.thetaBreachedAtOf(id), 0);
+        assertTrue(meta.terminationPending());
+    }
+
+    function test_terminationPending_readsTheHalfGraceRecordAfterRecovery() public {
+        bytes32 id = _belowTheta();
+        vm.warp(block.timestamp + GRACE_WINDOW / 2);
+        vm.clearMockedCalls();
+        assertGe(meta.theta(id), THETA_MIN);
+        keeper.enforceTermination(id);
+
+        assertTrue(meta.terminationPending(), "a saved half-grace record holds the share gate");
+        vm.warp(block.timestamp + 1);
+        assertFalse(meta.terminationPending(), "one second of recovery runs the record below the trigger");
+        assertGt(meta.thetaBreachedAtOf(id), 0, "the timestamp alone cannot be the gate");
+    }
+
+    function test_terminationPending_flashDipUnwoundInOneTransactionDoesNotHoldNextBlock() public {
+        bytes32 id = _terminable();
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        uint256 ftIn = _ftToDrainTheBook(id);
+        deal(address(meta.currency(id).ft), address(straddle), ftIn);
+
+        uint256 rwaOut = straddle.ssamm(id, false, ftIn);
+        assertTrue(meta.terminationPending(), "the live dip holds pricing");
+        straddle.ssamm(id, true, rwaOut);
+        assertGe(meta.theta(id), THETA_MIN);
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 12);
+        assertFalse(meta.terminationPending(), "the restored book leaves the gate open");
     }
 
     /*  governance-door fixture  */
