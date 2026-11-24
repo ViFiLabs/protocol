@@ -72,7 +72,7 @@ library DataTypes {
         uint64 moveBudgetBps; // Maximum sum of absolute moves per window, bps.
         uint64 tauO; // Maximum age of a print's observation, seconds.
         uint64 tauM; // Length of the fixed move window, seconds.
-        uint64 tauStale; // Maximum age of the live rate, from when it went live, before lambda = 1, seconds.
+        uint64 tauStale; // Maximum age of the live rate before isStale returns true, seconds.
     }
 
     /// @notice Everything the gate keeps for one currency: its guard, its live rate, its pending print,

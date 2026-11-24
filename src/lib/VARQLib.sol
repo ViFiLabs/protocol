@@ -337,7 +337,7 @@ library VARQLib {
     {
         SizingLocals memory s;
         s.rate = c.rateSource.rate(id); // the same read the mint makes later in this call
-        s.lam = CoreLib.lambda(c, id, s.rate);
+        s.lam = CoreLib.lambda(c, s.rate);
         s.budget = CoreLib.fundingBudget(c, s.lam);
         if (s.lam != 1e18) s.sR = c.rt.totalSupply();
         {

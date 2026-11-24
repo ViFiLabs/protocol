@@ -127,7 +127,6 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         uint256 rate = c.rateSource.rate(id);
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 fr = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, sR), 1e18, rate); // unclamped funding rate
         if (fr > 1e18 && _cU(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;

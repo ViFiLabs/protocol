@@ -199,15 +199,48 @@ contract LambdaTest is LambdaFixture {
         assertEq(lens.lambda(id), 1e18, "and lambda with it (I1's equality case)");
     }
 
-    function test_lambda_clampsStaleRateToPar() public {
+    function test_lambda_keepsBelowParFundingWhileStaleInCoreAndLens() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
         src.setStale(true);
 
         assertLt(_fr(id), 1e18);
-        assertEq(lens.lambda(id), 1e18);
+        assertEq(lens.lambda(id), _fr(id));
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 snapshot = vm.snapshotState();
+        _expansion(id, 100e6, address(this));
+        uint256 staleMinted = meta.currency(id).rt.totalSupply() - supply;
+        assertLt(staleMinted, 100e18);
+
+        vm.revertToState(snapshot);
         src.setStale(false);
         assertEq(lens.lambda(id), _fr(id));
+        _expansion(id, 100e6, address(this));
+        assertEq(meta.currency(id).rt.totalSupply() - supply, staleMinted);
+    }
+
+    function test_lambda_keepsAboveParFundingWhileStaleInCoreAndLens() public {
+        bytes32 id = _genesis();
+        src.setRate(STRENGTHENED_RATE);
+        src.setStale(true);
+
+        assertGt(_fr(id), 1e18);
+        assertEq(lens.lambda(id), _fr(id));
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 headroom = _cU(meta, id);
+        uint256 snapshot = vm.snapshotState();
+        _expansion(id, 100e6, address(this));
+        uint256 staleMinted = meta.currency(id).rt.totalSupply() - supply;
+        uint256 staleHeadroom = _cU(meta, id);
+        assertGt(staleMinted, 100e18);
+        assertLt(staleHeadroom, headroom);
+
+        vm.revertToState(snapshot);
+        src.setStale(false);
+        assertEq(lens.lambda(id), _fr(id));
+        _expansion(id, 100e6, address(this));
+        assertEq(meta.currency(id).rt.totalSupply() - supply, staleMinted);
+        assertEq(_cU(meta, id), staleHeadroom);
     }
 
     /// @notice Canon's s1, a devaluation (`:612`): `O_R > P_R`, so `FR < 1` and issuance is

@@ -1160,7 +1160,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 rate = c.rateSource.rate(id); // the oracle rate, from the currency's own source
         uint256 deltaU = usdcIn * USDC_TO_WAD;
         ftOut = Math.mulDiv(deltaU, rate, 1e18); // the fiat leg, at the oracle rate whatever lambda is
-        rtOut = _fundedR(c, deltaU, _lambda(c, id, rate)); // the redemption leg, scaled by lambda and capped
+        rtOut = _fundedR(c, deltaU, _lambda(c, rate)); // the redemption leg, scaled by lambda and capped
 
         c.sU += usdcIn;
         c.zR += rtOut;
@@ -1361,13 +1361,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return WaterfallLib.navLP(currencies, poolManager, id);
     }
 
-    /// @dev The funding rate for id, WAD: the protocol rate over the reference rate, read as 1 when the oracle is
-    /// stale or when a rate above 1 has too little headroom to fund it. rate is passed in so a mint prices both
+    /// @dev The funding rate, WAD: the protocol rate over the last accepted reference rate, read as 1 when
+    /// a rate above 1 has too little headroom to fund it. rate is passed in so a mint prices both
     /// legs off one oracle read. Reverts ReferenceRateZero on a zero rate. Body in CoreLib.lambda, shared
     /// with VARQLib
     /// @dev Deviates: the rate follows the standard rule, with no governed per-currency setting for its curve
-    function _lambda(DataTypes.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
-        return CoreLib.lambda(c, id, rate);
+    function _lambda(DataTypes.Currency storage c, uint256 rate) internal view returns (uint256) {
+        return CoreLib.lambda(c, rate);
     }
 
     /// @dev The redemption tokens an issuance of deltaU mints, WAD. Reads pre-trade supply and headroom

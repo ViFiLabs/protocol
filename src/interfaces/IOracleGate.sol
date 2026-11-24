@@ -58,7 +58,7 @@ interface IOracleGate is IRateSource {
 
     /// @notice Admits a currency, seeding its live rate and guard. No proof is needed
     /// @dev Curator only, one call per currency. The genesis rate is a governance decision taken as given,
-    /// and it starts the staleness clock now, so a currency with no accepted proof degrades after tauStale.
+    /// and it starts the staleness clock now, so a currency with no accepted proof becomes stale after tauStale.
     /// Proofs can move the rate only after bindProofRequest
     /// @param currencyId The currency, as keccak256(bytes(currencyName)), as in ViFiFactory
     /// @param genesisRate Fiat per USD, WAD. A governance seed, not a proven print
@@ -166,7 +166,7 @@ interface IOracleGate is IRateSource {
     /// @notice Sets a currency's staleness bound within its compiled bounds
     /// @dev Curator only. Does not clear the spent move budget or restart the live clock
     /// @param currencyId The registered currency
-    /// @param tauStale The maximum live age before funding degrades, in seconds
+    /// @param tauStale The maximum live age before the rate is stale, in seconds
     function setTauStale(bytes32 currencyId, uint64 tauStale) external;
 
     /// @notice Returns a currency's full stored gate state: guard, live rate, pending print, clock and move

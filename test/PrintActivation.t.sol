@@ -138,6 +138,30 @@ contract PrintActivationTest is ForkFixture {
         }
     }
 
+    /// @dev A 40% source step is refused by the gate after an accepted 5% print. Once the
+    /// accepted rate ages out, the same round trip must keep its funding rate.
+    function test_staleFunding_afterRejectedLargeStepKeepsTheAcceptedRate() public {
+        uint256 acceptedRate = anchor * 105 / 100;
+        zk.publishRate(id, _testRateProof(id, acceptedRate, t0 + 1));
+        vm.warp(uint256(t0) + 10 + oracleGate.ACTIVATION_DELAY());
+        assertEq(oracleGate.rate(id), acceptedRate);
+
+        zk.publishRate(id, _testRateProof(id, anchor * 140 / 100, uint32(block.timestamp)));
+        assertEq(oracleGate.rate(id), acceptedRate, "the large step is refused by the gate");
+        assertEq(oracleGate.currencyState(id).pendingRate, 0, "no large print waits for activation");
+        assertEq(oracleGate.lastAcceptedPublishedAt(id), t0 + 1, "the large print was not accepted");
+
+        uint256 snapshot = vm.snapshotState();
+        uint256 freshOut = _settledRoundTrip(10_000e6);
+        vm.revertToState(snapshot);
+        vm.warp(block.timestamp + 3 days + 1);
+        assertTrue(oracleGate.isStale(id));
+        uint256 staleOut = _settledRoundTrip(10_000e6);
+        emit log_named_uint("rejected step fresh USDC out (6d)", freshOut);
+        emit log_named_uint("rejected step stale USDC out (6d)", staleOut);
+        assertEq(staleOut, freshOut);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Helpers                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -155,6 +179,13 @@ contract PrintActivationTest is ForkFixture {
             _assertNewerWins(olderProof);
             vm.revertToState(snapshot);
         }
+    }
+
+    /// @dev Runs an expansion and contraction at the gate's served rate.
+    function _settledRoundTrip(uint256 size) internal returns (uint256 usdcOut) {
+        fundUSDC(address(router), size);
+        uint256 ftOut = router.expansion(id, size, address(router));
+        usdcOut = router.contraction(id, ftOut, address(router));
     }
 
     /// @dev Latest first: the newer reading is published, then the same round trip runs. Reverted after.

@@ -59,13 +59,11 @@ library CoreLib {
         return c.sU - sR;
     }
 
-    /// @dev Returns the funding rate, WAD: the protocol rate over the reference rate. Returns 1 when the
-    /// oracle is stale, or when a rate above 1 has too little headroom to fund it. Reverts with
+    /// @dev Returns the funding rate, WAD: the protocol rate over the last accepted reference rate.
+    /// Returns 1 when a rate above 1 has too little headroom to fund it. Reverts with
     /// ReferenceRateZero on a zero rate. Shared with VARQLib so exact-out mints apply the same rule
-    function lambda(DataTypes.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
+    function lambda(DataTypes.Currency storage c, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        // On stale data, hold the fiat rate and stop both subsidy and throttle.
-        if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // fiat supply over redemption supply
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate);
