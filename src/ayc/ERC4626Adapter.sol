@@ -30,6 +30,11 @@ contract ERC4626Adapter is BaseAYCAdapter {
     }
 
     /// @inheritdoc IBaseAYCAdapter
+    function valuationRoundingBound() external pure override returns (uint256) {
+        return 1;
+    }
+
+    /// @inheritdoc IBaseAYCAdapter
     /// @dev Its price is the vault share price and has no outside source to become stale.
     function priceUpdatedAt() external view override returns (uint256) {
         return block.timestamp;

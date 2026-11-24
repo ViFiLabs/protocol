@@ -21,6 +21,7 @@ library Errors {
     error AYC__WrongCore(address expected, address actual);
     error AYC__WrongUsdc(address expected, address actual);
     error AYC__AsynchronousAdapter(address venue);
+    error AYC__RoundingBoundTooHigh(address venue, uint256 bound);
     error AYC__GainCeilingOutOfRange(uint256 bps);
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
     error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);

@@ -868,7 +868,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IAYCRegistry
     function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
-        // The float absorbs the venue's rounding on the deposit.
+        // The free float bears deposit rounding and the first-use buffer for a new valuation source.
         _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount));
     }
 
@@ -1224,10 +1224,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         CoreLib.deployToHeadroom(c, d);
     }
 
-    /// @dev Books what a venue round trip kept against the unreserved float, which bears the cost of putting
-    /// dollars to work. Reverts rather than reach past it into a reservation or a currency's escrow. drawFloat
-    /// does not use it: it withholds the shortfall from its payout instead. Reads only the float and the
-    /// reservation, since the venue cost has already reduced backing
+    /// @dev Books a venue's rounding or its first-use buffer against the unreserved float. Reverts
+    /// rather than reach past a reservation or a currency's escrow. drawFloat
+    /// does not use it: it withholds the shortfall from its payout instead. A buffer charge leaves
+    /// its raw USDC as unbooked backing
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
         uint256 free = _freeFloat();

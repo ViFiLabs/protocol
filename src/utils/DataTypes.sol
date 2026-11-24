@@ -44,6 +44,10 @@ library DataTypes {
         bool exemptionSpent; // The first listing in the core's life skips the ramp, once.
         mapping(address venue => bool closed) closed; // A step to zero closed it until it is delisted.
         uint256 pendingGain; // Paid-out venue gain waiting for the next mark.
+        mapping(address venue => uint256 bound) roundingBound; // Max raw USDC unit lost to quote rounding.
+        mapping(address venue => bool covered) roundingCovered; // Listed venue has received a deposit.
+        uint256 roundingLiability; // Sum of bounds for funded, listed venues.
+        uint256 roundingReserve; // High-water buffer carved from the unreserved float.
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

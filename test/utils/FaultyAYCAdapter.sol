@@ -103,6 +103,10 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         return synchronous;
     }
 
+    function valuationRoundingBound() external pure override returns (uint256) {
+        return 0;
+    }
+
     function priceUpdatedAt() external view override returns (uint256) {
         require(!priceUpdatedAtUnreadable, "FaultyAYCAdapter: price timestamp unreadable");
         return priceUpdatedAtSet ? priceUpdatedAtValue : block.timestamp;

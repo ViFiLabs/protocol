@@ -57,6 +57,8 @@ library AycLib {
         address asset = address(candidate.usdc());
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
         require(candidate.isSynchronous(), Errors.AYC__AsynchronousAdapter(venue));
+        uint256 roundingBound = candidate.valuationRoundingBound();
+        require(roundingBound <= 1, Errors.AYC__RoundingBoundTooHigh(venue, roundingBound));
         if (registry.exemptionSpent) {
             uint256 bound = Math.mulDiv(_aum(registry, marked), registry.ramp.initialBps, 10_000);
             require(params.exposureCap <= bound, Errors.AYC__CapAboveInitial(venue, params.exposureCap, bound));
@@ -66,6 +68,7 @@ library AycLib {
 
         registry.listed[venue] = true;
         registry.params[venue] = params;
+        registry.roundingBound[venue] = roundingBound;
         registry.capRaisedAt[venue] = block.timestamp;
         registry.venues.push(venue);
         emit IAYCRegistry.AdapterListed(venue, params);
@@ -116,8 +119,14 @@ library AycLib {
             principal == 0 && watermark == 0 && live == 0, Errors.AYC__VenueNotEmpty(venue, principal, watermark, live)
         );
 
+        if (registry.roundingCovered[venue]) {
+            registry.roundingLiability -= registry.roundingBound[venue];
+            delete registry.roundingCovered[venue];
+        }
+
         delete registry.listed[venue];
         delete registry.params[venue];
+        delete registry.roundingBound[venue];
         delete registry.silentSince[venue];
         delete registry.closed[venue];
         uint256 n = registry.venues.length;
@@ -130,8 +139,8 @@ library AycLib {
         emit IAYCRegistry.AdapterDelisted(venue);
     }
 
-    /// @dev Deposits amount into a trusted venue within its cap. Returns the friction, which the caller
-    /// books against the float: the deposit less what the venue's value rose by, never below zero
+    /// @dev Deposits amount into a trusted venue within its cap. Returns the cost booked against the
+    /// unreserved float: deposit rounding plus any new rounding buffer for this valuation source
     function deployIdle(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -171,6 +180,15 @@ library AycLib {
             uint256 consumed = beforeValue - afterValue;
             marked[venue] = consumed >= marked[venue] ? 0 : marked[venue] - consumed;
             friction = amount + consumed;
+        }
+        if (!registry.roundingCovered[venue]) {
+            registry.roundingCovered[venue] = true;
+            registry.roundingLiability += registry.roundingBound[venue];
+            uint256 required = registry.roundingLiability > 1 ? registry.roundingLiability - 1 : 0;
+            if (required > registry.roundingReserve) {
+                friction += required - registry.roundingReserve;
+                registry.roundingReserve = required;
+            }
         }
     }
 

@@ -38,7 +38,8 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Curator. Moves no funds. The cap may be at most the ramp's
     /// initial share of AUM; only the first listing in the core's life skips that bound. AUM is idle USDC
     /// plus the priced AYC total when the call runs, so a donation lifts the bound by its share of it. After
-    /// listing only the cap moves, through stepAdapterCap
+    /// listing only the cap moves, through stepAdapterCap. The adapter must report at most one raw USDC
+    /// unit of valuation rounding; the Curator verifies that bound against the venue implementation
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
     /// seconds (1 day to 30 days), and freeze window, in seconds (0 to the pause maximum)
@@ -63,7 +64,8 @@ interface IAYCRegistry {
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap, while the
     /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
-    /// never the venue's valuation, so a donation to the venue cannot loosen it
+    /// never the venue's valuation, so a donation to the venue cannot loosen it. The first deposit into
+    /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer
     /// @param venue The venue's adapter
     /// @param amount The USDC to deposit, in USDC 6 dp
     function deployIdle(address venue, uint256 amount) external;

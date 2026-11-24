@@ -119,9 +119,10 @@ library WaterfallLib {
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
-        // An unreadable venue is held at its last mark, so a gain may only draw on backing this pass
-        // actually read.
-        ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
+        // A gain may draw only on readable backing after the rounding buffer. A silent
+        // venue is held at its last mark and cannot fund a gain.
+        uint256 readableBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
+        ctx.gainBacking = readableBacking > registry.roundingReserve ? readableBacking - registry.roundingReserve : 0;
     }
 
     /// @dev Idle USDC plus the value of every venue this pass could read. Split out for the stack limit

@@ -28,6 +28,12 @@ interface IBaseAYCAdapter {
     /// @return value The value, in USDC 6 dp, rounded down
     function valuationInUSDC() external view returns (uint256 value);
 
+    /// @notice Returns the largest raw USDC rounding loss in one valuation read
+    /// @dev Admission accepts at most one unit. The Curator must verify the adapter's venue math before
+    /// listing it; this bound excludes real changes in the venue's asset value
+    /// @return bound Maximum rounding loss, in raw USDC units
+    function valuationRoundingBound() external view returns (uint256 bound);
+
     /// @notice Returns when the venue's price source was last updated
     /// @dev The core compares it with the admission row's maximum price age
     /// @return updatedAt The update time, in Unix seconds

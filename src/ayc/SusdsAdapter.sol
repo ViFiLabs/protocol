@@ -52,6 +52,11 @@ contract SusdsAdapter is BaseAYCAdapter {
     }
 
     /// @inheritdoc IBaseAYCAdapter
+    function valuationRoundingBound() external pure override returns (uint256) {
+        return 1;
+    }
+
+    /// @inheritdoc IBaseAYCAdapter
     /// @dev The rate provider's rho: when Sky's rate was last relayed. The provider extrapolates from it, so
     /// an old value does not mean a wrong price
     function priceUpdatedAt() external view override returns (uint256) {

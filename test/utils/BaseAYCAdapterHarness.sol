@@ -31,6 +31,10 @@ contract BaseAYCAdapterHarness is BaseAYCAdapter {
         return true;
     }
 
+    function valuationRoundingBound() external pure override returns (uint256) {
+        return 0;
+    }
+
     function priceUpdatedAt() external view override returns (uint256) {
         return block.timestamp;
     }
