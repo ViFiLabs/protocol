@@ -510,10 +510,11 @@ currency turns stale after `tau_stale`. The Curator Safe then adopts the proven 
    reading in band of the live rate makes a bare execute revert. The proof published in the same
    transaction is the print the reset adopts.
 4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
-   desk stays shut until someone calls `poke(id)`. Every print published in that hour is refused with
-   `PENDING_RESET` and stays stored. The reset charges the window's whole move budget, so no print
-   moves the rate again before that window ends. Do not rebind the proof request in that hour: a
-   rebind deletes the reset and keeps its charge.
+   desk stays shut until someone calls `poke(id)`. A newer fresh print in that hour is refused with
+   `PENDING_RESET` and stays stored. The reset charges the window's whole move budget for ordinary
+   prints; another Curator reset can move the rate in that window after its own delay. If the reset
+   executes in the window's last hour, the charge expires before the reset goes live. Do not rebind
+   the proof request in that hour: a rebind deletes the reset and keeps its charge.
 5. Record the Safe and on-chain transaction hashes and the adopted rate (the `AnchorReset` event) in
    `deployments/<chainId>.md`.
 

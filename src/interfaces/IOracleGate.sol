@@ -116,9 +116,12 @@ interface IOracleGate is IRateSource {
     /// the order key, so an older proof cannot publish afterwards. It replaces any pending print, which gives
     /// its charge back first, and waits a full ACTIVATION_DELAY of its own: rate and isStale serve it from
     /// its deadline, and isPending, which shuts the OTC desk, stays true until a poke commits it. It charges
-    /// the current window's whole move budget, so no ordinary print moves the rate before that window ends,
-    /// and nothing gives that charge back. No poke replaces it. A rebind before its deadline deletes it and
-    /// keeps the charge; a rebind after its deadline commits it. A proof establishes where a rate came from,
+    /// the current window's whole move budget, so ordinary prints cannot move the rate again before that
+    /// window ends. The move budget does not limit later resets.
+    /// If this window ends before the reset's deadline, its charge expires before the reset goes live.
+    /// The Curator's approved range, execution delay and Guardian veto bound each reset. Nothing gives the
+    /// charge back. No poke replaces it. A rebind before its deadline deletes it and keeps the charge; a
+    /// rebind after its deadline commits it. A proof establishes where a rate came from,
     /// not that it is correct
     /// @param currencyId The registered currency
     /// @param minPrint The lowest print the Curator accepts, fiat per USD, WAD

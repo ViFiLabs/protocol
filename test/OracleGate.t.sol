@@ -1136,6 +1136,83 @@ contract OracleGateTest is OracleFixture {
         assertEq(state.moveAccumBps, guard.moveBudgetBps);
     }
 
+    /// @dev A bare reset over a matured ordinary print that no poke has committed commits that print first.
+    /// Without it the reset would delete the print and the gate would serve the older stored rate for the
+    /// reset's hour, a step back in publication time.
+    function test_resetAnchor_commitsAMaturedUncommittedPrintBeforeItReplacesIt() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertTrue(publish(CCY, at(10_500), t), "an in-band print is accepted and pending");
+        vm.warp(t + 10 minutes);
+        assertFalse(publish(CCY, at(14_000), t + 10 minutes), "the step is refused and stored");
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), at(10_500), "the matured print is served");
+        assertEq(_state().pendingRate, at(10_500), "and no poke has committed it");
+
+        gate.resetAnchor(CCY, at(14_000), at(14_000));
+        assertEq(gate.rate(CCY), at(10_500), "the served rate does not step back during the reset's hour");
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.acceptedRate, at(10_500), "the matured print was committed");
+        assertEq(state.acceptedPublishedAt, t);
+        assertEq(state.pendingRate, at(14_000));
+        assertTrue(state.pendingReset);
+        vm.warp(t + 2 * delay);
+        assertEq(gate.rate(CCY), at(14_000));
+    }
+
+    /// @dev Refused prints do not roll the move window, so the window can be long over when the Curator
+    /// resets. The reset then charges the window that holds it, and the first in-band print after the reset
+    /// goes live is refused by the budget instead of moving the rate again.
+    function test_resetAnchor_afterAnExpiredWindowChargesTheWindowHoldingIt() public {
+        uint64 end = _state().windowEnd;
+        uint64 tauM = _state().guard.tauM;
+        vm.warp(uint256(end) + 1);
+        uint256 step = at(13_000);
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, step, t), "the step is refused and stored");
+        assertEq(_state().windowEnd, end, "a refused print does not roll the window");
+
+        gate.resetAnchor(CCY, step, step);
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.windowEnd, end + tauM, "the window rolled to the one holding the reset");
+        assertEq(state.moveAccumBps, guard.moveBudgetBps);
+
+        vm.warp(t + delay);
+        assertEq(gate.rate(CCY), step);
+        uint256 inBand = step * 10_100 / 10_000;
+        vm.expectEmit(true, false, false, true, address(gate));
+        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, inBand);
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(inBand), uint32(t + delay))));
+        assertEq(gate.rate(CCY), step, "the rate does not move again in that window");
+    }
+
+    /// @dev The reset holds the window's budget, or the spent total when a retune has left that above the
+    /// budget. It never lowers a spent total, so a later raise of the budget cannot reopen the window.
+    function test_resetAnchor_holdsTheLargerOfTheSpentTotalAndTheBudget() public {
+        assertTrue(publishLive(CCY, at(11_000), uint64(vm.getBlockTimestamp())));
+        uint256 snapshot = vm.snapshotState();
+
+        // Part of the budget spent: the reset takes the whole budget.
+        assertEq(_state().moveAccumBps, 1_000);
+        uint256 step = gate.rate(CCY) * 16_000 / 10_000;
+        _storeAStep(step);
+        gate.resetAnchor(CCY, step, step);
+        assertEq(_state().moveAccumBps, guard.moveBudgetBps, "the total rises to the budget");
+
+        // Over-spent through a retune with nothing pending: the total stays.
+        vm.revertToState(snapshot);
+        assertTrue(publishLive(CCY, at(12_100), uint64(vm.getBlockTimestamp())));
+        assertEq(_state().moveAccumBps, 2_000);
+        gate.setMoveBudgetBps(CCY, 1_500);
+        assertEq(_state().moveAccumBps, 2_000, "a retune keeps the spent total");
+        assertFalse(gate.isPending(CCY));
+        step = gate.rate(CCY) * 16_000 / 10_000;
+        _storeAStep(step);
+        gate.resetAnchor(CCY, step, step);
+        assertEq(_state().moveAccumBps, 2_000, "the total stays above the budget");
+        gate.setMoveBudgetBps(CCY, 2_100);
+        assertEq(_state().moveAccumBps, 2_000);
+    }
+
     /// @dev A step from -90% to +900% of the live rate, at any legal guard, from any point in the window,
     /// with or without an ordinary print pending, adopted at any age up to tauO. Once the reset is live the
     /// gate serves the proven print, and the window it was charged to holds exactly the budget.

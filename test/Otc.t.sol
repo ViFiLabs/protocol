@@ -418,6 +418,9 @@ contract OtcTest is ForkFixture {
         _assertForwardFallsThrough();
         oracleGate.poke(id);
         assertFalse(oracleGate.isPending(id));
+        zFBefore = meta.currency(id).zF;
+        _asRouter(id, 1_000e6, user, true);
+        assertLt(meta.currency(id).zF, zFBefore, "after the reset commits the desk fills again");
     }
 
     function test_contraction_fallsThroughWhileAPrintIsPending() public {

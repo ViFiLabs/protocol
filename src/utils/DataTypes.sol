@@ -89,7 +89,7 @@ library DataTypes {
         uint64 windowEnd; // End of the current move window, Unix seconds.
         uint64 moveAccumBps; // Absolute moves charged in the current window, bps, rounded up.
         uint128 pendingRate; // Accepted print waiting to go live, fiat per USD, 18 decimals; zero if none.
-        uint64 pendingDeadline; // When the pending print goes live, Unix seconds; a replacement keeps it.
+        uint64 pendingDeadline; // When the pending print goes live, Unix seconds; ordinary replacements keep it, resets do not.
         uint64 pendingPublishedAt; // Signed time behind pendingRate.
         uint64 pendingChargeWindowEnd; // windowEnd of the window holding the pending charge; zero for a reset.
         uint32 pendingChargeBps; // The pending print's move from the live rate, bps, rounded up; zero for a reset.
