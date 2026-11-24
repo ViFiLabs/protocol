@@ -64,6 +64,10 @@ contract AycMarkOrderHarness {
         return registry.pendingGain;
     }
 
+    function closeCurrency() external {
+        currencies[ID].terminated = true;
+    }
+
     function residual() external view returns (uint256 unmarked) {
         uint256 booked = aU + currencies[ID].sU;
         uint256 backing = i_usdc.balanceOf(address(this)) + AycLib.value(registry, marked);
@@ -131,6 +135,16 @@ contract AYCMarkOrderTest is Test {
         assertEq(core.mark(), 1e6, "recovery lets the mark book the whole original gain");
         assertEq(core.pendingGain(), 0);
         assertEq(core.mark(), 0, "the same gain cannot be booked twice");
+    }
+
+    function test_pendingGainWaitsWhenNoLiveCurrencyCanReceiveIt() public {
+        asset.mint(address(second), 1e6);
+        core.pay(22_500_000);
+        assertEq(core.pendingGain(), 500_000);
+
+        core.closeCurrency();
+        assertEq(core.mark(), 0);
+        assertEq(core.pendingGain(), 500_000);
     }
 }
 
