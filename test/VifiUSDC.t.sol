@@ -634,6 +634,14 @@ contract VifiUSDCViewTest is VifiUSDCFixture {
 }
 
 contract VifiUSDCFeeTest is VifiUSDCFixture {
+    function test_depthCapRequiresFiveTimesAsMuchEntryAndExitFee() public {
+        metaVifi.setDepthNavCapBps(10);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__DepthFeeFloor.selector, uint256(49), uint256(50)));
+        vault.setFees(24, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
+        vault.setFees(24, 26, 0, 0);
+    }
+
     /// @dev INV8, under the configuration this ships in.
     function test_dormantFees_creditNothing() public {
         _deposit(alice, 10_000 * ONE_USDC);
@@ -652,7 +660,7 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         vm.expectRevert(abi.encodeWithSelector(VifiUSDC.FeeAboveCap.selector, uint16(2001), uint16(2000)));
         vault.setFees(0, 0, 0, 2001);
 
-        // Zero stays legal in both directions: there is deliberately no compiled floor.
+        // This fixture has no depth operation, so it reports a zero depth cap.
         vault.setFees(100, 100, 200, 2000);
         vault.setFees(0, 0, 0, 0);
     }

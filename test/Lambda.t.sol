@@ -13,6 +13,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Canon's funding rule `lambda` (Definition 6, `core-maths.md:236`) at its active
 /// instance `lambda = FR^n`, `n = 1` -- the repricing dial this POC pinned at WAD until the
@@ -425,17 +426,15 @@ contract LambdaTest is LambdaFixture {
         assertEq(c.sU * USDC_TO_WAD - c.rt.totalSupply(), remainingHeadroom, "post-trade WAD headroom");
     }
 
-    function test_addDepth_stopsAtTheOracleCrossing() public {
+    function test_addDepth_refusesACrossingSizedCallAboveTheNavCap() public {
         bytes32 id = _genesis();
         uint256 supply = meta.currency(id).rt.totalSupply() / USDC_TO_WAD;
         uint256 usdcIn = supply + 1_000e6;
         meta.pushToHub(id, usdcIn - GENESIS_HUB);
         src.setRate(800e18);
 
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
         keeper.addDepth(id, usdcIn);
-
-        assertApproxEqAbs(_pR(meta, id), 800e18, 1, "depth additions settle at the oracle");
-        assertGt(_cU(meta, id), 0, "crossing leaves unused headroom");
     }
 
     function _assertExpansionAtTheCrossing(uint256 oracleRate) internal {
@@ -476,17 +475,17 @@ contract LambdaTest is LambdaFixture {
     /// callers (`_mint` for P1, `addDepth` for P7), so one multiplication covers both rows.
     /// Testing only `expansion` would leave the allocator-driven path -- where the sizes are
     /// LARGER, not smaller -- unproven.
-    /// @dev `ADD` IS NOT `EXPAND_IN`, deliberately: with the two equal, a P7 assertion that
-    /// had accidentally been handed P1's number would still pass.
+    /// @dev The call stays below the depth NAV cap so the funding rule can be checked directly.
     function test_addDepth_movesTheConvergencePurseByTheAbovePariSlice() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
         uint256 lam = lens.lambda(id);
         uint256 purseBefore = _cU(meta, id);
 
-        keeper.addDepth(id, ADD);
+        uint256 amount = 500e6;
+        keeper.addDepth(id, amount);
 
-        uint256 predicted = ADD - Math.mulDiv(ADD, lam, 1e18); // u(1 - lambda)
+        uint256 predicted = amount - Math.mulDiv(amount, lam, 1e18); // u(1 - lambda)
         assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P7's C_U column, to the 6dp floor");
     }
 
@@ -679,28 +678,15 @@ contract LambdaTest is LambdaFixture {
         assertEq(_cU(meta, id), 0, "and the purse is spent, not overdrawn");
     }
 
-    /// @notice Canon's `:236`, "the split governs all lambda-paying issuance -- P1 expansions
-    /// and P7 deploys alike": `addDepth` is bounded by the same budget, from the same shared
-    /// `_mintLegs`, and lands on the same exact zero.
-    /// @dev THIS ARM IS NOT OPTIONAL COVER FOR THE P1 ONE. P7's actor is the Allocator, so
-    /// its sizes are set by policy rather than by whatever a user brings -- they are the
-    /// LARGER ones. A budget wired into `expansion` alone would leave the bigger of the two
-    /// lambda-payers able to commit exactly the state this section exists to make
-    /// unreachable, and that was RUN rather than argued: threading a `budgeted` flag through
-    /// `_mintLegs` and passing it `false` from `addDepth` kills this test with
-    /// `HeadroomNegative(125_000, 175_000)` and leaves the other eighteen in this file green.
-    /// @dev IT DEPLOYS TWICE THE CAP, so the split's second leg is exercised rather than just
-    /// its boundary; `GENESIS_HUB` covers it, which is why `SUBSIDY_RATE` and not
-    /// `STRENGTHENED_RATE` sizes this section (see the constant's own note).
-    function test_addDepth_isBoundedByTheSameBudgetAsAnExpansion() public {
+    /// @notice A budget-exhausting depth addition is now refused by the tighter NAV cap.
+    /// @dev The expansion tests above exercise the full subsidy budget independently.
+    function test_addDepth_refusesABudgetExhaustingCallAboveTheNavCap() public {
         bytes32 id = _genesis();
         src.setRate(SUBSIDY_RATE);
         uint256 cap = _cap(id);
 
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
         keeper.addDepth(id, cap * 2);
-
-        assertGt(meta.navL(), 0, "the P7 deploy left the valuation readable");
-        assertEq(_cU(meta, id), 0, "and spent the purse to exactly zero, the same as a P1 would");
     }
 
     /// @notice The PROPERTY, fuzzed across the boundary rather than sampled at it: `C_U`

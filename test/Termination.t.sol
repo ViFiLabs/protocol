@@ -3060,7 +3060,7 @@ contract TerminationTest is ForkFixture {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(meta.adapters(0), _idle());
-        keeper.removeDepth(drained, _capacity(drained) * 1e12);
+        meta.exposed_forcedRemoveDepth(drained, _capacity(drained) * 1e12);
         bytes32[] memory ids = _ids(drained, funded);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -3532,6 +3532,7 @@ contract TerminationTest is ForkFixture {
         uint256 fiat = _expansion(id, MINT_IN, holder);
         _contraction(id, holder, fiat / 2, holder);
         keeper.addDepth(id, HUB_PUSH / 2);
+        vm.warp(meta.depthNextAt());
         keeper.removeDepth(id, (HUB_PUSH / 4) * 1e12);
         _declare(id);
 

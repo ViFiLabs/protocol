@@ -152,6 +152,7 @@ contract VifiKeeperTest is ForkFixture {
         core.pushToHub(id, HUB);
         (uint256 rPooled,) = keeper.addDepth(id, ADD);
         uint256 hubBefore = core.currency(id).hU;
+        vm.warp(core.depthNextAt());
 
         (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, rPooled);
 

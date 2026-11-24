@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {AirlockLib} from "src/lib/AirlockLib.sol";
 
 /// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
 /// a test can drive it directly, unswapped -- production reaches `_mint` only through
@@ -47,5 +48,35 @@ contract MetaVifiHarness is MetaVifi {
     /// Pulling it here cost the harness the room under EIP-170.
     function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
+    }
+
+    /// @notice Runs the same uncapped removal library call that forced loss realization uses.
+    function exposed_forcedRemoveDepth(bytes32 id, uint256 rOut)
+        external
+        returns (uint256 rExercised, uint256 usdcToHub)
+    {
+        return abi.decode(poolManager.unlock(abi.encode(uint8(0), id, rOut)), (uint256, uint256));
+    }
+
+    /// @notice Reaches a deep parked-book fixture using the core's mint and balanced pool push.
+    function exposed_unboundedAddDepth(bytes32 id, uint256 usdcFromHub) external {
+        poolManager.unlock(abi.encode(uint8(1), id, usdcFromHub));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        if (msg.sender != address(poolManager)) revert NotInLock();
+        (uint8 operation, bytes32 id, uint256 amount) = abi.decode(data, (uint8, bytes32, uint256));
+        if (operation == 1) {
+            DataTypes.Currency storage c = _currency(id);
+            c.hU -= amount;
+            (uint256 mintedF, uint256 mintedR) = _mintLegs(c, id, amount);
+            (uint256 rPooled, uint256 fPooled) = AirlockLib.pushvpAMM(poolManager, c, mintedR, mintedF);
+            c.zR -= rPooled;
+            c.zF -= fPooled;
+            _assertLocations(c);
+            return bytes("");
+        }
+        (uint256 rExercised, uint256 usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, amount);
+        return abi.encode(rExercised, usdcToHub);
     }
 }

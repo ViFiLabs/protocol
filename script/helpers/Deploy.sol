@@ -27,6 +27,7 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {DEPTH_NAV_CAP_BPS} from "src/interfaces/core/IDepth.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -990,10 +991,7 @@ library Deploy {
     }
 
     /// @notice The four G-50 fee rows from `config.toml`, basis points.
-    /// @dev READ EVEN WHEN EVERY ONE IS ZERO, which is how the protocol ships. A deploy that
-    /// skipped the read when the table was all zeros would silently accept a mistyped key, and
-    /// the first anyone would know is a fee that never fired. The compiled ceilings in
-    /// `VifiUSDCStorage` bound these; there is deliberately no floor, so zero stays legal.
+    /// @dev The entry and exit fees together must cover five times the depth NAV cap.
     function vaultFees(string memory toml)
         internal
         pure
@@ -1003,6 +1001,7 @@ library Deploy {
         exitBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
         mgmtBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.management_bps"));
         perfBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
+        require(uint256(entryBps) + exitBps >= DEPTH_NAV_CAP_BPS * 5, "depth fee floor");
     }
 
     /// @notice Apply the configured fees, and only when at least one is nonzero.

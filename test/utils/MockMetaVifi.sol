@@ -32,6 +32,12 @@ contract MockMetaVifi {
 
     bool public terminationPending;
 
+    uint256 public depthNavCapBps;
+
+    function setDepthNavCapBps(uint256 cap) external {
+        depthNavCapBps = cap;
+    }
+
     function setTerminationPending(bool pending) external {
         terminationPending = pending;
     }

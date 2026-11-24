@@ -80,6 +80,41 @@ abstract contract ExitValueNavFixture is ForkFixture {
     }
 }
 
+contract DepthEligibleEpochTest is ExitValueNavFixture {
+    function test_depthWaitsForConfiguredFees() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        meta.pushToHub(id, 1_000e6);
+        vm.mockCall(
+            address(vault),
+            abi.encodeWithSelector(VifiUSDC.fees.selector),
+            abi.encode(uint16(0), uint16(0), uint16(0), uint16(0))
+        );
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthFeeFloor.selector, uint256(0), uint256(50)));
+        keeper.addDepth(id, 1e6);
+    }
+
+    function test_bothDepthDirectionsWaitForAnEligibleUnstruckEpoch() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        meta.pushToHub(id, 1_000e6);
+
+        uint256 shares = vault.balanceOf(lp) / 10;
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        assertTrue(vault.eligibleUnstruckEpoch());
+
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.addDepth(id, 1e6);
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.removeDepth(id, 1e18);
+
+        vault.fulfillEpoch();
+        assertFalse(vault.eligibleUnstruckEpoch());
+        keeper.addDepth(id, 1e6);
+    }
+}
+
 contract ExitValueNavBracketTest is ExitValueNavFixture {
     function _depositBracket(uint256 gamma, bool acrossBlocks) internal {
         bytes32 id = _createCurrency("NGN", gamma);
@@ -257,18 +292,14 @@ contract ExitValueNavEpochTest is ExitValueNavFixture {
         assertApproxEqAbs(obligation, honestObligation, 2, "the three-block bracket underpaid the queue");
     }
 
-    function test_depthOperationBracket_movesEpochPriceUntilDepthBounded() public {
+    function test_depthOperationBracketCannotMoveAnEligibleEpochPrice() public {
         (bytes32 id, uint256 honestObligation) = _queue(0);
         meta.pushToHub(id, 50_000e6);
-        uint256 restingNav = meta.nav();
-
-        (uint256 rPooled,) = keeper.addDepth(id, 10_000e6);
-        assertLt(meta.nav(), restingNav, "addDepth should expose the pending depth-price move");
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.addDepth(id, 10_000e6);
         vault.fulfillEpoch();
         (,,,, uint256 obligation,) = vault.epochAt(1);
-        keeper.removeDepth(id, rPooled);
-
-        assertLt(obligation, honestObligation, "the depth bracket underpays the queue before issue 390");
+        assertApproxEqAbs(obligation, honestObligation, 2);
     }
 }
 

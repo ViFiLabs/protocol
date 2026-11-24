@@ -25,6 +25,7 @@ import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
@@ -42,7 +43,7 @@ import {AycLib} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
-import {IDepth} from "src/interfaces/core/IDepth.sol";
+import {IDepth, DEPTH_NAV_CAP_BPS} from "src/interfaces/core/IDepth.sol";
 import {IAirlock} from "src/interfaces/core/IAirlock.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {IAdmin} from "src/interfaces/core/IAdmin.sol";
@@ -236,6 +237,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice The validity window for a Guardian termination co-sign
     uint256 internal constant COSIGN_LAPSE = 7 days;
 
+    uint256 internal constant DEPTH_COOLDOWN = 7 days;
+
     /// @notice The compiled bounds on the AYC exposure ramp, which config may only tighten: shares of AUM in
     /// bps, and the shortest window between two raises
     uint256 internal constant RAMP_INITIAL_MAX_BPS = 500;
@@ -323,6 +326,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Each currency's theta breach clock, moved by TerminationLib.syncTheta at every write that can
     /// move theta
     mapping(bytes32 => DataTypes.ThetaClock) internal thetaClockOf;
+
+    /// @notice Earliest time for either depth direction on any currency
+    uint256 public depthNextAt;
 
     modifier onlyVault() {
         _onlyVault();
@@ -746,6 +752,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         DataTypes.Currency storage c = _currency(id);
         if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
+        _checkDepthWindow();
+        uint256 navBefore = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        depthNextAt = block.timestamp + DEPTH_COOLDOWN;
 
         // === LEG 1: mint to the parked books. The hub pays; the escrow and both parked books grow.
         c.hU -= usdcFromHub;
@@ -760,6 +769,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // The push moved redemption tokens from the parked book into the pool, so recheck that every
         // one is accounted for, as expansion and contraction do.
         _assertLocations(c);
+        _checkDepthNav(navBefore);
     }
 
     /// @inheritdoc IDepth
@@ -771,7 +781,29 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         onlyKeeper
         returns (uint256 rExercised, uint256 usdcToHub)
     {
-        return AirlockLib.removeDepth(currencies, poolManager, id, rOut);
+        _checkDepthWindow();
+        uint256 navBefore = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        depthNextAt = block.timestamp + DEPTH_COOLDOWN;
+        (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
+        _checkDepthNav(navBefore);
+    }
+
+    function _checkDepthWindow() internal view {
+        if (block.timestamp < depthNextAt) revert Errors.Core__DepthCooldown(depthNextAt);
+        if (vault.code.length != 0) {
+            (uint16 entry, uint16 exit,,) = IVifiUSDC(vault).fees();
+            uint256 total = uint256(entry) + exit;
+            uint256 minimum = DEPTH_NAV_CAP_BPS * 5;
+            if (total < minimum) revert Errors.Core__DepthFeeFloor(total, minimum);
+            if (IVifiUSDC(vault).eligibleUnstruckEpoch()) revert Errors.Core__DepthDuringEligibleEpoch();
+        }
+    }
+
+    function _checkDepthNav(uint256 navBefore) internal view {
+        uint256 navAfter = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        uint256 movement = navAfter > navBefore ? navAfter - navBefore : navBefore - navAfter;
+        uint256 cap = Math.mulDiv(navBefore, DEPTH_NAV_CAP_BPS, BPS);
+        if (movement > cap) revert Errors.Core__DepthNavExceeded(movement, cap);
     }
 
     /// @inheritdoc IAirlock
@@ -1409,6 +1441,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc ICustodian
     function navL() public view returns (uint256) {
         return _navWad() / USDC_TO_WAD;
+    }
+
+    /// @inheritdoc IDepth
+    function depthNavCapBps() external pure returns (uint256 cap) {
+        return DEPTH_NAV_CAP_BPS;
     }
 
     /// @inheritdoc ICustodian

@@ -9,6 +9,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -19,8 +20,11 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Canon's stage-3a gauge (`core-maths.md:774`): `liquidCapacity`, the dollars one
-/// `removeDepth` (P8) can actually raise out of a VFE's positions, and the weight the forced
+/// uncapped forced removal can raise out of a VFE's positions, and the weight the forced
 /// realization of `:429` apportions an impairment residual by.
+/// @dev Public Allocator removals have a separate NAV cap and cooldown. Tests of the maximal
+/// gauge use the harness's PoolManager lock around the same library call used by forced loss
+/// realization; the loss driver itself is exercised below.
 /// @dev THE SUITE'S ONE JOB IS TO SEPARATE THE GAUGE FROM THE REMOVAL BOUND. The superseded
 /// `terminate` guard measured a VFE's capacity as `residualDepth(id) + c.zR`; canon writes `z* + r*` with
 /// `r* = min(S^res_R, (Z_F - z* P_R)/(P_R - rho))`, and `residualDepth`'s own docblock proves
@@ -222,16 +226,16 @@ contract RealizationTest is ForkFixture {
         meta.deployIdle(meta.adapters(0), _idle());
     }
 
-    /// @dev A fresh strengthening rate and a funded P7 leave more parked R than parked fiat
-    /// can exercise, with P_R below rho. All books are reached through the protocol's doors;
-    /// the pinned gate supplies the mocked rate.
+    /// @dev A fresh strengthening rate and a deep parked-book fixture leave more parked R
+    /// than parked fiat can exercise, with P_R below rho. The test harness batches the
+    /// balanced add that public depth policy would spread over several cooldown windows.
     function _fiatLimitedCurrency() internal returns (bytes32 id) {
         id = _funded();
         _fillFloat(1_400_000e6);
         meta.pushToHub(id, 1_300_000e6);
         meta.deployHubToHeadroom(id, 1_250_000e6);
         _mockOracleRate(rateSource, id, 50e18);
-        keeper.addDepth(id, 50_000e6);
+        meta.exposed_unboundedAddDepth(id, 50_000e6);
         meta.deployIdle(meta.adapters(0), _idle());
 
         DataTypes.Currency memory c = meta.currency(id);
@@ -333,6 +337,12 @@ contract RealizationTest is ForkFixture {
     /// @dev Killed by: any change to the gauge's form. Substituting the superseded `residualDepth(id) +
     /// c.zR` moves it to 50,085.966322; dropping the `min` on `r*` moves it to the same place;
     /// dropping `z*` moves it to 38,947.368421.
+    function test_publicRemoveDepth_refusesAMaximalGaugeAboveTheNavCap() public {
+        bytes32 id = _funded();
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
+        keeper.removeDepth(id, meta.liquidCapacity(id) * 1e12);
+    }
+
     function test_liquidCapacity_isCanonsEffectiveGaugeToTheUnit() public {
         bytes32 id = _funded();
         DataTypes.Currency memory c = meta.currency(id);
@@ -372,7 +382,7 @@ contract RealizationTest is ForkFixture {
     /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
     /// @dev Killed by: the superseded form and every other over-stating mutation, which make the SECOND call
     /// revert `ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
-    function test_liquidCapacity_isWhatAMaximalRemoveDepthActuallyRaises() public {
+    function test_liquidCapacity_isWhatAMaximalForcedRemovalRaises() public {
         bytes32 id = _funded();
         uint256 gauge = meta.liquidCapacity(id);
         assertGt(gauge, 0, "not vacuous: there is capacity to raise");
@@ -384,7 +394,7 @@ contract RealizationTest is ForkFixture {
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
         keeper.removeDepth(id, (gauge + 1) * 1e12);
 
-        (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, gauge * 1e12);
+        (uint256 rExercised, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, gauge * 1e12);
 
         assertLe(usdcToHub, gauge, "P8 never raises more than the gauge promised");
         assertApproxEqAbs(usdcToHub, gauge, 1, "and raises it to the unit, less the pull's own wei");
@@ -400,7 +410,7 @@ contract RealizationTest is ForkFixture {
     /// @dev Finding 13: P7 can make the parked leg fiat-limited while P_R <= rho. The
     /// quoted capacity then needs a pool pull even when the request is less than Z_R.
     /// Killed by: using min(rOut, Z_R), which skips that pull and reverts ParkedFiatShortfall.
-    function test_removeDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
+    function test_forcedRemoveDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
         bytes32 id = _fiatLimitedCurrency();
         DataTypes.Currency memory before = meta.currency(id);
         uint256 gauge = meta.liquidCapacity(id);
@@ -412,7 +422,7 @@ contract RealizationTest is ForkFixture {
         vm.expectPartialRevert(MetaVifi.RemovalExceedsResidual.selector);
         keeper.removeDepth(id, (gauge + 1) * USDC_TO_WAD_T);
 
-        (uint256 exercised, uint256 raised) = keeper.removeDepth(id, gauge * USDC_TO_WAD_T);
+        (uint256 exercised, uint256 raised) = meta.exposed_forcedRemoveDepth(id, gauge * USDC_TO_WAD_T);
         DataTypes.Currency memory after_ = meta.currency(id);
         assertLe(raised, gauge, "the withdrawal does not exceed the quote");
         assertApproxEqAbs(raised, gauge, 1, "the quoted dollars reach the hub, less pool rounding");
@@ -422,13 +432,13 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(exercised, gauge * USDC_TO_WAD_T, 1e6, "the request is exercised");
     }
 
-    function test_removeDepth_keepsThePoolWhenParkedFiatCoversTheRequest() public {
+    function test_forcedRemoveDepth_keepsThePoolWhenParkedFiatCoversTheRequest() public {
         bytes32 id = _fiatLimitedCurrency();
         DataTypes.Currency memory before = meta.currency(id);
         uint256 request = Math.mulDiv(before.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
         uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
 
-        (uint256 exercised, uint256 raised) = keeper.removeDepth(id, request * USDC_TO_WAD_T);
+        (uint256 exercised, uint256 raised) = meta.exposed_forcedRemoveDepth(id, request * USDC_TO_WAD_T);
         DataTypes.Currency memory after_ = meta.currency(id);
         assertEq(raised, request, "the parked books cover the request exactly");
         assertEq(exercised, request * USDC_TO_WAD_T, "the parked leg has no pool rounding");
@@ -447,9 +457,11 @@ contract RealizationTest is ForkFixture {
         uint256 need = (parkedUsd + meta.liquidCapacity(id)) / 2;
         assertGt(need, parkedUsd, "the raise needs fiat from the pool");
         assertLt(need * USDC_TO_WAD_T, c.zR, "the old split would revert before booking the loss");
+        assertGt(need * USDC_TO_WAD_T, meta.nav() * 10 / 10_000, "forced realization exceeds the depth cap");
         _impairTo(_vaultClaim(ids) + need, ids);
 
         keeper.markYield();
+        assertEq(meta.depthNextAt(), 0, "forced realization did not charge the depth cooldown");
 
         assertFalse(meta.currency(id).terminated, "the available depth covers the loss");
         assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "the mark restores backing");
@@ -493,7 +505,7 @@ contract RealizationTest is ForkFixture {
     /// cannot raise a cent -- and stage 3a would then demand it and revert.
     function test_liquidCapacity_readsZeroWhileTheRemovalBoundStillReportsDepth() public {
         bytes32 id = _funded();
-        keeper.removeDepth(id, meta.liquidCapacity(id) * 1e12);
+        meta.exposed_forcedRemoveDepth(id, meta.liquidCapacity(id) * 1e12);
 
         assertEq(meta.liquidCapacity(id), 0, "the VFE can raise nothing more");
         assertGt(meta.residualDepth(id), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
@@ -886,7 +898,7 @@ contract RealizationTest is ForkFixture {
     /// the per-VFE cap, which lets the sweep reach into a book that cannot fund an exercise.
     function test_realizeForLoss_leavesAVfeAtItsFloorUntouched() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        keeper.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacity(b), 0, "GHS can raise nothing more");
         assertGt(meta.residualDepth(b), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
@@ -1105,8 +1117,8 @@ contract RealizationTest is ForkFixture {
     /// unrealized, and closes what canon says is no longer a functioning venue.
     function test_realizeForLoss_skipsTheSweepWhenTheWholeLiveRegistryIsAtItsFloor() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        keeper.removeDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
-        keeper.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacityTotal(), 0, "the registry can raise nothing");
         assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on NGN");

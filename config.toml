@@ -407,6 +407,7 @@ grace_window_ceiling = 2592000
 # After deploy the fees are the OWNER's to change (canon G-50, D-I; #230); the deploy applies
 # this row as the Owner, before the role sweep.
 [vault_fees]
+# Entry plus exit must stay at or above 50 bps (five times the 10 bps depth NAV cap).
 entry_bps = 25
 exit_bps = 25
 management_bps = 0

@@ -6,8 +6,13 @@ library Errors {
     error Vault__LossNotMarked();
     error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
     error Vault__TerminationPending();
+    error Vault__DepthFeeFloor(uint256 total, uint256 minimum);
 
     error Core__CosignExpired(bytes32 id);
+    error Core__DepthCooldown(uint256 nextAt);
+    error Core__DepthDuringEligibleEpoch();
+    error Core__DepthFeeFloor(uint256 total, uint256 minimum);
+    error Core__DepthNavExceeded(uint256 movement, uint256 cap);
 
     error AYC__ZeroAdapter();
     error AYC__AdapterHasNoCode(address venue);

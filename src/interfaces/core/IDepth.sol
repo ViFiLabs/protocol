@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+// Shared by the core's per-call bound and deployment's minimum fee check.
+uint256 constant DEPTH_NAV_CAP_BPS = 10;
+
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {
+    /// @notice The maximum NAV movement allowed for one addDepth or removeDepth call
+    /// @return cap The cap, in basis points of pre-call NAV
+    function depthNavCapBps() external pure returns (uint256 cap);
+
     /// @notice Mints id's tokens with hub dollars and adds the largest balanced slice to its vpAMM position
     /// @dev Keeper only; the Allocator reaches it through VifiKeeper. Like expansion, the mint uses the
     /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.
-    /// What the pool does not take stays in the
-    /// parked books. Reverts above the hub balance, or while id is paused or terminated
+    /// What the pool does not take stays in the parked books. A call cannot move vault NAV by
+    /// more than 10 bps, and both depth directions share a seven-day cooldown. An eligible,
+    /// unpriced redemption batch also holds both directions. Reverts above the hub balance,
+    /// or while id is paused or terminated
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
     /// @return rPooled The redemption tokens added to the pool, WAD
@@ -16,7 +25,9 @@ interface IDepth {
 
     /// @notice Exercises rOut of id's redemption tokens for hub dollars
     /// @dev Keeper only. Spends the parked books first and pulls from the vpAMM only for the rest, without
-    /// moving the currency's price or the vault's NAV. Reverts if the pull would take the pool below
+    /// moving the currency's price. Its NAV movement is capped at 10 bps of pre-call vault NAV;
+    /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch.
+    /// Reverts if the pull would take the pool below
     /// residualDepth, if the parked fiat cannot cover the exercise, or while id is paused or terminated.
     /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut
     /// @param id The currency

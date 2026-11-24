@@ -106,6 +106,7 @@ interface IVifiUSDC {
     /// If a venue loss awaits marking, the Owner must have the keeper mark the loss first.
     /// Turning the performance fee on starts it from the higher of the high-water mark and the marked share
     /// price. The high-water mark never falls, and a first deposit into an empty vault at a higher price raises it.
+    /// Entry and exit fees together must be at least 50 bps, five times the depth NAV cap.
     /// @param entryFeeBps The fee on deposits, at most 100 bps
     /// @param exitFeeBps The fee on redemption proceeds, at most 100 bps
     /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps
@@ -249,6 +250,10 @@ interface IVifiUSDC {
     /// @dev Only this epoch can be priced or funded
     /// @return epoch The settlement epoch
     function settlementEpochIndex() external view returns (uint64 epoch);
+
+    /// @notice Whether the settlement epoch has requests, is eligible, and has not been priced
+    /// @return pending Whether depth operations must wait for the epoch strike
+    function eligibleUnstruckEpoch() external view returns (bool pending);
 
     /// @notice Returns what priced epochs still owe their claimants
     /// @dev A loss can delay payment but never lowers this amount

@@ -44,6 +44,13 @@ contract DeployHardeningTest is Test {
         assertEq(perf, 0);
     }
 
+    function test_vaultFees_requiresFiveTimesDepthCap() public {
+        vm.expectRevert(bytes("depth fee floor"));
+        wrapper.vaultFees(_fees("24", "25", "0", "0"));
+        (uint16 entry, uint16 exit,,) = wrapper.vaultFees(_fees("25", "25", "0", "0"));
+        assertEq(uint256(entry) + exit, 50);
+    }
+
     /// @dev 65_561 is 2^16 + 25. A plain cast turns it into 25 and the deploy goes ahead.
     function test_vaultFees_refusesAValueThatWrapsUint16() public {
         vm.expectRevert(abi.encodeWithSelector(SafeCast.SafeCastOverflowedUintDowncast.selector, 16, 65_561));

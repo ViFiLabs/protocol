@@ -11,6 +11,7 @@ import {ExitMath} from "src/math/ExitMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The airlock's second boundary, canon `core-maths.md` §5.3/§5.4: `H_U <-> XYZ`,
 /// the two depth passages **P7** (`addDepth`) and **P8** (`removeDepth`).
@@ -120,6 +121,73 @@ contract DepthTest is ForkFixture {
         // now completes its journey to `C_U` inside `registerCurrency` (the P6 half of canon's
         // Definition 10 composite), so a hub-funded passage has to be funded.
         meta.pushToHub(id, GENESIS_HUB);
+    }
+
+    function test_addDepth_capsNavAtTheLastRawDollarUnit() public {
+        address gate = _gateFor("CAP");
+        _mockOracleRate(gate, keccak256("CAP"), 1_000e18);
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id = _createCurrency("CAP", PROVISION, gate, 50e18);
+        meta.pushToHub(id, GENESIS_HUB);
+        _mockOracleRate(gate, id, 2_000e18);
+
+        uint256 low;
+        uint256 high = ADD;
+        while (high - low > 1) {
+            uint256 middle = (low + high) / 2;
+            uint256 snapshot = vm.snapshotState();
+            (bool ok, bytes memory data) = address(keeper).call(abi.encodeCall(keeper.addDepth, (id, middle)));
+            vm.revertToState(snapshot);
+            if (ok) {
+                low = middle;
+            } else {
+                assertEq(bytes4(data), Errors.Core__DepthNavExceeded.selector);
+                high = middle;
+            }
+        }
+
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
+        keeper.addDepth(id, high);
+        uint256 beforeNav = meta.nav();
+        keeper.addDepth(id, low);
+        uint256 afterNav = meta.nav();
+        assertLe(afterNav - beforeNav, beforeNav * 10 / 10_000);
+    }
+
+    function test_depthCooldownIsSharedAcrossDirectionsAndCurrencies() public {
+        bytes32 first = _genesis();
+        _fillFloat(GENESIS_FLOAT);
+        address secondGate = _gateFor("NGN2");
+        bytes32 second = _createCurrency("NGN2", PROVISION, secondGate, PREMIUM);
+        meta.pushToHub(second, 1_000e6);
+
+        keeper.addDepth(first, 1e6);
+        uint256 nextAt = meta.depthNextAt();
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthCooldown.selector, nextAt));
+        keeper.removeDepth(first, 1e18);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthCooldown.selector, nextAt));
+        keeper.addDepth(second, 1e6);
+        vm.warp(nextAt - 1);
+        vm.expectPartialRevert(Errors.Core__DepthCooldown.selector);
+        keeper.addDepth(second, 1e6);
+        vm.warp(nextAt);
+        keeper.addDepth(second, 1e6);
+    }
+
+    function test_addDepth_isBoundedWithLambdaAboveOne() public {
+        address gate = _gateFor("SUB");
+        _mockOracleRate(gate, keccak256("SUB"), 1_000e18);
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id = _createCurrency("SUB", PROVISION, gate, 50e18);
+        meta.pushToHub(id, GENESIS_HUB);
+        _mockOracleRate(gate, id, 500e18);
+        assertGt(_pR(meta, id), _oR(meta, id));
+
+        uint256 beforeNav = meta.nav();
+        keeper.addDepth(id, 100e6);
+        uint256 afterNav = meta.nav();
+        uint256 movement = beforeNav > afterNav ? beforeNav - afterNav : afterNav - beforeNav;
+        assertLe(movement, beforeNav * 10 / 10_000);
     }
 
     /// @dev `S_R` and `S_F`, the two supplies canon's rows move -- read off the tokens
@@ -283,7 +351,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         uint256 wF = _circulatingF(id);
         uint256 markedBefore = Math.mulDiv(wF, 1e18, _dMark(meta, id)); // V_F(W_F), WAD
-        keeper.addDepth(id, ADD);
+        keeper.addDepth(id, 500e6);
         uint256 markedAfter = Math.mulDiv(wF, 1e18, _dMark(meta, id));
 
         emit log_named_uint("navL rose by       ", meta.navL() - nav);
@@ -647,6 +715,7 @@ contract DepthTest is ForkFixture {
         (uint256 sR, uint256 sF) = _supplies(id);
 
         (uint256 rPooled,) = keeper.addDepth(id, ADD);
+        vm.warp(block.timestamp + 7 days);
         keeper.removeDepth(id, rPooled);
 
         DataTypes.Currency memory c = meta.currency(id);
