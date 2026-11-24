@@ -350,11 +350,9 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), CAP);
     }
 
-    /// @dev `withdrawExact` floors the principal, so a pull below the whole value can still empty
-    /// a dust position: principal 10, value 11 and a pull of 10 leave `floor(10 * 1 / 11) = 0`.
-    /// The watermark (12, above the value after a booked gain and a loss nobody booked) must go to
-    /// zero, though the pull is not the whole live value.
-    function test_fund_zeroesTheWatermarkWhenTheFlooredPrincipalReachesZero() public {
+    /// @dev A floored principal can reach zero on a pull below the whole value. The remaining
+    /// watermark records the loss until a mark settles it.
+    function test_fund_keepsTheWatermarkWhenTheFlooredPrincipalReachesZero() public {
         _list(first, CAP);
         core.deployIdle(address(first), 10);
         asset.mint(address(first), 1);
@@ -364,12 +362,12 @@ contract AycLibTest is Test {
         core.fund(asset.balanceOf(address(core)) + 10);
 
         assertEq(first.principal(), 0);
-        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.aycMarked(address(first)), 1);
     }
 
-    /// @dev A loss nobody booked leaves the watermark above the value. A pull that empties the
-    /// venue zeroes it, so the empty venue can leave and a later silence counts nothing.
-    function test_fund_zeroesTheWatermarkOfAVenueItEmpties() public {
+    /// @dev The venue's unreadable zero position is counted at zero, while its remaining
+    /// watermark stays until a mark books the loss. Delisting waits for that settlement.
+    function test_fund_keepsTheWatermarkOfAVenueItEmpties() public {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
         first.lose(3e6);
@@ -379,13 +377,62 @@ contract AycLibTest is Test {
         core.fund(asset.balanceOf(address(core)) + live);
 
         assertEq(first.principal(), 0);
-        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.aycMarked(address(first)), 3e6);
         first.setUnreadable(true);
         assertEq(core.aycValue(), 0);
         assertEq(core.frozenHeld(), 0);
         first.setUnreadable(false);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(first), 0, 3e6, 0));
         core.delistAdapter(address(first));
-        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_fund_keepsTheUnbookedLossWhenItEmptiesAVenue() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        first.lose(3e6);
+        uint256 live = first.valuationInUSDC();
+
+        core.fund(asset.balanceOf(address(core)) + live);
+
+        assertEq(first.principal(), 0);
+        assertEq(core.aycMarked(address(first)), 3e6, "the next mark still has the loss to book");
+    }
+
+    function test_fund_carriesGainAboveTheWatermarkAcrossPartAndFullPulls() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 10e6);
+
+        core.fund(asset.balanceOf(address(core)) + 105e6);
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.pendingGain(), 5e6);
+
+        core.fund(asset.balanceOf(address(core)) + 5e6);
+        assertEq(first.principal(), 0);
+        assertEq(core.pendingGain(), 10e6, "the emptied venue's gain is carried once");
+    }
+
+    function test_fund_doesNotCarryClosedVenueGain() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 10e6);
+        core.stepAdapterCap(address(first), 0);
+
+        core.fund(asset.balanceOf(address(core)) + 105e6);
+        assertEq(core.pendingGain(), 0);
+    }
+
+    function test_fund_carriesOnlyGainInsideTheVenueCeiling() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 50e6);
+        assertEq(first.valuationInUSDC(), 120e6);
+
+        core.fund(asset.balanceOf(address(core)) + 110e6);
+        assertEq(core.pendingGain(), 10e6);
+        uint256 remaining = first.valuationInUSDC();
+        core.fund(asset.balanceOf(address(core)) + remaining);
+        assertApproxEqAbs(core.pendingGain(), 20e6, 1, "the value above the ceiling stays unbooked");
     }
 
     function test_fund_pullsInListingOrderAndStopsAtTheRequiredAmount() public {

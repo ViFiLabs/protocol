@@ -50,6 +50,10 @@ contract AycLibHarness {
         return AycLib.fund(registry, aycMarked, i_usdc, amount);
     }
 
+    function pendingGain() external view returns (uint256) {
+        return registry.pendingGain;
+    }
+
     function lowerWatermarksForRaise(uint256 realized) external {
         AycLib.lowerWatermarksForRaise(registry, aycMarked, realized);
     }

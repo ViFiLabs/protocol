@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -48,7 +49,10 @@ library WaterfallLib {
     /// live currency a gain books nothing and stays unrecognized
     /// @dev Each watermark moves by what was booked: up by the gain booked, down by the loss booked, and not
     /// at all for a loss set against unrecognized gain, so a later recovery is not booked as income. An
-    /// unreadable venue keeps its watermark and is skipped, and its value cannot fund a gain
+    /// emptied venue settles its remaining loss at this mark and clears the watermark when backing covers
+    /// it. A nonempty unreadable venue keeps its watermark and is skipped, and its value cannot fund a gain
+    /// @dev Gain paid out above a venue's watermark remains pending until readable backing has slack and
+    /// a live currency can receive it. A mark only removes the amount it actually credited
     /// @param aU The float that can absorb a loss, USDC 6 dp
     /// @param tU The senior claims no stage absorbs: uncollected manager fees and the float reserved for
     /// redemptions, USDC 6 dp
@@ -86,6 +90,15 @@ library WaterfallLib {
                 (bookedGain, ctx.aU) = _markGain(currencies, currencyIds, aycMarked, ctx);
                 y += bookedGain;
             }
+        }
+        if (registry.pendingGain != 0) {
+            uint256 booked =
+                ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+            uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
+            uint256 fromPending = Math.min(registry.pendingGain, slack);
+            uint256 bookedPending = _creditGain(currencies, currencyIds, fromPending);
+            registry.pendingGain -= bookedPending;
+            y += bookedPending;
         }
         newAU = ctx.aU;
     }
@@ -135,9 +148,18 @@ library WaterfallLib {
         // tU is a booked claim too; leaving it out would let a real loss pass as unrecognized gain.
         uint256 booked =
             ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
-        // While the backing covers every booked dollar, the loss sits in unrecognized gain: nothing books
-        // and the watermark stays where it is.
-        if (backing >= booked) return (ctx.aU, 0);
+        // Backing slack absorbs the loss without a ledger write. An empty venue clears its
+        // watermark because no future valuation can carry the remainder.
+        bool empty;
+        if (ctx.live == 0) {
+            try BaseAYCAdapter(ctx.venue).principal() returns (uint256 principal) {
+                empty = principal == 0;
+            } catch {}
+        }
+        if (backing >= booked) {
+            if (empty) aycMarked[ctx.venue] = 0;
+            return (ctx.aU, 0);
+        }
 
         // Otherwise the vault's claim absorbs the uncovered part, capped at this venue's own fall in value.
         uint256 residual = Math.min(booked - backing, ctx.marked - ctx.live);
@@ -147,7 +169,7 @@ library WaterfallLib {
         // shortfall is returned: a revert would unwind the absorption. The watermark falls by what was
         // booked, not the whole residual, or a later recovery would book a gain against dollars nobody
         // wrote down.
-        aycMarked[ctx.venue] = ctx.marked - (residual - shortfall);
+        aycMarked[ctx.venue] = empty ? shortfall : ctx.marked - (residual - shortfall);
     }
 
     /// @dev markYield's gain branch for one venue: books the gain, up to the unrecognized gain the read
@@ -165,21 +187,27 @@ library WaterfallLib {
         // venue cannot fund a gain; what is deferred stays for a later pass.
         uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
-        uint256 n = currencyIds.length;
-        // The escrow is totalled first, in its own pass: dividing by a running total would make each
-        // share depend on registration order.
-        uint256 eTotal = _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: true});
-        if (eTotal == 0) return (0, ctx.aU);
-
-        for (uint256 i = 0; i < n; i++) {
-            DataTypes.Currency storage c = currencies[currencyIds[i]];
-            if (c.terminated) continue; // a terminated currency takes no share
-            uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
-            c.sU += share;
-            y += share;
-        }
+        y = _creditGain(currencies, currencyIds, gain);
         aycMarked[ctx.venue] = ctx.marked + y; // not live: the floored remainder stays unrecognized
         newAU = ctx.aU;
+    }
+
+    /// @dev Credits a backed gain across live escrows using their pre-credit proportions.
+    /// Any division residue remains unbooked for a later mark.
+    function _creditGain(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 gain
+    ) private returns (uint256 credited) {
+        uint256 eTotal = _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: true});
+        if (eTotal == 0) return 0;
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
+            uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
+            c.sU += share;
+            credited += share;
+        }
     }
 
     /// @dev The vault's claim: the float first, then each currency's hub, its vault fee share, and its

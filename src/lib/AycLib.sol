@@ -19,7 +19,8 @@ uint256 constant AYC_AGE_WARN_BPS = 7_000;
 /// and its immutable USDC token. Admission parameters are fixed except the exposure cap, which steps
 /// inside the ramp. Listing order is payment order.
 /// A venue is silent when its valuation or timestamp read reverts or its price is older than
-/// maxAge. It stays at its watermark, books no gain or loss, and appears in aycStatus. A door
+/// maxAge. It stays at its watermark, books no gain or loss, and appears in aycStatus. An empty
+/// venue with zero principal instead counts at zero, even if its price source stops answering. A door
 /// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So fund
 /// and delistAdapter still use a stale venue that answers, and deployIdle refuses one. A venue
 /// that burns its own gas is not handled here.
@@ -202,12 +203,7 @@ library AycLib {
             if (withdrawable != 0) pull = Math.min(pull, withdrawable);
             if (pull == 0) continue;
             try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
-                // An emptied venue is worth zero, so what is left of its watermark is a loss the
-                // slack absorbed and nobody booked. Keeping it would block delisting and count as
-                // backing if the venue went silent. The principal decides, not `pull == live`:
-                // `withdrawExact` floors it, so a dust principal can reach zero on a smaller pull.
-                marked[venue] =
-                    consumed >= marked[venue] || BaseAYCAdapter(venue).principal() == 0 ? 0 : marked[venue] - consumed;
+                _settlePull(registry, marked, venue, consumed, pull);
                 if (consumed > pull) friction += consumed - pull;
             } catch (bytes memory reason) {
                 lastReason = reason;
@@ -217,6 +213,23 @@ library AycLib {
             if (idle >= amount) return friction;
         }
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
+    }
+
+    /// @dev A successful pull moves the watermark by the value consumed. A remaining watermark
+    /// records an unmarked loss even if the venue is empty; the next mark settles it. Paid value
+    /// above the old watermark is carried until the mark can credit live currencies.
+    function _settlePull(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 consumed,
+        uint256 pull
+    ) private {
+        uint256 prior = marked[venue];
+        marked[venue] = consumed >= prior ? 0 : prior - consumed;
+        if (registry.params[venue].exposureCap == 0) return;
+        uint256 paidFromValue = Math.min(consumed, pull);
+        if (paidFromValue > prior) registry.pendingGain += paidFromValue - prior;
     }
 
     /// @dev Warns while a trusted venue's price age is at least 70% of maxAge. The caller passes
@@ -251,7 +264,7 @@ library AycLib {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev One read of every venue: the total, and each venue's value, whether it is trusted, and its
-    /// price time
+    /// price time. An empty silent venue contributes a trusted zero
     function snapshot(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -264,13 +277,13 @@ library AycLib {
         for (uint256 i = 0; i < n; i++) {
             address venue = registry.venues[i];
             DataTypes.VenueState state;
-            (values[i], state, updatedAt[i]) = readState(registry, marked, venue);
+            (values[i], state, updatedAt[i]) = _valuationState(registry, marked, venue);
             readable[i] = state == DataTypes.VenueState.Trusted;
             total += values[i];
         }
     }
 
-    /// @dev The AYC total, with each silent venue at its watermark
+    /// @dev The AYC total, with each nonempty silent venue at its watermark
     function value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -310,8 +323,22 @@ library AycLib {
         returns (uint256 venueValue, bool trusted)
     {
         DataTypes.VenueState state;
-        (venueValue, state,) = readState(registry, marked, venue);
+        (venueValue, state,) = _valuationState(registry, marked, venue);
         trusted = state == DataTypes.VenueState.Trusted;
+    }
+
+    /// @dev An empty venue has no position to value even when its price source stops answering.
+    /// This read is for accounting; deployIdle still uses the strict readState admission check.
+    function _valuationState(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) private view returns (uint256 venueValue, DataTypes.VenueState state, uint256 updatedAt) {
+        (venueValue, state, updatedAt) = readState(registry, marked, venue);
+        if (state == DataTypes.VenueState.Trusted) return (venueValue, state, updatedAt);
+        try BaseAYCAdapter(venue).principal() returns (uint256 principal) {
+            if (principal == 0) return (0, DataTypes.VenueState.Trusted, block.timestamp);
+        } catch {}
     }
 
     /// @dev The silence rule, stated once. A future price time is stale. updatedAt is zero when

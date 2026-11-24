@@ -85,8 +85,8 @@ interface IAYCRegistry {
     /// @notice Returns what the core's AYC venues are worth, which venues cannot be read, and the value
     /// held in silent venues still inside their freeze window
     /// @dev Reads each venue's own valuation, which can be manipulated; never use it as a settlement
-    /// price. A silent venue counts at its last mark. The vault takes no deposits while frozenHeld is
-    /// nonzero
+    /// price. A silent venue with principal counts at its last mark; an empty venue counts at zero.
+    /// The vault takes no deposits while frozenHeld is nonzero
     /// @return total The value, in USDC 6 dp
     /// @return unreadable The unreadable or stale venues, in payment order
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp

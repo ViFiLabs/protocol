@@ -80,6 +80,9 @@ uint256 constant EPSILON = 1e9; // 1e-9, WAD
 // File level so ViFiLens reports the floor from the same constant.
 uint256 constant BUFFER_FLOOR_DIVISOR = 100;
 
+// One raw USDC unit of valuation residue may be ignored at the vault's pricing and claim gates.
+uint256 constant AYC_ROUNDING_DUST = 1;
+
 /// @notice The ViFi core ledger: mints each currency's fiat and redemption tokens against an oracle rate,
 /// holds the escrow that backs them and the vault's float, and custodies the core's pool positions
 /// @dev Minting runs through expansion (_mint) and burning through contraction (CoreLib.burn)
@@ -681,19 +684,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 delivered)
     {
         uint256 max = maxDraw();
-        if (amount > max) revert DrawExceedsMax(amount, max);
+        (uint256 residual,) = _impairmentResidual();
+        uint256 tolerated = amount > max && residual <= AYC_ROUNDING_DUST && amount <= aU ? amount - max : 0;
+        if (amount > max && tolerated == 0) revert DrawExceedsMax(amount, max);
 
         aU -= amount;
-        // The only consumer that may draw on the reservation, which exists for it. A draw is bounded
-        // by maxDraw(), not by aResU, so it can exceed the reservation; hence min, not a bare -=.
+        // The vault can draw its reservation, including one unit of tolerated residue. A draw
+        // can exceed the reservation, so release only what that reservation holds.
         uint256 release = amount < aResU ? amount : aResU;
         if (release != 0) aResU -= release;
-        uint256 friction = _makeDeliverable(amount);
+        uint256 friction = _makeDeliverable(amount - tolerated);
         uint256 free = _freeFloat();
         uint256 absorbed = friction < free ? friction : free;
         aU -= absorbed;
 
-        delivered = amount - (friction - absorbed);
+        delivered = amount - tolerated - (friction - absorbed);
         usdc.safeTransfer(msg.sender, delivered);
     }
 
@@ -1263,9 +1268,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         reserved = aResU;
         (uint256 residual,) = _impairmentResidual();
-        uint256 payableFloat = residual >= aU ? 0 : aU - residual;
+        uint256 pricedResidual = residual > AYC_ROUNDING_DUST ? residual : 0;
+        uint256 payableFloat = pricedResidual >= aU ? 0 : aU - pricedResidual;
         backing = payableFloat < reserved ? payableFloat : reserved;
-        lossMarked = residual == 0;
+        lossMarked = residual <= AYC_ROUNDING_DUST;
     }
 
     /// @notice The float a consumer other than the vault may take: maxDraw() less the reservation, floored at

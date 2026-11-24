@@ -132,6 +132,8 @@ contract SilentVenueTest is AycFixture {
     }
 
     function test_priceAgeAtMaxEmitsAndPastMaxIsUnreadable() public {
+        _createNgn();
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
         silent.setPriceUpdatedAt(block.timestamp - 21 days);
 
         vm.expectEmit(true, false, false, true, address(meta));
@@ -144,7 +146,7 @@ contract SilentVenueTest is AycFixture {
         silent.setPriceUpdatedAt(block.timestamp - 21 days - 1);
         vm.recordLogs();
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IAYCRegistry.AdapterUnreadable(address(silent), 0);
+        emit IAYCRegistry.AdapterUnreadable(address(silent), VENUE_DEPOSIT);
         keeper.markYield();
         _assertNoAdapterPriceAging(vm.getRecordedLogs());
     }
