@@ -33,8 +33,8 @@ interface ICustodian {
     function accrueManagerFee(uint256 amount) external returns (uint256 booked);
 
     /// @notice Returns the vault's net asset value
-    /// @dev Reverts when called from inside another core call. Reads each currency's vpAMM price, which
-    /// a swap moves
+    /// @dev Reverts when called from inside another core call. Values circulating fiat at its gross
+    /// exit value, which can change with issuance and pool depth
     /// @return The value, in WAD
     function nav() external view returns (uint256);
 

@@ -397,14 +397,12 @@ grace_window_ceiling = 2592000
 # them are not, and stay compiled.
 #
 # LAUNCH VALUES: 25 bps entry and 25 bps exit, management and performance at zero.
-# Canon's own MVP setting is zero across the board (vifiusdc-tech-spec 8, OPEN-6), and
-# that was set before the 2026-09-27 ruling (docs#156) made the entry and exit fees what
-# price a NAV bracket: every share operation reads live N, so a deposit bracketed by a
-# user-routed expansion and contraction costs the attacker gamma on both legs plus the
-# round-trip fee. 50 bps round trip is half the G-48 caps and puts a floor under a bracket
-# even on a gamma = 0 currency.
-# Management and performance stay at zero: they are revenue, not protection, and nothing
-# downstream distributes the purse yet.
+# Share operations use the gross exit-value NAV. A reversible VARQ round trip at an unchanged
+# protocol rate cannot lower that price, including when the legs run across blocks. The entry
+# and exit fees still charge the respective share operations; 50 bps was not a sufficient
+# standalone bound for the earlier spot-priced NAV at gamma = 0.
+# Management and performance stay at zero: they are revenue, and nothing downstream
+# distributes the purse yet.
 #
 # After deploy the fees are the OWNER's to change (canon G-50, D-I; #230); the deploy applies
 # this row as the Owner, before the role sweep.

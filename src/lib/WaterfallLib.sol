@@ -7,6 +7,7 @@ import {AycLib} from "src/lib/AycLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
@@ -314,13 +315,14 @@ library WaterfallLib {
     /*                    The L-book's mark                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev MetaVifi's NAV sum, WAD, not floored: the float, plus each live currency's hub, vault fee share,
-    /// headroom, vpAMM position and parked books. Reads the vpAMM spot price, which a swap moves
+    /// @dev MetaVifi's NAV sum, WAD. The spot arm marks the position and parked books. The exit arm
+    /// subtracts the circulating fiat's gross exit value from each live currency's dollar books
     function navWad(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
-        IPoolManager poolManager
+        IPoolManager poolManager,
+        bool atExitValue
     ) external view returns (uint256 total) {
         total = aU * USDC_TO_WAD;
         uint256 n = currencyIds.length;
@@ -330,6 +332,12 @@ library WaterfallLib {
             // A terminated currency holds its holders' claim and the Guarantors' rent, not the vault's;
             // counting it would price vault shares off dollars owed to others.
             if (c.terminated) continue;
+            if (atExitValue) {
+                uint256 assets = (c.sU + c.hU + c.qU) * USDC_TO_WAD;
+                uint256 owed = _exitValue(poolManager, c);
+                total += assets > owed ? assets - owed : 0;
+                continue;
+            }
             (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
             // qU, not bU: the vault's fee share is its holders' income, while the Guarantors' share is their
             // rent.
@@ -369,5 +377,15 @@ library WaterfallLib {
         uint256 D = CoreLib.pR(c) + _rho;
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
         parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
+    }
+
+    /// @dev Gross dollars an exit of all circulating fiat would redeem, rounded up to USDC precision.
+    function _exitValue(IPoolManager poolManager, DataTypes.Currency storage c) private view returns (uint256) {
+        if (c.rt.totalSupply() == 0) return 0;
+        (, uint256 pooledF) = CoreLib.reserves(poolManager, c);
+        uint256 circulatingF = c.ft.totalSupply() - pooledF - c.zF;
+        (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
+        uint256 exitR = ExitMath.optimalR(circulatingF, xR, yF, CoreLib.pR(c));
+        return Math.ceilDiv(exitR, USDC_TO_WAD) * USDC_TO_WAD;
     }
 }

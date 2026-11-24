@@ -1034,9 +1034,7 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
         assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 100,935.37 to a single raw unit");
         assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE, "the float absorbed the rest, junior-first");
-        assertEq(
-            meta.navL(), NAVL_AFTER_FORCED_CLOSE, "and the vault's share price fell to what the junior claim is worth"
-        );
+        assertEq(meta.navL(), NAVL_AFTER_FORCED_CLOSE, "and the spot NAV fell to what the junior claim is worth");
         assertEq(meta.maxDraw(), AU_AFTER_FORCED_CLOSE - 1, "the custody bound withholds the unbooked unit");
 
         // THE LAST UNIT IS THE EXERCISE'S OWN 6-dp RESIDUE, not an unbooked loss: the touch floors
@@ -2705,20 +2703,19 @@ contract TerminationTest is ForkFixture {
         assertLe(_mU(id), _valueAum(), "and canon's singleton bound holds across the touch");
     }
 
-    /// @dev Definition 11 across the touch: `N = A_U + Sum NAV_LP(i)`, and the closed entry's
-    /// `NAV_LP` moves into `A_U` whole. Conserved to the rounding, and with one currency in the
-    /// registry `N` is then the float and nothing else -- the closed entry contributes zero.
+    /// @dev A termination pays circulating fiat at the spot lock, above its prior exit-value mark.
+    /// With one currency in the registry, the remaining NAV is the float; the closed entry contributes zero.
     /// @dev Killed by: leaving the parked mark behind (`nav()` would still count `V_R(Z_R)` off the
     /// closed entry, so `N != A_U`), or by `navWad` counting the closed escrow as headroom (which
     /// would put the user claim, a liability, into the vault's share price).
-    function test_terminate_conservesNavAndLeavesTheClosedEntryOutOfIt() public {
+    function test_terminate_dropsExitValueNavAndLeavesTheClosedEntryOutOfIt() public {
         bytes32 id = _terminable();
         uint256 navBefore = meta.nav();
-        assertGt(navBefore, 0, "not vacuous: there is a share price to preserve");
+        assertGt(navBefore, 0, "not vacuous: there is value that can fall");
 
         _declare(id);
 
-        assertApproxEqAbs(meta.nav(), navBefore, 2e12, "nav moved by more than the touch's rounding");
+        assertLt(meta.nav(), navBefore, "the spot termination pays above the prior exit-value mark");
         assertEq(meta.nav(), meta.aU() * 1e12, "the closed entry contributes nothing: its NAV_LP is in the float");
         assertEq(meta.navLP(id), 0, "and its position mark reads zero");
     }
@@ -2860,7 +2857,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Step 2 (`:862`) measured: "proportional pool removal preserves `k` and the price
     /// `rho`, so the in-pool legs realize their marked value with zero price impact". `navL()` is
-    /// the vault's own share price, and across a call that moves 89,500 dollars of marks into
+    /// the spot mark, and across a call that moves 89,500 dollars of marks into
     /// the float it moves by ONE RAW UNIT -- nothing is invented or destroyed by the location
     /// change.
     /// @dev THAT UNIT IS THE EXERCISE'S 6-dp RESIDUE AND IT IS THE SAME ONE `removeDepth` AND
@@ -2870,10 +2867,10 @@ contract TerminationTest is ForkFixture {
     /// `navL()` counts it at par. Asserted as a bound WITH a direction rather than as an
     /// equality: a mark that FELL would be value realized below its mark, which is the failure
     /// Step 2 exists to rule out.
-    function test_terminate_doesNotMoveTheVaultsSharePriceBeyondTheRounding() public {
+    function test_terminate_doesNotMoveSpotNavBeyondTheRounding() public {
         bytes32 id = _terminable();
         uint256 navBefore = meta.navL();
-        assertGt(navBefore, 0, "not vacuous: there is a share price to preserve");
+        assertGt(navBefore, 0, "not vacuous: there is a spot mark to preserve");
 
         _declare(id);
 

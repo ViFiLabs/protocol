@@ -78,7 +78,7 @@ interface IVifiUSDC {
     /// @notice Prices the settlement epoch, burns its escrowed shares and reserves what float it can toward
     /// the payout
     /// @dev Permissionless once the epoch is eligible. Marks AYC yield through VifiKeeper first, so the price
-    /// includes it. The price reads live vpAMM marks, which swaps move, and the caller chooses the moment; it
+    /// includes it. The price uses the circulating fiat's gross exit value, and the caller chooses the moment; it
     /// is fixed once struck, and a later shortfall only delays claims. Reverts while paused, while a silent AYC
     /// venue is frozen, while a loss awaits marking, before the eligible time, if the epoch is already priced
     /// (use fund), or from inside another core call
@@ -113,12 +113,12 @@ interface IVifiUSDC {
 
     /// @notice Returns the live share price
     /// @dev Not a redemption quote: a redemption is priced when its epoch is fulfilled. Nets unpaid obligations
-    /// and pending fees, and reads live vpAMM marks, which swaps move
+    /// and pending fees, and reads circulating fiat at its gross exit value
     /// @return The price, WAD USDC per share
     function sharePrice() external view returns (uint256);
 
     /// @notice Returns the core's NAV less the unpaid redemption obligations and pending manager fees
-    /// @dev Zero, not a revert, when those exceed the NAV. Reads live vpAMM marks, which swaps move. Reverts from
+    /// @dev Zero, not a revert, when those exceed the NAV. Reads circulating fiat at its gross exit value. Reverts from
     /// inside another core call
     /// @return The value, WAD
     function liveNav() external view returns (uint256);
@@ -131,8 +131,8 @@ interface IVifiUSDC {
 
     /// @notice Deposits assets USDC and mints shares at the live NAV, after the entry fee
     /// @dev Marks AYC yield through VifiKeeper and accrues time fees first, so existing holders keep what they
-    /// earned; the mark opens a v4 lock, so this cannot run inside another. NAV reads live vpAMM marks, which
-    /// swaps move. The Deposit event records the gross assets. Reverts while paused, while a silent AYC venue
+    /// earned; the mark opens a v4 lock, so this cannot run inside another. NAV uses circulating fiat's gross
+    /// exit value. The Deposit event records the gross assets. Reverts while paused, while a silent AYC venue
     /// is frozen, while a loss awaits marking, when the price is undefined (see maxDeposit), on a first deposit
     /// below 1 USDC, or when no shares would be minted
     /// @param assets The gross payment, USDC 6 dp
@@ -142,7 +142,7 @@ interface IVifiUSDC {
 
     /// @notice Mints exactly shares and charges their gross USDC cost
     /// @dev Marks and accrues first, with the same reverts as deposit. The cost includes the entry fee and
-    /// rounds up. NAV reads live vpAMM marks, which swaps move
+    /// rounds up. NAV uses circulating fiat's gross exit value
     /// @param shares The shares to mint, 18 dp
     /// @param receiver The account that receives the shares
     /// @return assets The gross USDC paid, 6 dp
@@ -171,21 +171,21 @@ interface IVifiUSDC {
     function withdraw(uint256 assets, address receiver, address controller) external returns (uint256 shares);
 
     /// @notice Returns liveNav in USDC
-    /// @dev Reads live vpAMM marks, which swaps move; not a settlement price. Share conversions use the
+    /// @dev Reads circulating fiat at its gross exit value; not a settlement price. Share conversions use the
     /// unrounded WAD value
     /// @return assets The value, USDC 6 dp, rounded down
     function totalAssets() external view returns (uint256 assets);
 
     /// @notice Returns the shares a deposit of assets would mint now, after the entry fee
     /// @dev Never more than deposit mints: it counts all AYC yield not yet marked and leaves out pending time
-    /// fees. Reads live vpAMM marks, which swaps move; not a redemption quote
+    /// fees. Reads circulating fiat at its gross exit value; not a redemption quote
     /// @param assets The gross payment, USDC 6 dp
     /// @return shares The shares, 18 dp, rounded down
     function previewDeposit(uint256 assets) external view returns (uint256 shares);
 
     /// @notice Returns the gross USDC a mint of shares would cost now, entry fee included
-    /// @dev Never less than mint charges, for the same reason as previewDeposit. Reads live vpAMM marks, which
-    /// swaps move
+    /// @dev Never less than mint charges, for the same reason as previewDeposit. Reads circulating fiat at its
+    /// gross exit value
     /// @param shares The shares, 18 dp
     /// @return assets The cost, USDC 6 dp, rounded up
     function previewMint(uint256 shares) external view returns (uint256 assets);

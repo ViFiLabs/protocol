@@ -682,7 +682,6 @@ contract FactoryTest is ForkFixture {
         uint256 expected =
             meta.aU() + _expectedBook(first, PROVISION_WAD) + _expectedBook(second, SMALL_PROVISION * 1e12);
         assertApproxEqAbs(meta.navL(), expected, 2, "navL is the float plus every registry currency's whole L-book");
-        assertEq(meta.nav() / 1e12, meta.navL(), "and nav() is the same sum, projected, over more than one entry");
         assertGt(meta.navLP(second), 0, "and the smaller currency's position is marked, not skipped");
         assertTrue(
             _expectedBook(first, PROVISION_WAD) != _expectedBook(second, SMALL_PROVISION * 1e12),

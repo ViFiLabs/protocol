@@ -1376,12 +1376,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return CoreLib.fundedR(c, deltaU, lam);
     }
 
-    /// @dev The vault's NAV in WAD: the float, plus each live currency's vpAMM position, both parked books, hub,
+    /// @dev The spot NAV in WAD: the float, plus each live currency's vpAMM position, both parked books, hub,
     /// vault fee book and headroom. A terminated currency adds nothing, since its value went to the float at
     /// termination. The Guarantors' rent book, circulating fiat and the ssAMM book are not the vault's and stay
-    /// out. Loops over the whole registry, which has no cap, and vifiUSDC reads it for every share price
+    /// out. Loops over the whole registry, which has no cap
     function _navWad() internal view returns (uint256) {
-        return WaterfallLib.navWad(currencies, currencyIds, aU, poolManager);
+        return WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, false);
     }
 
     /// @inheritdoc ICustodian
@@ -1391,7 +1391,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ICustodian
     function nav() external view nonReentrantView returns (uint256) {
-        return _navWad();
+        return WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
     }
 
     /// @inheritdoc IDepth
