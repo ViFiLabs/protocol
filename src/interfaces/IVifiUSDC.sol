@@ -155,9 +155,10 @@ interface IVifiUSDC {
     /// @dev Caller must be the controller or its operator. Pays at the epoch's fixed rate after the exit fee,
     /// rounded down. Requests too small to pay one USDC unit are skipped. Claims are suspended while the float
     /// cannot cover the vault's reservations. Reverts while paused, when nothing is claimable, above the
-    /// claimable amount, or when the payout rounds to zero. When the free float cannot absorb the venue's
-    /// rounding, the receiver gets up to 10 raw units less than assets, and a claim that loses more reverts
-    /// with ClaimFrictionTooHigh
+    /// claimable amount, or when a claim above one raw USDC unit would pay zero. A one-unit claim can
+    /// close with no USDC paid when its entire value is lost to tolerated residue or venue rounding.
+    /// When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less
+    /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh
     /// @param shares The shares to claim, 18 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner

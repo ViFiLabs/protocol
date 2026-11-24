@@ -228,4 +228,33 @@ contract VifiUSDCAycLossTest is Test {
         vault.redeem(shares, lp, lp);
         assertEq(usdc.balanceOf(lp), 100_499_999);
     }
+
+    function test_oneUnitFinalClaimClosesAsAnExplicitDustWriteOff() public {
+        vm.prank(lp);
+        vault.deposit(100e6, lp);
+        core.deployIdle(address(venue), 40e6);
+
+        uint256 shares = vault.balanceOf(lp);
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+
+        vm.prank(lp);
+        vault.redeem(shares - 1e12, lp, lp);
+        assertEq(core.aResU(), 1);
+        assertEq(core.aU(), 1);
+        assertEq(venue.valuationInUSDC(), 1);
+
+        venue.lose(1);
+        assertEq(vault.claimableRedeemRequest(1, lp), 1e12);
+        uint256 balanceBefore = usdc.balanceOf(lp);
+        vm.prank(lp);
+        assertEq(vault.redeem(1e12, lp, lp), 1);
+        assertEq(usdc.balanceOf(lp), balanceBefore, "the one-unit claim paid no cash");
+        assertEq(vault.claimableRedeemRequest(1, lp), 0);
+        assertEq(core.aResU(), 0);
+        assertEq(core.aU(), 0);
+    }
 }

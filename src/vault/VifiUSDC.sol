@@ -537,9 +537,9 @@ contract VifiUSDC is
 
         if (release != 0) ICustodian(i_metaVifi).releaseFloat(release);
         uint256 paid = ICustodian(i_metaVifi).drawFloat(assets);
-        if (paid == 0) revert ZeroAssets();
+        if (paid == 0 && assets != 1) revert ZeroAssets();
         if (assets - paid > MAX_CLAIM_FRICTION) revert ClaimFrictionTooHigh(assets - paid);
-        IERC20(i_usdc).safeTransfer(receiver, paid);
+        if (paid != 0) IERC20(i_usdc).safeTransfer(receiver, paid);
 
         emit Withdraw(msg.sender, receiver, controller, paid, shares);
     }
