@@ -3188,7 +3188,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 
     /// @dev P8. It is refused even though `terminate` composes the same row internally, and that
@@ -3531,7 +3531,7 @@ contract TerminationTest is ForkFixture {
         address holder = makeAddr("holder");
         uint256 fiat = _expansion(id, MINT_IN, holder);
         _contraction(id, holder, fiat / 2, holder);
-        keeper.addDepth(id, HUB_PUSH / 2);
+        keeper.addDepth(id, HUB_PUSH / 2, 1, type(uint160).max);
         vm.warp(meta.depthNextAt());
         keeper.removeDepth(id, (HUB_PUSH / 4) * 1e12);
         _declare(id);
@@ -4006,7 +4006,7 @@ contract TerminationTest is ForkFixture {
         _assertYieldAfterPayout(id, before, payout);
     }
 
-    function test_terminate_unreadableSiblingDoesNotBlockTheRaise() public {
+    function test_terminate_emptyUnreadableSiblingCountsAtZero() public {
         bytes32 id = _atTheDoor();
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days, 7 days));
@@ -4014,7 +4014,6 @@ contract TerminationTest is ForkFixture {
         _close(id);
         assertTrue(meta.currency(id).terminated);
         (, address[] memory failed,) = meta.aycStatus();
-        assertEq(failed.length, 1);
-        assertEq(failed[0], address(sibling));
+        assertEq(failed.length, 0, "an empty silent venue is valued at zero");
     }
 }

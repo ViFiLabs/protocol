@@ -5,6 +5,8 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
@@ -14,6 +16,7 @@ import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /*
 __      ___  __ _ _  __
@@ -167,11 +170,19 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice Runs MetaVifi.addDepth inside one lock. Allocator only.
-    function addDepth(bytes32 id, uint256 usdcFromHub)
+    /// @dev The Allocator supplies an inclusive band around the intended live vpAMM sqrt price, in Q64.96.
+    /// The current price is checked in this transaction before the lock opens.
+    function addDepth(bytes32 id, uint256 usdcFromHub, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96)
         external
         onlyGovernance
         returns (uint256 rPooled, uint256 fPooled)
     {
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(c.vpammKey));
+        require(
+            sqrtPriceX96 >= minSqrtPriceX96 && sqrtPriceX96 <= maxSqrtPriceX96,
+            Errors.Keeper__PoolPriceOutOfBand(sqrtPriceX96, minSqrtPriceX96, maxSqrtPriceX96)
+        );
         (rPooled, fPooled) = abi.decode(_run(Op.AddDepth, abi.encode(id, usdcFromHub)), (uint256, uint256));
     }
 

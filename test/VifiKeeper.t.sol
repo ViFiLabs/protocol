@@ -139,7 +139,7 @@ contract VifiKeeperTest is ForkFixture {
         uint128 liqBefore = _liquidity(id);
         uint256 hubBefore = core.currency(id).hU;
 
-        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD, 1, type(uint160).max);
 
         assertGt(rPooled, 0, "R went into the pool");
         assertGt(fPooled, 0, "and fiat with it");
@@ -150,7 +150,7 @@ contract VifiKeeperTest is ForkFixture {
     function test_removeDepth_throughTheKeeperPaysTheHub() public {
         bytes32 id = _admit(_params("NGN"));
         core.pushToHub(id, HUB);
-        (uint256 rPooled,) = keeper.addDepth(id, ADD);
+        (uint256 rPooled,) = keeper.addDepth(id, ADD, 1, type(uint160).max);
         uint256 hubBefore = core.currency(id).hU;
         vm.warp(core.depthNextAt());
 
@@ -235,7 +235,7 @@ contract VifiKeeperTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
         );
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
 
         vm.startPrank(makeAddr("nobody"));
         assertEq(keeper.markYield(), 0, "the mark still runs");

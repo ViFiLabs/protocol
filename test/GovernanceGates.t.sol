@@ -371,7 +371,7 @@ contract GovernanceGatesTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.addDepth.selector)
         );
-        keeper.addDepth(id, 1);
+        keeper.addDepth(id, 1, 1, type(uint160).max);
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.removeDepth.selector)
         );

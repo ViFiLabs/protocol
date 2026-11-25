@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {CoreLib} from "src/lib/CoreLib.sol";
 
 /// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
 /// a test can drive it directly, unswapped -- production reaches `_mint` only through
@@ -48,6 +49,10 @@ contract MetaVifiHarness is MetaVifi {
     /// Pulling it here cost the harness the room under EIP-170.
     function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
+    }
+
+    function exposed_fullExitR(bytes32 id) external view returns (uint256) {
+        return CoreLib.fullExitR(currencies, poolManager, id);
     }
 
     /// @notice Runs the same uncapped removal library call that forced loss realization uses.

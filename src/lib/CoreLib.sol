@@ -191,10 +191,25 @@ library CoreLib {
         // the rate below would divide by.
         if (c.terminated) return 0;
         (uint256 xR, uint256 yF) = reserves(poolManager, c);
+        uint256 deltaMaxR = fullExitR(c, xR, yF);
+        return xR > deltaMaxR ? xR - deltaMaxR : 0;
+    }
+
+    /// @dev Returns the redemption tokens a single exit of all circulating fiat would buy, WAD.
+    function fullExitR(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+        internal
+        view
+        returns (uint256)
+    {
+        DataTypes.Currency storage c = currency(currencies, id);
+        (uint256 xR, uint256 yF) = reserves(poolManager, c);
+        return fullExitR(c, xR, yF);
+    }
+
+    function fullExitR(DataTypes.Currency storage c, uint256 xR, uint256 yF) private view returns (uint256) {
         uint256 sF = c.ft.totalSupply();
         uint256 wF = sF - yF - c.zF; // circulating fiat: neither pooled nor parked
-        uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
-        return xR > deltaMaxR ? xR - deltaMaxR : 0;
+        return ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
     }
 
     /// @dev Returns the core's vpAMM position as token amounts, redemption tokens then fiat, WAD. Read off the

@@ -90,7 +90,7 @@ contract DepthEligibleEpochTest is ExitValueNavFixture {
             abi.encode(uint16(0), uint16(0), uint16(0), uint16(0))
         );
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthFeeFloor.selector, uint256(0), uint256(50)));
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 
     function test_bothDepthDirectionsWaitForAnEligibleUnstruckEpoch() public {
@@ -105,13 +105,13 @@ contract DepthEligibleEpochTest is ExitValueNavFixture {
         assertTrue(vault.eligibleUnstruckEpoch());
 
         vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
         vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
         keeper.removeDepth(id, 1e18);
 
         vault.fulfillEpoch();
         assertFalse(vault.eligibleUnstruckEpoch());
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 }
 
@@ -296,7 +296,7 @@ contract ExitValueNavEpochTest is ExitValueNavFixture {
         (bytes32 id, uint256 honestObligation) = _queue(0);
         meta.pushToHub(id, 50_000e6);
         vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
-        keeper.addDepth(id, 10_000e6);
+        keeper.addDepth(id, 10_000e6, 1, type(uint160).max);
         vault.fulfillEpoch();
         (,,,, uint256 obligation,) = vault.epochAt(1);
         assertApproxEqAbs(obligation, honestObligation, 2);

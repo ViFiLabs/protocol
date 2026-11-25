@@ -434,7 +434,7 @@ contract LambdaTest is LambdaFixture {
         src.setRate(800e18);
 
         vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
-        keeper.addDepth(id, usdcIn);
+        keeper.addDepth(id, usdcIn, 1, type(uint160).max);
     }
 
     function _assertExpansionAtTheCrossing(uint256 oracleRate) internal {
@@ -483,7 +483,7 @@ contract LambdaTest is LambdaFixture {
         uint256 purseBefore = _cU(meta, id);
 
         uint256 amount = 500e6;
-        keeper.addDepth(id, amount);
+        keeper.addDepth(id, amount, 1, type(uint160).max);
 
         uint256 predicted = amount - Math.mulDiv(amount, lam, 1e18); // u(1 - lambda)
         assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P7's C_U column, to the 6dp floor");
@@ -686,7 +686,7 @@ contract LambdaTest is LambdaFixture {
         uint256 cap = _cap(id);
 
         vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
-        keeper.addDepth(id, cap * 2);
+        keeper.addDepth(id, cap * 2, 1, type(uint160).max);
     }
 
     /// @notice The PROPERTY, fuzzed across the boundary rather than sampled at it: `C_U`

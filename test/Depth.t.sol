@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
@@ -12,6 +13,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {TestSwapper} from "test/TestSwapper.sol";
 
 /// @notice The airlock's second boundary, canon `core-maths.md` §5.3/§5.4: `H_U <-> XYZ`,
 /// the two depth passages **P7** (`addDepth`) and **P8** (`removeDepth`).
@@ -123,6 +127,41 @@ contract DepthTest is ForkFixture {
         meta.pushToHub(id, GENESIS_HUB);
     }
 
+    function test_addDepth_refusesAPriceMovedOutsideTheAllocatorBand() public {
+        bytes32 id = _genesis();
+        (uint160 standing,,,) =
+            StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(meta.currency(id).vpammKey));
+        TestSwapper outsider = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        fundUSDC(address(outsider), 20_000e6);
+        outsider.expansion(id, 20_000e6, address(outsider));
+        (uint160 moved,,,) = StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(meta.currency(id).vpammKey));
+        assertTrue(moved != standing, "the outsider moved the vpAMM price");
+
+        bytes4 bandSelector = bytes4(keccak256("addDepth(bytes32,uint256,uint160,uint160)"));
+        (bool accepted, bytes memory reason) =
+            address(keeper).call(abi.encodeWithSelector(bandSelector, id, 1e6, standing, standing));
+        assertFalse(accepted, "a stale price band must refuse the depth addition");
+        assertEq(bytes4(reason), Errors.Keeper__PoolPriceOutOfBand.selector, "the band guard refused the moved price");
+
+        (accepted,) = address(keeper).call(abi.encodeWithSelector(bandSelector, id, 1e6, moved, moved));
+        assertTrue(accepted, "the live price inside the exact band must succeed");
+    }
+
+    function test_addDepth_checksBothPriceBandEdges() public {
+        bytes32 id = _genesis();
+        (uint160 price,,,) = StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(meta.currency(id).vpammKey));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Keeper__PoolPriceOutOfBand.selector, price, price + 1, type(uint160).max)
+        );
+        keeper.addDepth(id, 1e6, price + 1, type(uint160).max);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__PoolPriceOutOfBand.selector, price, 1, price - 1));
+        keeper.addDepth(id, 1e6, 1, price - 1);
+        assertEq(meta.depthNextAt(), 0, "rejected bands leave the shared depth clock untouched");
+
+        keeper.addDepth(id, 1e6, price, price);
+        assertGt(meta.depthNextAt(), block.timestamp);
+    }
+
     function test_addDepth_capsNavAtTheLastRawDollarUnit() public {
         address gate = _gateFor("CAP");
         _mockOracleRate(gate, keccak256("CAP"), 1_000e18);
@@ -136,7 +175,8 @@ contract DepthTest is ForkFixture {
         while (high - low > 1) {
             uint256 middle = (low + high) / 2;
             uint256 snapshot = vm.snapshotState();
-            (bool ok, bytes memory data) = address(keeper).call(abi.encodeCall(keeper.addDepth, (id, middle)));
+            (bool ok, bytes memory data) =
+                address(keeper).call(abi.encodeCall(keeper.addDepth, (id, middle, 1, type(uint160).max)));
             vm.revertToState(snapshot);
             if (ok) {
                 low = middle;
@@ -147,9 +187,9 @@ contract DepthTest is ForkFixture {
         }
 
         vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
-        keeper.addDepth(id, high);
+        keeper.addDepth(id, high, 1, type(uint160).max);
         uint256 beforeNav = meta.nav();
-        keeper.addDepth(id, low);
+        keeper.addDepth(id, low, 1, type(uint160).max);
         uint256 afterNav = meta.nav();
         assertLe(afterNav - beforeNav, beforeNav * 10 / 10_000);
     }
@@ -161,17 +201,17 @@ contract DepthTest is ForkFixture {
         bytes32 second = _createCurrency("NGN2", PROVISION, secondGate, PREMIUM);
         meta.pushToHub(second, 1_000e6);
 
-        keeper.addDepth(first, 1e6);
+        keeper.addDepth(first, 1e6, 1, type(uint160).max);
         uint256 nextAt = meta.depthNextAt();
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthCooldown.selector, nextAt));
         keeper.removeDepth(first, 1e18);
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthCooldown.selector, nextAt));
-        keeper.addDepth(second, 1e6);
+        keeper.addDepth(second, 1e6, 1, type(uint160).max);
         vm.warp(nextAt - 1);
         vm.expectPartialRevert(Errors.Core__DepthCooldown.selector);
-        keeper.addDepth(second, 1e6);
+        keeper.addDepth(second, 1e6, 1, type(uint160).max);
         vm.warp(nextAt);
-        keeper.addDepth(second, 1e6);
+        keeper.addDepth(second, 1e6, 1, type(uint160).max);
     }
 
     function test_addDepth_isBoundedWithLambdaAboveOne() public {
@@ -184,7 +224,7 @@ contract DepthTest is ForkFixture {
         assertGt(_pR(meta, id), _oR(meta, id));
 
         uint256 beforeNav = meta.nav();
-        keeper.addDepth(id, 100e6);
+        keeper.addDepth(id, 100e6, 1, type(uint160).max);
         uint256 afterNav = meta.nav();
         uint256 movement = beforeNav > afterNav ? beforeNav - afterNav : afterNav - beforeNav;
         assertLe(movement, beforeNav * 10 / 10_000);
@@ -211,6 +251,56 @@ contract DepthTest is ForkFixture {
     function _circulatingF(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
         return c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - _vpammFt(meta, id);
+    }
+
+    function _fullExitR(bytes32 id) internal view returns (uint256) {
+        return ExitMath.optimalR(_circulatingF(id), _pooledR(id), _vpammFt(meta, id), _pR(meta, id));
+    }
+
+    function test_removeDepth_wholeVaultNavCapCanAdmitCurrencyExitLoss() public {
+        bytes32 id = _genesis();
+        _fillFloat(100_000_000e6);
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        fundUSDC(address(holder), 60_000e6);
+        holder.expansion(id, 60_000e6, address(holder));
+
+        uint256 exitBefore = _fullExitR(id);
+        assertEq(meta.exposed_fullExitR(id), exitBefore, "production full-exit math matches independent balances");
+        uint256 navBefore = meta.nav();
+        uint256 capacity = meta.liquidCapacity(id);
+        keeper.removeDepth(id, capacity * 1e12);
+        uint256 exitAfter = _fullExitR(id);
+        assertApproxEqAbs(meta.exposed_fullExitR(id), exitAfter, 1, "the post-removal quote uses the same FT claim");
+        uint256 navAfter = meta.nav();
+        emit log_named_uint("full exit RT before", exitBefore);
+        emit log_named_uint("full exit RT after", exitAfter);
+        emit log_named_uint("full exit RT loss bps", (exitBefore - exitAfter) * 10_000 / exitBefore);
+        emit log_named_uint("vault NAV movement bps", (navAfter - navBefore) * 10_000 / navBefore);
+        assertGt(exitBefore, exitAfter, "the removal worsens this currency's full exit");
+        assertLe(navAfter - navBefore, navBefore * 10 / 10_000, "the whole-vault cap admits the removal");
+    }
+
+    function test_removeDepth_fullExitImpactRisesWithRemovedShare() public {
+        bytes32 id = _genesis();
+        _fillFloat(100_000_000e6);
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        fundUSDC(address(holder), 60_000e6);
+        holder.expansion(id, 60_000e6, address(holder));
+
+        uint256 exitBefore = _fullExitR(id);
+        uint256 capacity = meta.liquidCapacity(id);
+        uint256 previousImpact;
+        uint256[6] memory shares = [uint256(1), 5, 10, 25, 50, 100];
+        for (uint256 i = 0; i < shares.length; i++) {
+            uint256 snapshot = vm.snapshotState();
+            keeper.removeDepth(id, (capacity * shares[i] / 100) * 1e12);
+            uint256 impact = (exitBefore - _fullExitR(id)) * 10_000 / exitBefore;
+            emit log_named_uint("capacity share percent", shares[i]);
+            emit log_named_uint("full exit RT impact bps", impact);
+            assertGe(impact, previousImpact, "a larger removal cannot improve the full exit");
+            previousImpact = impact;
+            vm.revertToState(snapshot);
+        }
     }
 
     /// @dev The OTHER ceiling on a removal, and the one that actually binds: the exercise
@@ -245,7 +335,7 @@ contract DepthTest is ForkFixture {
         uint256 pooledBefore = _pooledR(id);
         uint256 mintedF = Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18);
 
-        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD, 1, type(uint160).max);
         DataTypes.Currency memory c = meta.currency(id);
 
         assertEq(c.hU, before.hU - ADD, "H_U fell by exactly u");
@@ -274,7 +364,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         assertEq(_oR(meta, id), _pR(meta, id), "the POC sits at O_R = P_R, which is why this is exact");
 
-        keeper.addDepth(id, ADD);
+        keeper.addDepth(id, ADD, 1, type(uint160).max);
 
         emit log_named_uint("navL before P7", nav);
         emit log_named_uint("navL after    ", meta.navL());
@@ -290,7 +380,7 @@ contract DepthTest is ForkFixture {
         uint256 rhoBefore = _rho(meta, id);
         uint256 prBefore = _pR(meta, id);
 
-        keeper.addDepth(id, ADD);
+        keeper.addDepth(id, ADD, 1, type(uint160).max);
 
         assertEq(_rho(meta, id), rhoBefore, "the push leg is price-preserving, bit-for-bit");
         assertEq(_pR(meta, id), prBefore, "and the mint leg is at the protocol rate");
@@ -307,7 +397,7 @@ contract DepthTest is ForkFixture {
         (uint256 sR, uint256 sF) = _supplies(id);
         uint256 oR = _oR(meta, id);
 
-        keeper.addDepth(id, ADD);
+        keeper.addDepth(id, ADD, 1, type(uint160).max);
         (uint256 sR2, uint256 sF2) = _supplies(id);
 
         assertEq(sR2 - sR, ADD * 1e12, "S_R rose by the mint leg's u*lambda at lambda = 1");
@@ -327,7 +417,7 @@ contract DepthTest is ForkFixture {
         uint256 parkedRBefore = meta.currency(id).zR;
         assertLe(_rho(meta, id), _oR(meta, id), "the fixture is in the fiat-surplus arm");
 
-        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD, 1, type(uint160).max);
 
         assertEq(rPooled, ADD * 1e12, "the R leg bound: the whole mint's R went in");
         assertLt(fPooled, Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18), "the fiat leg did not");
@@ -351,7 +441,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         uint256 wF = _circulatingF(id);
         uint256 markedBefore = Math.mulDiv(wF, 1e18, _dMark(meta, id)); // V_F(W_F), WAD
-        keeper.addDepth(id, 500e6);
+        keeper.addDepth(id, 500e6, 1, type(uint160).max);
         uint256 markedAfter = Math.mulDiv(wF, 1e18, _dMark(meta, id));
 
         emit log_named_uint("navL rose by       ", meta.navL() - nav);
@@ -370,23 +460,22 @@ contract DepthTest is ForkFixture {
     function test_addDepth_refusesMoreThanTheHub() public {
         bytes32 id = _genesis();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, GENESIS_HUB + 1, GENESIS_HUB));
-        keeper.addDepth(id, GENESIS_HUB + 1);
+        keeper.addDepth(id, GENESIS_HUB + 1, 1, type(uint160).max);
     }
 
-    /// @dev Pinned by selector: a bare `expectRevert` passes with the gate DELETED, because
-    /// `_currency` reverts a line later on an id this fixture never registered.
+    /// @dev Pinned by selector: a bare `expectRevert` would pass on a downstream currency read.
     function test_addDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.addDepth.selector));
+        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, lp, VifiKeeper.addDepth.selector));
         vm.prank(lp);
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 
     function test_addDepth_revertsForAnUnknownCurrency() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -539,7 +628,7 @@ contract DepthTest is ForkFixture {
         _leakOneUnitPastZF(id);
 
         vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
-        keeper.addDepth(id, ADD);
+        keeper.addDepth(id, ADD, 1, type(uint160).max);
     }
 
     function test_removeDepth_revertsWhenTheCoreHoldsLessFiatThanZF() public {
@@ -665,7 +754,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         uint256 pooledBefore = _pooledR(id);
 
-        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, 0);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, 0, 1, type(uint160).max);
 
         assertEq(rPooled, 0, "nothing was pushed");
         assertEq(fPooled, 0, "on either leg");
@@ -693,7 +782,7 @@ contract DepthTest is ForkFixture {
 
         // And it stays true after a P7 doubles the pool: both ceilings move with the
         // construction, the gap does not close.
-        keeper.addDepth(id, ADD);
+        keeper.addDepth(id, ADD, 1, type(uint160).max);
         assertLt(_parkedFiatCeiling(id), meta.residualDepth(id), "and after the depth grew");
     }
 
@@ -714,7 +803,7 @@ contract DepthTest is ForkFixture {
         uint256 pooledBefore = _pooledR(id);
         (uint256 sR, uint256 sF) = _supplies(id);
 
-        (uint256 rPooled,) = keeper.addDepth(id, ADD);
+        (uint256 rPooled,) = keeper.addDepth(id, ADD, 1, type(uint160).max);
         vm.warp(block.timestamp + 7 days);
         keeper.removeDepth(id, rPooled);
 

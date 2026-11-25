@@ -106,7 +106,7 @@ contract RLocationHandler is Test {
         uint256 hub = meta.currency(id).hU;
         if (hub == 0) return;
         vm.prank(governor);
-        try keeper.addDepth(id, hub < usdc ? hub : usdc) {
+        try keeper.addDepth(id, hub < usdc ? hub : usdc, 1, type(uint160).max) {
             ghost_landed[this.addDepth.selector]++;
         } catch (bytes memory reason) {
             _screen(reason);

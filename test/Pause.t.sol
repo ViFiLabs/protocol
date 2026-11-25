@@ -321,7 +321,7 @@ contract PauseTest is ForkFixture {
         meta.pullFromHub(id, 1e6);
 
         vm.expectRevert(expected);
-        keeper.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
 
         vm.expectRevert(expected);
         meta.deployHubToHeadroom(id, 1e6);

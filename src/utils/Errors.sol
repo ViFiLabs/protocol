@@ -14,6 +14,8 @@ library Errors {
     error Core__DepthFeeFloor(uint256 total, uint256 minimum);
     error Core__DepthNavExceeded(uint256 movement, uint256 cap);
 
+    error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
+
     error AYC__ZeroAdapter();
     error AYC__AdapterHasNoCode(address venue);
     error AYC__AlreadyListed(address venue);
