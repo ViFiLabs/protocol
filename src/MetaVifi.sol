@@ -758,7 +758,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         DataTypes.Currency storage c = _currency(id);
         if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
         _checkDepthWindow();
-        uint256 navBefore = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
 
         // === LEG 1: mint to the parked books. The hub pays; the escrow and both parked books grow.
@@ -774,7 +774,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // The push moved redemption tokens from the parked book into the pool, so recheck that every
         // one is accounted for, as expansion and contraction do.
         _assertLocations(c);
-        _checkDepthNav(navBefore);
+        _checkDepthNav(navBeforeDepth);
     }
 
     /// @inheritdoc IDepth
@@ -787,14 +787,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 rExercised, uint256 usdcToHub)
     {
         _checkDepthWindow();
-        uint256 navBefore = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
-        uint256 exitBefore = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        uint256 fullExitRBeforeDepth = CoreLib.fullExitR(currencies, poolManager, id);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
         (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
-        _checkDepthNav(navBefore);
-        uint256 exitAfter = CoreLib.fullExitR(currencies, poolManager, id);
-        uint256 minimumExit = Math.mulDiv(exitBefore, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
-        if (exitAfter < minimumExit) revert Errors.Core__ExitImpactTooHigh(exitBefore, exitAfter);
+        _checkDepthNav(navBeforeDepth);
+        uint256 fullExitRAfterDepth = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 minFullExitRAfterDepth =
+            Math.mulDiv(fullExitRBeforeDepth, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
+        if (fullExitRAfterDepth < minFullExitRAfterDepth) {
+            revert Errors.Core__ExitImpactTooHigh(fullExitRBeforeDepth, fullExitRAfterDepth);
+        }
     }
 
     function _checkDepthWindow() internal view {
@@ -808,12 +811,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         }
     }
 
-    function _checkDepthNav(uint256 navBefore) internal view {
+    function _checkDepthNav(uint256 navBeforeDepth) internal view {
         uint256 navAfter = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
-        uint256 movement = navAfter > navBefore ? navAfter - navBefore : navBefore - navAfter;
+        uint256 movement = navAfter > navBeforeDepth ? navAfter - navBeforeDepth : navBeforeDepth - navAfter;
         // The entry plus exit fee floor is larger than the most one depth call can move NAV,
         // so trading around a depth call loses money.
-        uint256 cap = Math.mulDiv(navBefore, DEPTH_NAV_CAP_BPS, BPS);
+        uint256 cap = Math.mulDiv(navBeforeDepth, DEPTH_NAV_CAP_BPS, BPS);
         if (movement > cap) revert Errors.Core__DepthNavExceeded(movement, cap);
     }
 
