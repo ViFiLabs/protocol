@@ -215,39 +215,119 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(core.aU(), 0, "the float is empty");
     }
 
-    /// @dev A venue that costs more than `MAX_CLAIM_FRICTION` is misreporting. The claim reverts
-    /// instead of charging the claimant, and a loss at the cap is withheld.
-    function test_redeem_refusesAClaimThatLosesMoreThanTheFrictionCap() public {
-        FaultyAYCAdapter lossy = new FaultyAYCAdapter(address(core), Addresses.USDC);
-        _listAboveTheRamp(core, address(lossy), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
-        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
+    /// @dev The vault bound to the core, ready for a deposit.
+    function _openVault() internal returns (VifiUSDC vault) {
+        vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
-        fundUSDC(lp, 5_000e6);
+    }
+
+    function _deposit(VifiUSDC vault, uint256 assets) internal returns (uint256 shares) {
+        fundUSDC(lp, assets);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
-        uint256 shares = vault.deposit(5_000e6, lp);
+        shares = vault.deposit(assets, lp);
         vm.stopPrank();
-        core.deployIdle(address(lossy), core.deployableFloat());
+    }
 
+    /// @dev Queues every share and prices the epoch, which reserves the whole float for the claim.
+    function _queueAndFulfill(VifiUSDC vault, uint256 shares) internal {
         vm.prank(lp);
         vault.requestRedeem(shares, lp, lp);
         (, uint64 eligible,,,,) = vault.epochAt(1);
         vm.warp(eligible);
         vault.fulfillEpoch();
+    }
 
-        // A donation to the core makes it pull less, which leaves the venue dollars to burn the loss from.
-        deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + 100);
+    /// @dev A venue whose part pull loses more than the adapter allows is refused there. The core then
+    /// empties the venue in one pull that closes the position and loses nothing, so the claimant is
+    /// paid in full and the venue's rounding never reaches the claim.
+    function test_redeem_aVenueLossPastTheAdapterBoundIsRefusedAndTheVenueEmptiedInFull() public {
+        FaultyAYCAdapter lossy = new FaultyAYCAdapter(address(core), Addresses.USDC);
+        _listAboveTheRamp(core, address(lossy), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        VifiUSDC vault = _openVault();
+        uint256 shares = _deposit(vault, 5_000e6);
+        core.deployIdle(address(lossy), core.deployableFloat());
+        _queueAndFulfill(vault, shares);
+
+        // A donation to the core makes the claim pull less than the venue holds, so the first pull is a part pull.
+        uint256 donation = 100;
+        deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + donation);
         lossy.setWithdrawalLoss(11);
-        vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, 11));
-        vault.redeem(shares, lp, lp);
-
-        lossy.setWithdrawalLoss(10);
+        lossy.setLossSparesFullPull(true);
         uint256 owed = vault.maxWithdraw(lp);
+        uint256 live = lossy.valuationInUSDC();
+        uint256 partPull = owed - IERC20(Addresses.USDC).balanceOf(address(core));
+        assertLt(partPull, live, "fixture: the first pull leaves the position open");
+        vm.expectCall(address(lossy), abi.encodeCall(lossy.withdrawExact, (partPull, address(core))));
+        vm.expectCall(address(lossy), abi.encodeCall(lossy.withdrawExact, (live, address(core))));
+
         uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
         vm.prank(lp);
         vault.redeem(shares, lp, lp);
-        assertEq(owed - (IERC20(Addresses.USDC).balanceOf(lp) - before), 10, "a loss at the cap is withheld");
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp) - before, owed, "the claim is paid in full");
+        assertEq(lossy.principal(), 0, "the venue was emptied");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(lossy)), 0, "and holds nothing");
+        assertEq(core.aU(), 0, "the float is empty");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), donation, "only the donation is left idle");
+    }
+
+    /// @dev A venue that loses on the full pull as well cannot pay, so the claim reverts with the venue's
+    /// reason instead of charging the claimant.
+    function test_redeem_aVenueThatAlsoLosesOnTheFullPullCannotPay() public {
+        FaultyAYCAdapter lossy = new FaultyAYCAdapter(address(core), Addresses.USDC);
+        _listAboveTheRamp(core, address(lossy), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        VifiUSDC vault = _openVault();
+        uint256 shares = _deposit(vault, 5_000e6);
+        core.deployIdle(address(lossy), core.deployableFloat());
+        _queueAndFulfill(vault, shares);
+
+        deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + 100);
+        lossy.setWithdrawalLoss(11);
+        vm.prank(lp);
+        vm.expectPartialRevert(MetaVifi.VenueCannotPay.selector);
+        vault.redeem(shares, lp, lp);
+        assertGt(lossy.principal(), 0, "the refused claim left the position untouched");
+    }
+
+    /// @dev The adapter lets each part pull lose two units, so a claim spread over several coarse venues
+    /// can lose more than the vault allows. Six part pulls lose 12, and the claim reverts; five lose
+    /// 10, the cap, and that is withheld from the claimant.
+    function test_redeem_refusesAClaimWhoseVenuesLoseMoreThanTheFrictionCap() public {
+        uint256 venueCount = 6;
+        uint256 lossPerPull = 2; // the adapter's withdrawal tolerance
+        uint256 frictionCap = 10;
+        VifiUSDC vault = _openVault();
+        uint256 shares = _deposit(vault, 6_000e6);
+        FaultyAYCAdapter[] memory venues = new FaultyAYCAdapter[](venueCount);
+        uint256 perVenue = core.deployableFloat() / venueCount;
+        for (uint256 i = 0; i < venueCount; i++) {
+            venues[i] = new FaultyAYCAdapter(address(core), Addresses.USDC);
+            _listAboveTheRamp(core, address(venues[i]), DataTypes.AdmissionParams(perVenue, 2_000, 21 days, 7 days));
+            core.deployIdle(address(venues[i]), perVenue);
+        }
+        _queueAndFulfill(vault, shares);
+
+        // Each of the first five venues can pay 900e6 now, and the donation leaves the sixth a part pull too.
+        uint256 liquidity = 900e6;
+        deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + 500e6);
+        uint256 owed = vault.maxWithdraw(lp);
+        uint256 lastPull = owed - IERC20(Addresses.USDC).balanceOf(address(core)) - (venueCount - 1) * liquidity;
+        assertLt(lastPull, perVenue, "fixture: every pull leaves its position open");
+        for (uint256 i = 0; i < venueCount; i++) {
+            if (i != venueCount - 1) venues[i].setLiquidityCap(liquidity);
+            venues[i].setWithdrawalLoss(lossPerPull);
+        }
+
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, venueCount * lossPerPull));
+        vault.redeem(shares, lp, lp);
+
+        venues[venueCount - 1].setWithdrawalLoss(0);
+        uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
+        vm.prank(lp);
+        vault.redeem(shares, lp, lp);
+        assertEq(owed - (IERC20(Addresses.USDC).balanceOf(lp) - before), frictionCap, "a loss at the cap is withheld");
     }
 
     /// @dev A whole lifecycle at the COMMITTED `[vault_fees]` row, on the real

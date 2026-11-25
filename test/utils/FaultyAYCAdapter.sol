@@ -19,6 +19,7 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     bool public reenterDeposit;
     bool public reenterWithdraw;
     bool public liquidityUnreadable;
+    bool public lossSparesFullPull;
     bool public priceUpdatedAtUnreadable;
     uint256 public liquidityCap = type(uint256).max;
     uint256 internal priceUpdatedAtValue;
@@ -60,6 +61,12 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         withdrawalLoss = value;
     }
 
+    /// @dev A coarse venue loses to its burn granularity on a part pull and nothing on a pull that closes
+    /// the position, so the configured loss then applies to part pulls only.
+    function setLossSparesFullPull(bool value) external {
+        lossSparesFullPull = value;
+    }
+
     function setSynchronous(bool value) external {
         synchronous = value;
     }
@@ -95,7 +102,10 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         require(amount <= liquidityCap, "FaultyAYCAdapter: exceeds liquidity cap");
         if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
         i_usdc.transfer(to, shortPay && amount != 0 ? amount - 1 : amount);
-        if (withdrawalLoss != 0) i_usdc.transfer(address(0xdead), withdrawalLoss);
+        bool closesPosition = principal == 0;
+        if (withdrawalLoss != 0 && !(lossSparesFullPull && closesPosition)) {
+            i_usdc.transfer(address(0xdead), withdrawalLoss);
+        }
         if (failAfterPull) unreadable = true;
     }
 
