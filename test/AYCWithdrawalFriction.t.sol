@@ -4,6 +4,8 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
@@ -230,5 +232,82 @@ contract AYCWithdrawalFrictionFundingTest is Test {
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, reason));
         core.fund(1);
+    }
+}
+
+/// @dev An ERC-4626 vault over USDC with 18-decimal shares, the granularity of the listed venues. One share
+/// wei is worth far less than one raw USDC unit, even after a donation.
+contract WideShareERC4626 is ERC4626 {
+    constructor(IERC20 asset_) ERC20("wide", "wide") ERC4626(asset_) {}
+
+    function _decimalsOffset() internal pure override returns (uint8) {
+        return 12;
+    }
+}
+
+contract AYCWithdrawalFrictionFuzzTest is Test {
+    uint256 internal constant FRICTION_BOUND = 2;
+
+    MockUSDC internal usdc;
+    AycLibHarness internal core;
+    address internal donor = makeAddr("donor");
+
+    function setUp() public {
+        usdc = new MockUSDC();
+        core = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+    }
+
+    /// @dev The donor holds the seed shares and donates, then the core lists the venue and deploys into it.
+    function _fund(IERC4626 venue, uint256 donation, uint256 deposit) internal returns (ERC4626Adapter adapter) {
+        adapter = new ERC4626Adapter(address(core), address(usdc), address(venue));
+        usdc.mint(donor, 1 + donation);
+        vm.startPrank(donor);
+        usdc.approve(address(venue), type(uint256).max);
+        venue.deposit(1, donor);
+        usdc.transfer(address(venue), donation);
+        vm.stopPrank();
+
+        usdc.mint(address(core), deposit);
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(deposit, 10_000, 21 days, 7 days));
+        core.deployIdle(address(adapter), deposit);
+    }
+
+    /// @dev Whatever the venue's share price, one claim costs the float at most two raw units, and the
+    /// float plus the venue still holds the value the venue had before the claim. A coarse venue is
+    /// emptied instead, which charges nothing.
+    function test_fuzz_coarseVenueNeverCostsTheFloatMoreThanTwoUnitsPerClaim(
+        uint256 donation,
+        uint256 deposit,
+        uint256 amount
+    ) public {
+        donation = bound(donation, 0, 1_000e6);
+        deposit = bound(deposit, 1_000e6, 10_000e6);
+        ERC4626Adapter adapter = _fund(new MockERC4626(IERC20(address(usdc)), "coarse", "coarse"), donation, deposit);
+        uint256 valueBefore = adapter.valuationInUSDC();
+        amount = bound(amount, 1, valueBefore);
+
+        uint256 friction = core.fund(amount);
+
+        uint256 idle = usdc.balanceOf(address(core));
+        assertLe(friction, FRICTION_BOUND);
+        assertGe(idle, amount);
+        assertGe(idle + adapter.valuationInUSDC() + FRICTION_BOUND, valueBefore);
+    }
+
+    /// @dev A venue with 18-decimal shares pays a part pull within the bound at any donation, so the
+    /// full-pull fallback never fires and the position stays open.
+    function test_fuzz_wideSharesNeverNeedTheFullPull(uint256 donation, uint256 deposit, uint256 amount) public {
+        donation = bound(donation, 0, 1_000e6);
+        deposit = bound(deposit, 1_000e6, 10_000e6);
+        ERC4626Adapter adapter = _fund(new WideShareERC4626(IERC20(address(usdc))), donation, deposit);
+        uint256 valueBefore = adapter.valuationInUSDC();
+        amount = bound(amount, 1, valueBefore / 2);
+
+        uint256 friction = core.fund(amount);
+
+        assertLe(friction, FRICTION_BOUND);
+        assertEq(usdc.balanceOf(address(core)), amount);
+        assertGt(adapter.principal(), 0);
+        assertApproxEqAbs(adapter.valuationInUSDC(), valueBefore - amount, FRICTION_BOUND);
     }
 }
