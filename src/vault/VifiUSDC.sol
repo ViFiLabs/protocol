@@ -9,7 +9,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
-import {IDepth} from "src/interfaces/core/IDepth.sol";
+import {IDepth, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -133,7 +133,7 @@ contract VifiUSDC is
         if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
         if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
         if (_perfFeeBps > MAX_PERF_FEE_BPS) revert FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
-        uint256 minimumDepthFees = IDepth(i_metaVifi).depthNavCapBps() * 5;
+        uint256 minimumDepthFees = IDepth(i_metaVifi).depthNavCapBps() * DEPTH_FEE_FLOOR_MULTIPLE;
         if (uint256(_entryFeeBps) + _exitFeeBps < minimumDepthFees) {
             revert Errors.Vault__DepthFeeFloor(uint256(_entryFeeBps) + _exitFeeBps, minimumDepthFees);
         }

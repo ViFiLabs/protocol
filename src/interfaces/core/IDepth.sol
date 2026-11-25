@@ -5,12 +5,19 @@ pragma solidity 0.8.30;
 uint256 constant DEPTH_NAV_CAP_BPS = 10;
 // Maximum per-call decrease in one currency's full-exit redemption-token quote.
 uint256 constant DEPTH_EXIT_CAP_BPS = 25;
+// The vault's entry plus exit fee floor as a multiple of the NAV cap, so trading around depth calls loses money.
+uint256 constant DEPTH_FEE_FLOOR_MULTIPLE = 5;
 
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {
     /// @notice The maximum NAV movement allowed for one addDepth or removeDepth call
     /// @return cap The cap, in basis points of pre-call NAV
     function depthNavCapBps() external pure returns (uint256 cap);
+
+    /// @notice Returns the earliest time either depth direction can run again
+    /// @dev One cooldown is shared by addDepth and removeDepth across every currency
+    /// @return at The time, in Unix seconds
+    function depthNextAt() external view returns (uint256 at);
 
     /// @notice Mints id's tokens with hub dollars and adds the largest balanced slice to its vpAMM position
     /// @dev Keeper only; the Allocator reaches it through VifiKeeper. Like expansion, the mint uses the

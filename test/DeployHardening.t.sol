@@ -51,6 +51,14 @@ contract DeployHardeningTest is Test {
         assertEq(uint256(entry) + exit, 50);
     }
 
+    /// @dev A row with no entry or exit fee never parses, so `applyVaultFees` always has a fee to apply.
+    function test_vaultFees_refusesAZeroEntryAndExitRow() public {
+        vm.expectRevert(bytes("depth fee floor"));
+        wrapper.vaultFees(_fees("0", "0", "0", "0"));
+        vm.expectRevert(bytes("depth fee floor"));
+        wrapper.vaultFees(_fees("0", "0", "50", "50"));
+    }
+
     /// @dev 65_561 is 2^16 + 25. A plain cast turns it into 25 and the deploy goes ahead.
     function test_vaultFees_refusesAValueThatWrapsUint16() public {
         vm.expectRevert(abi.encodeWithSelector(SafeCast.SafeCastOverflowedUintDowncast.selector, 16, 65_561));

@@ -43,7 +43,7 @@ import {AycLib} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
-import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS} from "src/interfaces/core/IDepth.sol";
+import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
 import {IAirlock} from "src/interfaces/core/IAirlock.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {IAdmin} from "src/interfaces/core/IAdmin.sol";
@@ -240,7 +240,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice The validity window for a Guardian termination co-sign
     uint256 internal constant COSIGN_LAPSE = 7 days;
 
+    /// @notice The wait after a depth call before either direction can run again, on any currency
     uint256 internal constant DEPTH_COOLDOWN = 7 days;
+
+    /// @notice A recorded theta breach holds the vault's share doors shut once it reaches this share of the
+    /// grace window, expressed as the divisor of the window
+    uint256 internal constant PENDING_GRACE_DIVISOR = 2;
 
     /// @notice The compiled bounds on the AYC exposure ramp, which config may only tighten: shares of AUM in
     /// bps, and the shortest window between two raises
@@ -330,7 +335,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// move theta
     mapping(bytes32 => DataTypes.ThetaClock) internal thetaClockOf;
 
-    /// @notice Earliest time for either depth direction on any currency
+    /// @inheritdoc IDepth
     uint256 public depthNextAt;
 
     modifier onlyVault() {
@@ -805,7 +810,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (vault.code.length != 0) {
             (uint16 entry, uint16 exit,,) = IVifiUSDC(vault).fees();
             uint256 total = uint256(entry) + exit;
-            uint256 minimum = DEPTH_NAV_CAP_BPS * 5;
+            uint256 minimum = DEPTH_NAV_CAP_BPS * DEPTH_FEE_FLOOR_MULTIPLE;
             if (total < minimum) revert Errors.Core__DepthFeeFloor(total, minimum);
             if (IVifiUSDC(vault).eligibleUnstruckEpoch()) revert Errors.Core__DepthDuringEligibleEpoch();
         }
@@ -1390,6 +1395,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ITerminator
     function terminationPending() external view returns (bool pending) {
+        uint256 recordedBreachLimit = i_graceWindow / PENDING_GRACE_DIVISOR;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
@@ -1399,7 +1405,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             if (theta(id) < thetaMinOf[id]) return true;
             if (
                 ThetaClockLib.breachTime(thetaClockOf[id], block.timestamp, pausedUntilOf[id], pausedUntil)
-                    >= i_graceWindow / 2
+                    >= recordedBreachLimit
             ) return true;
         }
     }
