@@ -811,8 +811,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function _checkDepthNav(uint256 navBefore) internal view {
         uint256 navAfter = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
         uint256 movement = navAfter > navBefore ? navAfter - navBefore : navBefore - navAfter;
-        // The fee floor exceeds one depth call's NAV movement, so a vault entry or exit
-        // bracketed around that call cannot profit from its price change.
+        // The entry plus exit fee floor is larger than the most one depth call can move NAV,
+        // so trading around a depth call loses money.
         uint256 cap = Math.mulDiv(navBefore, DEPTH_NAV_CAP_BPS, BPS);
         if (movement > cap) revert Errors.Core__DepthNavExceeded(movement, cap);
     }
