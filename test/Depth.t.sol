@@ -313,6 +313,33 @@ contract DepthTest is ForkFixture {
         keeper.removeDepth(id, high * 1e18);
     }
 
+    /// @dev Each case deploys and trades a live Base-fork currency; 128 PR cases took 5.84 seconds
+    /// and 256 CI cases took 11.77 seconds locally.
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    function test_fuzz_removeDepth_keepsNavAndCurrencyExitBounds(uint256 expansionSeed, uint256 depthSeed) public {
+        bytes32 id = _genesis();
+        uint256 expansionAmount = bound(expansionSeed, 1e6, 60_000e6);
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        fundUSDC(address(holder), expansionAmount);
+        holder.expansion(id, expansionAmount, address(holder));
+
+        uint256 capacity = meta.liquidCapacity(id);
+        uint256 rOut = bound(depthSeed, 1, capacity * 1e12 / 100);
+        uint256 navBefore = meta.nav();
+        uint256 exitBefore = _fullExitR(id);
+        keeper.removeDepth(id, rOut);
+        uint256 navAfter = meta.nav();
+        uint256 movement = navAfter > navBefore ? navAfter - navBefore : navBefore - navAfter;
+
+        assertLe(movement, navBefore * 10 / 10_000, "accepted removal stays inside the vault NAV cap");
+        assertGe(
+            _fullExitR(id),
+            Math.mulDiv(exitBefore, 9_975, 10_000, Math.Rounding.Ceil),
+            "accepted removal retains the currency's full-exit RT"
+        );
+    }
+
     function test_forcedRemoval_fullExitImpactRisesWithRemovedShare() public {
         bytes32 id = _genesis();
         _fillFloat(100_000_000e6);
