@@ -260,6 +260,8 @@ contract DepthTest is ForkFixture {
     function test_removeDepth_wholeVaultNavCapCanAdmitCurrencyExitLoss() public {
         bytes32 id = _genesis();
         _fillFloat(100_000_000e6);
+        bytes32 second = _createCurrency("KES", 50_000_000e6, _gateFor("KES"), PREMIUM);
+        assertGt(meta.currency(second).ft.totalSupply(), 0, "the second currency contributes to vault NAV");
         TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         fundUSDC(address(holder), 60_000e6);
         holder.expansion(id, 60_000e6, address(holder));
