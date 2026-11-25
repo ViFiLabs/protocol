@@ -812,9 +812,18 @@ contract VifiUSDC is
     }
 
     /// @inheritdoc IVifiUSDC
+    /// @dev Walks from the settlement epoch to the open one, so an epoch behind one that is priced but not yet
+    /// funded counts too. Only epochs from the settlement epoch on can be unpriced, and an epoch opens at most
+    /// once per epoch length, so the walk is as long as the queue of unpriced epochs
     function eligibleUnstruckEpoch() external view returns (bool pending) {
-        Epoch storage current = epochs[settlementEpoch];
-        return current.sharesRequested != 0 && !current.fulfilled && block.timestamp >= current.eligibleTime;
+        uint64 last = epochIndex;
+        for (uint64 epoch = settlementEpoch; epoch <= last; epoch++) {
+            Epoch storage current = epochs[epoch];
+            if (block.timestamp >= current.eligibleTime && !current.fulfilled && current.sharesRequested != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// @inheritdoc IVifiUSDC

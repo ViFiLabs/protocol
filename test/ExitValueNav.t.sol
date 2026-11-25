@@ -115,6 +115,66 @@ contract DepthEligibleEpochTest is ExitValueNavFixture {
     }
 }
 
+contract DepthEligibleBacklogTest is ExitValueNavFixture {
+    /// @dev Epoch 1 is priced but cannot be funded, so epoch 2 waits behind it. Epoch 2 is the next to be
+    /// priced once epoch 1 closes, so depth waits for it as well and cannot move its price.
+    function test_depthWaitsForALaterEligibleEpochBehindAnUnfundedOne() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        meta.pushToHub(id, 80_000e6); // most of the float leaves, so epoch 1 cannot be funded in full
+
+        uint256 shares = vault.balanceOf(lp) * 40 / 100;
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        (, uint64 eligible1,,,,) = vault.epochAt(1);
+        vm.warp(eligible1);
+        vault.fulfillEpoch();
+        assertEq(vault.settlementEpochIndex(), 1, "epoch 1 is priced but not whole");
+        assertFalse(vault.eligibleUnstruckEpoch(), "nothing else is queued yet");
+
+        vm.prank(lp);
+        vault.requestRedeem(1e18, lp, lp);
+        assertEq(vault.openEpochIndex(), 2);
+        (, uint64 eligible2,,,,) = vault.epochAt(2);
+        assertFalse(vault.eligibleUnstruckEpoch(), "epoch 2 is queued but not yet eligible");
+
+        vm.warp(eligible2);
+        assertTrue(vault.eligibleUnstruckEpoch(), "epoch 2 is eligible and unpriced behind epoch 1");
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.removeDepth(id, 1e18);
+
+        meta.pullFromHub(id, 70_000e6);
+        vault.fund();
+        assertEq(vault.settlementEpochIndex(), 2, "epoch 1 closed");
+        assertTrue(vault.eligibleUnstruckEpoch());
+        vault.fulfillEpoch();
+        assertFalse(vault.eligibleUnstruckEpoch(), "priced, so depth may run");
+    }
+
+    /// @dev An eligible epoch with no requests has nothing to price, so it does not hold depth, and the
+    /// guard looks past it to a queued one.
+    function test_depthIgnoresAnEmptyEpochButNotAQueuedOneBehindIt() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        meta.pushToHub(id, 1_000e6);
+
+        (, uint64 eligible1,,,,) = vault.epochAt(1);
+        vm.warp(eligible1);
+        vault.rollOpenEpoch();
+        assertEq(vault.openEpochIndex(), 2);
+        assertFalse(vault.eligibleUnstruckEpoch(), "epoch 1 is empty");
+
+        vm.prank(lp);
+        vault.requestRedeem(1e18, lp, lp);
+        (, uint64 eligible2,,,,) = vault.epochAt(2);
+        vm.warp(eligible2);
+        assertEq(vault.settlementEpochIndex(), 1, "epoch 1 is still the settlement epoch");
+        assertTrue(vault.eligibleUnstruckEpoch(), "epoch 2 is queued behind the empty epoch 1");
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
+    }
+}
+
 contract ExitValueNavBracketTest is ExitValueNavFixture {
     function _depositBracket(uint256 gamma, bool acrossBlocks) internal {
         bytes32 id = _createCurrency("NGN", gamma);

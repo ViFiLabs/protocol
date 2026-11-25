@@ -252,7 +252,8 @@ interface IVifiUSDC {
     /// @return epoch The settlement epoch
     function settlementEpochIndex() external view returns (uint64 epoch);
 
-    /// @notice Whether the settlement epoch has requests, is eligible, and has not been priced
+    /// @notice Whether any epoch has requests, is eligible, and has not been priced
+    /// @dev Includes an eligible epoch queued behind one that is priced but still waiting for funds
     /// @return pending Whether depth operations must wait for the epoch strike
     function eligibleUnstruckEpoch() external view returns (bool pending);
 
