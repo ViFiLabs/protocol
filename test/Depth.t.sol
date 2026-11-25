@@ -63,6 +63,7 @@ contract DepthTest is ForkFixture {
     // What each passage moves. Deliberately not equal to the hub, so a test that passed by
     // draining the bucket flat would not pass here.
     uint256 internal constant ADD = 10_000e6;
+    uint256 internal constant REMOVE_WITHIN_EXIT_CAP = ADD / 2;
 
     // I_R is 5% of the fixture gate genesis rate.
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -257,7 +258,7 @@ contract DepthTest is ForkFixture {
         return ExitMath.optimalR(_circulatingF(id), _pooledR(id), _vpammFt(meta, id), _pR(meta, id));
     }
 
-    function test_removeDepth_wholeVaultNavCapCanAdmitCurrencyExitLoss() public {
+    function test_removeDepth_refusesCurrencyExitLossPastTwentyFiveBps() public {
         bytes32 id = _genesis();
         _fillFloat(100_000_000e6);
         bytes32 second = _createCurrency("KES", 50_000_000e6, _gateFor("KES"), PREMIUM);
@@ -266,23 +267,53 @@ contract DepthTest is ForkFixture {
         fundUSDC(address(holder), 60_000e6);
         holder.expansion(id, 60_000e6, address(holder));
 
-        uint256 exitBefore = _fullExitR(id);
-        assertEq(meta.exposed_fullExitR(id), exitBefore, "production full-exit math matches independent balances");
+        uint256 exitBefore = meta.exposed_fullExitR(id);
+        assertEq(exitBefore, _fullExitR(id), "production full-exit math matches independent balances");
         uint256 navBefore = meta.nav();
         uint256 capacity = meta.liquidCapacity(id);
-        keeper.removeDepth(id, capacity * 1e12);
-        uint256 exitAfter = _fullExitR(id);
-        assertApproxEqAbs(meta.exposed_fullExitR(id), exitAfter, 1, "the post-removal quote uses the same FT claim");
+        uint256 snapshot = vm.snapshotState();
+        meta.exposed_forcedRemoveDepth(id, capacity * 1e12);
+        uint256 exitAfter = meta.exposed_fullExitR(id);
+        assertApproxEqAbs(exitAfter, _fullExitR(id), 1, "the post-removal quote uses the same FT claim");
         uint256 navAfter = meta.nav();
-        emit log_named_uint("full exit RT before", exitBefore);
-        emit log_named_uint("full exit RT after", exitAfter);
-        emit log_named_uint("full exit RT loss bps", (exitBefore - exitAfter) * 10_000 / exitBefore);
-        emit log_named_uint("vault NAV movement bps", (navAfter - navBefore) * 10_000 / navBefore);
-        assertGt(exitBefore, exitAfter, "the removal worsens this currency's full exit");
+        assertGt((exitBefore - exitAfter) * 10_000, exitBefore * 25, "the currency exit loss exceeds 25 bps");
         assertLe(navAfter - navBefore, navBefore * 10 / 10_000, "the whole-vault cap admits the removal");
+        vm.revertToState(snapshot);
+
+        vm.expectPartialRevert(Errors.Core__ExitImpactTooHigh.selector);
+        keeper.removeDepth(id, capacity * 1e12);
+        assertEq(meta.exposed_fullExitR(id), exitBefore, "the refused pull leaves the exit quote unchanged");
+        assertEq(meta.depthNextAt(), 0, "the refused pull does not charge the cooldown");
     }
 
-    function test_removeDepth_fullExitImpactRisesWithRemovedShare() public {
+    function test_removeDepth_acceptsLastWholeDollarInsideExitCap() public {
+        bytes32 id = _genesis();
+        uint256 exitBefore = _fullExitR(id);
+        uint256 minimumExit = Math.mulDiv(exitBefore, 9_975, 10_000, Math.Rounding.Ceil);
+        uint256 low;
+        uint256 high = ADD / 1e6;
+
+        while (high - low > 1) {
+            uint256 mid = (low + high) / 2;
+            uint256 snapshot = vm.snapshotState();
+            meta.exposed_forcedRemoveDepth(id, mid * 1e18);
+            uint256 exitAfter = _fullExitR(id);
+            vm.revertToState(snapshot);
+            if (exitAfter >= minimumExit) low = mid;
+            else high = mid;
+        }
+
+        assertGt(low, 0, "some pool removal fits the per-currency cap");
+        uint256 lastAcceptedSnapshot = vm.snapshotState();
+        keeper.removeDepth(id, low * 1e18);
+        assertGe(_fullExitR(id), minimumExit, "the accepted boundary retains the required exit value");
+        vm.revertToState(lastAcceptedSnapshot);
+
+        vm.expectPartialRevert(Errors.Core__ExitImpactTooHigh.selector);
+        keeper.removeDepth(id, high * 1e18);
+    }
+
+    function test_forcedRemoval_fullExitImpactRisesWithRemovedShare() public {
         bytes32 id = _genesis();
         _fillFloat(100_000_000e6);
         TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
@@ -295,7 +326,7 @@ contract DepthTest is ForkFixture {
         uint256[6] memory shares = [uint256(1), 5, 10, 25, 50, 100];
         for (uint256 i = 0; i < shares.length; i++) {
             uint256 snapshot = vm.snapshotState();
-            keeper.removeDepth(id, (capacity * shares[i] / 100) * 1e12);
+            meta.exposed_forcedRemoveDepth(id, (capacity * shares[i] / 100) * 1e12);
             uint256 impact = (exitBefore - _fullExitR(id)) * 10_000 / exitBefore;
             emit log_named_uint("capacity share percent", shares[i]);
             emit log_named_uint("full exit RT impact bps", impact);
@@ -490,13 +521,17 @@ contract DepthTest is ForkFixture {
     function test_removeDepth_returnsPoolDepthToTheHub() public {
         bytes32 id = _genesis();
         DataTypes.Currency memory before = meta.currency(id);
+        uint256 exitBefore = _fullExitR(id);
         uint256 floatBefore = meta.aU();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
         uint256 pooledBefore = _pooledR(id);
 
-        (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, ADD * 1e12);
+        (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, REMOVE_WITHIN_EXIT_CAP * 1e12);
         DataTypes.Currency memory c = meta.currency(id);
+        uint256 exitAfter = _fullExitR(id);
 
+        assertGt(exitBefore, exitAfter, "the accepted pull reduces the currency's full-exit quote");
+        assertGe(exitAfter * 10_000, exitBefore * 9_975, "the accepted pull stays inside 25 bps");
         assertEq(c.hU, before.hU + usdcToHub, "H_U rose by exactly r");
         assertEq(c.sU, before.sU - usdcToHub, "S_U fell by exactly r: E_U-neutral, canon's P8 row");
         assertEq(meta.aU(), floatBefore, "the float is untouched");
@@ -518,7 +553,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         uint256 nav = meta.navL();
 
-        keeper.removeDepth(id, ADD * 1e12);
+        keeper.removeDepth(id, REMOVE_WITHIN_EXIT_CAP * 1e12);
 
         emit log_named_uint("navL before P8", nav);
         emit log_named_uint("navL after    ", meta.navL());
@@ -535,7 +570,7 @@ contract DepthTest is ForkFixture {
         uint256 rhoBefore = _rho(meta, id);
         uint256 prBefore = _pR(meta, id);
 
-        keeper.removeDepth(id, ADD * 1e12);
+        keeper.removeDepth(id, REMOVE_WITHIN_EXIT_CAP * 1e12);
 
         assertEq(_rho(meta, id), rhoBefore, "the pull leg is price-preserving, bit-for-bit");
         assertEq(_pR(meta, id), prBefore, "and the exercise is rate-neutral");
@@ -551,7 +586,7 @@ contract DepthTest is ForkFixture {
         (uint256 sR, uint256 sF) = _supplies(id);
         uint256 pr = _pR(meta, id);
 
-        (uint256 rExercised,) = keeper.removeDepth(id, ADD * 1e12);
+        (uint256 rExercised,) = keeper.removeDepth(id, REMOVE_WITHIN_EXIT_CAP * 1e12);
         (uint256 sR2, uint256 sF2) = _supplies(id);
 
         assertEq(sR - sR2, rExercised, "S_R fell by the exercise leg alone");

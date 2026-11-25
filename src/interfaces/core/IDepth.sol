@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-// Shared by the core's per-call bound and deployment's minimum fee check.
+// Shared by the core's NAV bound and deployment's minimum fee check.
 uint256 constant DEPTH_NAV_CAP_BPS = 10;
+// Maximum per-call decrease in one currency's full-exit redemption-token quote.
+uint256 constant DEPTH_EXIT_CAP_BPS = 25;
 
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {
@@ -25,8 +27,10 @@ interface IDepth {
 
     /// @notice Exercises rOut of id's redemption tokens for hub dollars
     /// @dev Keeper only. Spends the parked books first and pulls from the vpAMM only for the rest, without
-    /// moving the currency's price. Its NAV movement is capped at 10 bps of pre-call vault NAV;
+    /// moving the currency's price. Its NAV movement is capped at 10 bps of pre-call vault NAV,
+    /// and the currency's full-exit redemption-token quote may fall by at most 25 bps;
     /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch.
+    /// Forced loss realization uses a separate path and is exempt from this limit.
     /// Reverts if the pull would take the pool below
     /// residualDepth, if the parked fiat cannot cover the exercise, or while id is paused or terminated.
     /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut

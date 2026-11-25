@@ -43,7 +43,7 @@ import {AycLib} from "src/lib/AycLib.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
-import {IDepth, DEPTH_NAV_CAP_BPS} from "src/interfaces/core/IDepth.sol";
+import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS} from "src/interfaces/core/IDepth.sol";
 import {IAirlock} from "src/interfaces/core/IAirlock.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {IAdmin} from "src/interfaces/core/IAdmin.sol";
@@ -788,9 +788,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         _checkDepthWindow();
         uint256 navBefore = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        uint256 exitBefore = CoreLib.fullExitR(currencies, poolManager, id);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
         (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
         _checkDepthNav(navBefore);
+        uint256 exitAfter = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 minimumExit = Math.mulDiv(exitBefore, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
+        if (exitAfter < minimumExit) revert Errors.Core__ExitImpactTooHigh(exitBefore, exitAfter);
     }
 
     function _checkDepthWindow() internal view {
