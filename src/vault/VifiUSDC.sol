@@ -484,14 +484,15 @@ contract VifiUSDC is
         return Math.mulDiv(net, BPS, BPS - entryFeeBps, Math.Rounding.Ceil);
     }
 
-    /// @dev Whether a deposit or mint can go through: not paused, no frozen silent venue, no loss awaiting
-    /// its mark, and a defined price
+    /// @dev Whether a deposit or mint can go through: not paused, no termination pending, no frozen silent
+    /// venue, no loss awaiting its mark, and a defined price
     function _depositOpen() internal view returns (bool) {
         if (_isPaused()) return false;
         (,, uint256 frozenHeld) = IAYCRegistry(i_metaVifi).aycStatus();
         if (frozenHeld != 0) return false;
         (,, bool lossMarked) = ICustodian(i_metaVifi).vaultLiquidity();
-        return lossMarked && _priceDefined();
+        if (!lossMarked || ITerminator(i_metaVifi).terminationPending()) return false;
+        return _priceDefined();
     }
 
     /// @dev Asks the core to reserve up to what a priced epoch still owes and records what it reserved.

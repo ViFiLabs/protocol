@@ -322,6 +322,35 @@ contract TerminationPendingShareGateTest is ExitValueNavFixture {
         assertFalse(meta.terminationPending(), "the reverse swap restores the gate");
     }
 
+    /// @dev ERC-4626 limits report zero whenever a deposit or mint would revert, so the pending-termination
+    /// gate closes `maxDeposit` and `maxMint` with it and the reverse swap reopens them.
+    function test_maxDepositAndMaxMint_areZeroWhileTerminationIsPending() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        assertFalse(meta.terminationPending());
+        assertEq(vault.maxDeposit(depositor), type(uint256).max, "open before the gate trips");
+        assertEq(vault.maxMint(depositor), type(uint256).max, "open before the gate trips");
+
+        uint256 amount = 1_000_000e6;
+        fundUSDC(address(router), amount);
+        uint256 ftOut = router.expansion(id, amount, address(router));
+        assertTrue(meta.terminationPending(), "the issued fiat drove theta below its floor");
+        assertEq(vault.maxDeposit(depositor), 0, "no deposit can land");
+        assertEq(vault.maxMint(depositor), 0, "no mint can land");
+
+        router.contraction(id, ftOut, address(router));
+        assertFalse(meta.terminationPending());
+        assertEq(vault.maxDeposit(depositor), type(uint256).max, "reopened with the gate");
+        assertEq(vault.maxMint(depositor), type(uint256).max, "reopened with the gate");
+    }
+
+    function test_maxDepositAndMaxMint_areZeroWhileATerminationIsCosigned() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        meta.cosignTermination(id);
+        assertTrue(meta.terminationPending());
+        assertEq(vault.maxDeposit(depositor), 0);
+        assertEq(vault.maxMint(depositor), 0);
+    }
+
     function test_cosignedTermination_blocksStrikeButLeavesVarqOpen() public {
         bytes32 id = _createCurrency("NGN", 0);
         uint256 shares = vault.balanceOf(lp) / 2;

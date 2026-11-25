@@ -195,8 +195,8 @@ interface IVifiUSDC {
     function previewMint(uint256 shares) external view returns (uint256 assets);
 
     /// @notice Returns the most a deposit can take now: unlimited while deposits are open, otherwise zero
-    /// @dev Zero while paused, while a silent AYC venue is frozen (aycStatus reports a nonzero frozenHeld),
-    /// while a loss awaits marking, at zero holder equity with shares live, or, with no shares, while the NAV
+    /// @dev Zero while paused, while a termination is pending (terminationPending), while a silent AYC venue
+    /// is frozen (aycStatus reports a nonzero frozenHeld), while a loss awaits marking, at zero holder equity with shares live, or, with no shares, while the NAV
     /// is below the unpaid obligations and pending fees, which a new deposit would otherwise pay
     /// @param receiver Unused
     /// @return assets The limit, USDC 6 dp
