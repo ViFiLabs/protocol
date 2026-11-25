@@ -45,6 +45,7 @@ library Errors {
     error AYCAdapter__ZeroMetaVifi();
     error AYCAdapter__ZeroUsdc();
     error AYCAdapter__PaymentMismatch(uint256 expected, uint256 received);
+    error AYCAdapter__WithdrawFrictionExceeded(uint256 usdcOut, uint256 consumed);
 
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();

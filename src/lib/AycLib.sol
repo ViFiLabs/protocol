@@ -224,8 +224,19 @@ library AycLib {
                 _settlePull(registry, marked, venue, consumed, pull);
                 if (consumed > pull) friction += consumed - pull;
             } catch (bytes memory reason) {
-                lastReason = reason;
-                continue;
+                if (reason.length < 4 || bytes4(reason) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector) {
+                    lastReason = reason;
+                    continue;
+                }
+                // A coarse venue cannot pay a part within the bound. Asking for its whole counted
+                // value empties the position and consumes exactly that value, so the pull pays no
+                // friction. Value above the gain ceiling stays in the venue.
+                try BaseAYCAdapter(venue).withdrawExact(live, address(this)) returns (uint256 consumed) {
+                    _settlePull(registry, marked, venue, consumed, live);
+                } catch (bytes memory fullReason) {
+                    lastReason = fullReason;
+                    continue;
+                }
             }
             idle = usdc.balanceOf(address(this));
             if (idle >= amount) return friction;

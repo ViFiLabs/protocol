@@ -18,6 +18,9 @@ import {Errors} from "src/utils/Errors.sol";
 abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
+    /// @dev The most value a withdrawal may consume above the USDC it pays, in raw USDC units
+    uint256 internal constant WITHDRAW_FRICTION_MAX = 2;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -50,12 +53,15 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
         }
         _withdraw(usdcOut, to);
         // Checked after the interaction. A revert undoes this venue's whole pull, basis cut included,
-        // and the core moves on to its next venue.
+        // and the core then empties the venue in one full pull or moves to its next venue.
         uint256 received = i_usdc.balanceOf(to) - beforeBalance;
         require(received == usdcOut, Errors.AYCAdapter__PaymentMismatch(usdcOut, received));
         if (usdcOut != 0) {
             uint256 afterValue = valuationInUSDC();
             consumed = value > afterValue ? value - afterValue : 0;
+            if (consumed > usdcOut && consumed - usdcOut > WITHDRAW_FRICTION_MAX) {
+                revert Errors.AYCAdapter__WithdrawFrictionExceeded(usdcOut, consumed);
+            }
         }
     }
 

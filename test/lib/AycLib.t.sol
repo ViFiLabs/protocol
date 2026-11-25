@@ -622,10 +622,10 @@ contract AycLibTest is Test {
 
     function test_fund_reportsWithdrawalFrictionAgainstOnlyThePayingVenue() public {
         _fundBoth();
-        first.setWithdrawalLoss(10e6);
-        assertEq(core.fund(80e6), 10e6);
+        first.setWithdrawalLoss(2);
+        assertEq(core.fund(80e6), 2);
         assertEq(asset.balanceOf(address(core)), 80e6);
-        assertEq(core.aycMarked(address(first)), 10e6);
+        assertEq(core.aycMarked(address(first)), 20e6 - 2);
         assertEq(core.aycMarked(address(second)), CAP);
     }
 }
