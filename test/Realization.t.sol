@@ -158,10 +158,12 @@ contract RealizationTest is ForkFixture {
 
     /// @dev The expansion and contraction that put `_funded()` where a removal of the spot-priced
     /// capacity reverts: the expansion leaves the spot price reading above the position's ratio, and
-    /// the contraction leaves the capacity's 6 dp floor with 8,646 wei of redemption tokens below it,
-    /// less than the overstatement. USDC 6 dp and FT wei.
+    /// the contraction leaves the most a removal accepts 20,000 wei of redemption tokens below a 6 dp
+    /// boundary, less than the 47,984 wei the spot-priced figure overstates it by. The exit buys whole
+    /// micro-units of redemption token and parks the fiat left over, so the size is tuned within one
+    /// such step. USDC 6 dp and FT wei.
     uint256 internal constant WINDOW_EXPANSION_USDC = 6_982_317_861;
-    uint256 internal constant WINDOW_CONTRACTION_FT = 999_987_627_976_704_546_391;
+    uint256 internal constant WINDOW_CONTRACTION_FT = 999_987_944_344_734_167_870;
 
     /// @dev How far below a 6 dp boundary the contraction picker aims the most a removal accepts, RT wei.
     /// The spot price overstated the capacity by tens of thousands of wei, so a state this close under a
@@ -1476,8 +1478,8 @@ contract RealizationTest is ForkFixture {
 
     /// @dev A removal of exactly `liquidCapacity` must execute in every reachable state, so a loss past
     /// the vault claim plus every live capacity cannot revert the raise. This is the state where the
-    /// spot-priced capacity overstated by 75,859 wei and the contraction left less than that above the
-    /// 6 dp floor.
+    /// spot-priced capacity overstated by 47,984 wei and the contraction left the most a removal accepts
+    /// 20,000 wei under a 6 dp boundary.
     function test_liquidCapacity_fullCapacityRemovalSucceedsAfterAnExpansionAndAContraction() public {
         bytes32 id = _funded();
         address user = makeAddr("user");
