@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {BaseAYCAdapterStorage} from "src/ayc/BaseAYCAdapterStorage.sol";
-import {IBaseAYCAdapter, AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter, AYC_DEPOSIT_FRICTION_MAX, AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -17,6 +17,9 @@ import {Errors} from "src/utils/Errors.sol";
 /// its own asset inside them, plus the three venue views. The core enforces admission and exposure caps
 abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
+
+    /// @dev The most value a deposit may credit below the USDC it sends, in raw USDC units
+    uint256 internal constant DEPOSIT_FRICTION_MAX = AYC_DEPOSIT_FRICTION_MAX;
 
     /// @dev The most value a withdrawal may consume above the USDC it pays, in raw USDC units
     uint256 internal constant WITHDRAW_FRICTION_MAX = AYC_WITHDRAW_FRICTION_MAX;
@@ -37,10 +40,17 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IBaseAYCAdapter
+    /// @dev The credit is read from the uncapped venue value, not from the capped valuation
     function deposit(uint256 usdcIn) external onlyMetaVifi nonReentrant {
+        uint256 grossBefore = _grossValueUSD();
         principal += usdcIn;
         i_usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         _deploy(usdcIn);
+        uint256 grossAfter = _grossValueUSD();
+        uint256 friction = grossAfter >= grossBefore
+            ? usdcIn - Math.min(grossAfter - grossBefore, usdcIn)
+            : usdcIn + (grossBefore - grossAfter);
+        if (friction > DEPOSIT_FRICTION_MAX) revert Errors.AYCAdapter__DepositFrictionExceeded(usdcIn, friction);
     }
 
     /// @inheritdoc IBaseAYCAdapter

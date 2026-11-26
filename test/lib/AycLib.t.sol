@@ -610,13 +610,35 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), 1);
     }
 
-    function test_deployIdle_booksLossDuringDeposit() public {
+    function test_deployIdle_refusesLossDuringDeposit() public {
         _list(first, 200e6);
         core.deployIdle(address(first), 100e6);
         first.setDepositLoss(120e6);
-        assertEq(core.deployIdle(address(first), 100e6), 120e6);
-        assertEq(core.aycMarked(address(first)), 80e6);
-        assertEq(core.aycValue(), 80e6);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__DepositFrictionExceeded.selector, 100e6, 120e6));
+        core.deployIdle(address(first), 100e6);
+        assertEq(core.aycMarked(address(first)), 100e6);
+        assertEq(core.aycValue(), 100e6);
+        assertEq(first.principal(), 100e6);
+        assertEq(asset.balanceOf(address(core)), 100e6, "the refused deployment left the float alone");
+    }
+
+    /// @dev A deposit that lowers the venue's value: the fall is booked off the watermark and charged as friction.
+    function test_deployIdle_booksAValueFallDuringDepositWithinTheBound() public {
+        _list(first, 200e6);
+        core.deployIdle(address(first), 100e6);
+        first.setDepositLoss(2);
+        assertEq(core.deployIdle(address(first), 1), 2, "one unit sent plus one unit of fall");
+        assertEq(core.aycMarked(address(first)), 100e6 - 1);
+        assertEq(first.principal(), 100e6 + 1);
+    }
+
+    function test_deployIdle_booksLossDuringDepositWithinTheBound() public {
+        _list(first, 200e6);
+        core.deployIdle(address(first), 100e6);
+        first.setDepositLoss(2);
+        assertEq(core.deployIdle(address(first), 100e6), 2);
+        assertEq(core.aycMarked(address(first)), 200e6 - 2);
+        assertEq(core.aycValue(), 200e6 - 2);
         assertEq(first.principal(), 200e6);
     }
 

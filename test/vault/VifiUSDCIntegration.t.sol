@@ -130,7 +130,9 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         uint256 reservedBefore = core.aResU();
         assertEq(reservedBefore, floatBefore, "the loss spared the reservation and took the free float");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1e6, 0));
+        // The venue's quote stays at the marked loss, so the deposit is credited nothing and the adapter refuses it
+        // before the core can charge the reserved float.
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__DepositFrictionExceeded.selector, 1e6, 1e6));
         core.deployIdle(address(adapter), 1e6);
 
         assertEq(core.aU(), floatBefore);

@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -15,17 +16,20 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {SeededERC4626Adapter} from "test/utils/SeededERC4626Adapter.sol";
 
+/// @dev A coarse position cannot be built through `deposit`, which refuses a venue that credits too little, so these
+/// tests seed one straight into the venue: the position of a share price that coarsened after the deposit.
 contract AYCWithdrawalFrictionTest is Test {
     MockUSDC internal usdc;
     MockERC4626 internal venue;
-    ERC4626Adapter internal adapter;
+    SeededERC4626Adapter internal adapter;
     address internal donor = makeAddr("donor");
 
     function setUp() public {
         usdc = new MockUSDC();
         venue = new MockERC4626(IERC20(address(usdc)), "venue", "venue");
-        adapter = new ERC4626Adapter(address(this), address(usdc), address(venue));
+        adapter = new SeededERC4626Adapter(address(this), address(usdc), address(venue));
         usdc.approve(address(adapter), type(uint256).max);
     }
 
@@ -42,7 +46,7 @@ contract AYCWithdrawalFrictionTest is Test {
         vm.stopPrank();
 
         usdc.mint(address(this), 10_000e6);
-        adapter.deposit(10_000e6);
+        adapter.seedPosition(10_000e6);
         uint256 valueBefore = adapter.valuationInUSDC();
         uint256 principalBefore = adapter.principal();
         uint256 donorBefore = venue.previewRedeem(venue.balanceOf(donor));
@@ -91,14 +95,14 @@ contract AYCWithdrawalFrictionFundingTest is Test {
     MockUSDC internal usdc;
     AycLibHarness internal core;
     MockERC4626 internal venue;
-    ERC4626Adapter internal adapter;
+    SeededERC4626Adapter internal adapter;
     address internal donor = makeAddr("donor");
 
     function setUp() public {
         usdc = new MockUSDC();
         core = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
         venue = new MockERC4626(IERC20(address(usdc)), "coarse", "coarse");
-        adapter = new ERC4626Adapter(address(core), address(usdc), address(venue));
+        adapter = new SeededERC4626Adapter(address(core), address(usdc), address(venue));
         usdc.mint(donor, 1_000e6 + 1);
         vm.startPrank(donor);
         usdc.approve(address(venue), type(uint256).max);
@@ -106,9 +110,11 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         usdc.transfer(address(venue), 1_000e6);
         vm.stopPrank();
 
-        usdc.mint(address(core), 10_000e6);
+        usdc.mint(address(this), 10_000e6);
+        usdc.approve(address(adapter), type(uint256).max);
         core.listAdapter(address(adapter), DataTypes.AdmissionParams(10_000e6, 10_000, 21 days, 7 days));
-        core.deployIdle(address(adapter), 10_000e6);
+        adapter.seedPosition(10_000e6);
+        core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), 10_000e6));
     }
 
     function test_fundEmptiesCoarseVenueWithoutFrictionOrDonorProfit() public {
@@ -258,9 +264,10 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
         core = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
     }
 
-    /// @dev The donor holds the seed shares and donates, then the core lists the venue and deploys into it.
-    function _fund(IERC4626 venue, uint256 donation, uint256 deposit) internal returns (ERC4626Adapter adapter) {
-        adapter = new ERC4626Adapter(address(core), address(usdc), address(venue));
+    /// @dev The donor holds the seed shares and donates, then the core lists the venue and holds a position seeded
+    /// straight into it.
+    function _fund(IERC4626 venue, uint256 donation, uint256 deposit) internal returns (SeededERC4626Adapter adapter) {
+        adapter = new SeededERC4626Adapter(address(core), address(usdc), address(venue));
         usdc.mint(donor, 1 + donation);
         vm.startPrank(donor);
         usdc.approve(address(venue), type(uint256).max);
@@ -268,9 +275,11 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
         usdc.transfer(address(venue), donation);
         vm.stopPrank();
 
-        usdc.mint(address(core), deposit);
+        usdc.mint(address(this), deposit);
+        usdc.approve(address(adapter), type(uint256).max);
         core.listAdapter(address(adapter), DataTypes.AdmissionParams(deposit, 10_000, 21 days, 7 days));
-        core.deployIdle(address(adapter), deposit);
+        adapter.seedPosition(deposit);
+        core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), deposit));
     }
 
     /// @dev Whatever the venue's share price, one claim costs the float at most two raw units, and the
@@ -283,7 +292,8 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
     ) public {
         donation = bound(donation, 0, 1_000e6);
         deposit = bound(deposit, 1_000e6, 10_000e6);
-        ERC4626Adapter adapter = _fund(new MockERC4626(IERC20(address(usdc)), "coarse", "coarse"), donation, deposit);
+        SeededERC4626Adapter adapter =
+            _fund(new MockERC4626(IERC20(address(usdc)), "coarse", "coarse"), donation, deposit);
         uint256 valueBefore = adapter.valuationInUSDC();
         amount = bound(amount, 1, valueBefore);
 
@@ -300,7 +310,7 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
     function test_fuzz_wideSharesNeverNeedTheFullPull(uint256 donation, uint256 deposit, uint256 amount) public {
         donation = bound(donation, 0, 1_000e6);
         deposit = bound(deposit, 1_000e6, 10_000e6);
-        ERC4626Adapter adapter = _fund(new WideShareERC4626(IERC20(address(usdc))), donation, deposit);
+        SeededERC4626Adapter adapter = _fund(new WideShareERC4626(IERC20(address(usdc))), donation, deposit);
         uint256 valueBefore = adapter.valuationInUSDC();
         amount = bound(amount, 1, valueBefore / 2);
 

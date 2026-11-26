@@ -152,6 +152,10 @@ library Deploy {
     /// eleven times the expected cost.
     uint256 internal constant HOOK_MINE_LIMIT = 655_360;
 
+    /// @dev One USDC, 6 dp. A venue whose share unit is worth at most one raw USDC mints at least this
+    /// many share units for it.
+    uint256 internal constant AYC_PAR_PROBE = 1e6;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -1039,7 +1043,9 @@ library Deploy {
     /// `[ayc.venues.<chainId>].approved`.
     /// @dev A VENUE IS CUSTODY. The adapter gives it an unlimited USDC approval, and `asset() == USDC`
     /// is the only property the adapter checks, so a look-alike venue passes it. The approved list is
-    /// in the tagged config, so adding a venue is a reviewed release.
+    /// in the tagged config, so adding a venue is a reviewed release. A venue whose share unit is worth
+    /// more than one raw USDC is refused: a deposit into it loses the rounding of that share unit, which
+    /// the adapter's deposit bound would then refuse.
     function resolveAycVenue(string memory toml, uint256 chainId, address supplied)
         internal
         view
@@ -1054,6 +1060,7 @@ library Deploy {
             venue = supplied;
         }
         require(venue.code.length > 0, "venue");
+        require(IERC4626(venue).previewDeposit(AYC_PAR_PROBE) >= AYC_PAR_PROBE, "venue: share unit above 1 raw USDC");
     }
 
     function _approvedVenue(string memory toml, uint256 chainId, address venue) private view returns (bool) {
