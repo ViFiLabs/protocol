@@ -11,6 +11,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {ClassicERC4626, FeeOnDepositERC4626, WideShareVault} from "test/utils/AdversarialVaults.sol";
+import {DonatingVenue} from "test/utils/DonatingVenue.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
 /// @notice The adapter's deposit refuses a deployment that the venue does not take at par, by more than the
@@ -347,5 +348,42 @@ contract AYCDepositFrictionCoreTest is Test {
         core.deployIdle(address(venue), 100e6);
         assertEq(venue.principal(), 100e6);
         assertEq(core.aycMarked(address(venue)), 100e6 - 2);
+    }
+
+    /// @dev The venue holds 100 USDC donated before the core's first deployment, so its principal is zero, and it
+    /// credits nothing for the 100 USDC deployed. The donated balance does not hide the shortfall.
+    function test_deployIdle_refusesAZeroCreditIntoADonatedEmptyPosition() public {
+        usdc.mint(address(core), 1_000e6);
+        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(core), address(usdc));
+        core.listAdapter(address(venue), DataTypes.AdmissionParams(1_000e6, 2_000, 21 days, 7 days));
+        usdc.mint(address(venue), 100e6);
+        venue.setDepositLoss(100e6);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                bytes4(keccak256("AYCAdapter__DepositFrictionExceeded(uint256,uint256)")), 100e6, 100e6
+            )
+        );
+        core.deployIdle(address(venue), 100e6);
+
+        assertEq(usdc.balanceOf(address(core)), 1_000e6, "the float is whole");
+        assertEq(venue.principal(), 0, "no principal is booked");
+        assertEq(core.aycMarked(address(venue)), 0);
+    }
+
+    /// @dev A deposit that also lifts the venue's value by 500 USDC (60 USDC lost, 500 USDC donated in the same
+    /// call) is credited at most the 100 USDC sent. The core books no friction, and its idle USDC plus the venue's
+    /// value is conserved up to the tolerance.
+    function test_deployIdle_creditsNoMoreThanTheAmountWhenADonationExceedsTheLoss() public {
+        usdc.mint(address(core), 1_000e6);
+        DonatingVenue venue = new DonatingVenue(address(core), address(usdc));
+        core.listAdapter(address(venue), DataTypes.AdmissionParams(1_000e6, 2_000, 21 days, 7 days));
+        venue.set(60e6, 500e6);
+        uint256 wealthBefore = usdc.balanceOf(address(core)) + usdc.balanceOf(address(venue));
+
+        assertEq(core.deployIdle(address(venue), 100e6), 0, "the credit is capped at the amount sent");
+
+        assertEq(core.aycMarked(address(venue)), 100e6);
+        assertGe(usdc.balanceOf(address(core)) + usdc.balanceOf(address(venue)) + 2, wealthBefore, "wealth conserved");
     }
 }
