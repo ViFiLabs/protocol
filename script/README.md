@@ -543,15 +543,20 @@ one small trade each way through the chain's stock Universal Router and record t
 are wired for that currency, end to end.
 
 - Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
-- Quote with the chain's `V4Quoter.quoteExactInput` over the same path. Do not pass the quote itself as
-  `amountOutMinimum`: a quote read from a manipulated pool approves its own price. Derive the minimum
-  from the oracle rate and a slippage limit you set first.
+- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
+  Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
+  trading transaction: a quote read from a pool that someone moved earlier in the block approves its
+  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate plus
+  a vpAMM leg at spot, so an oracle-rate minimum leaves the vpAMM leg open to a sandwich. A sell is
+  priced on the supply ratio and the vpAMM spot price, not on the oracle rate, so an oracle-rate
+  minimum can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
   TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
   exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
 
-Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: the output
-is exact and the input is rounded up, at most a few raw units over the least (D120).
+Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
+`amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
+output is exact and the input is rounded up, at most a few raw units over the least (D120).
 
 ## Integrator notes
 

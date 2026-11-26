@@ -68,8 +68,8 @@ interface IViFiLens {
     function cU(bytes32 id) external view returns (uint256 cU);
 
     /// @notice Returns the reference rate id's rate source publishes, in fiat per USD, WAD
-    /// @dev Oracle-derived, and the rate every mint and exit prices at. It stays at the last accepted rate while
-    /// stale. Never use this view alone as a settlement price
+    /// @dev Oracle-derived, and the rate every mint prices at. It stays at the last accepted rate while
+    /// stale. Never use this view alone as a settlement price or as a trade's slippage bound
     /// @param id The currency id
     /// @return oR The rate, WAD
     function oR(bytes32 id) external view returns (uint256 oR);
