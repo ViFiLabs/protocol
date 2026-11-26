@@ -362,7 +362,7 @@ contract AYCWithdrawalRoundingTest is Test {
 
     /// @dev A venue with 6-decimal shares, where one share is worth the share price in raw units. Donations
     /// lift the price over par. Every part pull of 1 to 60 raw units is paid within the tolerance up to a
-    /// share price of 3.2, and at a price of 5.4 the adapter refuses the pulls that would consume more.
+    /// share price of 3, and at a price of 5 the adapter refuses the pulls that would consume more.
     function test_sixDecimalShareVaultRefusesPartPullsOnlyAtHighSharePrices() public {
         uint256[7] memory gains = [uint256(0), 5_000, 9_900, 10_000, 15_000, 20_000, 40_000];
         uint256 highGain = gains[gains.length - 1];
