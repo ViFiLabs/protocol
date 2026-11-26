@@ -152,6 +152,35 @@ contract RealizationTest is ForkFixture {
     /// own instruction to a caller sizing a P8 off it.
     uint256 internal constant USDC_TO_WAD_T = 1e12;
 
+    /// @dev The expansion and contraction that put `_funded()` where a removal of the spot-priced
+    /// capacity reverts: the expansion leaves the spot price reading above the position's ratio, and
+    /// the contraction leaves the capacity's 6 dp floor with 8,646 wei of redemption tokens below it,
+    /// less than the overstatement. USDC 6 dp and FT wei.
+    uint256 internal constant WINDOW_EXPANSION_USDC = 6_982_317_861;
+    uint256 internal constant WINDOW_CONTRACTION_FT = 999_987_627_976_704_546_391;
+
+    /// @dev How far below a 6 dp boundary the contraction picker aims the most a removal accepts, RT wei.
+    /// The spot price overstated the capacity by tens of thousands of wei, so a state this close under a
+    /// boundary is one where that capacity rounded up across it.
+    uint256 internal constant WINDOW_BELOW_WEI = 20_000;
+
+    /// @dev How far above a 6 dp boundary the picker aims it, RT wei: a state where a capacity that holds
+    /// back more than `CAPACITY_SLACK_WEI` drops a whole dollar.
+    uint256 internal constant WINDOW_ABOVE_WEI = 16;
+
+    /// @dev The most steps the contraction picker takes before it settles for the last size it tried.
+    uint256 internal constant PICKER_STEPS = 8;
+
+    /// @dev The trade sizes the executable-capacity fuzz draws from.
+    uint256 internal constant MIN_TRADE_USDC = 1e6;
+    uint256 internal constant MAX_TRADE_USDC = 20_000e6;
+
+    /// @dev How many RT wei the most a removal accepts may exceed one dollar above the capacity: what the
+    /// capacity is allowed to hold back from the exact figure. A few wei, since the held-back fiat is
+    /// worth a fraction of an RT wei at this fixture's rate; a loose bound would hide an over-cautious
+    /// capacity.
+    uint256 internal constant CAPACITY_SLACK_WEI = 4;
+
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
@@ -1307,5 +1336,197 @@ contract RealizationTest is ForkFixture {
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.liquidCapacity(id);
+    }
+
+    /*  executable capacity  */
+
+    /// @dev What `liquidCapacity` promised before it priced the pull at the position's own ratio, WAD:
+    /// the parked arm plus the fiat budget arm at the spot price `rho`. Rebuilt here, from reported
+    /// quantities, as the figure the executable capacity is compared against.
+    function _spotPricedCapacity(bytes32 id) internal view returns (uint256) {
+        uint256 sRes = meta.residualDepth(id);
+        if (_pR(meta, id) <= _rho(meta, id)) return _zStar(id) + sRes;
+        return _zStar(id) + Math.min(_budgetArm(id), sRes);
+    }
+
+    /// @dev Whether the forced removal of `rOut` redemption tokens reverts at the current state. The
+    /// state is restored afterwards.
+    function _forcedRemovalReverts(bytes32 id, uint256 rOut) internal returns (bool reverted) {
+        uint256 snap = vm.snapshotState();
+        try meta.exposed_forcedRemoveDepth(id, rOut) {}
+        catch {
+            reverted = true;
+        }
+        vm.revertToState(snap);
+    }
+
+    /// @dev The most redemption tokens (WAD) a forced removal accepts, by bisection: `lo` is accepted and
+    /// `hi` is refused.
+    function _maxRemovable(bytes32 id, uint256 lo, uint256 hi) internal returns (uint256) {
+        while (hi - lo > 1) {
+            uint256 mid = lo + (hi - lo) / 2;
+            if (_forcedRemovalReverts(id, mid)) hi = mid;
+            else lo = mid;
+        }
+        return lo;
+    }
+
+    /// @dev The most a forced removal accepts now, searched within a dollar either side of the capacity.
+    function _maxRemovableNearCapacity(bytes32 id) internal returns (uint256) {
+        uint256 cap = meta.liquidCapacity(id);
+        return _maxRemovable(id, (cap - 1) * USDC_TO_WAD_T, (cap + 2) * USDC_TO_WAD_T);
+    }
+
+    /// @dev The most a forced removal accepts after `user` contracts `ftIn` fiat; the state is restored
+    /// afterwards.
+    function _maxRemovableAfterContraction(bytes32 id, address user, uint256 ftIn) internal returns (uint256 e) {
+        uint256 snap = vm.snapshotState();
+        _contraction(id, user, ftIn, user);
+        e = _maxRemovableNearCapacity(id);
+        vm.revertToState(snap);
+    }
+
+    /// @dev Whether `maxRemovable` sits where the picker aims: just below a 6 dp boundary, where a
+    /// capacity that overstates crosses it, or just above one, where a capacity that holds back more than
+    /// the slack drops a whole dollar.
+    function _inWindow(uint256 maxRemovable, bool justAbove) internal pure returns (bool) {
+        uint256 rem = maxRemovable % USDC_TO_WAD_T;
+        return justAbove ? rem < WINDOW_ABOVE_WEI : rem >= USDC_TO_WAD_T - WINDOW_BELOW_WEI;
+    }
+
+    /// @dev Moves a contraction size, by Newton steps on the measured slope, until the most a removal
+    /// accepts sits in the chosen window. Every step is a quote. It stops early on a flat slope and
+    /// returns the last size tried otherwise; the caller's assertions hold at any size, and the window is
+    /// what makes them bite.
+    function _contractionIntoWindow(bytes32 id, address user, uint256 ftStart, uint256 ftMax, bool justAbove)
+        internal
+        returns (uint256 ftIn)
+    {
+        ftIn = ftStart;
+        uint256 step = ftStart / 8 + 1e18;
+        if (ftIn + step > ftMax) return ftIn;
+        uint256 e = _maxRemovableAfterContraction(id, user, ftIn);
+        int256 slopePerFt =
+            (int256(_maxRemovableAfterContraction(id, user, ftIn + step)) - int256(e)) / int256(step / 1e18);
+        if (slopePerFt == 0) return ftIn;
+        int256 target = justAbove ? int256(WINDOW_ABOVE_WEI / 2) : int256(USDC_TO_WAD_T - WINDOW_BELOW_WEI / 2);
+        for (uint256 i = 0; i < PICKER_STEPS; i++) {
+            if (_inWindow(e, justAbove)) return ftIn;
+            // The shortest signed distance to the target remainder, within half a dollar either way.
+            int256 move = target - int256(e % USDC_TO_WAD_T);
+            if (move > int256(USDC_TO_WAD_T / 2)) move -= int256(USDC_TO_WAD_T);
+            else if (move <= -int256(USDC_TO_WAD_T / 2)) move += int256(USDC_TO_WAD_T);
+            int256 next = int256(ftIn) + (move * 1e18) / slopePerFt;
+            if (next < 1e18 || next > int256(ftMax)) return ftIn;
+            ftIn = uint256(next);
+            e = _maxRemovableAfterContraction(id, user, ftIn);
+        }
+    }
+
+    /// @dev A funded currency whose FT is `currency0` (or not, per the flag). Which token sorts first is
+    /// a property of the factory's deployment nonce, so this opens currencies until one has the order.
+    function _fundedWithOrder(bool ftIsCurrency0) internal returns (bytes32 id) {
+        for (uint256 i = 0; i < 16; i++) {
+            id = _openCurrency(ZETA_HALF, string.concat("ORD", vm.toString(i)));
+            if (meta.currency(id).ftIsCurrency0 == ftIsCurrency0) break;
+        }
+        assertEq(meta.currency(id).ftIsCurrency0, ftIsCurrency0, "the requested token order was reached");
+        _mintWithFee(id, MINT_IN);
+        meta.pushToHub(id, HUB_PUSH);
+    }
+
+    /// @dev One expansion, then a contraction picked to leave the most a removal accepts in the chosen
+    /// window, then the property: a forced removal of exactly `liquidCapacity` executes and raises it to
+    /// the unit, the capacity never exceeds what a removal accepts, and it sits no more than the slack
+    /// below it once the 6 dp floor is set aside.
+    function _assertCapacityIsExecutable(bytes32 id, uint256 usdcSeed, uint256 ftSeed, bool justAbove) internal {
+        address user = makeAddr("user");
+        uint256 usdcIn = bound(usdcSeed, MIN_TRADE_USDC, MAX_TRADE_USDC);
+        fundUSDC(address(router), usdcIn);
+        router.expansion(id, usdcIn, user);
+
+        uint256 ftBalance = meta.currency(id).ft.balanceOf(user);
+        uint256 ftStart = bound(ftSeed, 1e18, ftBalance / 2);
+        _contraction(id, user, _contractionIntoWindow(id, user, ftStart, ftBalance, justAbove), user);
+
+        uint256 cap = meta.liquidCapacity(id);
+        assertGt(cap, 0, "not vacuous: there is capacity to raise");
+        uint256 maxRemovable = _maxRemovableNearCapacity(id);
+        assertGe(maxRemovable, cap * USDC_TO_WAD_T, "a removal of the capacity is accepted");
+        assertLt(
+            maxRemovable - cap * USDC_TO_WAD_T,
+            USDC_TO_WAD_T + CAPACITY_SLACK_WEI,
+            "and what it leaves unused is under a dollar plus the slack"
+        );
+
+        (, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, cap * USDC_TO_WAD_T);
+        assertLe(usdcToHub, cap, "the removal never raises more than the capacity");
+        assertApproxEqAbs(usdcToHub, cap, 1, "and raises it to the unit, less the pull's own wei");
+    }
+
+    /// @dev A removal of exactly `liquidCapacity` must execute in every reachable state, so a loss past
+    /// the vault claim plus every live capacity cannot revert the raise. This is the state where the
+    /// spot-priced capacity overstated by 75,859 wei and the contraction left less than that above the
+    /// 6 dp floor.
+    function test_liquidCapacity_fullCapacityRemovalSucceedsAfterAnExpansionAndAContraction() public {
+        bytes32 id = _funded();
+        address user = makeAddr("user");
+        assertTrue(meta.currency(id).ftIsCurrency0, "the fixture is the currency0 order, where rho reads high");
+
+        fundUSDC(address(router), WINDOW_EXPANSION_USDC);
+        router.expansion(id, WINDOW_EXPANSION_USDC, user);
+        _contraction(id, user, WINDOW_CONTRACTION_FT, user);
+
+        // Not vacuous: a removal of what the spot price promised is refused in this state.
+        uint256 spotRequest = (_spotPricedCapacity(id) / USDC_TO_WAD_T) * USDC_TO_WAD_T;
+        assertTrue(_forcedRemovalReverts(id, spotRequest), "the spot-priced capacity cannot be removed here");
+
+        uint256 cap = meta.liquidCapacity(id);
+        assertGe(_maxRemovableNearCapacity(id), cap * USDC_TO_WAD_T, "the capacity is within what a removal takes");
+        (, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, cap * USDC_TO_WAD_T);
+        assertApproxEqAbs(usdcToHub, cap, 1, "and a removal of exactly the capacity raises it to the unit");
+    }
+
+    function test_realizeForLoss_succeedsWhenTheLossPassesEveryCapacityInTheWindow() public {
+        bytes32 id = _funded();
+        address user = makeAddr("user");
+        fundUSDC(address(router), WINDOW_EXPANSION_USDC);
+        router.expansion(id, WINDOW_EXPANSION_USDC, user);
+        _contraction(id, user, WINDOW_CONTRACTION_FT, user);
+        assertTrue(
+            _forcedRemovalReverts(id, (_spotPricedCapacity(id) / USDC_TO_WAD_T) * USDC_TO_WAD_T),
+            "not vacuous: the spot-priced capacity cannot be removed here"
+        );
+
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = id;
+        uint256 total = meta.liquidCapacityTotal();
+        _impairTo(_vaultClaim(ids) + total + 1e6, ids);
+
+        uint256 snap = vm.snapshotState();
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+        assertApproxEqAbs(realized, total, 1, "the raise took the whole capacity");
+        assertApproxEqAbs(unmet, 1e6, 1, "and left only the loss past it");
+        vm.revertToState(snap);
+
+        keeper.markYield();
+    }
+
+    /// @dev Each case deploys and trades live Base-fork currencies and quotes the picker's contractions.
+    /// forge-config: pr.fuzz.runs = 64
+    /// forge-config: ci.fuzz.runs = 128
+    function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency0(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
+        public
+    {
+        _assertCapacityIsExecutable(_funded(), usdcSeed, ftSeed, justAbove);
+    }
+
+    /// @dev The other token order, where the spot price reads low instead of high.
+    /// forge-config: pr.fuzz.runs = 64
+    /// forge-config: ci.fuzz.runs = 128
+    function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency1(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
+        public
+    {
+        _assertCapacityIsExecutable(_fundedWithOrder(false), usdcSeed, ftSeed, justAbove);
     }
 }
