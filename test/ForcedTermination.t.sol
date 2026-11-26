@@ -467,6 +467,50 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         assertFalse(_refusedBy(depositor, 1_000e6), "deposit accepted again");
     }
 
+    // A redemption already priced and funded before the loss waits while a remainder is pending: the epoch cannot
+    // be claimed and no new epoch is priced, but a new request is accepted. USDC sent to the core for the pending
+    // amount marks the loss and releases the claim
+    function test_pendingLoss_blocksAClaimOnAnEpochPricedBeforeTheLoss() public {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+        assertGt(vault.claimableRedeemRequest(1, lp), 0, "the priced epoch is claimable before the loss");
+
+        _impair(_lossCeiling() - 1_000e6);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the equity covers the loss");
+        uint256 pending = _unbooked();
+        assertGt(pending, 1, "a remainder is pending");
+        (uint256 reserved, uint256 backing,) = meta.vaultLiquidity();
+        assertLt(backing, reserved, "the float no longer covers the reservation");
+        assertEq(vault.maxRedeem(lp), 0, "the priced claim pays nothing");
+        assertEq(vault.claimableRedeemRequest(1, lp), 0, "the priced epoch reads as unclaimable");
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, queued, 0));
+        vault.redeem(queued, lp, lp);
+
+        // A new request is accepted but no epoch is priced
+        uint256 later = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(later, lp, lp);
+        (, uint64 nextEligible,,,,) = vault.epochAt(2);
+        vm.warp(nextEligible);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.fulfillEpoch();
+
+        // Sending the pending amount to the core marks the loss and releases the claim
+        fundUSDC(address(meta), pending);
+        assertTrue(_lossMarked(), "the loss is marked");
+        assertGt(vault.maxRedeem(lp), 0, "the priced claim is payable again");
+        uint256 claimable = vault.maxRedeem(lp);
+        vm.prank(lp);
+        vault.redeem(claimable, lp, lp);
+    }
+
     // A loss the honest pool raises in full is marked at once, so no freeze opens. The same loss behind an
     // expansion the caller holds leaves a remainder pending and the vault refused. Unwinding the expansion does
     // not place it, since the raise has spent the parked fiat the capacity is sized from; fee income places it,

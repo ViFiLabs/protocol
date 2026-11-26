@@ -226,10 +226,17 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   termination lock is movable (#374). It is an accepted caveat.
   A loss that equity covers but the pools
   cannot raise stays pending. `deposit`, `mint`, `fulfillEpoch` and `setFees` then refuse with
-  `Vault__LossNotMarked`, while redemption requests stay open. Time does not place it. A recovery of
-  the venue does, and so does fee income, at the vault's share of each fee. A caller who holds an
-  expansion in place before the mark can leave a remainder that an honest mark would have placed, and unwinding
-  the expansion does not place it. Allocator
+  `Vault__LossNotMarked`. Claims on epochs priced before the loss pay nothing as well, because
+  `VifiUSDC._claimable` returns 0 while the backing is below the reservations. Redemption requests stay open.
+  Time alone does not place the remainder, and neither do `realizeForLoss`, depth calls or a vpAMM price
+  move. A recovery of the venue places it, and so do USDC sent to the core, fee income at the vault's share
+  of each fee, and closing another currency, which spends that currency's vault take on the remainder. A
+  caller who holds an expansion in place before the mark can leave a remainder that an honest mark would
+  have placed, and unwinding the expansion does not place it. The loss band that leaves a remainder is
+  1,168.60 USDC wide on the 100,000 USDC fixture. At an assumed launch size of two currencies with
+  1,000,000 USDC each it is about 23,372 USDC, about 1.2% of provision (an estimate, not a measured
+  launch figure). No timer ends a remainder. The escalation backstop is tracked in protocol issue #416
+  and comes after the audit. Allocator
   depth operations may still move exit value by up to 10 bps per call, spaced at least seven days
   apart. The Owner cannot set entry plus exit fees below 50 bps, five times that cap. That floor
   covers one depth call only while unpaid redemption obligations plus pending fees stay under 80% of
