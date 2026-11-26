@@ -18,7 +18,9 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
-/// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring
+/// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring.
+/// The position's redemption leg is also read floored, which liquidCapacity allows for separately as the
+/// fiat one redemption-token wei costs, rounded up
 uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
 
 /// @notice The core's airlock: moves dollars between the float, each currency's hub and its headroom, and
