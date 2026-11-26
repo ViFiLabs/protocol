@@ -278,7 +278,9 @@ contract AirlockLibCapacityTest is Test {
         uint256 below
     ) internal view {
         (bool ok, Pool memory p, Books memory b,) = _edgeState(ftIsC0, priceSeed, liqSeed, under, zfSeed, kSeed, 5, 6);
-        vm.assume(ok);
+        // About half of the draws do not build a valid edge state. Returning rather than assuming keeps the
+        // run count clear of the rejection cap (65,536) that the 100,000 runs of the nightly profile would pass.
+        if (!ok) return;
         uint256 cap = _capacity(p, b);
         assertTrue(_removalExecutes(p, b, cap * USDC_TO_WAD), "a removal of the capacity executes");
         if (cap > 0) {
