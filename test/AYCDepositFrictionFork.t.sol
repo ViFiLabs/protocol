@@ -13,6 +13,8 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
 import {ClassicERC4626} from "test/utils/AdversarialVaults.sol";
 
@@ -180,6 +182,13 @@ contract AYCDepositFrictionLaunchVenueTest is ForkFixture {
         vm.stopPrank();
         uint256 rise = IBaseAYCAdapter(adapter).valuationInUSDC() - valueBefore;
         friction = amount > rise ? amount - rise : 0;
+    }
+
+    /// @dev The deploy script's listing check against the real launch venue: one USDC mints at least 1e6 share
+    /// units, so Morpho Steakhouse Prime is taken.
+    function test_resolveAycVenue_takesTheRealMorphoPrime() public view {
+        assertGe(IERC4626(Addresses.MORPHO_PRIME_USDC).previewDeposit(1e6), 1e6, "one USDC mints at least 1e6 shares");
+        assertEq(Deploy.resolveAycVenue("", Addresses.BASE, address(0)), Addresses.MORPHO_PRIME_USDC);
     }
 
     function test_fuzz_deposit_morphoPrimeLosesAtMostOneRawUnit(uint256 firstSeed, uint256 timeSeed, uint256 secondSeed)
