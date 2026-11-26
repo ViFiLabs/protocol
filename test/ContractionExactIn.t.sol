@@ -11,6 +11,10 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @dev A rate source with one settable rate per currency name, so one factory can admit currencies at
@@ -254,9 +258,20 @@ contract ContractionExactInLowRateTest is LowRateExitFixture {
     }
 }
 
-/// @dev The state Cyfrin's report reaches through ordinary calls: the oracle at lambda one half, the
-/// forward desk on and ten round trips, so the vpAMM price sits just under a tick-bitmap word edge.
+/// @dev The state Cyfrin's report reaches through ordinary calls: the oracle at lambda one half and ten
+/// round trips, then one expansion that lifts the vpAMM price just above a tick-bitmap word edge, so the
+/// exit of that holding crosses the edge.
 contract ContractionExactInWordEdgeTest is LambdaFixture, ExactInProbe {
+    using PoolIdLibrary for PoolKey;
+
+    /// @dev The size of the last expansion, USDC (6 decimals): after the ten round trips it leaves the
+    /// vpAMM price just above the word edge at tick -46_080.
+    uint256 internal constant EDGE_EXPANSION = 3_320e6;
+
+    /// @dev The tick of that word edge and how far above it the price may sit for the exit to cross it
+    int24 internal constant WORD_EDGE_TICK = -46_080;
+    int24 internal constant WORD_EDGE_BAND = 100;
+
     function setUp() public override(LambdaFixture, ForkFixture) {
         LambdaFixture.setUp();
     }
@@ -264,12 +279,16 @@ contract ContractionExactInWordEdgeTest is LambdaFixture, ExactInProbe {
     function _parentState() internal returns (bytes32 id, uint256 ft) {
         id = _genesis();
         src.setRate(DEVALUED_RATE);
-        meta.setOtcPremiumLimit(id, PREMIUM);
         for (uint256 i = 0; i < 10; i++) {
             uint256 f = _expansion(id, 2_000e6, address(router));
             router.contraction(id, f, makeAddr("actor"));
         }
-        ft = _expansion(id, 2_000e6, address(router));
+        ft = _expansion(id, EDGE_EXPANSION, address(router));
+        (, int24 tick,,) =
+            StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), meta.currency(id).vpammKey.toId());
+        assertTrue(
+            tick > WORD_EDGE_TICK && tick < WORD_EDGE_TICK + WORD_EDGE_BAND, "the price sits just above the word edge"
+        );
     }
 
     /// @notice The exit of the whole holding clears in the state that reverted it.
