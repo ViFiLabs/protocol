@@ -981,7 +981,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 total = liquidCapacityTotal();
         // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
         // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
-        // currencies' exit-value equity. A VARQ trade moves that sum by the fee it pays and nothing else
+        // currencies' exit-value equity. While the oracle rate equals the protocol rate, a VARQ trade moves that
+        // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more
         bool closeDue = residual > aU - aResU + WaterfallLib.exitEquity(currencies, currencyIds, poolManager);
 
         uint256 n = currencyIds.length;

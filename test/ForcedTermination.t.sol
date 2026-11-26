@@ -168,6 +168,14 @@ abstract contract ForcedTerminationFixture is ForkFixture {
 
 contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
     uint256 internal constant EXPAND_IN = 25_000e6;
+    // The oracle rate under the genesis rate, in bps of it: one percent under
+    uint256 internal constant ORACLE_ONE_PERCENT_UNDER = 9_900;
+    bytes32 internal constant NGN_ORACLE_ID = keccak256("NGN");
+    // The expansion size the shift is measured at, USDC (6 decimals)
+    uint256 internal constant OFF_PARITY_EXPAND_IN = 100_000e6;
+    // The measured ceiling shift beyond the fee, USDC (6 decimals), and the band the pin allows
+    int256 internal constant OFF_PARITY_DRIFT = -129_064_155;
+    uint256 internal constant OFF_PARITY_TOLERANCE = 10_000;
 
     function setUp() public override {
         super.setUp();
@@ -276,6 +284,22 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
         uint256 fee = meta.currency(id).qU;
         assertGt(fee, 0, "the expansion paid a fee");
         assertEq(_lossCeiling(), before_ + fee, "the exit-value equity moves by the vault fee share");
+    }
+
+    // The fee-share claim above holds at an oracle rate equal to the protocol rate. With the oracle one percent
+    // under it, the first expansion re-prices the protocol rate and the ceiling falls by about 129 USDC more than
+    // the fee adds on a 100,000 USDC expansion. This pins that shift, so a change to it shows as a test failure
+    function test_markYield_offParityTheCeilingMovesByMoreThanTheFee() public {
+        _mockOracleRate(address(oracleGate), NGN_ORACLE_ID, NGN_GENESIS_RATE * ORACLE_ONE_PERCENT_UNDER / 10_000);
+        uint256 ceilingBefore = _lossCeiling();
+        uint256 feeBefore = meta.currency(id).qU;
+        fundUSDC(address(router), OFF_PARITY_EXPAND_IN);
+        router.expansion(id, OFF_PARITY_EXPAND_IN, address(this));
+        uint256 fee = meta.currency(id).qU - feeBefore;
+        assertEq(fee, OFF_PARITY_EXPAND_IN * FEE_20_BPS / 1e18, "the vault takes the whole 20 bps fee here");
+
+        int256 drift = int256(_lossCeiling()) - int256(ceilingBefore) - int256(fee);
+        assertApproxEqAbs(drift, OFF_PARITY_DRIFT, OFF_PARITY_TOLERANCE, "the ceiling falls by more than the fee adds");
     }
 
     // The float set aside for a redemption already priced does not stand behind a loss: a loss of the

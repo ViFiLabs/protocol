@@ -408,8 +408,9 @@ library WaterfallLib {
 
     /// @dev The live currencies' equity at exit value, USDC 6 dp: each one's dollar books less the gross exit
     /// value of its circulating fiat, floored at zero per currency. The float is not counted. Forced termination
-    /// closes a currency only past this sum plus the float, so a VARQ trade moves it by the vault fee share the
-    /// trade pays and nothing else
+    /// closes a currency only past this sum plus the float. While the oracle rate equals the protocol rate, a VARQ
+    /// trade moves it by the vault fee share the trade pays and nothing else. With the two apart, the first
+    /// expansion re-prices the protocol rate and moves it by more
     function exitEquity(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
