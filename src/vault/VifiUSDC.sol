@@ -22,6 +22,7 @@ import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice The VifiKeeper entry the vault calls to mark AYC yield in a fresh lock
 interface IVifiKeeperMark {
@@ -465,12 +466,21 @@ contract VifiUSDC is
         return rounding == Math.Rounding.Ceil ? Math.ceilDiv(wad, USDC_TO_WAD) : wad / USDC_TO_WAD;
     }
 
-    /// @dev The netted NAV plus all AYC gain not yet marked, WAD. It is never below the NAV a deposit
-    /// prices at after its mark, so previews never promise more than a deposit or mint delivers
+    /// @dev The netted NAV plus the gain each listed venue shows over its own watermark, WAD. A venue's
+    /// principal is already in the NAV, so only the part over its watermark is added. A venue that does not
+    /// answer adds nothing, and a loss in one venue never offsets a gain in another. It is never below the
+    /// NAV a deposit prices at after its mark, so previews never promise more than a deposit or mint delivers
     function _previewNav() internal view returns (uint256) {
-        (uint256 live,,) = IAYCRegistry(i_metaVifi).aycStatus();
-        uint256 marked = IRealizer(i_metaVifi).aycMarked(address(IBindings(i_metaVifi).adapter()));
-        return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
+        uint256 unmarked; // USDC 6 dp
+        uint256 count = IAYCRegistry(i_metaVifi).adapterCount();
+        for (uint256 i = 0; i < count; i++) {
+            address venue = IAYCRegistry(i_metaVifi).adapters(i);
+            try IBaseAYCAdapter(venue).valuationInUSDC() returns (uint256 live) {
+                uint256 marked = IRealizer(i_metaVifi).aycMarked(venue);
+                if (live > marked) unmarked += live - marked;
+            } catch {}
+        }
+        return liveNav() + unmarked * USDC_TO_WAD; // widening is exact
     }
 
     /// @dev The fee charged on gross USDC, rounded up to a raw unit.

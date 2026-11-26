@@ -51,6 +51,7 @@ contract MockMetaVifi {
 
     constructor(IERC20 _usdc) {
         usdc = _usdc;
+        venue = new MockAycVenue(this);
     }
 
     /*································· the vault boundary ······························*/
@@ -156,29 +157,45 @@ contract MockMetaVifi {
     /// @notice How many marks the vault ran, so a test can see it marked before pricing.
     uint256 public marks;
 
-    /// @dev The mock is its own keeper and its own venue: `keeper()` and `adapter()` answer with
-    /// this contract, and the venue's value over its watermark is `unmarkedGain`.
+    /// @notice The one listed venue, as the vault reads the registry: its count, its address, its
+    /// watermark and its valuation.
+    MockAycVenue public immutable venue;
+
+    /// @notice The venue's watermark, USDC-6: the value the last mark booked it at.
+    uint256 public venueMarked;
+
+    /// @dev The mock is its own keeper and lists one venue. The venue's value is its watermark plus
+    /// `unmarkedGain`, so a test can fund it with principal and then add a gain over the watermark.
     function keeper() external view returns (address) {
         return address(this);
     }
 
-    function adapter() external view returns (address) {
-        return address(this);
+    function adapterCount() external pure returns (uint256) {
+        return 1;
+    }
+
+    function adapters(uint256) external view returns (address) {
+        return address(venue);
+    }
+
+    function aycMarked(address venueAddress) external view returns (uint256) {
+        return venueAddress == address(venue) ? venueMarked : 0;
+    }
+
+    function venueValue() external view returns (uint256) {
+        return venueMarked + unmarkedGain;
     }
 
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
-        return (unmarkedGain, unreadable, aycFrozenHeld);
-    }
-
-    function aycMarked(address) external pure returns (uint256) {
-        return 0;
+        return (venueMarked + unmarkedGain, unreadable, aycFrozenHeld);
     }
 
     /// @dev `VifiKeeper.markYield`, collapsed: the gain books into the marked book, as the real
-    /// mark books it into the escrow.
+    /// mark books it into the escrow, and the venue's watermark rises with it.
     function markYield() external returns (uint256 y) {
         y = unmarkedGain;
         bookValue += y;
+        venueMarked += y;
         unmarkedGain = 0;
         marks += 1;
     }
@@ -187,6 +204,11 @@ contract MockMetaVifi {
 
     function setUnmarkedGain(uint256 amount) external {
         unmarkedGain = amount;
+    }
+
+    /// @dev Funds the venue with principal the NAV already counts: the watermark rises and no ledger moves
+    function setVenueMarked(uint256 amount) external {
+        venueMarked = amount;
     }
 
     function setAycFrozenHeld(uint256 held) external {
@@ -232,5 +254,18 @@ contract MockMetaVifi {
         if (rest != 0) {
             aU = rest > aU ? 0 : aU - rest;
         }
+    }
+}
+
+/// @notice The venue `MockMetaVifi` lists: the valuation the vault reads for each listed venue.
+contract MockAycVenue {
+    MockMetaVifi internal immutable i_core;
+
+    constructor(MockMetaVifi _core) {
+        i_core = _core;
+    }
+
+    function valuationInUSDC() external view returns (uint256) {
+        return i_core.venueValue();
     }
 }

@@ -6,6 +6,8 @@ import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -380,5 +382,211 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         uint256 booked = core.aU() + core.tU();
         uint256 backing = IERC20(Addresses.USDC).balanceOf(address(core)) + aycValueOf(core);
         assertLe(booked, backing, string.concat("M_U <= value(AUM) ", when));
+    }
+}
+
+/// @notice The vault's previews against its calls on the real core, with one currency admitted so a venue's
+/// gain books, and venues listed that a test can fund, load with a gain, lose from, silence or close
+contract VifiUSDCPreviewIntegrationTest is ForkFixture {
+    uint256 internal constant FLOAT = 400_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant VENUE_CAP = 150_000e6;
+    uint256 internal constant DEPLOYED = 100_000e6;
+    uint256 internal constant ASSETS = 10_000e6;
+    uint256 internal constant SHARES = 10_000e18;
+    uint256 internal constant GAIN = 1_000e6;
+    uint256 internal constant LOSS = 600e6;
+
+    // The widest relative gap a preview may leave to its call where the mark books less than the venues
+    // show, WAD. The cases below leave under 0.3%; the double count was over 19%.
+    uint256 internal constant PREVIEW_GAP = 0.003e18;
+
+    MetaVifi internal core;
+    VifiUSDC internal vault;
+    FaultyAYCAdapter internal first;
+    FaultyAYCAdapter internal second;
+    address internal buyer = makeAddr("previewBuyer");
+
+    function setUp() public override {
+        super.setUp();
+        core = _deployGovernedCore(RR_MAX);
+        vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
+        core.setVault(address(vault));
+        governance.bindVault(address(vault));
+        ViFiFactory factory = _deployFactory(core);
+        core.setFactory(address(factory));
+        _deployKeeper(core, factory);
+
+        fundUSDC(lp, FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), FLOAT);
+        vault.deposit(FLOAT, lp);
+        vm.stopPrank();
+        _createCurrency();
+
+        first = _listFaulty(7 days);
+        second = _listFaulty(7 days);
+    }
+
+    function _createCurrency() internal returns (bytes32) {
+        address rateSource = _gateFor("NGN");
+        ssAMMHook hook = _deployHookFor(1_000);
+        return _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: "NGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: 0.5e18,
+                gamma: GAMMA,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: 1_000,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+    }
+
+    /// @dev A venue whose value is its USDC balance, so a test gives it a gain by funding it and a loss by
+    /// draining it
+    function _listFaulty(uint256 freezeWindow) internal returns (FaultyAYCAdapter venue) {
+        venue = new FaultyAYCAdapter(address(core), Addresses.USDC);
+        _listAboveTheRamp(core, address(venue), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, freezeWindow));
+    }
+
+    function _gain(FaultyAYCAdapter venue, uint256 amount) internal {
+        fundUSDC(address(venue), IERC20(Addresses.USDC).balanceOf(address(venue)) + amount);
+    }
+
+    /// @dev What previewDeposit and previewMint quote for ASSETS and SHARES now
+    function _quotes() internal view returns (uint256 shares, uint256 assets) {
+        return (vault.previewDeposit(ASSETS), vault.previewMint(SHARES));
+    }
+
+    /// @dev What a deposit of ASSETS mints and what a mint of SHARES costs, each from the same state
+    function _calls() internal returns (uint256 minted, uint256 paid) {
+        fundUSDC(buyer, 100_000_000e6);
+        vm.startPrank(buyer);
+        IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
+        uint256 snap = vm.snapshotState();
+        minted = vault.deposit(ASSETS, buyer);
+        vm.revertToState(snap);
+        paid = vault.mint(SHARES, buyer);
+        vm.revertToState(snap);
+        vm.stopPrank();
+    }
+
+    function _assertEqualToTheCalls(string memory when) internal {
+        (uint256 quotedShares, uint256 quotedAssets) = _quotes();
+        (uint256 minted, uint256 paid) = _calls();
+        assertEq(quotedShares, minted, string.concat("previewDeposit equals deposit ", when));
+        assertEq(quotedAssets, paid, string.concat("previewMint equals mint ", when));
+    }
+
+    /// @dev The preview never promises more than the call, and where the mark books less than the venues
+    /// show it stays within PREVIEW_GAP of it
+    function _assertOnTheSafeSide(string memory when) internal {
+        (uint256 quotedShares, uint256 quotedAssets) = _quotes();
+        (uint256 minted, uint256 paid) = _calls();
+        assertLe(quotedShares, minted, string.concat("previewDeposit <= deposit ", when));
+        assertGe(quotedAssets, paid, string.concat("previewMint >= mint ", when));
+        assertApproxEqRel(quotedShares, minted, PREVIEW_GAP, string.concat("previewDeposit is close ", when));
+        assertApproxEqRel(quotedAssets, paid, PREVIEW_GAP, string.concat("previewMint is close ", when));
+    }
+
+    function test_previews_equalTheCallsWithNothingDeployed() public {
+        _assertEqualToTheCalls("with nothing deployed");
+    }
+
+    /// @dev The float the Allocator deploys is already in the NAV, so it adds nothing to a preview
+    function test_previews_equalTheCallsWithAFundedVenue() public {
+        core.deployIdle(address(first), DEPLOYED);
+        assertEq(first.valuationInUSDC(), DEPLOYED, "fixture: the venue holds the deployed float");
+        _assertEqualToTheCalls("with a funded venue");
+    }
+
+    function test_previews_equalTheCallsWithAFundedPrimeVenue() public {
+        ERC4626Adapter prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        _listAboveTheRamp(core, address(prime), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days));
+        core.deployIdle(address(prime), DEPLOYED);
+        assertGt(prime.valuationInUSDC(), 0, "fixture: the venue holds a position");
+        _assertEqualToTheCalls("with a funded Prime venue");
+    }
+
+    /// @dev The preview reads the registry, never the retired singleton slot
+    function test_previews_neverReadTheRetiredAdapterSlot() public {
+        core.deployIdle(address(first), DEPLOYED);
+        vm.mockCallRevert(address(core), abi.encodeCall(IBindings.adapter, ()), "retired");
+        _assertEqualToTheCalls("without the retired slot");
+    }
+
+    /// @dev A gain the call's own mark books is counted once, over the venue's watermark
+    function test_previews_equalTheCallsWithAPendingGain() public {
+        core.deployIdle(address(first), DEPLOYED);
+        _gain(first, GAIN);
+        _assertEqualToTheCalls("with a pending gain");
+    }
+
+    /// @dev Each venue is read against its own watermark, so a gain in one counts in full
+    function test_previews_equalTheCallsWithAGainInOneOfTwoVenues() public {
+        core.deployIdle(address(first), DEPLOYED);
+        core.deployIdle(address(second), DEPLOYED / 2);
+        _gain(second, GAIN);
+        _assertEqualToTheCalls("with a gain in one of two venues");
+    }
+
+    /// @dev The loss in one venue does not hide the gain in the other: the preview stays under the call
+    function test_previews_stayOnTheSafeSideWithAGainAndALoss() public {
+        core.deployIdle(address(first), DEPLOYED);
+        core.deployIdle(address(second), DEPLOYED);
+        _gain(first, GAIN);
+        second.lose(LOSS);
+        _assertOnTheSafeSide("with a gain in one venue and a loss in the other");
+    }
+
+    function test_previews_stayOnTheSafeSideWithFeesOn() public {
+        core.deployIdle(address(first), DEPLOYED);
+        _gain(first, GAIN);
+        vault.setFees(25, 25, 100, 2_000);
+        vm.warp(block.timestamp + 30 days);
+        _assertOnTheSafeSide("with fees on");
+    }
+
+    /// @dev An unreadable venue adds nothing, and the mark defers the other venue's gain while it is silent
+    function test_previews_stayOnTheSafeSideWithAnUnreadableVenue() public {
+        FaultyAYCAdapter silent = _listFaulty(0);
+        core.deployIdle(address(first), DEPLOYED);
+        core.deployIdle(address(silent), DEPLOYED / 2);
+        _gain(first, GAIN / 2);
+        silent.setUnreadable(true);
+        _assertOnTheSafeSide("with an unreadable venue");
+    }
+
+    /// @dev A closed venue books losses and no gain, so the mark books less than the venue shows
+    function test_previews_stayOnTheSafeSideWithAClosedVenueThatGained() public {
+        core.deployIdle(address(first), DEPLOYED);
+        _gain(first, GAIN);
+        core.stepAdapterCap(address(first), 0);
+        _assertOnTheSafeSide("with a closed venue");
+    }
+
+    /// @dev Over any deployed amount and any gain a venue may show, the previews equal the calls
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
+    function test_fuzz_previews_equalTheCallsOverTheDeployedAmountAndGain(uint256 deployed, uint256 gain) public {
+        deployed = bound(deployed, 1e6, VENUE_CAP);
+        gain = bound(gain, 0, deployed / 10); // inside the venue's 20% gain ceiling
+        core.deployIdle(address(first), deployed);
+        _gain(first, gain);
+        _assertEqualToTheCalls("over the fuzzed amounts");
     }
 }

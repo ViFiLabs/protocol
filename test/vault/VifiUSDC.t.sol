@@ -758,3 +758,63 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertApproxEqAbs(metaVifi.purse() + vault.pendingManagerFees(), 37.6e6, 0.01e6);
     }
 }
+
+/// @notice The previews against the calls over a funded venue, on the mock core that lists one venue
+contract VifiUSDCPreviewTest is VifiUSDCFixture {
+    /// @dev What a deposit of `assets` mints and what a mint of `shares` costs, each from the same state
+    function _calls(uint256 assets, uint256 shares) internal returns (uint256 minted, uint256 paid) {
+        _fund(bob, 100_000_000e6);
+        uint256 snap = vm.snapshotState();
+        minted = _deposit(bob, assets);
+        vm.revertToState(snap);
+        vm.prank(bob);
+        paid = vault.mint(shares, bob);
+        vm.revertToState(snap);
+    }
+
+    /// @dev A funded venue's principal is already in the NAV, so it adds nothing to either preview:
+    /// with 1,000 USDC in the vault and 500 of it in the venue, 100 USDC quotes 100 shares
+    function test_previews_equalTheCallsWithAFundedVenue() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueMarked(500e6);
+        uint256 quotedShares = vault.previewDeposit(100e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertEq(quotedShares, 100e18, "previewDeposit ignores the venue's principal");
+        assertEq(quotedAssets, 100e6, "previewMint ignores the venue's principal");
+        (uint256 minted, uint256 paid) = _calls(100e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev Over a funded venue only the gain above the watermark is counted, and the call's mark books it
+    function test_previews_countOnlyTheGainOverTheWatermark() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueMarked(500e6);
+        metaVifi.setUnmarkedGain(100e6);
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertApproxEqRel(quotedShares, 100e18, 1e9, "the 100 gain lifts the price to 1.10");
+        assertApproxEqAbs(quotedAssets, 110e6, 1, "and the mint costs 110");
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    function test_fuzz_previews_equalTheCallsWithAVenueAndAGain(
+        uint256 principal,
+        uint256 gain,
+        uint256 assets,
+        uint256 shares
+    ) public {
+        _deposit(alice, 100e6);
+        metaVifi.setVenueMarked(bound(principal, 0, 1_000_000e6));
+        metaVifi.setUnmarkedGain(bound(gain, 0, 1_000e6));
+        assets = bound(assets, 1e6, 1_000_000e6);
+        shares = bound(shares, 1e18, 1_000_000e18);
+        uint256 quotedShares = vault.previewDeposit(assets);
+        uint256 quotedAssets = vault.previewMint(shares);
+        (uint256 minted, uint256 paid) = _calls(assets, shares);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+}
