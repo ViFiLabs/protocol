@@ -1130,8 +1130,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Terminates id while a loss past the vault's books is still open. _raise calls it for every currency,
-    /// in registry order, only when the loss passed the equity, so a close whose take covers the rest of the
-    /// loss spares the currencies after it
+    /// in registry order, only when the loss passed the equity
     /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
     /// _impairmentResidual, not _realizationNeed, whose reverts fire in exactly the states this runs in
     function _forceTermination(bytes32 id) internal {

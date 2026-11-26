@@ -977,21 +977,21 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev AND THE DOOR INSIDE IT NEVER REVERTS, WHICH IS WHAT MAKES A REGISTRY SWEEP SAFE (D93).
-    /// One entry is due and its sibling is not; a door that refused by name for the second would
-    /// unwind the raise for the first. The refusal `realizeForLoss` itself still carries -- nothing
-    /// is due anywhere -- is unchanged and pinned by
-    /// `test_terminate_refusesOnAHealthyProtocol`: that one belongs to the RAISE, not to the door.
-    function test_forceTermination_skipsTheEntryThatIsNotDueRatherThanReverting() public {
-        bytes32 dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+    /// A loss past both currencies' equity makes every live entry due, and the sweep closes each in registry
+    /// order in one call; a door that refused by name for an entry already closed would unwind the raise for
+    /// the rest. The refusal `realizeForLoss` itself still carries -- nothing is due anywhere -- is unchanged
+    /// and pinned by `test_terminate_refusesOnAHealthyProtocol`: that one belongs to the RAISE, not to the door.
+    function test_forceTermination_closesEveryLiveEntryInOneCallWithoutReverting() public {
+        bytes32 first = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 second = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(meta.adapters(0), _idle());
-        bytes32[] memory ids = _ids(dead, live);
+        bytes32[] memory ids = _ids(first, second);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
         keeper.realizeForLoss();
 
-        assertTrue(meta.currency(dead).terminated, "the entry the raise could not cover closed");
-        assertTrue(meta.currency(live).terminated, "and the sibling the flattened denominator closed with it");
+        assertTrue(meta.currency(first).terminated, "the first entry closed");
+        assertTrue(meta.currency(second).terminated, "and the second closed in the same call");
     }
 
     /// @dev A FORCED CLOSE LANDS PAST THE EXIT-VALUE EQUITY, SO THE VAULT IS SPENT AND A REMAINDER IS LEFT. The
