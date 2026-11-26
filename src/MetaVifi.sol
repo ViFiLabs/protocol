@@ -969,16 +969,20 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Pulls depth from the live currencies to cover the loss past the vault's books, writes their hubs
-    /// down by what it raised, and terminates any currency that could not cover its share. Shared by
+    /// down by what it raised, and terminates currencies only when the loss passes their equity. Shared by
     /// realizeForLoss and the mark's escalation so the two cannot drift. It lives here rather than in
     /// WaterfallLib so the library reports a shortfall and never calls back into the core
     function _raise() internal returns (uint256 realized, uint256 unmet) {
-        // Unlike _realizationNeed, zero liquid capacity does not revert here: the forced termination
-        // below is the only way to close a currency in that state.
+        // Unlike _realizationNeed, zero liquid capacity does not revert here: the loss stays pending, or
+        // the forced termination below closes a currency once the loss passes the equity.
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
         if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
         uint256 need = residual - vaultClaim;
         uint256 total = liquidCapacityTotal();
+        // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
+        // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
+        // currencies' exit-value equity. A VARQ trade moves that sum by the fee it pays and nothing else
+        bool closeDue = residual > aU - aResU + WaterfallLib.exitEquity(currencies, currencyIds, poolManager);
 
         uint256 n = currencyIds.length;
         uint256 remaining = need;
@@ -1013,10 +1017,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
         emit IRealizer.Realized(residual, realized, unmet);
 
-        // Close what the raise could not cover. After the write-down, so the passes above are not
-        // disturbed; _forceTermination skips any currency that should not close.
-        for (uint256 i = 0; i < n; i++) {
-            _forceTermination(currencyIds[i]);
+        // Close what the equity cannot cover; a loss it covers but the pool could not raise stays pending. After
+        // the write-down, so the passes above are not disturbed
+        if (closeDue) {
+            for (uint256 i = 0; i < n; i++) {
+                _forceTermination(currencyIds[i]);
+            }
         }
     }
 
@@ -1122,21 +1128,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _syncTheta(id);
     }
 
-    /// @dev Terminates id once its pro-rata share of the loss past the vault's books exceeds what it can
-    /// raise, or once no live currency has any depth left. Called for every currency at the end of _raise
+    /// @dev Terminates id while a loss past the vault's books is still open. _raise calls it for every currency,
+    /// in registry order, only when the loss passed the equity, so a close whose take covers the rest of the
+    /// loss spares the currencies after it
     /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
-    /// _impairmentResidual, not _realizationNeed, whose reverts fire in exactly the states this runs in. Its
-    /// inputs read live vpAMM reserves, which a swap earlier in the same transaction can move
+    /// _impairmentResidual, not _realizationNeed, whose reverts fire in exactly the states this runs in
     function _forceTermination(bytes32 id) internal {
         if (currencies[id].terminated) return;
 
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
         if (residual <= vaultClaim) return;
-
-        uint256 capacity = liquidCapacity(id);
-        uint256 total = liquidCapacityTotal();
-        // With no liquid capacity left anywhere, every live currency is past its share.
-        if (total != 0 && Math.mulDiv(residual - vaultClaim, capacity, total) <= capacity) return;
 
         _runTermination(id);
     }

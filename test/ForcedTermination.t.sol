@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {console} from "@forge-std/console.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {ForkFixture} from "test/ForkFixture.sol";
+import {BackingBound} from "test/BackingBound.sol";
+import {TestSwapper} from "test/TestSwapper.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+
+/// @notice One caller that expands, then marks the yield, in a single transaction. The expansion runs in its
+/// own lock inside the swapper and the mark opens a fresh lock inside the keeper
+contract ExpandThenMark {
+    function strike(TestSwapper router, VifiKeeper keeper, bytes32 id, uint256 usdcIn) external {
+        router.expansion(id, usdcIn, address(this));
+        keeper.markYield();
+    }
+}
+
+/// @notice An AYC loss past the vault claim, on a currency whose exit-value equity covers it, in front of a
+/// pool the caller can move. The core decides a forced termination on that equity, so a VARQ trade before the
+/// mark cannot close the currency; a loss the pool cannot raise at once stays pending
+abstract contract ForcedTerminationFixture is ForkFixture {
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant PAD = PROVISION / 50;
+    uint256 internal constant BUFFER = 0.5e18;
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant SSAMM_A = 1_000;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+    // A fee rate that charges: 20 bps, USDC (WAD)
+    uint256 internal constant FEE_20_BPS = 0.002e18;
+
+    struct Probe {
+        uint256 capacity0;
+        uint256 capacity1;
+        uint256 claim0;
+        uint256 claim1;
+    }
+
+    MetaVifi internal meta;
+    VifiUSDC internal vault;
+    ERC4626Adapter internal adapter;
+    ViFiFactory internal factory;
+    TestSwapper internal router;
+    bytes32 internal id;
+    bytes32[] internal ids;
+
+    function setUp() public virtual override {
+        super.setUp();
+        meta = _deployGovernedCore(RR_MAX);
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
+        meta.setVault(address(vault));
+        governance.bindVault(address(vault));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        factory = _deployFactory(meta);
+        meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
+
+        fundUSDC(lp, PROVISION + PAD);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), PROVISION + PAD);
+        vault.deposit(PROVISION + PAD, lp);
+        vm.stopPrank();
+    }
+
+    function _idle() internal view returns (uint256) {
+        return IERC20(Addresses.USDC).balanceOf(address(meta));
+    }
+
+    function _openNgn() internal {
+        id = _open("NGN");
+        // Every idle dollar goes to the venue, so a venue loss is what opens the shortfall
+        meta.deployIdle(meta.adapters(0), _idle());
+    }
+
+    // Admits a currency at 20 bps and records it for the books the helpers below sum
+    function _open(string memory name) internal returns (bytes32 cid) {
+        cid = _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: name,
+                rwaFiat: Addresses.CNGN,
+                rateSource: _gateFor(name),
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                gamma: FEE_20_BPS,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+        ids.push(cid);
+    }
+
+    // What the ledger stages of the loss can absorb before the raise, USDC (6 decimals)
+    function _vaultClaim() internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(id);
+        return meta.aU() + c.hU + c.qU + _cU(meta, id);
+    }
+
+    // The loss the core would terminate a currency past: the unreserved float plus the live currency's escrow
+    // and fee book less the exit value of its circulating fiat, USDC (6 decimals). nav() carries the whole
+    // float, so the reservation is taken back out
+    function _lossCeiling() internal view returns (uint256) {
+        return meta.nav() / USDC_TO_WAD - meta.aResU();
+    }
+
+    // The books less the backing, floored at zero, USDC (6 decimals)
+    function _unbooked() internal view returns (uint256) {
+        uint256 booked = BackingBound.mU(meta, ids);
+        uint256 backing = BackingBound.valueAum(meta);
+        return booked > backing ? booked - backing : 0;
+    }
+
+    // Reprices the venue so the books exceed the backing by exactly residual, USDC (6 decimals)
+    function _impair(uint256 residual) internal {
+        uint256 gross = BackingBound.mU(meta, ids) - _idle() - residual;
+        vm.mockCall(
+            address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), abi.encode(gross)
+        );
+    }
+
+    function _lossMarked() internal view returns (bool marked) {
+        (,, marked) = meta.vaultLiquidity();
+    }
+
+    // Measures the liquid capacity and the vault claim before and after an expansion, then undoes it
+    function _probe(uint256 usdcIn) internal returns (Probe memory p) {
+        p.capacity0 = meta.liquidCapacityTotal();
+        p.claim0 = _vaultClaim();
+
+        uint256 snap = vm.snapshotState();
+        fundUSDC(address(router), usdcIn);
+        router.expansion(id, usdcIn, address(this));
+        p.capacity1 = meta.liquidCapacityTotal();
+        p.claim1 = _vaultClaim();
+        vm.revertToState(snap);
+    }
+
+    // A loss between the two states the probe reports: the honest capacity covers it, the shrunken one does not
+    function _windowLoss(Probe memory p) internal pure returns (uint256) {
+        return (p.capacity1 + p.claim1 + p.capacity0 + p.claim0) / 2;
+    }
+
+    function _expandThenMark(uint256 usdcIn) internal {
+        ExpandThenMark marker = new ExpandThenMark();
+        fundUSDC(address(router), usdcIn);
+        marker.strike(router, keeper, id, usdcIn);
+    }
+}
+
+contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
+    uint256 internal constant EXPAND_IN = 25_000e6;
+
+    function setUp() public override {
+        super.setUp();
+        _openNgn();
+    }
+
+    // The loss is placed in the window the expansion opens, and the premise that the exit-value equity
+    // covers it is asserted, so the tests below read as "coverable, therefore live"
+    function _impairInTheWindow(uint256 usdcIn) internal returns (uint256 residual) {
+        Probe memory p = _probe(usdcIn);
+        assertLt(p.capacity1 + p.claim1, p.capacity0 + p.claim0, "the expansion opens a window for the loss");
+        residual = _windowLoss(p);
+        assertGt(residual, p.claim0, "a loss sits past the vault claim");
+        assertLe(residual - p.claim0, p.capacity0, "the honest capacity covers the loss");
+        assertGt(residual - p.claim1, p.capacity1, "the shrunken capacity does not");
+        assertLe(residual, _lossCeiling(), "the exit-value equity covers the loss");
+        _impair(residual);
+    }
+
+    // The sequence of the audit's proof of concept with the assertions inverted: the same loss, marked right
+    // after an expansion in an earlier lock of the same transaction, leaves the currency live
+    function test_markYield_rightAfterAnExpansionLeavesTheCurrencyLive() public {
+        uint256 residual = _impairInTheWindow(EXPAND_IN);
+
+        uint256 snap = vm.snapshotState();
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the honest mark keeps the currency live");
+        assertTrue(_lossMarked(), "the honest raise places the whole loss");
+        vm.revertToState(snap);
+
+        _expandThenMark(EXPAND_IN);
+        assertFalse(meta.currency(id).terminated, "the mark after the expansion keeps the currency live");
+        assertGt(_unbooked(), 0, "the part the pool could not raise stays pending");
+        assertLt(_unbooked(), residual, "the pool raised what it could");
+        assertFalse(_lossMarked(), "a pending loss is not marked");
+    }
+
+    // The same sequence with the expansion one block before the mark
+    function test_markYield_oneBlockAfterAnExpansionLeavesTheCurrencyLive() public {
+        _impairInTheWindow(EXPAND_IN);
+
+        fundUSDC(address(router), EXPAND_IN);
+        router.expansion(id, EXPAND_IN, address(this));
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 12);
+        keeper.markYield();
+
+        assertFalse(meta.currency(id).terminated, "the mark one block later keeps the currency live");
+        assertGt(_unbooked(), 0, "the part the pool could not raise stays pending");
+    }
+
+    // The same sequence through the keeper's permissionless realizeForLoss
+    function test_realizeForLoss_afterAnExpansionRaisesWhatItCanAndTerminatesNothing() public {
+        _impairInTheWindow(EXPAND_IN);
+
+        fundUSDC(address(router), EXPAND_IN);
+        router.expansion(id, EXPAND_IN, address(this));
+        uint256 capacity = meta.liquidCapacityTotal();
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+
+        assertFalse(meta.currency(id).terminated, "nothing closes");
+        assertGt(realized, 0, "the pool raised what it could");
+        assertLe(realized, capacity, "within the liquid capacity");
+        assertGt(unmet, 0, "the rest is pending");
+    }
+
+    // The expansion sizes the audit swept, at 20 bps, each placed in its own window
+    function _sweep(uint256 usdcIn) internal {
+        vm.clearMockedCalls();
+        uint256 snap = vm.snapshotState();
+        _impairInTheWindow(usdcIn);
+        _expandThenMark(usdcIn);
+        assertFalse(meta.currency(id).terminated, "the expansion before the mark closed the currency");
+        vm.revertToState(snap);
+    }
+
+    function test_markYield_sweepOfExpansionSizesKeepsTheCurrencyLive() public {
+        uint256[5] memory sizes = [uint256(5_000e6), 10_000e6, 25_000e6, 50_000e6, 100_000e6];
+        for (uint256 i = 0; i < sizes.length; i++) {
+            _sweep(sizes[i]);
+        }
+    }
+
+    // A loss the equity does not cover still closes the currency
+    function test_markYield_terminatesWhenTheLossPassesTheExitEquity() public {
+        uint256 ceiling = _lossCeiling();
+        _impair(ceiling + 1_000e6);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "a loss past the equity closes the currency");
+    }
+
+    // The decision sits at the equity: a loss of exactly the ceiling leaves the currency live
+    function test_markYield_aLossOfExactlyTheEquityLeavesTheCurrencyLive() public {
+        _impair(_lossCeiling());
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "a loss the equity just covers closes nothing");
+        assertGt(_unbooked(), 0, "the unraised part is pending");
+    }
+
+    // After an expansion, a loss past the new ceiling closes the currency and a loss at it does not, so the
+    // ceiling moves by what the expansion added (the vault fee share) and nothing else
+    function test_markYield_theCeilingMovesByTheFeeAnExpansionPays() public {
+        uint256 before_ = _lossCeiling();
+        fundUSDC(address(router), EXPAND_IN);
+        router.expansion(id, EXPAND_IN, address(this));
+        uint256 fee = meta.currency(id).qU;
+        assertGt(fee, 0, "the expansion paid a fee");
+        assertEq(_lossCeiling(), before_ + fee, "the exit-value equity moves by the vault fee share");
+    }
+
+    // The float set aside for a redemption already priced does not stand behind a loss: a loss of the
+    // unreserved float plus the equity closes nothing, and a thousand dollars more closes the currency
+    function test_markYield_theReservedFloatDoesNotCountTowardTheEquity() public {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+        assertGt(meta.aResU(), 0, "a priced redemption holds float in reserve");
+
+        uint256 ceiling = _lossCeiling();
+        assertEq(ceiling + meta.aResU(), meta.nav() / USDC_TO_WAD, "the ceiling leaves the reservation out");
+        uint256 snap = vm.snapshotState();
+        _impair(ceiling);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "a loss the unreserved float and the equity cover closes nothing");
+        vm.revertToState(snap);
+
+        vm.clearMockedCalls();
+        _impair(ceiling + 1_000e6);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "the reservation does not absorb the loss");
+    }
+
+    // A fuzz over the loss and the expansion: the currency closes only when the loss passes the equity the
+    // core reads at the mark. The loss is kept clear of the ceiling by a margin, since the raise itself moves
+    // both sides by the dollars it writes down
+    function test_fuzz_markYield_terminatesOnlyWhenTheLossPassesTheExitEquity(uint256 expandSeed, uint256 lossSeed)
+        public
+    {
+        uint256 usdcIn = bound(expandSeed, 1_000e6, 150_000e6);
+        fundUSDC(address(router), usdcIn);
+        router.expansion(id, usdcIn, address(this));
+        uint256 ceiling = _lossCeiling();
+        uint256 claim = _vaultClaim();
+        uint256 margin = ceiling / 100;
+
+        // A loss either side of the ceiling, from just past the vault claim to a twentieth above it
+        uint256 residual = lossSeed % 2 == 0
+            ? bound(lossSeed >> 1, claim + 1, ceiling)
+            : bound(lossSeed >> 1, ceiling + margin, ceiling + ceiling / 20);
+        _impair(residual);
+        keeper.markYield();
+
+        assertEq(
+            meta.currency(id).terminated,
+            residual > ceiling,
+            "the currency closes exactly when the loss passes the equity"
+        );
+    }
+
+    // No sequence of VARQ trades that ends where it started can turn a loss the currency survives into a
+    // termination: the round trip pays fees into the vault's book and moves nothing else the decision reads
+    function test_fuzz_markYield_aVarqRoundTripBeforeTheMarkCannotCauseATermination(
+        uint256 expandSeed,
+        uint256 lossSeed
+    ) public {
+        uint256 usdcIn = bound(expandSeed, 1_000, 150_000) * 1e6; // whole dollars
+        uint256 ceiling = _lossCeiling();
+        uint256 residual = bound(lossSeed, _vaultClaim() + 1, ceiling + ceiling / 20);
+        _impair(residual);
+
+        uint256 snap = vm.snapshotState();
+        keeper.markYield();
+        bool baseline = meta.currency(id).terminated;
+        vm.revertToState(snap);
+
+        fundUSDC(address(router), usdcIn);
+        uint256 ftOut = router.expansion(id, usdcIn, address(router));
+        try router.contraction(id, ftOut, address(router)) returns (uint256) {}
+        catch (bytes memory reason) {
+            // A full unwind can fall a few wei short of its exercise when the swap crosses a tick bitmap word
+            // (ViFi #373), so that size has no round trip to test
+            bytes4 shortfall = bytes4(keccak256("ExerciseShortfall(uint256,uint256)"));
+            assertEq(bytes4(_unwrapHookRevert(reason)), shortfall, "the unwind failed for another reason");
+            return;
+        }
+        keeper.markYield();
+
+        assertTrue(!meta.currency(id).terminated || baseline, "a round trip closed a currency the plain mark kept");
+    }
+
+    // Three round trips of 25,000 before the mark, at a loss the equity just covers, leave the currency live
+    function test_markYield_threeVarqRoundTripsBeforeTheMarkLeaveTheCurrencyLive() public {
+        _impair(_lossCeiling());
+        for (uint256 i = 0; i < 3; i++) {
+            fundUSDC(address(router), 25_000e6);
+            uint256 ftOut = router.expansion(id, 25_000e6, address(router));
+            router.contraction(id, ftOut, address(router));
+        }
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "round trips closed a currency whose equity covers the loss");
+    }
+}
+
+/// @notice How long a pending loss keeps the vault's share operations refused, and whether holding the vpAMM
+/// price down keeps them refused longer. The numbers are logged for the issue
+contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
+    uint256 internal constant EXPAND_IN = 100_000e6;
+    // What a repeated mark may still raise from rounding left in the capacity, raw USDC units
+    uint256 internal constant PENDING_DRIFT = 10;
+    address internal depositor = makeAddr("depositor");
+
+    function setUp() public override {
+        super.setUp();
+        _openNgn();
+    }
+
+    function _refusedBy(address who, uint256 assets) internal returns (bool refused) {
+        fundUSDC(who, assets);
+        vm.startPrank(who);
+        IERC20(Addresses.USDC).approve(address(vault), assets);
+        try vault.deposit(assets, who) returns (uint256) {
+            refused = false;
+        } catch (bytes memory reason) {
+            refused = reason.length >= 4 && bytes4(reason) == Errors.Vault__LossNotMarked.selector;
+            assertTrue(refused, "a deposit reverted for another reason");
+        }
+        vm.stopPrank();
+    }
+
+    // A loss the pool cannot raise at once, with the equity covering it: the vault refuses share operations for
+    // as long as it stays pending, and a call to the keeper or the passing of time alone does not end it
+    function test_pendingLoss_keepsShareOperationsRefusedUntilItIsPlaced() public {
+        uint256 ceiling = _lossCeiling();
+        _impair(ceiling - 1_000e6);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the equity covers the loss");
+        assertFalse(_lossMarked(), "the unraised part leaves the loss unmarked");
+        assertEq(vault.maxDeposit(depositor), 0, "the vault takes no deposit");
+        assertTrue(_refusedBy(depositor, 1_000e6), "deposit refused");
+
+        // A holder can still queue an exit, but no epoch is priced while the loss waits
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.fulfillEpoch();
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.setFees(25, 25, 0, 0);
+
+        uint256 pending = _unbooked();
+        uint256[4] memory waits = [uint256(1 hours), 1 days, 7 days, 30 days];
+        for (uint256 i = 0; i < waits.length; i++) {
+            vm.warp(block.timestamp + waits[i]);
+            keeper.markYield();
+            assertApproxEqAbs(
+                _unbooked(), pending, PENDING_DRIFT, "time and further marks do not place the pending loss"
+            );
+            assertFalse(_lossMarked(), "still unmarked");
+            assertTrue(_refusedBy(depositor, 1_000e6), "still refused");
+            console.log("pending after wait (s)", waits[i], "refused, unbooked", _unbooked());
+        }
+
+        // The venue recovering ends it
+        vm.clearMockedCalls();
+        keeper.markYield();
+        assertTrue(_lossMarked(), "a recovery clears the pending loss");
+        assertFalse(_refusedBy(depositor, 1_000e6), "deposit accepted again");
+    }
+
+    // A loss the honest pool raises in full is marked at once, so no freeze opens. The same loss behind an
+    // expansion the caller holds leaves a remainder pending and the vault refused. Unwinding the expansion does
+    // not place it, since the raise has spent the parked fiat the capacity is sized from; fee income places it,
+    // dollar for dollar, and so does a recovery of the venue
+    function test_pendingLoss_aHeldExpansionLeavesARemainderThatOutlivesIt() public {
+        Probe memory p = _probe(EXPAND_IN);
+        _impair(_windowLoss(p));
+
+        uint256 snap = vm.snapshotState();
+        keeper.markYield();
+        assertTrue(_lossMarked(), "honest: the raise places the whole loss, no freeze");
+        assertFalse(_refusedBy(depositor, 1_000e6), "honest: deposits stay open");
+        vm.revertToState(snap);
+
+        fundUSDC(address(router), EXPAND_IN);
+        uint256 ftOut = router.expansion(id, EXPAND_IN, address(router));
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the currency stays live");
+        assertFalse(_lossMarked(), "held: a remainder is pending");
+        uint256 held = _unbooked();
+
+        vm.warp(block.timestamp + 7 days);
+        keeper.markYield();
+        assertApproxEqAbs(_unbooked(), held, PENDING_DRIFT, "held for a week, nothing changes");
+        assertTrue(_refusedBy(depositor, 1_000e6), "held: refused after a week");
+
+        // The caller lets go of the price: the contraction fee is the only dollars it adds
+        router.contraction(id, ftOut, address(router));
+        keeper.markYield();
+        uint256 unwound = _unbooked();
+        assertLt(unwound, held, "the contraction fee placed some of it");
+        assertFalse(_lossMarked(), "unwound: the rest is still pending");
+        assertEq(meta.liquidCapacityTotal(), 0, "the raise spent the capacity, so nothing more is raised");
+        assertTrue(_refusedBy(depositor, 1_000e6), "unwound: still refused");
+
+        // Fee income from other trades places the rest, at the vault's share of the fee
+        uint256 volume = 25_000e6;
+        fundUSDC(address(router), volume);
+        router.expansion(id, volume, address(this));
+        keeper.markYield();
+        assertApproxEqAbs(
+            unwound - _unbooked(), volume * FEE_20_BPS / 1e18, PENDING_DRIFT, "an expansion places its vault fee share"
+        );
+
+        // A recovery of the venue ends it at once
+        vm.clearMockedCalls();
+        keeper.markYield();
+        assertTrue(_lossMarked(), "a recovery clears the pending loss");
+        assertFalse(_refusedBy(depositor, 1_000e6), "deposits reopen");
+        console.log("capacity honest / held", p.capacity0, p.capacity1);
+        console.log("pending held / after unwind", held, unwound);
+    }
+}
+
+/// @notice The close decision over a registry of two live currencies, and over one that already holds a closed
+/// entry
+contract ForcedTerminationTwoCurrenciesTest is ForcedTerminationFixture {
+    bytes32 internal second;
+
+    function setUp() public override {
+        super.setUp();
+        fundUSDC(lp, PROVISION);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), PROVISION);
+        vault.deposit(PROVISION, lp);
+        vm.stopPrank();
+        id = _open("NGN");
+        second = _open("NGN2");
+        meta.deployIdle(meta.adapters(0), _idle());
+    }
+
+    // What the ledger stages of the loss can absorb, summed over the live currencies, USDC (6 decimals)
+    function _vaultClaimAll() internal view returns (uint256 claim) {
+        claim = meta.aU();
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            if (c.terminated) continue;
+            claim += c.hU + c.qU + _cU(meta, ids[i]);
+        }
+    }
+
+    function _declare(bytes32 cid) internal {
+        address guardian = makeAddr("guardian");
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+        vm.prank(guardian);
+        meta.cosignTermination(cid);
+        address curator = makeAddr("curator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+        vm.prank(curator);
+        keeper.declareTermination(cid);
+    }
+
+    // A loss past one currency's equity and the float, but inside both currencies' equity, closes neither
+    function test_markYield_aLossPastOneEquityButInsideBothClosesNothing() public {
+        // Past what the pools can raise, so that a close would follow if the equity did not cover it
+        uint256 loss = _vaultClaimAll() + meta.liquidCapacityTotal() + 1_000e6;
+        assertGt(loss, meta.aU() + (meta.nav() / USDC_TO_WAD - meta.aU()) / 2, "past one currency's equity");
+        assertLt(loss, _lossCeiling(), "inside both");
+        _impair(loss);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the first stays live");
+        assertFalse(meta.currency(second).terminated, "the second stays live");
+        assertGt(_unbooked(), 0, "the unraised part is pending");
+    }
+
+    // A loss past both equities closes a currency
+    function test_markYield_aLossPastBothEquitiesClosesTheFirst() public {
+        _impair(_lossCeiling() + 1_000e6);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "the first is closed");
+    }
+
+    // A closed entry's books are the holders' and no longer count: the ceiling is the live currency's alone
+    function test_markYield_aClosedCurrencyDoesNotCountTowardTheEquity() public {
+        _declare(id);
+        assertTrue(meta.currency(id).terminated, "the first is closed");
+        uint256 ceiling = _lossCeiling();
+
+        uint256 snap = vm.snapshotState();
+        _impair(ceiling);
+        keeper.markYield();
+        assertFalse(meta.currency(second).terminated, "a loss the live currency's equity covers closes nothing");
+        vm.revertToState(snap);
+
+        vm.clearMockedCalls();
+        _impair(ceiling + 1_000e6);
+        keeper.markYield();
+        assertTrue(meta.currency(second).terminated, "a loss past the live currency's equity closes it");
+    }
+}
