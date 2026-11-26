@@ -342,7 +342,7 @@ library OtcLib {
 
     /// @dev Records the street price at the first core touch of a block and raises the reverse mark. Runs first
     /// in every OTC entry, before any pool move and whatever the door prices are, so a swap earlier in the block
-    /// cannot change what the block's price is taken as. Never reverts on the size of the street price: one that
+    /// cannot change what the block's price is taken as. Does not revert on a large street price: one that
     /// overflows the word saturates the snapshot, which shuts both doors for the block
     function _observe(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 ccy)
         private
