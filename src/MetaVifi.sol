@@ -992,8 +992,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 total = liquidCapacityTotal();
         // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
         // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
-        // currencies' exit-value equity. A VARQ trade moves that sum by the fee it pays and nothing else
-        bool closeDue = residual > aU - aResU + WaterfallLib.exitEquity(currencies, currencyIds, poolManager);
+        // currencies' exit-value equity. While the oracle rate equals the protocol rate, a VARQ trade moves that
+        // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more
+        bool closeDue = residual > _freeFloat() + WaterfallLib.exitEquity(currencies, currencyIds, poolManager);
 
         uint256 n = currencyIds.length;
         uint256 remaining = need;
@@ -1140,8 +1141,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Terminates id while a loss past the vault's books is still open. _raise calls it for every currency,
-    /// in registry order, only when the loss passed the equity, so a close whose take covers the rest of the
-    /// loss spares the currencies after it
+    /// in registry order, only when the loss passed the equity
     /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
     /// _impairmentResidual, not _realizationNeed, whose reverts fire in exactly the states this runs in
     function _forceTermination(bytes32 id) internal {

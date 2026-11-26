@@ -15,6 +15,8 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 
 /// @notice One caller that expands, then marks the yield, in a single transaction. The expansion runs in its
 /// own lock inside the swapper and the mark opens a fresh lock inside the keeper
@@ -168,6 +170,14 @@ abstract contract ForcedTerminationFixture is ForkFixture {
 
 contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
     uint256 internal constant EXPAND_IN = 25_000e6;
+    // The oracle rate under the genesis rate, in bps of it: one percent under
+    uint256 internal constant ORACLE_ONE_PERCENT_UNDER = 9_900;
+    bytes32 internal constant NGN_ORACLE_ID = keccak256("NGN");
+    // The expansion size the shift is measured at, USDC (6 decimals)
+    uint256 internal constant OFF_PARITY_EXPAND_IN = 100_000e6;
+    // The measured ceiling shift beyond the fee, USDC (6 decimals), and the band the pin allows
+    int256 internal constant OFF_PARITY_DRIFT = -129_064_155;
+    uint256 internal constant OFF_PARITY_TOLERANCE = 10_000;
 
     function setUp() public override {
         super.setUp();
@@ -276,6 +286,49 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
         uint256 fee = meta.currency(id).qU;
         assertGt(fee, 0, "the expansion paid a fee");
         assertEq(_lossCeiling(), before_ + fee, "the exit-value equity moves by the vault fee share");
+    }
+
+    // The exit value of the circulating fiat rounds up to a whole USDC unit, so the equity rounds down. The
+    // equity is built here from the pool's own balances, and a loss at it leaves the currency live while one unit
+    // past it closes the currency. Rounding the exit value down instead puts the threshold one unit higher
+    function test_markYield_theEquityRoundsTheExitValueUp() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 pooledFt = _vpammFt(meta, id);
+        uint256 circulatingFt = c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - pooledFt;
+        uint256 exitR =
+            ExitMath.optimalR(circulatingFt, c.rt.balanceOf(Addresses.POOL_MANAGER), pooledFt, _pR(meta, id));
+        assertGt(exitR % USDC_TO_WAD, 0, "the exit value is not a whole USDC unit, so the rounding direction counts");
+
+        uint256 equity = c.sU + c.hU + c.qU - Math.ceilDiv(exitR, USDC_TO_WAD);
+        uint256 threshold = meta.aU() - meta.aResU() + equity;
+        assertEq(_lossCeiling(), threshold, "the core reads the exit value rounded up");
+
+        uint256 snap = vm.snapshotState();
+        _impair(threshold);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "a loss at the threshold leaves the currency live");
+        vm.revertToState(snap);
+
+        vm.clearMockedCalls();
+        _impair(threshold + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "a loss one unit past the threshold closes the currency");
+    }
+
+    // The fee-share claim above holds at an oracle rate equal to the protocol rate. With the oracle one percent
+    // under it, the first expansion re-prices the protocol rate and the ceiling falls by about 129 USDC more than
+    // the fee adds on a 100,000 USDC expansion. This pins that shift, so a change to it shows as a test failure
+    function test_markYield_offParityTheCeilingMovesByMoreThanTheFee() public {
+        _mockOracleRate(address(oracleGate), NGN_ORACLE_ID, NGN_GENESIS_RATE * ORACLE_ONE_PERCENT_UNDER / 10_000);
+        uint256 ceilingBefore = _lossCeiling();
+        uint256 feeBefore = meta.currency(id).qU;
+        fundUSDC(address(router), OFF_PARITY_EXPAND_IN);
+        router.expansion(id, OFF_PARITY_EXPAND_IN, address(this));
+        uint256 fee = meta.currency(id).qU - feeBefore;
+        assertEq(fee, OFF_PARITY_EXPAND_IN * FEE_20_BPS / 1e18, "the vault takes the whole 20 bps fee here");
+
+        int256 drift = int256(_lossCeiling()) - int256(ceilingBefore) - int256(fee);
+        assertApproxEqAbs(drift, OFF_PARITY_DRIFT, OFF_PARITY_TOLERANCE, "the ceiling falls by more than the fee adds");
     }
 
     // The float set aside for a redemption already priced does not stand behind a loss: a loss of the
@@ -441,6 +494,50 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         keeper.markYield();
         assertTrue(_lossMarked(), "a recovery clears the pending loss");
         assertFalse(_refusedBy(depositor, 1_000e6), "deposit accepted again");
+    }
+
+    // A redemption already priced and funded before the loss waits while a remainder is pending: the epoch cannot
+    // be claimed and no new epoch is priced, but a new request is accepted. USDC sent to the core for the pending
+    // amount marks the loss and releases the claim
+    function test_pendingLoss_blocksAClaimOnAnEpochPricedBeforeTheLoss() public {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+        assertGt(vault.claimableRedeemRequest(1, lp), 0, "the priced epoch is claimable before the loss");
+
+        _impair(_lossCeiling() - 1_000e6);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the equity covers the loss");
+        uint256 pending = _unbooked();
+        assertGt(pending, 1, "a remainder is pending");
+        (uint256 reserved, uint256 backing,) = meta.vaultLiquidity();
+        assertLt(backing, reserved, "the float no longer covers the reservation");
+        assertEq(vault.maxRedeem(lp), 0, "the priced claim pays nothing");
+        assertEq(vault.claimableRedeemRequest(1, lp), 0, "the priced epoch reads as unclaimable");
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, queued, 0));
+        vault.redeem(queued, lp, lp);
+
+        // A new request is accepted but no epoch is priced
+        uint256 later = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(later, lp, lp);
+        (, uint64 nextEligible,,,,) = vault.epochAt(2);
+        vm.warp(nextEligible);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.fulfillEpoch();
+
+        // Sending the pending amount to the core marks the loss and releases the claim
+        fundUSDC(address(meta), pending);
+        assertTrue(_lossMarked(), "the loss is marked");
+        assertGt(vault.maxRedeem(lp), 0, "the priced claim is payable again");
+        uint256 claimable = vault.maxRedeem(lp);
+        vm.prank(lp);
+        vault.redeem(claimable, lp, lp);
     }
 
     // A loss the honest pool raises in full is marked at once, so no freeze opens. The same loss behind an

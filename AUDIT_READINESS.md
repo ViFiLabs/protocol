@@ -220,13 +220,27 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   gate holds. Forced termination through a loss
   mark has no pending window, and the spot termination lock remains movable (#374). It
   closes a currency only when the unbooked loss passes the unreserved float plus the live currencies'
-  exit-value equity, read before the raise pulls any depth, so a VARQ trade before the mark moves that
-  threshold by its vault fee share and nothing else (#386). A loss that equity covers but the pools
+  exit-value equity, read before the raise pulls any depth. While the oracle rate `O_R` equals the protocol
+  rate `P_R`, a VARQ trade before the mark moves that threshold by its vault fee share and nothing else
+  (#386). With the two apart, the first expansion re-prices `P_R` and moves the threshold by more than its
+  fee. Measured on a 100,000 USDC provision at 20 bps, an expansion of 100,000 USDC or more moved the
+  threshold, beyond the fee, by -129.06 USDC at an oracle 1% below the genesis rate, by +126.47 USDC at 1%
+  above, by -3,203.79 USDC at 20% below and by +2,122.96 USDC at 20% above. That is about 0.13% to 3.2% of
+  the provision. This is the same transfer as Cyfrin #1, and it pays an attacker only while the spot
+  termination lock is movable (#374). It is an accepted caveat.
+  A loss that equity covers but the pools
   cannot raise stays pending. `deposit`, `mint`, `fulfillEpoch` and `setFees` then refuse with
-  `Vault__LossNotMarked`, while redemption requests stay open. Time does not place it. A recovery of
-  the venue does, and so does fee income, at the vault's share of each fee. A caller who holds an
-  expansion in place before the mark can leave a remainder that an honest mark would have placed, and unwinding
-  the expansion does not place it. Allocator
+  `Vault__LossNotMarked`. Claims on epochs priced before the loss pay nothing as well, because
+  `VifiUSDC._claimable` returns 0 while the backing is below the reservations. Redemption requests stay open.
+  Time alone does not place the remainder, and neither do `realizeForLoss`, depth calls or a vpAMM price
+  move. A recovery of the venue places it, and so do USDC sent to the core, fee income at the vault's share
+  of each fee, and closing another currency, which spends that currency's vault take on the remainder. A
+  caller who holds an expansion in place before the mark can leave a remainder that an honest mark would
+  have placed, and unwinding the expansion does not place it. The loss band that leaves a remainder is
+  1,168.60 USDC wide on the 100,000 USDC fixture. At an assumed launch size of two currencies with
+  1,000,000 USDC each it is about 23,372 USDC, about 1.2% of provision (an estimate, not a measured
+  launch figure). No timer ends a remainder. The escalation backstop is tracked in protocol issue #416
+  and comes after the audit. Allocator
   depth operations may still move exit value by up to 10 bps per call, spaced at least seven days
   apart. The Owner cannot set entry plus exit fees below 50 bps, five times that cap. That floor
   covers one depth call only while unpaid redemption obligations plus pending fees stay under 80% of
