@@ -362,9 +362,7 @@ library WaterfallLib {
             // counting it would price vault shares off dollars owed to others.
             if (c.terminated) continue;
             if (atExitValue) {
-                uint256 assets = (c.sU + c.hU + c.qU) * USDC_TO_WAD;
-                uint256 owed = _exitValue(poolManager, c);
-                total += assets > owed ? assets - owed : 0;
+                total += _exitEquity(poolManager, c);
                 continue;
             }
             (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
@@ -406,6 +404,32 @@ library WaterfallLib {
         uint256 D = CoreLib.pR(c) + _rho;
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
         parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
+    }
+
+    /// @dev The live currencies' equity at exit value, USDC 6 dp: each one's dollar books less the gross exit
+    /// value of its circulating fiat, floored at zero per currency. The float is not counted. Forced termination
+    /// closes a currency only past this sum plus the float, so a VARQ trade moves it by the vault fee share the
+    /// trade pays and nothing else
+    function exitEquity(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        IPoolManager poolManager
+    ) external view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
+            total += _exitEquity(poolManager, c);
+        }
+        return total / USDC_TO_WAD;
+    }
+
+    /// @dev One live currency's equity at exit value, WAD: its escrow, hub and vault fee book less the gross
+    /// exit value of its circulating fiat. Zero when the exit value is above the books
+    function _exitEquity(IPoolManager poolManager, DataTypes.Currency storage c) private view returns (uint256) {
+        uint256 assets = (c.sU + c.hU + c.qU) * USDC_TO_WAD;
+        uint256 owed = _exitValue(poolManager, c);
+        return assets > owed ? assets - owed : 0;
     }
 
     /// @dev Gross dollars an exit of all circulating fiat would redeem, rounded up to USDC precision.

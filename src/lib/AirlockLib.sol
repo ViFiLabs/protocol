@@ -17,6 +17,10 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+/// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
+/// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring
+uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
+
 /// @notice The core's airlock: moves dollars between the float, each currency's hub and its headroom, and
 /// adds and removes the core's vpAMM liquidity. Run by delegatecall from MetaVifi
 /// @dev External library functions, so their code stays out of MetaVifi, which sits near the contract size
@@ -262,13 +266,18 @@ library AirlockLib {
         uint256 rate = CoreLib.pR(c);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // what the parked books can exercise
         uint256 sRes = CoreLib.residualDepth(currencies, poolManager, id); // what the pool may still give up
-        uint256 poolRate = CoreLib.rho(poolManager, c);
+        // A balanced pull returns the position's own fiat per redemption token, not the spot price: the
+        // spot price reads high when FT is currency0, and the budget arm amplifies that. The ratio stays a
+        // fraction, so no division rounds the rate before the budget is divided by it.
+        (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
+        uint256 pullFiat = Math.mulDiv(rate, xR, 1e18, Math.Rounding.Ceil); // the fiat exercising xR needs
 
         uint256 rStar;
-        if (rate > poolRate) {
+        if (pullFiat > yF) {
             // Cannot underflow: zStar never needs more than the parked fiat to exercise.
             uint256 budget = c.zF - Math.mulDiv(zStar, rate, 1e18);
-            rStar = Math.min(sRes, Math.mulDiv(budget, 1e18, rate - poolRate));
+            budget = budget > CAPACITY_BUDGET_HOLDBACK ? budget - CAPACITY_BUDGET_HOLDBACK : 0;
+            rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat - yF));
         } else {
             rStar = sRes;
         }

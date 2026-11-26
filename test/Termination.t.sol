@@ -674,12 +674,20 @@ contract TerminationTest is ForkFixture {
         _repriceVenue(BackingBound.mU(meta, ids) - _idle() - residual);
     }
 
+    /// @dev The loss past which the core closes a currency: the unreserved float plus the live
+    /// currencies' equity at exit value, read off `nav()`. A loss the Vault claim and the liquid
+    /// capacity cover sits inside it, and so does one that only the equity covers, which the raise
+    /// raises what it can of and leaves pending.
+    function _closeCeiling() internal view returns (uint256) {
+        return meta.nav() / 1e12 - meta.aResU();
+    }
+
     /// @dev The one state every happy-path test below starts from: the residual is one raw unit
-    /// past the point where BOTH guard halves are satisfied, so each is exercised at its own
-    /// boundary rather than by a loss so large that either would have opened the door.
+    /// past the loss the exit-value equity covers, so the door is exercised at its own boundary
+    /// rather than by a loss so large that any reading of it would have opened it.
     function _atTheDoor() internal returns (bytes32 id) {
         id = _terminable();
-        _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
+        _impairByResidual(_closeCeiling() + 1);
     }
 
     /// @notice The fiat-location P step at the termination door: the unwind credits the
@@ -776,17 +784,9 @@ contract TerminationTest is ForkFixture {
     /// by name with both numbers in the payload -- but stage 3a asks this VFE for exactly what
     /// canon's gauge says it can raise, so it never dips into the `Delta^max_R` reserve, is still
     /// "a functioning venue" (`:429`), and `realizeForLoss` is the instrument.
-    /// @dev ALONE IN THE REGISTRY THE SHARE IS THE WHOLE DEMAND, which is what makes this an
-    /// exact boundary rather than a coincidence: `liquidCapacityTotal()` is this entry's own
-    /// gauge, so `mulDiv(unmet, capacity, total)` is `unmet` to the unit and the predicate
-    /// reduces to `unmet > capacity`. The middle assertion measures that rather than assuming it,
-    /// and the registry-wide form of the same statement is pinned separately below.
-    /// @dev THE TWO PAYLOADS ARE ARITHMETICALLY LINKED, which is the point of asserting both:
-    /// `markYield` reports `(claim + capacity, claim)` and `terminate` reports
-    /// `(capacity, capacity)` -- the share it names is exactly the difference of the other two.
-    /// @dev Killed by: `<` in place of `<=` in the predicate, which opens the door on a demand the
-    /// gauge covers exactly; by restoring the superseded ceiled `residualDepth + Z_R`, which puts the
-    /// payload one whole formula away from this one.
+    /// @dev ALONE IN THE REGISTRY THE SHARE IS THE WHOLE DEMAND: `liquidCapacityTotal()` is this
+    /// entry's own gauge, so `mulDiv(unmet, capacity, total)` is `unmet` to the unit. The middle
+    /// assertion measures that rather than assuming it.
     function test_terminate_refusesWhileTheLiquidCapacityCoversTheResidual() public {
         bytes32 id = _terminable();
         uint256 claim = _vaultClaim(id);
@@ -807,56 +807,30 @@ contract TerminationTest is ForkFixture {
         assertFalse(meta.currency(id).terminated, "the raise left a venue that covers its share open");
     }
 
-    /// @dev THE OLD BOUNDARY, PINNED BY NAME: the exact residual the OLD guard refused at, which
-    /// this one admits. It weighed the whole `unmet` against `ceil((S^res_R + Z_R)/1e12)`, and
-    /// that figure over-states canon's gauge on two counts -- `r*` is the parked-fiat budget and
-    /// not Definition 8's bound, and the division ceils where the gauge floors. So at
-    /// `residual = claim + _supersededGauge(id)` the old predicate read "covered" and refused a
-    /// termination canon requires: the VFE cannot raise the last 1,168.60 dollars of that demand
-    /// without dipping into the `Delta^max_R` reserve, which is canon's trigger (`:429`).
-    /// @dev IT IS A CORRECTION AND NOT MERELY A LOOSENING, and the first two assertions are what
-    /// say so. The gap is not a rounding unit but the whole distance between two different
-    /// formulae, and a `removeDepth` sized off the old figure is one `liquidCapacity` has proved
-    /// infeasible -- `Realization.t.sol:test_liquidCapacity_stopsWhereTheOldCapacityWouldHaveOverdrawn`
-    /// is where that is measured against P8 itself.
-    /// @dev BOTH VERDICTS ARE COMPUTED FROM LIVE NUMBERS rather than asserted from the docblock:
-    /// the first is the old predicate `capacity >= unmet` evaluated on its own capacity, the
-    /// second is this one's. They disagree, and the call that follows settles which is in force.
-    /// @dev KILLED BY THE WHOLE OLD PREDICATE AND BY NEITHER HALF OF IT ALONE, MEASURED -- which is
-    /// itself worth recording. Restoring BOTH `Math.ceilDiv(residualDepth(id) + c.zR,
-    /// USDC_TO_WAD)` as the capacity AND the whole `unmet` as the demand reverts this call with
-    /// `LiquidCapacityCovers(50085966322, 50085966322)`, the old verdict verbatim (29 kills across
-    /// the suite). Restoring only the CAPACITY does not, because `_realizationShare` takes that
-    /// capacity as its argument -- an inflated capacity inflates the share with it and the
-    /// comparison survives (5 kills, none of them this). Restoring only the DEMAND does not
-    /// either: canon's gauge still fails to cover `unmet` here, which is the whole claim being
-    /// made (2 kills). The two errors were independent, so undoing one leaves the verdict right.
-    /// @dev AND NOT KILLED BY SWAPPING THE GAUGE FOR DEFINITION 8's BOUND ALONE.
-    /// `residualDepth(id) / USDC_TO_WAD` reads 40,115.966321 against a demand this test sizes at
-    /// 50,085.966322, so that mutation admits the termination too (MEASURED, 28 kills elsewhere).
-    /// The margin this test lives in is the PARKED arm `z*`, which the old form added to a bound that
-    /// already excludes it.
-    function test_terminate_admitsTheTerminationTheOldCapacityRefused() public {
+    /// @dev A loss past the liquid capacity but inside the exit-value equity is pending, not a close.
+    /// The room the equity leaves above the Vault claim is the superseded gauge
+    /// `ceil((S^res_R + Z_R)/1e12)`, up to rounding: that figure over-states what the pool can raise,
+    /// and it is what the raise no longer closes on.
+    function test_terminate_aLossPastTheCapacityButInsideTheEquityStaysPending() public {
         bytes32 id = _terminable();
         uint256 claim = _vaultClaim(id);
-        uint256 overstated = _supersededGauge(id);
-        _impairByResidual(claim + overstated);
         uint256 capacity = _capacity(id);
-        uint256 share = meta.realizationShare(id);
+        uint256 room = _closeCeiling() - claim;
+        assertGt(room, capacity, "the equity leaves more room above the claim than the pool can raise");
+        assertApproxEqAbs(room, _supersededGauge(id), 2, "and the room is the superseded gauge, up to rounding");
+        _impairByResidual(claim + capacity + 1);
 
-        assertGe(overstated, share, "the old predicate read this demand as covered, and refused");
-        assertGt(share, capacity, "canon's gauge does not cover the same demand, so the venue must close");
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
 
-        uint256 take = _close(id);
-
-        assertTrue(meta.currency(id).terminated, "and the door the old guard held shut is open");
-        assertGt(take, 0, "with the Vault's share really collapsing to the float");
+        assertFalse(meta.currency(id).terminated, "a loss one unit past the capacity closes nothing");
+        assertApproxEqAbs(realized, capacity, 1, "the pool raised what it could");
+        assertGt(unmet, 0, "and the unit it could not raise is pending");
     }
 
-    /// @dev One raw unit past that boundary and the door opens. Sized at exactly `+1` so the
-    /// strict inequality in `share <= capacity` is pinned rather than a loss large enough to
-    /// pass any reading of it.
-    function test_terminate_opensOneUnitPastTheLiquidCapacity() public {
+    /// @dev One raw unit past the loss the exit-value equity covers and the door opens. Sized at
+    /// exactly `+1` so the strict inequality against the equity is pinned rather than a loss large
+    /// enough to pass any reading of it.
+    function test_terminate_opensOneUnitPastTheExitEquity() public {
         bytes32 id = _atTheDoor();
         assertFalse(meta.currency(id).terminated, "not vacuous: the flag is unset before the call");
 
@@ -864,6 +838,19 @@ contract TerminationTest is ForkFixture {
 
         assertTrue(meta.currency(id).terminated, "the flag is set, and only here");
         assertGt(take, 0, "and the Vault's share really collapsed to the float");
+    }
+
+    /// @dev At exactly the loss the equity covers the door stays shut, which is the other side of the
+    /// boundary above: the raise places what the pool can give up and the rest stays pending.
+    function test_terminate_refusesAtTheExitEquity() public {
+        bytes32 id = _terminable();
+        _impairByResidual(_closeCeiling());
+
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+
+        assertFalse(meta.currency(id).terminated, "a loss the equity covers closes nothing");
+        assertGt(realized, 0, "the pool raised what it could");
+        assertGt(unmet, 0, "and the rest is pending");
     }
 
     /// @dev THE PURSE LEAVES WITH THE REST OF `NAV_LP`, AND THIS IS THE TEST THAT SAYS SO. `C_U`
@@ -1007,44 +994,45 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(live).terminated, "and the sibling the flattened denominator closed with it");
     }
 
-    /// @dev CASE A, PINNED: ONE CALL LEAVES THE BOOKS SQUARE AFTER A FORCED CLOSE. This is the
-    /// property the PR body rests on, and it rests on a measurement, so it is asserted here to the
-    /// raw unit rather than described. Before the shared entry it took three transactions -- raise, then mark --
-    /// and the gap stood at 51,018.00 in between with the float holding 51,570.63 against custody of
-    /// 11,064.63. The mark inside the shared entry closes that window: the raise books what it
-    /// raises, the close marks ahead of the lock, and the junior float absorbs the rest.
-    /// @dev THE FOLLOW-UP MARK IS ASSERTED TO BE A NO-OP, which is the other half of the claim: if
-    /// anything were left unbooked, the next mark would find it.
-    /// @dev THE FLOAT AND `navL` NOW AGREE, AND THE 500.00 BETWEEN THEIR OLD FIGURES IS THE RULING.
-    /// Before 2026-10-08 the float stood at 552.63 while `navL` read 1,052.63: the difference was
-    /// the closed entry's parked mark `V_R(Z_R)`, left in its escrow for claims to release and
-    /// counted by `navL` as vault equity the float could not draw. Release at the touch moves it to
-    /// the float, so both read 1,052.63 -- one raw unit under the old `navL`, which is what the
-    /// user claim's ceiling costs the Vault.
+    /// @dev A FORCED CLOSE LANDS PAST THE EXIT-VALUE EQUITY, SO THE VAULT IS SPENT AND A REMAINDER IS LEFT. The
+    /// raise books what it raises, the close marks ahead of the lock and the take lands in the float, but the
+    /// loss stands one raw unit past the equity, and the lock pays the circulating fiat at the spot rate, which
+    /// is above its exit value. The float holds what the take left, the custody bound refuses it while the
+    /// unbooked loss is larger, and the next mark spends it and leaves the gap between the spot value and the
+    /// exit value of the circulating fiat, plus the exercise's own unit, for the senior stages.
+    /// @dev THE FLOAT AND `navL` AGREE AFTER THE CLOSE: the closed entry's parked mark is released to the float
+    /// at the touch, so both read 1,052.63 -- one raw unit under the old `navL`, which is what the user claim's
+    /// ceiling costs the Vault.
     uint256 internal constant AU_AFTER_FORCED_CLOSE = 1_052_631_578;
     uint256 internal constant NAVL_AFTER_FORCED_CLOSE = 1_052_631_578;
+    // The loss left unbooked at the close: the part of the loss past the pool's capacity that no stage had
+    // booked, USDC (6 decimals)
+    uint256 internal constant GAP_AFTER_FORCED_CLOSE = 1_168_597_901;
 
-    function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
+    function test_realizeForLoss_aForcedCloseSpendsTheVaultAndLeavesTheSpotGap() public {
         bytes32 id = _atTheDoor();
         assertEq(
-            _mU(id) - _valueAum(), 110935368421, "the gap the fixture opens, 10,000 wider: the Issuer's tenth is float"
+            _mU(id) - _valueAum(), 112103966321, "the gap the fixture opens, 10,000 wider: the Issuer's tenth is float"
         );
+        // What the lock gives the circulating fiat above its exit value: the spot NAV falls short of the exit NAV
+        // by it
+        uint256 spotGap = meta.nav() / 1e12 - meta.navL();
 
         keeper.realizeForLoss();
 
-        assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
-        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 100,935.37 to a single raw unit");
-        assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE, "the float absorbed the rest, junior-first");
-        assertEq(meta.navL(), NAVL_AFTER_FORCED_CLOSE, "and the spot NAV fell to what the junior claim is worth");
-        assertEq(meta.maxDraw(), AU_AFTER_FORCED_CLOSE - 1, "the custody bound withholds the unbooked unit");
+        assertTrue(meta.currency(id).terminated, "the raise closed what the equity could not cover");
+        assertEq(_mU(id) - _valueAum(), GAP_AFTER_FORCED_CLOSE, "the loss past the pool's capacity is still unbooked");
+        assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE, "the float holds what the take left");
+        assertEq(meta.navL(), NAVL_AFTER_FORCED_CLOSE, "and the spot NAV is that float");
+        assertEq(meta.maxDraw(), 0, "the custody bound refuses the float while the unbooked loss is larger");
 
-        // THE LAST UNIT IS THE EXERCISE'S OWN 6-dp RESIDUE, not an unbooked loss: the touch floors
-        // a WAD exercise into 6-dp dollars and `C_U` carries the documented upward bias of under one
-        // raw unit. The next mark books it, and finds nothing else.
+        // The next mark spends the float. What stands after it is the spot gap, one unit over: the exercise's own
+        // 6-dp residue.
         assertEq(keeper.markYield(), 0, "and a follow-up mark finds no gain to recognize");
-        assertEq(_mU(id), _valueAum(), "the books are square to the unit");
-        assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE - 1, "the float paid that unit too");
-        assertEq(meta.maxDraw(), meta.aU(), "so the bound is slack: nothing is unbooked");
+        assertEq(meta.aU(), 0, "the float paid what it could");
+        assertApproxEqAbs(
+            _mU(id) - _valueAum(), spotGap, 2, "and the rest is the spot gap, which the lock crystallizes"
+        );
     }
 
     /// @dev AND IT IS THE MARK'S OWN ARITHMETIC, NOT A BLANKET CAP. The ceiling is the float less
@@ -3169,8 +3157,11 @@ contract TerminationTest is ForkFixture {
     /// mis-cites). This is the one door of the eight that would
     /// SUCCEED without the guard -- the float is non-empty and a closed VFE's hub takes a credit
     /// as readily as a live one's -- so it is the refusal that is provably not its arguments.
+    /// @dev Closed through the declared door: a forced close at the exit-value equity spends the whole
+    /// float, so only a declared one leaves a float for the push to draw.
     function test_pushToHub_refusesATerminatedVfe() public {
-        bytes32 id = _terminated();
+        bytes32 id = _terminable();
+        _declare(id);
         assertGt(meta.maxDraw(), 1e6, "not vacuous: the float really could fund this push");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));

@@ -7,19 +7,21 @@ interface IRealizer {
     /// @dev Emitted by realizeForLoss, and by markYield when its loss escalates
     /// @param residual The unbooked loss at the call, in USDC 6 dp
     /// @param realized The amount raised from positions and written down, in USDC 6 dp
-    /// @param unmet The part of the loss no live currency could cover, in USDC 6 dp
+    /// @param unmet The part of the loss the live currencies could not raise, in USDC 6 dp
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
-    /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
-    /// unwind depth and terminate currencies
+    /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss
     /// @return y The gain recognized, in USDC 6 dp
     function markYield() external returns (uint256 y);
 
     /// @notice Pulls depth out of every live currency, pro rata, until the AYC loss is covered
-    /// @dev VifiKeeper only
+    /// @dev VifiKeeper only. Raises what the pools can give up now. A currency is terminated only when the
+    /// loss passes the unreserved float plus the live currencies' equity at exit value, read before the
+    /// pulls. A loss that equity covers but the pools could not raise stays pending, and the vault refuses
+    /// share operations until a later mark places it or the venue recovers
     /// @return realized The amount raised and written down, in USDC 6 dp
-    /// @return unmet The part of the loss no live currency could cover, in USDC 6 dp
+    /// @return unmet The part of the loss the live currencies could not raise, in USDC 6 dp
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);
 
     /// @notice Returns what the AYC position at venue was worth at its last mark
