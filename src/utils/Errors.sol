@@ -49,6 +49,7 @@ library Errors {
     error AYCAdapter__ZeroUsdc();
     error AYCAdapter__PaymentMismatch(uint256 expected, uint256 received);
     error AYCAdapter__WithdrawFrictionExceeded(uint256 usdcOut, uint256 consumed);
+    error AYCAdapter__DepositFrictionExceeded(uint256 usdcIn, uint256 friction);
 
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();

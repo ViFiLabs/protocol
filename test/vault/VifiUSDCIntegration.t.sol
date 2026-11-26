@@ -132,8 +132,30 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         uint256 reservedBefore = core.aResU();
         assertEq(reservedBefore, floatBefore, "the loss spared the reservation and took the free float");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1e6, 0));
+        // The venue's quote stays at the marked loss, so the deposit is credited nothing and the adapter refuses it
+        // before the core can charge the reserved float.
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__DepositFrictionExceeded.selector, 1e6, 1e6));
         core.deployIdle(address(adapter), 1e6);
+
+        assertEq(core.aU(), floatBefore);
+        assertEq(core.aResU(), reservedBefore);
+    }
+
+    /// @dev A deposit of two raw units is inside the adapter's tolerance, so the adapter takes it. The venue's quote
+    /// stays at the marked loss, so the whole deposit is friction, and the core refuses to charge it to a float that
+    /// the reservation holds.
+    function test_deployIdle_toleratedFrictionCannotChargeTheReservedFloatAfterAMarkedLoss() public {
+        _fillFloat();
+        vm.prank(lp);
+        core.reserveFloat(900e6);
+        _loss(300e6);
+        keeper.markYield();
+        uint256 floatBefore = core.aU();
+        uint256 reservedBefore = core.aResU();
+        assertEq(reservedBefore, floatBefore, "the loss spared the reservation and took the free float");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 2, 0));
+        core.deployIdle(address(adapter), 2);
 
         assertEq(core.aU(), floatBefore);
         assertEq(core.aResU(), reservedBefore);

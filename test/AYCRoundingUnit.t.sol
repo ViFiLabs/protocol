@@ -5,7 +5,11 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
-import {AYC_ROUNDING_UNIT, AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
+import {
+    AYC_DEPOSIT_FRICTION_MAX,
+    AYC_ROUNDING_UNIT,
+    AYC_WITHDRAW_FRICTION_MAX
+} from "src/interfaces/IBaseAYCAdapter.sol";
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
@@ -16,12 +20,16 @@ import {FractionalQuoteAYCAdapter, OverRoundedAYCAdapter, AycMarkOrderHarness} f
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
-/// @dev Reads the adapter's own withdrawal tolerance, which is internal to it.
+/// @dev Reads the adapter's own deposit and withdrawal tolerances, which are internal to it.
 contract WithdrawToleranceProbe is FaultyAYCAdapter {
     constructor(address _core, address _usdc) FaultyAYCAdapter(_core, _usdc) {}
 
     function tolerance() external pure returns (uint256) {
         return WITHDRAW_FRICTION_MAX;
+    }
+
+    function depositTolerance() external pure returns (uint256) {
+        return DEPOSIT_FRICTION_MAX;
     }
 }
 
@@ -44,6 +52,12 @@ contract AYCRoundingUnitTest is Test {
         assertEq(AYC_ROUNDING_UNIT, 1, "one raw USDC unit");
         assertEq(AYC_ROUNDING_DUST, AYC_ROUNDING_UNIT, "the pricing dust is the declared unit");
         assertEq(AYC_WITHDRAW_FRICTION_MAX, AYC_ROUNDING_UNIT + 1, "a part pull may consume one unit more");
+        assertEq(AYC_DEPOSIT_FRICTION_MAX, AYC_ROUNDING_UNIT + 1, "a deposit may credit one unit less");
+    }
+
+    function test_adapters_depositToleranceIsTheSharedConstant() public {
+        WithdrawToleranceProbe probe = new WithdrawToleranceProbe(address(this), address(asset));
+        assertEq(probe.depositTolerance(), AYC_DEPOSIT_FRICTION_MAX);
     }
 
     function test_adapters_withdrawToleranceIsTheSharedConstant() public {
@@ -123,6 +137,44 @@ contract AYCRoundingUnitTest is Test {
             venue.withdrawExact(1e6, address(this));
         } else {
             assertEq(venue.withdrawExact(1e6, address(this)), 1e6 + loss);
+        }
+    }
+
+    function test_deposit_frictionAtTheToleranceIsAllowed() public {
+        (WithdrawToleranceProbe venue, MockUSDC usdc) = _funded();
+        venue.setDepositLoss(AYC_DEPOSIT_FRICTION_MAX);
+        usdc.mint(address(this), 1e6);
+        usdc.approve(address(venue), 1e6);
+        venue.deposit(1e6);
+        assertEq(venue.principal(), 101e6);
+        assertEq(venue.valuationInUSDC(), 101e6 - AYC_DEPOSIT_FRICTION_MAX);
+    }
+
+    function test_deposit_frictionOneAboveTheToleranceReverts() public {
+        (WithdrawToleranceProbe venue, MockUSDC usdc) = _funded();
+        venue.setDepositLoss(AYC_DEPOSIT_FRICTION_MAX + 1);
+        usdc.mint(address(this), 1e6);
+        usdc.approve(address(venue), 1e6);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.AYCAdapter__DepositFrictionExceeded.selector, 1e6, AYC_DEPOSIT_FRICTION_MAX + 1
+            )
+        );
+        venue.deposit(1e6);
+    }
+
+    function test_fuzz_deposit_passesExactlyUpToTheTolerance(uint256 loss) public {
+        loss = bound(loss, 0, 2 * AYC_DEPOSIT_FRICTION_MAX);
+        (WithdrawToleranceProbe venue, MockUSDC usdc) = _funded();
+        venue.setDepositLoss(loss);
+        usdc.mint(address(this), 1e6);
+        usdc.approve(address(venue), 1e6);
+        if (loss > AYC_DEPOSIT_FRICTION_MAX) {
+            vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__DepositFrictionExceeded.selector, 1e6, loss));
+            venue.deposit(1e6);
+        } else {
+            venue.deposit(1e6);
+            assertEq(venue.valuationInUSDC(), 101e6 - loss);
         }
     }
 

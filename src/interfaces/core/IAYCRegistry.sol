@@ -65,7 +65,9 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap, while the
     /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
     /// never the venue's valuation, so a donation to the venue cannot loosen it. The first deposit into
-    /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer
+    /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer.
+    /// Reverts when the venue credits more than two raw units less than amount, so the float never pays
+    /// a larger shortfall; the Allocator deploys into another venue instead
     /// @param venue The venue's adapter
     /// @param amount The USDC to deposit, in USDC 6 dp
     function deployIdle(address venue, uint256 amount) external;

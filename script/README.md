@@ -261,7 +261,9 @@ LP share vault. `deploy-ayc-adapter` deploys an `ERC4626Adapter` over `VENUE` (a
 `deploy-currency-hooks`). The zero address uses the network default (Morpho on Base mainnet). Any
 other `VENUE` must be listed in `[ayc.venues.<chainId>].approved` in `config.toml`, because the
 adapter gives its venue an unlimited USDC approval: a new venue is a reviewed release. A venue must
-have code and settle in the core's USDC token. `propose-list-adapter` refuses an adapter whose core
+have code, settle in the core's USDC token, and take a deposit at par: `previewDeposit(1e6)` must return at
+least `1e6`, so a share unit is worth at most one raw USDC. A venue that charges a deposit or withdrawal fee is
+not supported. `propose-list-adapter` refuses an adapter whose core
 is not `CORE` or whose venue is neither the default nor listed. `VAULT=` still works as an alias
 for `VENUE=` for one release.
 

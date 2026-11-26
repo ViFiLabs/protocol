@@ -7,13 +7,18 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 uint256 constant AYC_ROUNDING_UNIT = 1;
 // A part pull may consume one raw unit more than it pays, because the venue value is read before and after it.
 uint256 constant AYC_WITHDRAW_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
+// A deposit may credit this many raw units less than it sends. Morpho Prime loses at most one, sUSDS at most two.
+uint256 constant AYC_DEPOSIT_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
 
 /// @notice Interface for an AYC venue adapter: the core deposits USDC into a yield venue through it and
 /// withdraws exact USDC amounts back
 interface IBaseAYCAdapter {
     /// @notice Pulls usdcIn USDC from the core and deposits it into the venue
-    /// @dev Core only; the core approves the adapter first. Adds usdcIn to the cost basis. The venue can
-    /// deliver less value than usdcIn; the core measures that from valuationInUSDC after the call
+    /// @dev Core only; the core approves the adapter first. Adds usdcIn to the cost basis. Reverts, undoing the
+    /// whole deposit, when the venue credits more than two raw USDC units less than usdcIn. A venue is
+    /// supported only if it takes a deposit at par: a share unit worth at most one raw USDC, no deposit or
+    /// withdrawal fee, and total assets far above the exposure cap. A venue that charges a fee is refused
+    /// by this check
     /// @param usdcIn The amount, in USDC 6 dp
     function deposit(uint256 usdcIn) external;
 
