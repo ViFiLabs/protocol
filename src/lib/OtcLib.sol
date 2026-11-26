@@ -46,6 +46,7 @@ library OtcLib {
     uint256 private constant BLOCK_SHIFT = 192;
     uint256 private constant TIME_SHIFT = 224;
 
+    // A linked library has no storage base to hold its state, so the namespaced struct sits here.
     /// @custom:storage-location erc7201:vifi.storage.OtcLib
     struct OtcStorage {
         mapping(bytes32 ccy => uint256 word) snapshotOf;
