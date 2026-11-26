@@ -481,9 +481,7 @@ contract OtcTest is OtcDeskFixture {
                 floorZFWad: floorZFWad,
                 zF: c.zF,
                 gamma: c.gamma,
-                premiumLimit: p,
-                rate: 0,
-                pRNow: 0,
+                price: p,
                 amountWad: usdIn,
                 totalShares: totalShares,
                 alphaBps: c.alphaBps
@@ -524,7 +522,7 @@ contract OtcTest is OtcDeskFixture {
         if (fiatIn == 0) return (0, want);
         uint256 p = _street(ccy);
 
-        want = _referenceReverse(c.hU, c.gamma, p, 0, type(uint256).max, fiatIn, totalShares, c.alphaBps);
+        want = _referenceReverse(c.hU, c.gamma, p, fiatIn, totalShares, c.alphaBps);
         assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this fiatIn");
         assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
     }
@@ -532,7 +530,7 @@ contract OtcTest is OtcDeskFixture {
     /// @dev Shared shape for `_referenceForward` and `_referenceForwardExactOut`'s FFI arguments, passed by
     /// reference (one memory pointer) rather than 13 scalar parameters so the call site stays under the
     /// stack-too-deep ceiling `forge coverage` hits with `viaIR` off. `amountWad` is `usdIn` for a forward fill,
-    /// `ftOutTarget` for a forward exact-out fill. The reference prices at `rate + premiumLimit`
+    /// `ftOutTarget` for a forward exact-out fill. The reference clears at `price`, WAD
     struct OtcReferenceParams {
         uint256 provisionWad;
         uint256 oR;
@@ -541,9 +539,7 @@ contract OtcTest is OtcDeskFixture {
         uint256 floorZFWad;
         uint256 zF;
         uint256 gamma;
-        uint256 premiumLimit;
-        uint256 rate;
-        uint256 pRNow;
+        uint256 price;
         uint256 amountWad;
         uint256 totalShares;
         uint256 alphaBps;
@@ -551,7 +547,7 @@ contract OtcTest is OtcDeskFixture {
 
     /// @dev The forward reference over FFI, ABI-decoded as the six words it prints.
     function _referenceForward(OtcReferenceParams memory p) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](17);
+        string[] memory inputs = new string[](14);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "forward";
@@ -562,13 +558,10 @@ contract OtcTest is OtcDeskFixture {
         inputs[7] = vm.toString(p.floorZFWad);
         inputs[8] = vm.toString(p.zF);
         inputs[9] = vm.toString(p.gamma);
-        inputs[10] = vm.toString(p.premiumLimit);
-        inputs[11] = vm.toString(p.rate);
-        inputs[12] = vm.toString(p.pRNow);
-        inputs[13] = vm.toString(uint256(0)); // isStale: always live in this grid
-        inputs[14] = vm.toString(p.amountWad);
-        inputs[15] = vm.toString(p.totalShares);
-        inputs[16] = vm.toString(p.alphaBps);
+        inputs[10] = vm.toString(p.price);
+        inputs[11] = vm.toString(p.amountWad);
+        inputs[12] = vm.toString(p.totalShares);
+        inputs[13] = vm.toString(p.alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
@@ -576,26 +569,21 @@ contract OtcTest is OtcDeskFixture {
     function _referenceReverse(
         uint256 hU,
         uint256 gamma,
-        uint256 premiumLimit,
-        uint256 rate,
-        uint256 pRNow,
+        uint256 price,
         uint256 fiatIn,
         uint256 totalShares,
         uint256 alphaBps
     ) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](12);
+        string[] memory inputs = new string[](9);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "reverse";
         inputs[3] = vm.toString(hU);
         inputs[4] = vm.toString(gamma);
-        inputs[5] = vm.toString(premiumLimit);
-        inputs[6] = vm.toString(rate);
-        inputs[7] = vm.toString(pRNow);
-        inputs[8] = vm.toString(uint256(0)); // isStale: always live in this grid
-        inputs[9] = vm.toString(fiatIn);
-        inputs[10] = vm.toString(totalShares);
-        inputs[11] = vm.toString(alphaBps);
+        inputs[5] = vm.toString(price);
+        inputs[6] = vm.toString(fiatIn);
+        inputs[7] = vm.toString(totalShares);
+        inputs[8] = vm.toString(alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
@@ -662,9 +650,7 @@ contract OtcTest is OtcDeskFixture {
                 floorZFWad: 0.25e18,
                 zF: c.zF,
                 gamma: c.gamma,
-                premiumLimit: p,
-                rate: 0,
-                pRNow: 0,
+                price: p,
                 amountWad: ftOutTarget,
                 totalShares: totalShares,
                 alphaBps: c.alphaBps
@@ -677,7 +663,7 @@ contract OtcTest is OtcDeskFixture {
 
     /// @dev The forward-exact-out reference over FFI, ABI-decoded as the six words it prints.
     function _referenceForwardExactOut(OtcReferenceParams memory p) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](17);
+        string[] memory inputs = new string[](14);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "forward_exact_out";
@@ -688,13 +674,10 @@ contract OtcTest is OtcDeskFixture {
         inputs[7] = vm.toString(p.floorZFWad);
         inputs[8] = vm.toString(p.zF);
         inputs[9] = vm.toString(p.gamma);
-        inputs[10] = vm.toString(p.premiumLimit);
-        inputs[11] = vm.toString(p.rate);
-        inputs[12] = vm.toString(p.pRNow);
-        inputs[13] = vm.toString(uint256(0)); // isStale: always live
-        inputs[14] = vm.toString(p.amountWad);
-        inputs[15] = vm.toString(p.totalShares);
-        inputs[16] = vm.toString(p.alphaBps);
+        inputs[10] = vm.toString(p.price);
+        inputs[11] = vm.toString(p.amountWad);
+        inputs[12] = vm.toString(p.totalShares);
+        inputs[13] = vm.toString(p.alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
@@ -717,8 +700,7 @@ contract OtcTest is OtcDeskFixture {
 
         deal(address(c.ft), address(router), c.ft.totalSupply()); // ample: pays what the swap owes
         uint256 p = _street(id4);
-        uint256[6] memory want =
-            _referenceReverseExactOut(c.hU, c.gamma, p, 0, type(uint256).max, usdcOutTarget, totalShares, c.alphaBps);
+        uint256[6] memory want = _referenceReverseExactOut(c.hU, c.gamma, p, usdcOutTarget, totalShares, c.alphaBps);
         assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this usdcOut");
         assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
         assertEq(want[4], usdcOutTarget, "not vacuous: the reference predicts the OTC leg alone meets the target");
@@ -744,26 +726,21 @@ contract OtcTest is OtcDeskFixture {
     function _referenceReverseExactOut(
         uint256 hU,
         uint256 gamma,
-        uint256 premiumLimit,
-        uint256 rate,
-        uint256 pRNow,
+        uint256 price,
         uint256 usdcOutTarget,
         uint256 totalShares,
         uint256 alphaBps
     ) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](12);
+        string[] memory inputs = new string[](9);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "reverse_exact_out";
         inputs[3] = vm.toString(hU);
         inputs[4] = vm.toString(gamma);
-        inputs[5] = vm.toString(premiumLimit);
-        inputs[6] = vm.toString(rate);
-        inputs[7] = vm.toString(pRNow);
-        inputs[8] = vm.toString(uint256(0)); // isStale: always live
-        inputs[9] = vm.toString(usdcOutTarget);
-        inputs[10] = vm.toString(totalShares);
-        inputs[11] = vm.toString(alphaBps);
+        inputs[5] = vm.toString(price);
+        inputs[6] = vm.toString(usdcOutTarget);
+        inputs[7] = vm.toString(totalShares);
+        inputs[8] = vm.toString(alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 

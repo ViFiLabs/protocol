@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Differential reference for src/lib/OtcLib.sol's exact-in fills.
+"""Differential reference for src/lib/OtcLib.sol's fills, given the clearing price.
 
-Mirrors `_tryForward`/`_bookForward` and `_tryReverse`/`_bookReverse`
-(OtcLib.sol) and `CoreLib.splitFee`/`CoreLib.pR`, on exact integer arithmetic:
-every OtcLib quantity is a floor of an integer ratio, never an irrational
-root, so this replays the contract's own composition rather than
+Mirrors `_fillForward`/`_bookForward` and `_fillReverse`/`_bookReverse`
+(OtcLib.sol) and `CoreLib.splitFee`, on exact integer arithmetic: every
+OtcLib quantity is a floor or a ceiling of an integer ratio, never an
+irrational root, so this replays the contract's own composition rather than
 approximating it. Reuses `genesis_math.py`'s construction for the Z_F floor
 level, since `OtcLib._floorZF` recomputes genesis from the registration
 parameters exactly as that reference already verifies independently.
 
-The grid in `Otc.t.sol` drives the trigger always crossed and `is_stale`
-always false, since the fall-through branches (no premium, stale rate,
-trigger not crossed) are already covered by `Otc.t.sol`'s own
-`test_expansion_fallsThrough*` suite. This reference still models them (status
-1-3) so it stays a complete mirror of the contract's branch order, not a
-partial one tailored to the grid.
+The reference takes the clearing price as one input. Which price a door
+clears at, and whether it fills at all (the door price, the street and mint
+prices, the 10 bps band, the reverse mark, the stale and pending rate gates),
+is `OtcLib._quote`; `OtcPricing.t.sol` and `Otc.t.sol` test it. This reference
+checks what a fill does with a price: the cap, the floor margin, the fee, the
+split and the booked amounts. A price of zero is a fall-through.
 
 `tryForwardExactOut`/`tryReverseExactOut` are thin wrappers over the same two
 fills: they gross up a TARGET output into the `usdIn`/`fiatIn` that would
@@ -25,17 +25,15 @@ back to its ledger rather than handing it to the caller. `forward_exact_out`/
 `reverse_exact_out` below replay exactly that: the same `forward`/`reverse`
 call, then the same clip.
 
-Usage:
+Usage (price is the clearing price, WAD):
     otc_fill.py forward <provision> <genesisOr> <genesisPremium> <buffer> \
-        <floorZFWad> <zF> <gamma> <premiumLimit> <rate> <pR> <isStale 0|1> \
-        <usdIn> <totalShares> <alphaBps>
-    otc_fill.py reverse <hU> <gamma> <premiumLimit> <rate> <pR> \
-        <isStale 0|1> <fiatIn> <totalShares> <alphaBps>
+        <floorZFWad> <zF> <gamma> <price> <usdIn> <totalShares> <alphaBps>
+    otc_fill.py reverse <hU> <gamma> <price> <fiatIn> <totalShares> <alphaBps>
     otc_fill.py forward_exact_out <provision> <genesisOr> <genesisPremium> \
-        <buffer> <floorZFWad> <zF> <gamma> <premiumLimit> <rate> <pR> \
-        <isStale 0|1> <ftOut> <totalShares> <alphaBps>
-    otc_fill.py reverse_exact_out <hU> <gamma> <premiumLimit> <rate> <pR> \
-        <isStale 0|1> <usdcOut> <totalShares> <alphaBps>
+        <buffer> <floorZFWad> <zF> <gamma> <price> <ftOut> <totalShares> \
+        <alphaBps>
+    otc_fill.py reverse_exact_out <hU> <gamma> <price> <usdcOut> \
+        <totalShares> <alphaBps>
 
 Prints ABI-encoded (uint256[6]):
     [filled, fee, alphaShare, betaShare, otcFtOrOtcUsdc, status]
@@ -44,9 +42,7 @@ before computing the rest. `filled`/`fee`/`alphaShare`/`betaShare` are what
 the fill actually booked (unclipped); `otcFtOrOtcUsdc` is the exact-out
 door's own return, already clipped to the target.
 
-    status 1: no premium set (premiumLimit == 0)
-    status 2: a stale rate
-    status 3: the trigger is not crossed
+    status 1: no clearing price (price == 0), the door does not fill
     status 4: nothing fillable (filled == 0, the cap or the input is zero)
 """
 import sys
@@ -89,17 +85,10 @@ def _split_fee(fee, total_shares, alpha_bps):
     return alpha_share, beta_share
 
 
-def forward(
-    provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, premium_limit, rate, p_r, is_stale,
-    usd_in, total_shares, alpha_bps,
-):
-    if premium_limit == 0:
+def forward(provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, price, usd_in, total_shares, alpha_bps):
+    if price == 0:
         return (0, 0, 0, 0, 0, 1)
-    if is_stale:
-        return (0, 0, 0, 0, 0, 2)
-    p = rate + premium_limit
-    if p <= p_r:
-        return (0, 0, 0, 0, 0, 3)
+    p = price
 
     genesis_zf = _genesis_zf(provision, o_r, genesis_premium, buffer)
     floor_level = _floor(floor_zf_wad * genesis_zf, WAD)
@@ -117,14 +106,10 @@ def forward(
     return (filled, fee, alpha_share, beta_share, ft_out, 0)
 
 
-def reverse(h_u, gamma, premium_limit, rate, p_r, is_stale, fiat_in, total_shares, alpha_bps):
-    if premium_limit == 0:
+def reverse(h_u, gamma, price, fiat_in, total_shares, alpha_bps):
+    if price == 0:
         return (0, 0, 0, 0, 0, 1)
-    if is_stale:
-        return (0, 0, 0, 0, 0, 2)
-    p = rate + premium_limit
-    if p >= p_r:
-        return (0, 0, 0, 0, 0, 3)
+    p = price
 
     cap = _floor(p * h_u, 10**6)
     filled = fiat_in if fiat_in < cap else cap
@@ -139,23 +124,17 @@ def reverse(h_u, gamma, premium_limit, rate, p_r, is_stale, fiat_in, total_share
 
 
 def forward_exact_out(
-    provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, premium_limit, rate, p_r, is_stale,
-    ft_out, total_shares, alpha_bps,
+    provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, price, ft_out, total_shares, alpha_bps
 ):
-    if premium_limit == 0:
+    if price == 0:
         return (0, 0, 0, 0, 0, 1)
-    if is_stale:
-        return (0, 0, 0, 0, 0, 2)
-    p = rate + premium_limit
-    if p <= p_r:
-        return (0, 0, 0, 0, 0, 3)
+    p = price
 
     net_usd = _ceil(ft_out * 10**6, p)
     usd_in = _ceil(net_usd * WAD, WAD - gamma)
 
     filled, fee, alpha_share, beta_share, otc_ft, status = forward(
-        provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, premium_limit, rate, p_r, is_stale,
-        usd_in, total_shares, alpha_bps,
+        provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, price, usd_in, total_shares, alpha_bps
     )
     if status != 0:
         return (filled, fee, alpha_share, beta_share, otc_ft, status)
@@ -164,20 +143,16 @@ def forward_exact_out(
     return (filled, fee, alpha_share, beta_share, otc_ft, 0)
 
 
-def reverse_exact_out(h_u, gamma, premium_limit, rate, p_r, is_stale, usdc_out, total_shares, alpha_bps):
-    if premium_limit == 0:
+def reverse_exact_out(h_u, gamma, price, usdc_out, total_shares, alpha_bps):
+    if price == 0:
         return (0, 0, 0, 0, 0, 1)
-    if is_stale:
-        return (0, 0, 0, 0, 0, 2)
-    p = rate + premium_limit
-    if p >= p_r:
-        return (0, 0, 0, 0, 0, 3)
+    p = price
 
     grossed = _ceil(usdc_out * WAD, WAD - gamma)
     fiat_in = _ceil(grossed * p, 10**6)
 
     filled, fee, alpha_share, beta_share, otc_usdc, status = reverse(
-        h_u, gamma, premium_limit, rate, p_r, is_stale, fiat_in, total_shares, alpha_bps
+        h_u, gamma, price, fiat_in, total_shares, alpha_bps
     )
     if status != 0:
         return (filled, fee, alpha_share, beta_share, otc_usdc, status)
