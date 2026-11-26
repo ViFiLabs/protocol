@@ -402,115 +402,143 @@ contract VARQExactIOTest is VARQExactIOBase {
         }
     }
 
+    /// @dev The street price, `P_R + rho`
+    function _street(bytes32 cid) internal view returns (uint256) {
+        return _pR(core, cid) + _rho(core, cid);
+    }
+
+    /// @dev Opens the forward door in the next block, so the caller's own earlier purchase is not a move inside
+    /// the block the fill runs in. The desk refuses to open at a zero fee, so every OTC test runs on `idFee`
+    function _openForward(bytes32 cid) internal {
+        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + 2);
+        core.setOtcPrices(cid, _street(cid) / 2, 0);
+    }
+
+    /// @dev Opens the reverse door a block and a month later, with the rate kept fresh, so the reverse mark has
+    /// decayed past the fall the caller's own purchase caused
+    function _armReverse(bytes32 cid) internal {
+        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + 30 days);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
+        core.setOtcPrices(cid, 0, _street(cid) / 2);
+    }
+
+    /// @dev The fees both buckets have booked, USDC 6 dp
+    function _fees(bytes32 cid) internal view returns (uint256) {
+        DataTypes.Currency memory c = core.currency(cid);
+        return c.qU + c.bU;
+    }
+
     /// @notice A target the parked book covers fills OTC alone: nothing is minted, the vpAMM is not
     /// touched, the recipient gets exactly the target and the fill's surplus returns to `Z_F`.
     function test_otcForward_exactOutFillsWholeWithoutMinting() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        core.setOtcFloors(id, FLOOR_F25, 0);
-        uint256 supplyBefore = _ft(id).totalSupply();
+        _openForward(idFee);
+        core.setOtcFloors(idFee, FLOOR_F25, 0);
+        uint256 supplyBefore = _ft(idFee).totalSupply();
         vm.recordLogs();
-        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(100_000e18), alice);
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(idFee, int256(100_000e18), alice);
         (uint256 filled,) = _otcFill(vm.getRecordedLogs());
         assertEq(ftOut, 100_000e18, "exact output");
         assertEq(filled, usdcIn, "OTC filled the whole input");
-        assertEq(_ft(id).totalSupply(), supplyBefore, "nothing minted");
-        assertEq(_ft(id).balanceOf(alice), 100_000e18);
-        _assertBooks(id);
+        assertEq(_ft(idFee).totalSupply(), supplyBefore, "nothing minted");
+        assertEq(_ft(idFee).balanceOf(alice), 100_000e18);
+        _assertBooks(idFee);
     }
 
     /// @notice A target past the OTC cap fills the cap and sends the rest of the OUTPUT through the
     /// VARQ leg; the output is still exact and the input is the cap plus the VARQ leg's least gross.
     function test_otcForward_exactOutPartialFillSendsTheRestThroughVARQ() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        core.setOtcFloors(id, FLOOR_F25, 0);
+        _openForward(idFee);
+        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
-        uint256 supplyBefore = _ft(id).totalSupply();
+        uint256 supplyBefore = _ft(idFee).totalSupply();
         vm.recordLogs();
-        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(want), alice);
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(idFee, int256(want), alice);
         (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
         assertEq(ftOut, want, "exact output");
         assertGt(filled, 0, "OTC filled some");
         assertLt(otcFt, want, "and only some");
         assertLt(filled, usdcIn, "the rest of the input minted");
-        assertGt(_ft(id).totalSupply(), supplyBefore, "the VARQ leg minted");
-        _assertBooks(id);
+        assertGt(_ft(idFee).totalSupply(), supplyBefore, "the VARQ leg minted");
+        _assertBooks(idFee);
         vm.revertToState(snap);
-        _assertBoundedExactOut(id, want);
-    }
-
-    function _armReverse(bytes32 cid) internal {
-        core.setOtcPremiumLimit(cid, 1e18);
-        uint256 pRNow = _pR(core, cid);
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector, cid), abi.encode(pRNow / 10));
+        _assertBoundedExactOut(idFee, want);
     }
 
     /// @notice A USDC target the Hub covers fills OTC alone: no exercise, exactly `U*` paid, and the
-    /// fill's surplus returned to `H_U`, so the core's idle falls by exactly `U*`.
+    /// fill's surplus returned to `H_U`, so the core's idle falls by exactly `U*` and the Hub by the target
+    /// plus the fee the fill booked.
     function test_otcReverse_exactOutFillsWholeFromTheHub() public {
-        _stock(id, 5_000e6);
-        core.pushToHub(id, 20_000e6);
-        _armReverse(id);
-        uint256 rtBefore = core.currency(id).rt.totalSupply();
+        _stock(idFee, 5_000e6);
+        core.pushToHub(idFee, 20_000e6);
+        _armReverse(idFee);
+        uint256 rtBefore = core.currency(idFee).rt.totalSupply();
         uint256 idleBefore = _usdc(address(core));
-        uint256 hUBefore = core.currency(id).hU;
-        (uint256 ftIn, uint256 usdcOut) = caller.contractIO(id, int256(1_000e6), alice);
+        uint256 hUBefore = core.currency(idFee).hU;
+        uint256 feesBefore = _fees(idFee);
+        (uint256 ftIn, uint256 usdcOut) = caller.contractIO(idFee, int256(1_000e6), alice);
         assertEq(usdcOut, 1_000e6, "exact output");
         assertEq(_usdc(alice), 1_000e6);
-        assertEq(core.currency(id).rt.totalSupply(), rtBefore, "no exercise");
+        assertEq(core.currency(idFee).rt.totalSupply(), rtBefore, "no exercise");
         assertEq(idleBefore - _usdc(address(core)), 1_000e6, "idle falls by exactly the payout");
-        assertEq(hUBefore - core.currency(id).hU, 1_000e6, "the Hub paid exactly the gross (gamma = 0)");
+        assertEq(
+            hUBefore - core.currency(idFee).hU,
+            1_000e6 + _fees(idFee) - feesBefore,
+            "the Hub paid the payout and the fee"
+        );
         assertGt(ftIn, 0);
-        _assertBooks(id);
+        _assertBooks(idFee);
     }
 
     /// @notice A USDC target past the Hub's cap fills the cap OTC and exits the rest of the OUTPUT.
     function test_otcReverse_exactOutPartialFillExitsTheRest() public {
-        _stock(id, 5_000e6);
-        core.pushToHub(id, 10e6);
-        _armReverse(id);
-        uint256 rtBefore = core.currency(id).rt.totalSupply();
+        _stock(idFee, 5_000e6);
+        core.pushToHub(idFee, 10e6);
+        _armReverse(idFee);
+        uint256 rtBefore = core.currency(idFee).rt.totalSupply();
         vm.recordLogs();
-        (, uint256 usdcOut) = caller.contractIO(id, int256(500e6), alice);
+        (, uint256 usdcOut) = caller.contractIO(idFee, int256(500e6), alice);
         (uint256 filled,) = _otcFill(vm.getRecordedLogs());
         assertEq(usdcOut, 500e6, "exact output");
         assertEq(_usdc(alice), 500e6);
         assertGt(filled, 0, "OTC filled some");
-        assertLt(core.currency(id).rt.totalSupply(), rtBefore, "the rest was exercised");
-        _assertBooks(id);
+        assertLt(core.currency(idFee).rt.totalSupply(), rtBefore, "the rest was exercised");
+        _assertBooks(idFee);
     }
 
     /// @notice `Z_F` under its floor: the forward fill drains `Z_F`, so it does not route and the
     /// swap runs the VARQ path, in both modes. The reverse fill only raises `Z_F`, so no floor
     /// blocks it: it fills OTC in both modes and moves `Z_F` back up, still under the floor.
     function test_otc_zFUnderItsFloorBlocksOnlyTheForward() public {
-        _stock(id, 5_000e6);
-        core.pushToHub(id, 20_000e6);
-        core.setOtcPremiumLimit(id, 1e21);
-        swapper.expand(id, -int256(1_000e6), address(swapper)); // an OTC sell-down out of `Z_F`
-        core.setOtcFloors(id, 1e18, 0); // the whole genesis book, which the sell-down went under
-        uint256 floorLevel = _floorZFLevel(id);
-        assertLt(core.currency(id).zF, floorLevel, "not vacuous: Z_F is under its floor");
+        _stock(idFee, 5_000e6);
+        core.pushToHub(idFee, 20_000e6);
+        _openForward(idFee);
+        swapper.expand(idFee, -int256(1_000e6), address(swapper)); // an OTC sell-down out of `Z_F`
+        core.setOtcFloors(idFee, 1e18, 0); // the whole genesis book, which the sell-down went under
+        uint256 floorLevel = _floorZFLevel(idFee);
+        assertLt(core.currency(idFee).zF, floorLevel, "not vacuous: Z_F is under its floor");
 
-        assertGt(_fmr(id), _pR(core, id), "not vacuous: the forward trigger is crossed");
-        _assertVARQExpansion(-int256(1_000e6));
-        _assertVARQExpansion(int256(100_000e18));
+        assertGt(core.otc(idFee).pFwd, 0, "not vacuous: the forward door is open");
+        _assertVARQExpansion(idFee, -int256(1_000e6));
+        _assertVARQExpansion(idFee, int256(100_000e18));
 
-        IERC20 ft = _ft(id);
+        IERC20 ft = _ft(idFee);
         vm.prank(address(caller));
         ft.transfer(address(swapper), 2_000_000e18);
-        _armReverse(id);
-        assertLt(_fmr(id), _pR(core, id), "not vacuous: the reverse trigger is crossed");
+        _armReverse(idFee);
+        assertGt(core.otc(idFee).pRev, 0, "not vacuous: the reverse door is open");
         int256[2] memory amounts = [-int256(1_000e18), int256(10e6)];
         for (uint256 j = 0; j < 2; j++) {
-            uint256 zFBefore = core.currency(id).zF;
+            uint256 zFBefore = core.currency(idFee).zF;
             assertLt(zFBefore, floorLevel, "not vacuous: still under the floor");
             vm.recordLogs();
-            swapper.contract_(id, amounts[j], alice);
+            swapper.contract_(idFee, amounts[j], alice);
             (uint256 filled,) = _otcFill(vm.getRecordedLogs());
             assertGt(filled, 0, "the buy-back fills OTC under the floor");
-            assertEq(core.currency(id).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
-            _assertBooks(id);
+            assertEq(core.currency(idFee).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
+            _assertBooks(idFee);
         }
     }
 
@@ -518,75 +546,74 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// Z_R`, canon's genesis `Z_R` is zero, and no fill moves `Z_R`. Both fills route OTC in both
     /// modes at the highest `floorZR` the setter admits.
     function test_otc_positiveZRFloorDisablesNeitherDirection() public {
-        _stock(id, 5_000e6);
-        core.pushToHub(id, 20_000e6);
-        core.setOtcFloors(id, 0, 1e18);
-        assertEq(core.otc(id).floorZR, 1e18, "not vacuous: the R dial is at its cap");
+        _stock(idFee, 5_000e6);
+        core.pushToHub(idFee, 20_000e6);
+        core.setOtcFloors(idFee, 0, 1e18);
+        assertEq(core.otc(idFee).floorZR, 1e18, "not vacuous: the R dial is at its cap");
 
-        core.setOtcPremiumLimit(id, 1e21);
+        _openForward(idFee);
         int256[2] memory fwd = [-int256(1_000e6), int256(100_000e18)];
         for (uint256 j = 0; j < 2; j++) {
-            uint256 zRBefore = core.currency(id).zR;
+            uint256 zRBefore = core.currency(idFee).zR;
             vm.recordLogs();
-            swapper.expand(id, fwd[j], address(swapper));
+            swapper.expand(idFee, fwd[j], address(swapper));
             (uint256 filled,) = _otcFill(vm.getRecordedLogs());
             assertGt(filled, 0, "the forward fills OTC");
-            assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
-            _assertBooks(id);
+            assertEq(core.currency(idFee).zR, zRBefore, "and does not move Z_R");
+            _assertBooks(idFee);
         }
 
-        IERC20 ft = _ft(id);
+        IERC20 ft = _ft(idFee);
         vm.prank(address(caller));
         ft.transfer(address(swapper), 2_000_000e18);
-        _armReverse(id);
+        _armReverse(idFee);
         int256[2] memory rev = [-int256(1_000e18), int256(10e6)];
         for (uint256 j = 0; j < 2; j++) {
-            uint256 zRBefore = core.currency(id).zR;
+            uint256 zRBefore = core.currency(idFee).zR;
             vm.recordLogs();
-            swapper.contract_(id, rev[j], alice);
+            swapper.contract_(idFee, rev[j], alice);
             (uint256 filled,) = _otcFill(vm.getRecordedLogs());
             assertGt(filled, 0, "the reverse fills OTC");
-            assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
-            _assertBooks(id);
+            assertEq(core.currency(idFee).zR, zRBefore, "and does not move Z_R");
+            _assertBooks(idFee);
         }
     }
 
     /// @notice The `Z_F` floor clips the forward fill exactly at the cap `(Z_F - floor - slack)`
-    /// priced back through `p` and the fee, in both modes and at both fees. The fill leaves the
-    /// book at or above its floor, within the held-back slack and one raw unit of rounding, and a
-    /// request the book above the floor covers still fills whole.
+    /// priced back through `p` and the fee, in both modes. The fill leaves the book at or above its
+    /// floor, within the held-back slack and one raw unit of rounding, and a request the book above
+    /// the floor covers still fills whole.
     function test_otcForward_clipsExactlyAtTheZFFloor() public {
-        for (uint256 i = 0; i < 2; i++) {
-            bytes32 cid = _pick(i == 1);
-            core.setOtcPremiumLimit(cid, 1e21);
-            core.setOtcFloors(cid, FLOOR_F25, 0);
-            uint256 floorLevel = _floorZFLevel(cid);
-            assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
-            uint256 cap = _forwardCap(cid);
-            uint256 slack = _fmr(cid) / 1e6;
-            int256[2] memory amounts = [-int256(cap + 1_000e6), int256(60_000_000e18)];
-            for (uint256 j = 0; j < 2; j++) {
-                uint256 snap = vm.snapshotState();
-                uint256 zFBefore = core.currency(cid).zF;
-                vm.recordLogs();
-                caller.expandIO(cid, amounts[j], alice);
-                (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
-                // The OTC leg's own sell-down, apart from the VARQ leg's rounding sweep into `Z_F`.
-                uint256 zFAfterFill = zFBefore - otcFt;
-                assertEq(filled, cap, "the Z_F floor sized the fill");
-                assertGe(zFAfterFill, floorLevel, "the floor held");
-                assertLe(zFAfterFill - floorLevel, 2 * slack, "and the book was sold down to it");
-                assertGe(core.currency(cid).zF, floorLevel, "and holds after the whole swap");
-                _assertBooks(cid);
-                vm.revertToState(snap);
+        bytes32 cid = idFee;
+        _openForward(cid);
+        core.setOtcFloors(cid, FLOOR_F25, 0);
+        uint256 floorLevel = _floorZFLevel(cid);
+        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+        uint256 cap = _forwardCap(cid);
+        uint256 slack = _fmr(cid) / 1e6;
+        int256[2] memory amounts = [-int256(cap + 1_000e6), int256(60_000_000e18)];
+        for (uint256 j = 0; j < 2; j++) {
+            uint256 snap = vm.snapshotState();
+            uint256 zFBefore = core.currency(cid).zF;
+            vm.recordLogs();
+            caller.expandIO(cid, amounts[j], alice);
+            (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
+            // The OTC leg's own sell-down, apart from the VARQ leg's rounding sweep into `Z_F`.
+            uint256 zFAfterFill = zFBefore - otcFt;
+            assertEq(filled, cap, "the Z_F floor sized the fill");
+            assertGe(zFAfterFill, floorLevel, "the floor held");
+            // the held-back unit, the cap's floor and the fee's ceiling each leave at most one raw unit
+            assertLe(zFAfterFill - floorLevel, 3 * slack, "and the book was sold down to it");
+            assertGe(core.currency(cid).zF, floorLevel, "and holds after the whole swap");
+            _assertBooks(cid);
+            vm.revertToState(snap);
 
-                int256 small = j == 0 ? -int256(1_000e6) : int256(100_000e18);
-                vm.recordLogs();
-                (uint256 usdcIn,) = caller.expandIO(cid, small, alice);
-                (filled,) = _otcFill(vm.getRecordedLogs());
-                assertEq(filled, usdcIn, "a healthy book fills the whole request");
-                vm.revertToState(snap);
-            }
+            int256 small = j == 0 ? -int256(1_000e6) : int256(100_000e18);
+            vm.recordLogs();
+            (uint256 usdcIn,) = caller.expandIO(cid, small, alice);
+            (filled,) = _otcFill(vm.getRecordedLogs());
+            assertEq(filled, usdcIn, "a healthy book fills the whole request");
+            vm.revertToState(snap);
         }
     }
 
@@ -607,20 +634,26 @@ contract VARQExactIOTest is VARQExactIOBase {
         return Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - core.currency(cid).gamma) / USDC_TO_WAD;
     }
 
+    /// @dev The price a forward fill clears at on the block's first touch: the lower of the street and mint prices
     function _fmr(bytes32 cid) internal view returns (uint256) {
-        return core.currency(cid).rateSource.rate(cid) + core.otc(cid).premiumLimit;
+        DataTypes.Currency memory c = core.currency(cid);
+        uint256 rate = c.rateSource.rate(cid);
+        uint256 funding = Math.mulDiv(_pR(core, cid), 1e18, rate);
+        uint256 mintPrice = rate + Math.mulDiv(funding, _rho(core, cid), 1e18);
+        uint256 street = _street(cid);
+        return mintPrice < street ? mintPrice : street;
     }
 
     /// @dev One expansion through the VARQ pool: no OTC fill, and the VARQ leg minted.
-    function _assertVARQExpansion(int256 amountSpecified) internal {
-        uint256 supplyBefore = _ft(id).totalSupply();
+    function _assertVARQExpansion(bytes32 cid, int256 amountSpecified) internal {
+        uint256 supplyBefore = _ft(cid).totalSupply();
         vm.recordLogs();
-        uint256 out = swapper.expand(id, amountSpecified, address(swapper));
+        uint256 out = swapper.expand(cid, amountSpecified, address(swapper));
         (uint256 filled,) = _otcFill(vm.getRecordedLogs());
         assertEq(filled, 0, "no OTC fill");
         assertGt(out, 0, "the swap was served");
-        assertGt(_ft(id).totalSupply(), supplyBefore, "by the VARQ leg");
-        _assertBooks(id);
+        assertGt(_ft(cid).totalSupply(), supplyBefore, "by the VARQ leg");
+        _assertBooks(cid);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -684,29 +717,29 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice An OTC fill is not an expansion: a partial fill's `Expansion` carries only the VARQ
     /// leg, and `OtcFilled` carries the rest.
     function test_expansion_eventExcludesTheOtcShare() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        core.setOtcFloors(id, FLOOR_F25, 0);
+        _openForward(idFee);
+        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
-        (uint256 usdcIn,) = caller.expandIO(id, int256(want), alice);
+        (uint256 usdcIn,) = caller.expandIO(idFee, int256(want), alice);
         (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
         vm.revertToState(snap);
         assertGt(filled, 0, "not vacuous: OTC filled part");
 
         vm.expectEmit(address(core));
-        emit IVARQ.Expansion(id, alice, usdcIn - filled, want - otcFt);
-        caller.expandIO(id, int256(want), alice);
+        emit IVARQ.Expansion(idFee, alice, usdcIn - filled, want - otcFt);
+        caller.expandIO(idFee, int256(want), alice);
     }
 
     /// @notice An OTC-only fill never touches the vpAMM, and still runs only inside a lock (D105,
     /// amended 2026-09-28). It emits `OtcFilled` and no `Expansion`, and a contraction the Hub
     /// fills whole emits no `Contraction`.
     function test_otcOnlyFill_emitsOtcFilledAlone() public {
-        core.setOtcPremiumLimit(id, 1e21);
+        _openForward(idFee);
         bytes32 expansionTopic = IVARQ.Expansion.selector;
         vm.recordLogs();
-        caller.expand(id, -int256(1_000e6), alice);
+        caller.expand(idFee, -int256(1_000e6), alice);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (uint256 filled,) = _otcFill(logs);
         assertEq(filled, 1_000e6, "OTC filled the whole request");
@@ -714,12 +747,12 @@ contract VARQExactIOTest is VARQExactIOBase {
             assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != expansionTopic, "no Expansion");
         }
 
-        _stock(id, 5_000e6);
-        core.pushToHub(id, 20_000e6);
-        _armReverse(id);
+        _stock(idFee, 5_000e6);
+        core.pushToHub(idFee, 20_000e6);
+        _armReverse(idFee);
         bytes32 contractionTopic = IVARQ.Contraction.selector;
         vm.recordLogs();
-        caller.contractIO(id, int256(1_000e6), alice);
+        caller.contractIO(idFee, int256(1_000e6), alice);
         logs = vm.getRecordedLogs();
         (filled,) = _otcFill(logs);
         assertGt(filled, 0, "OTC filled the target");

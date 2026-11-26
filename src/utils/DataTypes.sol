@@ -136,11 +136,46 @@ library DataTypes {
     /*                        OTC desk types                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice One currency's OTC desk state: the Allocator's premium limit and the Curator's floors
+    /// @notice One currency's OTC desk state: the Allocator's two door prices and the Curator's floors
     struct OtcState {
-        uint128 premiumLimit; // fiat per USD, WAD, over the oracle rate; zero means the desk does not fill
+        uint128 pFwd; // fiat per USD, WAD, absolute; the forward door opens while the street price is at or above it; zero is off
         uint128 floorZF; // share of the parked FT book at genesis a forward fill may not sell below, WAD
-        uint128 floorZR; // share of the parked redemption book at genesis, WAD; recorded but never binds
+        uint128 floorZR; // DEPRECATED: recorded but never binds, since no fill moves the parked redemption tokens
+        uint128 pRev; // fiat per USD, WAD, absolute; the reverse door opens while the street price is at or above it; zero is off
+    }
+
+    /// @notice One currency's OTC observer word: the street price at the block's first core touch and the
+    /// reverse high-water mark
+    struct OtcSnapshot {
+        uint96 sBlock; // street price at the first core touch in block blockLow, fiat per USD, WAD; saturated at the uint96 maximum
+        uint96 mark; // the highest street price the observer has seen, WAD, before decay
+        uint32 blockLow; // low 32 bits of the block number sBlock was taken in
+        uint32 markTime; // timestamp the mark was last raised
+    }
+
+    /// @notice Why an OTC door fills or refuses, in the order the door checks run
+    enum OtcDoor {
+        Open, // every check passes
+        Off, // the door's posted price is zero
+        RateClosed, // the rate is stale or an oracle print is pending
+        Saturated, // the street price overflowed the snapshot word
+        Moved, // the live street price is more than 10 bps from the block's
+        PriceAboveStreet, // the block's street price is below the door's posted price
+        Crossed, // the mint price is above the live street price
+        BelowMark // reverse only: the block's street price is below the decayed mark less one fee
+    }
+
+    /// @notice The lens's read of one currency's OTC desk, as the next fill in this block would see it
+    struct OtcDeskView {
+        uint256 pFwd; // the forward door's posted price, WAD; zero is off
+        uint256 pRev; // the reverse door's posted price, WAD; zero is off
+        uint256 sBlock; // the street price the block's first touch records, WAD
+        uint256 sLive; // the live street price, WAD
+        uint256 mpLive; // the live mint price, WAD
+        uint256 markEff; // the high-water mark after decay, WAD
+        OtcDoor fwdDoor; // the forward door's first failing check, or Open
+        OtcDoor revDoor; // the reverse door's first failing check, or Open
+        uint256 reverseReopensAt; // when the reverse band passes at the current street price: now if it does, max uint if never
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

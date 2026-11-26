@@ -806,7 +806,7 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.deployHubToHeadroom.selector,
             MetaVifi.pause.selector,
             MetaVifi.cosignTermination.selector,
-            MetaVifi.setOtcPremiumLimit.selector,
+            MetaVifi.setOtcPrices.selector,
             MetaVifi.setOtcFloors.selector,
             MetaVifi.collectManagerFee.selector
         ];

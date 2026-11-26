@@ -159,12 +159,12 @@ library VARQLib {
     ) external returns (uint256 filled, uint256 otcFt, uint256 rest) {
         if (amountSpecified < 0) {
             uint256 usdcIn = _exactIn(amountSpecified);
-            (filled, otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdcIn);
+            (filled, otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, poolManager, id, usdcIn);
             return (filled, otcFt, usdcIn - filled);
         }
         // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
         uint256 ftOut = uint256(amountSpecified);
-        (filled, otcFt) = OtcLib.tryForwardExactOut(otcOf, rentPerShare, currencies, id, ftOut);
+        (filled, otcFt) = OtcLib.tryForwardExactOut(otcOf, rentPerShare, currencies, poolManager, id, ftOut);
         if (otcFt < ftOut) rest = _usdcInForFtOut(poolManager, CoreLib.currency(currencies, id), id, ftOut - otcFt);
     }
 
@@ -204,7 +204,7 @@ library VARQLib {
         uint256 ftIn,
         bytes calldata data
     ) private returns (uint256 usdcOut) {
-        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
+        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, poolManager, id, ftIn);
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         // The rest, `ftIn - filled`, runs the ordinary exit
         if (filled < ftIn) usdcOut = _exit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
@@ -223,7 +223,8 @@ library VARQLib {
         uint256 usdcOut,
         bytes calldata data
     ) private returns (uint256 ftIn) {
-        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, id, usdcOut);
+        (uint256 filled, uint256 otcUsdc) =
+            OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, poolManager, id, usdcOut);
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (otcUsdc < usdcOut) {
             ftIn = _exitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);

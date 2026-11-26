@@ -109,6 +109,17 @@ interface IViFiLens {
     /// @return rate The funding rate, WAD
     function lambda(bytes32 id) external view returns (uint256 rate);
 
+    /// @notice Returns id's OTC desk as the next fill in this block would see it
+    /// @dev Prices are fiat per USD, WAD. The block street price is the live one unless the core has already
+    /// recorded this block's price. Both street and mint prices read the vpAMM price, which a swap moves inside a
+    /// block, so a door state here can change before a fill lands. Never a settlement price. Reverts with
+    /// MetaVifi.CurrencyTerminated for a terminated currency
+    /// @param id The currency id
+    /// @return desk The two posted door prices, the block and live street prices, the live mint price, the reverse
+    /// high-water mark after decay, each door's first failing check, and the timestamp the reverse door passes its
+    /// mark check at the current street price
+    function otcDesk(bytes32 id) external view returns (DataTypes.OtcDeskView memory desk);
+
     /// @notice Returns whether the Guardian's protocol-wide pause is in force
     /// @return paused True while block.timestamp is below pausedUntil
     function isPausedGlobal() external view returns (bool paused);

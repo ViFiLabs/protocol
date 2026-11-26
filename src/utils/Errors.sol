@@ -14,6 +14,9 @@ library Errors {
     error Core__DepthFeeFloor(uint256 total, uint256 minimum);
     error Core__DepthNavExceeded(uint256 movement, uint256 cap);
     error Core__ExitImpactTooHigh(uint256 beforeQuote, uint256 afterQuote);
+    error Core__OtcPriceTooLow(uint256 price, uint256 minPrice);
+    error Core__OtcNeedsFee();
+    error Core__DeprecatedSelector();
 
     error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
 

@@ -411,8 +411,9 @@ contract VARQTest is ForkFixture {
     /// @dev The OTC reverse leg pays the same way. The Hub is funded past the request, so the whole
     /// `ftIn` fills OTC and the payout is the OTC leg's own `usdcOut`, from the `OtcFilled` event.
     function test_otcReverse_drawsTheShortfallFromTheVenue() public {
+        _useFeeCurrency();
         uint256 ftIn = _expandFor(1_000e6);
-        core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn at p = P_R / 10
+        core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn
         _armReverse();
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
@@ -452,10 +453,61 @@ contract VARQTest is ForkFixture {
     /*                   OTC partial fill (D119)                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    uint256 internal constant GAMMA_20BPS = 0.002e18;
+
+    /// @dev The OTC tests run on a fee-bearing currency, since the desk refuses to open at a zero fee. It
+    /// replaces `id` for the rest of the test.
+    function _useFeeCurrency() internal {
+        rateSource = _gateFor("NGNO");
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+        core.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
+        hook = _deployHookFor(SSAMM_A);
+        id = _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: "NGNO",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                gamma: GAMMA_20BPS,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+    }
+
+    /// @dev The street price, `P_R + rho`
+    function _street() internal view returns (uint256) {
+        return _pR(core, id) + _rho(core, id);
+    }
+
+    /// @dev Opens the forward door
+    function _openForward() internal {
+        core.setOtcPrices(id, _street() / 2, 0);
+    }
+
+    /// @dev The price a forward fill clears at on the block's first touch: the lower of the street and mint prices
+    function _forwardClearing() internal view returns (uint256) {
+        uint256 rate = core.currency(id).rateSource.rate(id);
+        uint256 mintPrice = rate + Math.mulDiv(Math.mulDiv(_pR(core, id), 1e18, rate), _rho(core, id), 1e18);
+        return mintPrice < _street() ? mintPrice : _street();
+    }
+
     /// @dev The forward OTC cap for the current book, mirrored off `OtcLib.tryForward`.
     function _forwardCap() internal view returns (uint256) {
         DataTypes.Currency memory c = core.currency(id);
-        uint256 p = c.rateSource.rate(id) + core.otc(id).premiumLimit;
+        uint256 p = _forwardClearing();
         uint256 gZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
         uint256 floorLevel = Math.mulDiv(core.otc(id).floorZF, gZF, 1e18);
         uint256 backed = c.zF > floorLevel ? c.zF - floorLevel : 0;
@@ -467,7 +519,8 @@ contract VARQTest is ForkFixture {
     /// @dev A request past the OTC cap fills the cap from the parked book and sends the rest
     /// through expansion in the same call: one FT output, and no USDC back to the caller.
     function test_otcPartialFill_sendsTheRemainderThroughExpansion() public {
-        core.setOtcPremiumLimit(id, 1e21);
+        _useFeeCurrency();
+        _openForward();
         core.setOtcFloors(id, FLOOR_F25, 0);
         uint256 cap = _forwardCap();
         assertGt(cap, 0, "not vacuous: OTC can fill some");
@@ -522,11 +575,13 @@ contract VARQTest is ForkFixture {
     /*                 OTC reverse composite (D119)               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Arms the reverse trigger: a premium set, and the oracle pinned to a tenth of `P_R`.
+    /// @dev Opens the reverse door a block and a month later, with the rate kept fresh, so the reverse mark has
+    /// decayed past the fall the caller's own purchase caused.
     function _armReverse() internal {
-        core.setOtcPremiumLimit(id, 1e18);
-        uint256 pRNow = _pR(core, id);
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + 30 days);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
+        core.setOtcPrices(id, 0, _street() / 2);
     }
 
     function _otcFill(Vm.Log[] memory logs) internal pure returns (uint256 filled, uint256 moved) {
@@ -542,6 +597,7 @@ contract VARQTest is ForkFixture {
     /// The rest runs the ordinary exit, and the caller gets one USDC payout: the OTC leg plus the
     /// exit's, where the exit's alone is measured from the same state with the trigger disarmed.
     function test_otcReversePartialFill_sendsTheRemainderThroughContraction() public {
+        _useFeeCurrency();
         uint256 ftIn = _expandFor(1_000e6);
         assertEq(core.currency(id).hU, 0, "the Hub starts empty on this fixture");
         core.pushToHub(id, 10e6);
@@ -563,7 +619,7 @@ contract VARQTest is ForkFixture {
         assertEq(c.ft.balanceOf(alice), 0, "no FT refund");
 
         vm.revertToState(snap);
-        vm.clearMockedCalls();
+        core.setOtcPrices(id, 0, 0);
         uint256 exitOnly = caller.contract_(id, -int256(ftIn - filled), alice);
         assertEq(usdcOut, otcUsdc + exitOnly, "the payout is the OTC leg plus the exit of the rest");
     }
@@ -572,11 +628,12 @@ contract VARQTest is ForkFixture {
     /// request, the remainder is too small to exercise (`optimalR` floors to zero), so it sweeps to
     /// `Z_F` and the vpAMM is not swapped. The call pays the OTC leg and nothing else.
     function test_otcReverse_dustRemainderSweepsToZF() public {
+        _useFeeCurrency();
         uint256 ftBought = _expandFor(1_000e6);
         core.pushToHub(id, 10e6);
         _armReverse();
         DataTypes.Currency memory c = core.currency(id);
-        uint256 p = c.rateSource.rate(id) + core.otc(id).premiumLimit;
+        uint256 p = _street();
         uint256 cap = Math.mulDiv(p, core.currency(id).hU, 1e6); // OtcLib.tryReverse's cap
         uint256 dust = 3;
         uint256 ftIn = cap + dust;
@@ -611,7 +668,8 @@ contract VARQTest is ForkFixture {
     /// @notice The OTC-only fill that used to run outside a lock is refused there now, before the
     /// book moves (D105, amended 2026-09-28).
     function test_otcOnlyFill_outsideALockReverts() public {
-        core.setOtcPremiumLimit(id, 1e21);
+        _useFeeCurrency();
+        _openForward();
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
         caller.expand(id, -int256(1_000e6), alice);
@@ -651,10 +709,11 @@ contract VARQTest is ForkFixture {
     /// swap's is open. Here the contraction is an OTC-only fill, the shape that used to run outside
     /// any lock.
     function test_contraction_callbackCannotReachTheKeeper() public {
+        _useFeeCurrency();
         uint256 ftBought = _expandFor(1_000e6);
         core.pushToHub(id, 10e6);
         _armReverse();
-        uint256 cap = Math.mulDiv(core.currency(id).rateSource.rate(id) + core.otc(id).premiumLimit, 10e6, 1e6);
+        uint256 cap = Math.mulDiv(_street(), 10e6, 1e6);
         uint256 ftIn = cap / 2;
         assertLt(ftIn, ftBought, "not vacuous: the caller holds the request");
 

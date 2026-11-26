@@ -177,9 +177,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error GraceWindowBoundsOutOfRange(uint256 floor, uint256 ceiling);
     /// @notice The currency is terminated and no longer takes this call
     error CurrencyTerminated(bytes32 id);
-    /// @notice setOtcPremiumLimit was passed zero
+    /// @notice DEPRECATED: setOtcPremiumLimit is closed - see setOtcPrices
     error OtcPremiumNotPositive();
-    /// @notice The premium limit does not fit its packed storage slot
+    /// @notice DEPRECATED: setOtcPremiumLimit is closed - see setOtcPrices
     error OtcPremiumTooLarge(uint256 premiumLimit);
     /// @notice setOtcFloors was passed a retention share above the compiled ceiling
     error OtcFloorTooHigh(uint256 floor, uint256 max);
@@ -306,7 +306,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice When id's current defend window opened; the spend count resets on the first spend after it ends
     mapping(bytes32 => uint256) internal defendWindowStartOf;
 
-    /// @notice One currency's OTC routing state: the Allocator's premium limit and the Curator's two
+    /// @notice One currency's OTC routing state: the Allocator's two door prices and the Curator's two
     /// parked-book floors
     mapping(bytes32 => DataTypes.OtcState) internal otcOf;
 
@@ -766,6 +766,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _checkDepthWindow();
         uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
+        OtcLib.observe(poolManager, currencies, id); // the mint below can move the street price
 
         // === LEG 1: mint to the parked books. The hub pays; the escrow and both parked books grow.
         c.hU -= usdcFromHub;
@@ -862,8 +863,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IOTCDesk
-    function setOtcPremiumLimit(bytes32 ccy, uint256 premiumLimit) external notTerminated(ccy) onlyGovernance {
-        OtcLib.setLimit(otcOf, currencies, ccy, premiumLimit);
+    function setOtcPrices(bytes32 ccy, uint256 pFwd, uint256 pRev) external notTerminated(ccy) onlyGovernance {
+        OtcLib.setPrices(otcOf, currencies, poolManager, ccy, pFwd, pRev);
+    }
+
+    /// @inheritdoc IDeprecated
+    function setOtcPremiumLimit(bytes32, uint256) external pure {
+        revert Errors.Core__DeprecatedSelector();
     }
 
     /// @inheritdoc IOTCDesk
@@ -874,6 +880,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IOTCDesk
     function otc(bytes32 ccy) public view returns (DataTypes.OtcState memory) {
         return otcOf[ccy];
+    }
+
+    /// @inheritdoc IOTCDesk
+    function otcSnapshot(bytes32 ccy) external view returns (DataTypes.OtcSnapshot memory) {
+        return OtcLib.snapshotOf(ccy);
     }
 
     /// @inheritdoc IDeprecated

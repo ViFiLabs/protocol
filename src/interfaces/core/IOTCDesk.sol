@@ -5,10 +5,16 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Interface for the OTC desk on the core
 interface IOTCDesk {
-    /// @notice Emitted when the Allocator sets a currency's OTC premium limit
+    /// @notice DEPRECATED: the desk no longer prices off a premium over the oracle rate - use OtcPricesSet instead.
     /// @param ccy The currency
     /// @param premiumLimit The premium over the oracle rate, in fiat per USD, WAD
     event OtcPremiumLimitSet(bytes32 indexed ccy, uint256 premiumLimit);
+
+    /// @notice Emitted when the Allocator sets a currency's two OTC door prices
+    /// @param ccy The currency
+    /// @param pFwd The forward door's price, in fiat per USD, WAD; zero turns the door off
+    /// @param pRev The reverse door's price, in fiat per USD, WAD; zero turns the door off
+    event OtcPricesSet(bytes32 indexed ccy, uint256 pFwd, uint256 pRev);
 
     /// @notice Emitted when the Curator sets a currency's parked-book floors
     /// @param ccy The currency
@@ -37,13 +43,20 @@ interface IOTCDesk {
         uint256 fee
     );
 
-    /// @notice Sets the premium over the oracle rate that OTC fills for ccy execute at
-    /// @dev Allocator only. A zero limit is rejected. The desk does not fill while the oracle rate is stale
-    /// or while an accepted oracle print is pending; a print stays pending until a poke of the oracle gate
-    /// commits it, also after its activation delay has passed
+    /// @notice Sets the two door prices of the OTC desk for ccy
+    /// @dev Allocator only. Prices are absolute, fiat per USD, WAD. A door opens while the street price the core
+    /// recorded at the block's first touch is at or above its price, so a lower price keeps a door open for
+    /// longer. A fill never clears at a posted price: a forward fill clears at the lowest of the block street
+    /// price, the live street price and the live mint price, and a reverse fill at the highest of the block and
+    /// live street prices. Zero turns a door off. Reverts on a non-zero price below half the live street price,
+    /// and on any non-zero price while the currency's fee is zero. That bound reads the live street price, which a
+    /// swap in the same block can move. Setting prices never changes the reverse high-water mark. The desk does not fill while the oracle rate is stale or while an
+    /// accepted oracle print is pending; a print stays pending until a poke of the oracle gate commits it, also
+    /// after its activation delay has passed
     /// @param ccy The currency
-    /// @param premiumLimit The premium, in fiat per USD, WAD
-    function setOtcPremiumLimit(bytes32 ccy, uint256 premiumLimit) external;
+    /// @param pFwd The forward door's price, in fiat per USD, WAD; zero is off
+    /// @param pRev The reverse door's price, in fiat per USD, WAD; zero is off
+    function setOtcPrices(bytes32 ccy, uint256 pFwd, uint256 pRev) external;
 
     /// @notice Sets the floors below which OTC fills for ccy may not drain the parked books
     /// @dev Curator only. Only floorZF binds today
@@ -54,6 +67,15 @@ interface IOTCDesk {
 
     /// @notice Returns the OTC desk's state for ccy
     /// @param ccy The currency
-    /// @return The premium limit and the two floors
+    /// @return The two door prices and the two floors
     function otc(bytes32 ccy) external view returns (DataTypes.OtcState memory);
+
+    /// @notice Returns the desk's observer word for ccy: the street price recorded at the first core touch of a
+    /// block and the reverse high-water mark
+    /// @dev The word is written by the first expansion or contraction of a block, so a read before that touch
+    /// shows the previous block's price. Both prices are fiat per USD, WAD
+    /// @param ccy The currency
+    /// @return The street price at the first touch of block blockLow, the high-water mark, the low 32 bits of
+    /// that block number, and the timestamp the mark was last raised
+    function otcSnapshot(bytes32 ccy) external view returns (DataTypes.OtcSnapshot memory);
 }

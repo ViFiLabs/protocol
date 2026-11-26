@@ -194,13 +194,13 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         bytes4[] memory curatorSelectors = new bytes4[](4);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
         curatorSelectors[1] = MetaVifi.delistAdapter.selector;
-        // The parked-book floors are risk parameters, which is the Curator's column; the premium
-        // limit below is the Allocator's market view.
+        // The parked-book floors are risk parameters, which is the Curator's column; the OTC door
+        // prices below are the Allocator's market view.
         curatorSelectors[2] = MetaVifi.setOtcFloors.selector;
         curatorSelectors[3] = MetaVifi.stepAdapterCap.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
-        // The deploy and withdraw functions, and the OTC premium limit. Only an Allocator passes these
+        // The deploy and withdraw functions, and the OTC door prices. Only an Allocator passes these
         // through this table. A Curator's above-cap pass on deployHubToHeadroom is granted by MetaVifi's
         // own defend gate instead, because one selector maps to one role id.
         bytes4[] memory allocatorSelectors = new bytes4[](5);
@@ -208,7 +208,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
         allocatorSelectors[2] = IAYCRegistry.deployIdle.selector;
         allocatorSelectors[3] = MetaVifi.deployHubToHeadroom.selector;
-        allocatorSelectors[4] = MetaVifi.setOtcPremiumLimit.selector;
+        allocatorSelectors[4] = MetaVifi.setOtcPrices.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
 
         // The emergency stop and the co-sign. The Guardian carries no execution delay, because a
