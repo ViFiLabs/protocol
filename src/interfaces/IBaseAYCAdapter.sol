@@ -3,6 +3,11 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+// One raw USDC unit: the most a venue's quote rounding may move a valuation, and the most a listing may declare.
+uint256 constant AYC_ROUNDING_UNIT = 1;
+// A part pull may consume one raw unit more than it pays, because the venue value is read before and after it.
+uint256 constant AYC_WITHDRAW_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
+
 /// @notice Interface for an AYC venue adapter: the core deposits USDC into a yield venue through it and
 /// withdraws exact USDC amounts back
 interface IBaseAYCAdapter {

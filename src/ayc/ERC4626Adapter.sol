@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
-import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice An AYC venue adapter for any ERC-4626 vault whose asset is USDC
 /// @dev The vault is a constructor argument, checked to hold USDC. The default venue is Morpho's Steakhouse
@@ -31,7 +31,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
 
     /// @inheritdoc IBaseAYCAdapter
     function valuationRoundingBound() external pure override returns (uint256) {
-        return 1;
+        return AYC_ROUNDING_UNIT;
     }
 
     /// @inheritdoc IBaseAYCAdapter

@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {BaseAYCAdapterStorage} from "src/ayc/BaseAYCAdapterStorage.sol";
-import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter, AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -19,7 +19,7 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     using SafeERC20 for IERC20;
 
     /// @dev The most value a withdrawal may consume above the USDC it pays, in raw USDC units
-    uint256 internal constant WITHDRAW_FRICTION_MAX = 2;
+    uint256 internal constant WITHDRAW_FRICTION_MAX = AYC_WITHDRAW_FRICTION_MAX;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

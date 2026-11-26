@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
-import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 
 // The largest maxPremiumBps the constructor accepts. The deployed value comes from config.toml.
@@ -53,7 +53,7 @@ contract SusdsAdapter is BaseAYCAdapter {
 
     /// @inheritdoc IBaseAYCAdapter
     function valuationRoundingBound() external pure override returns (uint256) {
-        return 1;
+        return AYC_ROUNDING_UNIT;
     }
 
     /// @inheritdoc IBaseAYCAdapter

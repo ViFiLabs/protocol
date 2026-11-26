@@ -7,8 +7,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
@@ -58,7 +59,7 @@ library AycLib {
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
         require(candidate.isSynchronous(), Errors.AYC__AsynchronousAdapter(venue));
         uint256 roundingBound = candidate.valuationRoundingBound();
-        require(roundingBound <= 1, Errors.AYC__RoundingBoundTooHigh(venue, roundingBound));
+        require(roundingBound <= AYC_ROUNDING_UNIT, Errors.AYC__RoundingBoundTooHigh(venue, roundingBound));
         if (registry.exemptionSpent) {
             uint256 bound = Math.mulDiv(_aum(registry, marked), registry.ramp.initialBps, 10_000);
             require(params.exposureCap <= bound, Errors.AYC__CapAboveInitial(venue, params.exposureCap, bound));
@@ -184,7 +185,8 @@ library AycLib {
         if (!registry.roundingCovered[venue]) {
             registry.roundingCovered[venue] = true;
             registry.roundingLiability += registry.roundingBound[venue];
-            uint256 required = registry.roundingLiability > 1 ? registry.roundingLiability - 1 : 0;
+            uint256 required =
+                registry.roundingLiability > AYC_ROUNDING_DUST ? registry.roundingLiability - AYC_ROUNDING_DUST : 0;
             if (required > registry.roundingReserve) {
                 friction += required - registry.roundingReserve;
                 registry.roundingReserve = required;

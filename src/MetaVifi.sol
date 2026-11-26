@@ -40,6 +40,7 @@ import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
+import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
@@ -81,7 +82,7 @@ uint256 constant EPSILON = 1e9; // 1e-9, WAD
 uint256 constant BUFFER_FLOOR_DIVISOR = 100;
 
 // One raw USDC unit of valuation residue may be ignored at the vault's pricing and claim gates.
-uint256 constant AYC_ROUNDING_DUST = 1;
+uint256 constant AYC_ROUNDING_DUST = AYC_ROUNDING_UNIT;
 
 /// @notice The ViFi core ledger: mints each currency's fiat and redemption tokens against an oracle rate,
 /// holds the escrow that backs them and the vault's float, and custodies the core's pool positions
