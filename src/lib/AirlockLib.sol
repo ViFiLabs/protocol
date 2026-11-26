@@ -288,9 +288,9 @@ library AirlockLib {
         if (pullFiat > yF) {
             budget = budget > CAPACITY_BUDGET_HOLDBACK ? budget - CAPACITY_BUDGET_HOLDBACK : 0;
             rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat - yF));
-        } else if ((yF - pullFiat) + budget >= CAPACITY_BUDGET_HOLDBACK) {
-            // The pull's own surplus fiat and the spare parked fiat cover the holdback. Without them none
-            // of the pool leg is taken, since the exercise could fall a wei short.
+        } else if (xR > 0 && Math.mulDiv(yF - pullFiat, sRes, xR) + budget >= CAPACITY_BUDGET_HOLDBACK) {
+            // The share of the pull's surplus fiat that sRes draws, and the spare parked fiat, cover the
+            // holdback. Without them none of the pool leg is taken, since the exercise could fall a wei short.
             rStar = sRes;
         }
         return (zStar + rStar) / USDC_TO_WAD;

@@ -218,6 +218,42 @@ contract AirlockLibCapacityTest is Test {
         _assertFixedStateWasShort(false);
     }
 
+    /// @dev A state with one fiat wei of pull surplus, one spare parked wei, and a residual that is 97% of
+    /// the position's redemption tokens. Only that share of the pool leg is pulled, so only that share of
+    /// the surplus pays for the exercise, and the two wei of margin are not there.
+    function _partialResidualState() internal view returns (Pool memory p, Books memory b, uint256 k) {
+        p.ftIsC0 = false;
+        p.sqrtP = 1_175_143_557_947_312_992_052_796_392_174;
+        p.liq = 15_784_771_366_796_601_969;
+        b.rate = 220_000_000_000_000_000_378;
+        b.zR = 206_420_906_845_079_908_300;
+        b.zF = 198_754_638_728_333_901_082;
+        b.sRes = 1_034_246_823_962_118_633;
+        k = 1_937_677;
+        (uint256 xR, uint256 yF) = _reserves(p);
+        assertEq(yF - Math.mulDiv(b.rate, xR, 1e18, Math.Rounding.Ceil), 1, "one wei of pull surplus");
+        assertLt(b.sRes, xR, "the residual is part of the position");
+    }
+
+    function test_capacityOf_removalOfTheCapacityExecutes_residualBelowThePosition_ftIsCurrency1() public view {
+        (Pool memory p, Books memory b,) = _partialResidualState();
+        uint256 cap = _capacity(p, b);
+        assertTrue(_removalExecutes(p, b, cap * USDC_TO_WAD), "a removal of the capacity executes");
+    }
+
+    /// @dev Non-vacuity: the capacity that counts the whole surplus, whatever share is pulled, is short here.
+    function test_capacityOf_removalOfTheWholeSurplusCapacityIsShort_residualBelowThePosition() public view {
+        (Pool memory p, Books memory b, uint256 k) = _partialResidualState();
+        uint256 oldCap = _capacityWithoutSurplusRule(p, b);
+        assertEq(oldCap, k, "the unfixed capacity takes the whole residual");
+        assertFalse(_removalExecutes(p, b, oldCap * USDC_TO_WAD), "and a removal of it is a wei short");
+        (uint256 xR, uint256 yF) = _reserves(p);
+        uint256 pullFiat = Math.mulDiv(b.rate, xR, 1e18, Math.Rounding.Ceil);
+        uint256 zStar = Math.mulDiv(b.zF, 1e18, b.rate);
+        uint256 budget = b.zF - Math.mulDiv(zStar, b.rate, 1e18);
+        assertGe((yF - pullFiat) + budget, HOLDBACK, "the whole-surplus test accepts this state");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Fuzz                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -266,7 +302,8 @@ contract AirlockLibCapacityTest is Test {
     }
 
     /// @dev Away from the edge the capacity is the one shipped before: on the budget side always, and on the
-    /// surplus side whenever the surplus is at least `EDGE_SURPLUS` fiat wei.
+    /// surplus side whenever the share of the surplus that the residual draws is at least `EDGE_SURPLUS` fiat
+    /// wei.
     function test_fuzz_capacityOf_awayFromTheEdgeEqualsTheShippedFormula(
         bool ftIsC0,
         uint256 priceSeed,
@@ -287,7 +324,7 @@ contract AirlockLibCapacityTest is Test {
         b.zF = bound(zFSeed, 0, 2 * yF + 1e18);
         b.sRes = bound(sResSeed, 0, xR);
         uint256 pullFiat = Math.mulDiv(b.rate, xR, 1e18, Math.Rounding.Ceil);
-        vm.assume(pullFiat > yF || yF - pullFiat >= EDGE_SURPLUS);
+        vm.assume(pullFiat > yF || Math.mulDiv(yF - pullFiat, b.sRes, xR) >= EDGE_SURPLUS);
         assertEq(_capacity(p, b), _capacityWithoutSurplusRule(p, b));
     }
 }
