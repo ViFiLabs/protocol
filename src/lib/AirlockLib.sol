@@ -17,6 +17,10 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+/// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
+/// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring
+uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
+
 /// @notice The core's airlock: moves dollars between the float, each currency's hub and its headroom, and
 /// adds and removes the core's vpAMM liquidity. Run by delegatecall from MetaVifi
 /// @dev External library functions, so their code stays out of MetaVifi, which sits near the contract size
@@ -29,10 +33,6 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// fee and its hook refuses every donation, so each delta settled is principal alone
 library AirlockLib {
     using SafeERC20 for IERC20;
-
-    /// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
-    /// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring
-    uint256 private constant CAPACITY_BUDGET_HOLDBACK = 2;
 
     /// @dev registerCurrency's key checks; reverts KeyMismatch on any failure. The vpAMM key must pair the
     /// fiat and redemption tokens sorted, agree with ftIsCurrency0 and name the factory's vpAMM hook. The
