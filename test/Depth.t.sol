@@ -313,6 +313,66 @@ contract DepthTest is ForkFixture {
         keeper.removeDepth(id, high * 1e18);
     }
 
+    function test_removeDepth_roundsTheExitFloorUp() public {
+        bytes32 id = _genesis();
+        uint256 exitBefore = meta.exposed_fullExitR(id);
+        uint256 floorMinimum = Math.mulDiv(exitBefore, 9_975, 10_000, Math.Rounding.Floor);
+        uint256 ceilMinimum = Math.mulDiv(exitBefore, 9_975, 10_000, Math.Rounding.Ceil);
+        assertEq(ceilMinimum, floorMinimum + 1, "the fixture's exit leaves a remainder at the 25 bps scale");
+
+        // The largest removal, to the wei, whose exit still reaches the floor-rounded minimum.
+        uint256 low;
+        uint256 high = ADD * 1e12;
+        while (high - low > 1) {
+            uint256 mid = (low + high) / 2;
+            uint256 snapshot = vm.snapshotState();
+            meta.exposed_forcedRemoveDepth(id, mid);
+            uint256 exitAfter = meta.exposed_fullExitR(id);
+            vm.revertToState(snapshot);
+            if (exitAfter >= floorMinimum) low = mid;
+            else high = mid;
+        }
+
+        uint256 snapshotAtLow = vm.snapshotState();
+        meta.exposed_forcedRemoveDepth(id, low);
+        assertEq(meta.exposed_fullExitR(id), floorMinimum, "the removal lands one wei under the rounded-up minimum");
+        vm.revertToState(snapshotAtLow);
+
+        vm.expectPartialRevert(Errors.Core__ExitImpactTooHigh.selector);
+        keeper.removeDepth(id, low);
+    }
+
+    function test_removeDepth_cooldownLastsSevenDays() public {
+        bytes32 id = _genesis();
+        // A plain block.timestamp read can go stale after a warp under via-IR, so read the cheatcode.
+        uint256 start = vm.getBlockTimestamp();
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
+        assertEq(meta.depthNextAt(), start + 7 days, "a depth call opens a seven day cooldown");
+
+        vm.warp(start + 2 days);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DepthCooldown.selector, start + 7 days));
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
+
+        vm.warp(start + 7 days + 1);
+        keeper.addDepth(id, 1e6, 1, type(uint160).max);
+        assertEq(meta.depthNextAt(), start + 14 days + 1, "the second call restarts the cooldown");
+    }
+
+    function test_nav_roundsTheCirculatingExitValueUpToAUsdcUnit() public {
+        bytes32 id = _genesis();
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        fundUSDC(address(holder), 60_000e6);
+        holder.expansion(id, 60_000e6, address(holder));
+
+        uint256 exitR = _fullExitR(id);
+        assertGt(exitR % 1e12, 0, "the exit quote is not a whole USDC unit");
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 assets = (c.sU + c.hU + c.qU) * 1e12;
+        uint256 owed = Math.ceilDiv(exitR, 1e12) * 1e12;
+        assertGt(assets, owed, "the currency adds to nav");
+        assertEq(meta.nav(), meta.aU() * 1e12 + assets - owed, "nav subtracts the exit value rounded up");
+    }
+
     /// @dev Each case deploys and trades a live Base-fork currency; 128 PR cases took 5.84 seconds
     /// and 256 CI cases took 11.77 seconds locally.
     /// forge-config: pr.fuzz.runs = 128
