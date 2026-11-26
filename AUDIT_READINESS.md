@@ -214,7 +214,15 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   valid Guardian co-sign, theta below its floor, or a net theta breach record at least halfway to
   the grace window. Requests, priced claims and VARQ stay open. `maxDeposit` and `maxMint` return 0 while that
   gate holds. Forced termination through a loss
-  mark has no pending window (#386), and the spot termination lock remains movable (#374). Allocator
+  mark has no pending window, and the spot termination lock remains movable (#374). It
+  closes a currency only when the unbooked loss passes the unreserved float plus the live currencies'
+  exit-value equity, read before the raise pulls any depth, so a VARQ trade before the mark moves that
+  threshold by its vault fee share and nothing else (#386). A loss that equity covers but the pools
+  cannot raise stays pending. `deposit`, `mint`, `fulfillEpoch` and `setFees` then refuse with
+  `Vault__LossNotMarked`, while redemption requests stay open. Time does not place it. A recovery of
+  the venue does, and so does fee income, at the vault's share of each fee. A caller who holds an
+  expansion in place before the mark can leave a remainder that an honest mark would have placed, and unwinding
+  the expansion does not place it. Allocator
   depth operations may still move exit value by up to 10 bps per call, spaced at least seven days
   apart. The Owner cannot set entry plus exit fees below 50 bps, five times that cap. That floor
   covers one depth call only while unpaid redemption obligations plus pending fees stay under 80% of
