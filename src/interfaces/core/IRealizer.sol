@@ -28,7 +28,7 @@ interface IRealizer {
     function aycMarked(address venue) external view returns (uint256);
 
     /// @notice Returns the amount realizeForLoss would pull out of id at the current state
-    /// @dev Reads the vpAMM price, which a swap moves; not a settlement or termination quote
+    /// @dev Reads the vpAMM position, which a swap moves; not a settlement or termination quote
     /// @param id The currency
     /// @return The amount, in USDC 6 dp
     function realizationShare(bytes32 id) external view returns (uint256);
