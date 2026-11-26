@@ -3011,9 +3011,10 @@ contract TerminationTest is ForkFixture {
     /// @dev THE EXIT'S WHOLE-DOLLAR BUY-BACK MOVES THIS BY ONE RAW UNIT. It leaves `S_R` on a dollar
     /// boundary, and the gauge floors the pool's R apart from the parked R (21,854 wei here) while
     /// `unmet` floors all of `S_R`, so a venue that lost everything leaves the gauge one raw unit
-    /// short of `unmet` (40,115.966321 against 40,115.966322 USDC) and the raise closes the VFE. A
-    /// venue that still returns one raw unit brings `unmet` back onto the gauge, and that is the
-    /// refusal asserted here.
+    /// short of `unmet` (40,115.966321 against 40,115.966322 USDC). A venue that still returns one
+    /// raw unit brings `unmet` back onto the gauge, and the raise spares the VFE here. After a total
+    /// loss the raise spares it as well, because the close is decided on equity, and it leaves a
+    /// remainder pending: see the sibling below.
     function test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry() public {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
@@ -3037,9 +3038,13 @@ contract TerminationTest is ForkFixture {
         assertFalse(meta.currency(drained).terminated, "the raise spared a VFE whose own gauge covers it");
     }
 
-    /// @dev The same drained VFE after a total venue loss: the gauge is one raw unit under `unmet`, as
-    /// the dev note above explains, so the raise closes it.
-    function test_terminate_closesADrainedVfeAloneInTheRegistryWhenTheVenueIsATotalLoss() public {
+    /// @dev The same drained VFE after a total venue loss. The gauge is one raw unit under `unmet`, as
+    /// the dev note above explains, but the close is decided on exit-value equity. The circulating fiat
+    /// of a drained VFE has no exit value, so its equity is its whole escrow, hub and vault fee book,
+    /// and with the float it covers the loss to the raw unit: nothing closes. The first mark raises
+    /// what the pool gives and leaves two raw units unbooked, which the vault reads as a loss awaiting
+    /// its mark. The next mark leaves one raw unit, inside the rounding dust, and the vault reopens.
+    function test_markYield_leavesADrainedLoneVfeLiveWithAPendingRemainderAfterATotalVenueLoss() public {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
@@ -3053,9 +3058,25 @@ contract TerminationTest is ForkFixture {
         assertEq(unmet, meta.currency(drained).rt.totalSupply() / 1e12, "unmet is bounded by this VFE's own S_R");
         assertEq(capacity + 1, unmet, "and the gauge is one raw unit short of it");
         assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
+        DataTypes.Currency memory c = meta.currency(drained);
+        assertEq(
+            _mU(drained) - _valueAum(),
+            meta.aU() + c.sU + c.hU + c.qU,
+            "the loss is the float plus the VFE's escrow, hub and vault fee book, which is all its equity"
+        );
 
-        keeper.realizeForLoss();
-        assertTrue(meta.currency(drained).terminated, "so the raise closes the VFE");
+        keeper.markYield();
+        assertFalse(meta.currency(drained).terminated, "the equity covers the loss, so nothing closes");
+        assertEq(_mU(drained) - _valueAum(), 2, "two raw units stay unbooked");
+        assertEq(_capacity(drained), 0, "the pool has nothing more to raise");
+        (,, bool lossMarked) = meta.vaultLiquidity();
+        assertFalse(lossMarked, "so the vault reads a loss awaiting its mark");
+
+        keeper.markYield();
+        assertFalse(meta.currency(drained).terminated, "the next mark closes nothing either");
+        assertEq(_mU(drained) - _valueAum(), 1, "and leaves one raw unit unbooked");
+        (,, lossMarked) = meta.vaultLiquidity();
+        assertTrue(lossMarked, "inside the rounding dust, so the vault reopens");
     }
 
     /// @dev THE PREDICATE IS PER-VFE THOUGH ITS CONDITION IS ALL BUT REGISTRY-WIDE, and this is
