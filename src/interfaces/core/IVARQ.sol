@@ -34,7 +34,9 @@ interface IVARQ {
 
     /// @notice Swaps the currency's FT for USDC
     /// @dev Must be called inside an open PoolManager lock. The caller pays the FT in
-    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own
+    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own. An exact
+    /// FT input redeems whole dollars of redemption token, and the FT it does not use stays in the core
+    /// instead of coming back to the caller
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC

@@ -254,6 +254,10 @@ library VARQLib {
             (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
             optR = ExitMath.optimalR(exitF, xR, yF, rate); // the redemption tokens to buy back and exercise
         }
+        // The pool rounds the buy-back up, in more than one step across a tick-bitmap word edge, and the
+        // exercise has only the fiat that rounding leaves. Buying whole dollars, one wei under the root,
+        // keeps that fiat spare; it parks below.
+        if (optR > 0) optR = ((optR - 1) / USDC_TO_WAD) * USDC_TO_WAD;
         uint256 redeemed = optR / USDC_TO_WAD; // one redemption token redeems one dollar, floored to 6 dp
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // the fee, rounded up
         usdcOut = redeemed - fee; // net of the fee
