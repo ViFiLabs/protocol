@@ -49,4 +49,34 @@ contract AirlockLibArithmeticTest is Test {
         uint256 yF = 3 * xR + 3 + 1;
         assertEq(harness.capacityOf(1e30, 3e18, 3e18, xR, xR, yF), 1_000_000);
     }
+
+    /// @dev Surplus arm, rate 1 (q = 1, no spare parked fiat). The surplus beyond the floored redemption leg is
+    /// 2 fiat wei, which covers the holdback of 2 only if the whole position is pulled. A residual of half the
+    /// position draws half of it, 1 wei, so none of the pool leg is taken: the capacity is the parked leg,
+    /// 1e18 / 1e12. A test that counts the whole surplus whatever the residual takes `sRes` as well, which
+    /// gives 500,001,000,000.
+    function test_capacityOf_surplusArmScalesTheSurplusByTheResidualShare() public view {
+        uint256 xR = 1e24;
+        uint256 yF = xR + 1 + 2; // pullFiat + q + 2
+        assertEq(harness.capacityOf(1e30, 1e18, 1e18, xR / 2, xR, yF), 1_000_000);
+    }
+
+    /// @dev The same state with the residual at the whole position: all 2 wei of surplus arrive, the holdback
+    /// is covered, and the whole residual is taken, `(1e18 + 1e24) / 1e12`.
+    function test_capacityOf_surplusArmTakesTheWholeResidualWhenItDrawsTheWholeSurplus() public view {
+        uint256 xR = 1e24;
+        uint256 yF = xR + 1 + 2;
+        assertEq(harness.capacityOf(1e30, 1e18, 1e18, xR, xR, yF), 1_000_001_000_000);
+    }
+
+    /// @dev Surplus arm at a rate just above 1, so one redemption-token wei costs 1 fiat wei and a fraction:
+    /// `q` is 2, rounded up, and not 1. `zStar = zR = 1e18`, the spare parked fiat is 0 and
+    /// `pullFiat = 1e24 + 1e6`. With `yF = pullFiat + 3` the surplus beyond `q` is 1, under the holdback of 2,
+    /// so none of the pool leg is taken: 1e18 / 1e12. A `q` rounded down sees a surplus of 2 and gives
+    /// 1,000,001,000,000.
+    function test_capacityOf_surplusArmRoundsTheRedemptionLegCostUp() public view {
+        uint256 xR = 1e24;
+        uint256 yF = xR + 1e6 + 3;
+        assertEq(harness.capacityOf(1e18, 1e18 + 1, 1e18 + 1, xR, xR, yF), 1_000_000);
+    }
 }
