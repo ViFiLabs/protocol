@@ -7,6 +7,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
@@ -309,5 +310,100 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
         assertEq(usdc.balanceOf(address(core)), amount);
         assertGt(adapter.principal(), 0);
         assertApproxEqAbs(adapter.valuationInUSDC(), valueBefore - amount, FRICTION_BOUND);
+    }
+}
+
+/// @dev The test contract stands in for the core, so the adapter reads its admission row from here.
+contract AYCWithdrawalRoundingTest is Test {
+    MockUSDC internal usdc;
+    uint256 internal gainBps = 10_000;
+
+    function admissionParams(address) external view returns (DataTypes.AdmissionParams memory p) {
+        p.maxGainBps = gainBps;
+    }
+
+    function setUp() public {
+        usdc = new MockUSDC();
+    }
+
+    /// @dev A venue with 18-decimal shares: one share quote is within one raw unit of the exact floor, and a
+    /// pull consumes at most the USDC it pays plus the withdrawal tolerance, at any gain ceiling, donation
+    /// and pull size.
+    function test_fuzz_wideShareVaultConsumptionStaysWithinTheBound(
+        uint256 principalSeed,
+        uint256 donationSeed,
+        uint256 gainSeed,
+        uint256 pullSeed,
+        uint256 countSeed
+    ) public {
+        WideShareERC4626 vault = new WideShareERC4626(IERC20(address(usdc)));
+        ERC4626Adapter adapter = new ERC4626Adapter(address(this), address(usdc), address(vault));
+        usdc.approve(address(adapter), type(uint256).max);
+        gainBps = bound(gainSeed, 0, 10_000);
+        uint256 principal = bound(principalSeed, 1_000, 1e13);
+        usdc.mint(address(this), principal);
+        adapter.deposit(principal);
+        uint256 donation = bound(donationSeed, 0, 3 * principal);
+        if (donation != 0) usdc.mint(address(vault), donation);
+
+        uint256 pulls = bound(countSeed, 1, 6);
+        for (uint256 i = 0; i < pulls; i++) {
+            uint256 value = adapter.valuationInUSDC();
+            if (value < 2) break;
+            uint256 amount = bound(uint256(keccak256(abi.encode(pullSeed, i))), 1, value - 1);
+            if (i % 2 == 0) amount = bound(amount, 1, 50);
+
+            _assertQuoteIsTheExactFloor(vault, adapter);
+            uint256 consumed = adapter.withdrawExact(amount, address(this));
+
+            assertLe(consumed > amount ? consumed - amount : 0, AYC_WITHDRAW_FRICTION_MAX, "consumption above bound");
+        }
+    }
+
+    /// @dev A venue with 6-decimal shares, where one share is worth the share price in raw units. Donations
+    /// lift the price over par. Every part pull of 1 to 60 raw units is paid within the tolerance up to a
+    /// share price of 3.2, and at a price of 5.4 the adapter refuses the pulls that would consume more.
+    function test_sixDecimalShareVaultRefusesPartPullsOnlyAtHighSharePrices() public {
+        uint256[7] memory gains = [uint256(0), 5_000, 9_900, 10_000, 15_000, 20_000, 40_000];
+        uint256 highGain = gains[gains.length - 1];
+        for (uint256 k = 0; k < gains.length; k++) {
+            MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "s", "s");
+            ERC4626Adapter adapter = new ERC4626Adapter(address(this), address(usdc), address(vault));
+            usdc.approve(address(adapter), type(uint256).max);
+            gainBps = 100_000;
+            address outsider = makeAddr("outsider");
+            usdc.mint(outsider, 10_000e6);
+            vm.startPrank(outsider);
+            usdc.approve(address(vault), type(uint256).max);
+            vault.deposit(10_000e6, outsider);
+            vm.stopPrank();
+            usdc.mint(address(this), 1_000e6);
+            adapter.deposit(1_000e6);
+            usdc.mint(address(vault), (11_000e6 * gains[k]) / 10_000);
+
+            uint256 refused;
+            for (uint256 amount = 1; amount <= 60; amount++) {
+                uint256 snapshot = vm.snapshotState();
+                try adapter.withdrawExact(amount, address(this)) returns (uint256 consumed) {
+                    assertLe(consumed > amount ? consumed - amount : 0, AYC_WITHDRAW_FRICTION_MAX, "accepted excess");
+                } catch (bytes memory reason) {
+                    assertEq(bytes4(reason), Errors.AYCAdapter__WithdrawFrictionExceeded.selector, "only the bound");
+                    refused++;
+                }
+                vm.revertToState(snapshot);
+            }
+            if (gains[k] < highGain) assertEq(refused, 0, "no refusal below the high share price");
+            else assertGt(refused, 0, "the high share price refuses part pulls");
+        }
+    }
+
+    function _assertQuoteIsTheExactFloor(ERC4626 vault, ERC4626Adapter adapter) internal view {
+        uint256 shares = vault.balanceOf(address(adapter));
+        uint256 shareScale = 10 ** (uint256(vault.decimals()) - uint256(usdc.decimals()));
+        uint256 numerator = shares * (vault.totalAssets() + 1);
+        uint256 denominator = vault.totalSupply() + shareScale;
+        uint256 floored = numerator / denominator;
+        assertEq(floored, vault.previewRedeem(shares), "previewRedeem is the exact floor");
+        assertLt(numerator - floored * denominator, denominator, "deviation below one unit");
     }
 }
