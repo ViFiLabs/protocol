@@ -160,6 +160,10 @@ contract FactoryTest is ForkFixture {
     uint256 internal constant SSAMM_A_MAX = 999_999;
     uint256 internal constant SSAMM_A_CEILING = 1_000_000;
 
+    // Factory__AmplificationMismatch(uint256 signed, uint256 hook), as bytes rather than the symbol.
+    bytes4 internal constant AMPLIFICATION_MISMATCH =
+        bytes4(keccak256("Factory__AmplificationMismatch(uint256,uint256)"));
+
     // The ssAMM pool key's two inert fields, RESTATED here rather than read off the
     // factory: a test that asked the contract for the constants it is being checked
     // against would agree with it however wrong they were.
@@ -892,6 +896,53 @@ contract FactoryTest is ForkFixture {
         _gateFor("BIG");
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
         _createWithA("BIG", SSAMM_A_CEILING, h);
+    }
+
+    /// @dev The Issuer signs `ssammA` and the factory range-checks it, but the curve runs on the
+    /// hook's own immutable. A hook built at any other value is refused, whether or not that value
+    /// is in the factory's range, and the error names both. The selector is restated as bytes so the
+    /// test pins the error's signature rather than the symbol the fix declares.
+    function test_createCurrency_refusesAHookWhoseAmplificationDiffersFromTheSignedOne() public {
+        uint256[9] memory hookAs =
+            [uint256(1), 7, SSAMM_A - 1, SSAMM_A + 1, SSAMM_A_MAX, SSAMM_A_CEILING, 5_000_000, 1e30, type(uint256).max];
+        for (uint256 i = 0; i < hookAs.length; i++) {
+            ssAMMHook h = _deployHookFor(hookAs[i]);
+            _gateFor("MIS");
+            vm.expectRevert(abi.encodeWithSelector(AMPLIFICATION_MISMATCH, SSAMM_A, hookAs[i]));
+            _createWithA("MIS", SSAMM_A, h);
+        }
+    }
+
+    /// @dev Any in-range signed value against any other hook value, over the whole word. Each run mines a
+    /// hook and drives a fork admission, about 0.45 s; 24 runs took 10.8 s, so the profile counts (1,000 to
+    /// 25,000) are capped.
+    /// forge-config: default.fuzz.runs = 24
+    /// forge-config: pr.fuzz.runs = 24
+    /// forge-config: ci.fuzz.runs = 24
+    function test_fuzz_createCurrency_refusesAnyMismatchedAmplification(uint256 signed, uint256 hookA) public {
+        signed = bound(signed, SSAMM_A_MIN, SSAMM_A_MAX);
+        hookA = bound(hookA, 1, type(uint256).max);
+        // signed is at most SSAMM_A_MAX, so the step cannot overflow
+        if (hookA == signed) hookA = signed + 1;
+        ssAMMHook h = _deployHookFor(hookA);
+        _gateFor("MIS");
+        vm.expectRevert(abi.encodeWithSelector(AMPLIFICATION_MISMATCH, signed, hookA));
+        _createWithA("MIS", signed, h);
+    }
+
+    /// @dev A hook built at the signed value is admitted, and it is the value the curve runs on.
+    function test_createCurrency_admitsAHookWhoseAmplificationMatchesTheSignedOne() public {
+        bytes32 id = _createWithA("MAT", SSAMM_A);
+        assertEq(_hookOf(id).amplification(), SSAMM_A, "the admitted hook runs on the signed value");
+    }
+
+    /// @dev An out-of-range signed value still gets the range error: the range check runs first, so
+    /// a hook that also differs does not mask it.
+    function test_createCurrency_namesTheRangeBeforeTheMismatch() public {
+        ssAMMHook h = _deployHookFor(7);
+        _gateFor("RNG");
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
+        _createWithA("RNG", SSAMM_A_CEILING, h);
     }
 
     /// @dev `f^ss` is registration-fixed at zero and the hook that replaced Curve

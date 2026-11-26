@@ -163,6 +163,8 @@ contract ViFiFactory {
     /// created. ssammFee and vpammFee must be zero: the ssAMM hook never collects a curve fee, and the
     /// exit maths assumes a fee-free vpAMM. The protocol's fee is gamma, split with alphaBps; their bounds
     /// keep the fee arithmetic from underflowing. alphaBps may be anywhere from 0 to 10_000.
+    /// @dev The ssAMM hook's amplification must equal ssammA, the value the Issuer signs, because the curve
+    /// runs on the hook's own.
     /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
@@ -179,6 +181,7 @@ contract ViFiFactory {
         // The floor is this build's constant, never read off the hook: a hook reporting its own
         // floor could report any floor.
         if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
+        _checkHookAmplification(p.ssammHook, p.ssammA);
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
@@ -358,5 +361,13 @@ contract ViFiFactory {
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);
+    }
+
+    /// @dev The curve runs on the hook's own amplification, so the value the factory range-checks and the
+    /// Issuer signs has to be that one. Like the permission bits, it reads the hook's own getter: it catches
+    /// a mistake, not a hostile hook.
+    function _checkHookAmplification(address hook, uint256 signed) internal view {
+        uint256 hookA = ssAMMHook(hook).amplification();
+        if (hookA != signed) revert Errors.Factory__AmplificationMismatch(signed, hookA);
     }
 }
