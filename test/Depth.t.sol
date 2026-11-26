@@ -374,9 +374,11 @@ contract DepthTest is ForkFixture {
     }
 
     /// @dev Each case deploys and trades a live Base-fork currency; 128 PR cases took 5.84 seconds
-    /// and 256 CI cases took 11.77 seconds locally.
+    /// and 256 CI cases took 11.77 seconds locally. At that rate the 100,000 cases of the nightly profile
+    /// would take over an hour, so nightly runs twice the CI count.
     /// forge-config: pr.fuzz.runs = 128
     /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 512
     function test_fuzz_removeDepth_keepsNavAndCurrencyExitBounds(uint256 expansionSeed, uint256 depthSeed) public {
         bytes32 id = _genesis();
         uint256 expansionAmount = bound(expansionSeed, 1e6, 60_000e6);

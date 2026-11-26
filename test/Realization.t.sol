@@ -29,6 +29,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// `terminate` guard measured a VFE's capacity as `residualDepth(id) + c.zR`; canon writes `z* + r*` with
 /// `r* = min(S^res_R, (Z_F - z* P_R)/(P_R - rho))`, and `residualDepth`'s own docblock proves
 /// from Lemma 3 (`:389`) that the second arm is strictly the smaller whenever fiat circulates.
+/// The contract prices the pull at the position's own fiat per redemption token (`Y_F/X_R`), not at
+/// the spot `rho`, and holds back two fiat wei of the budget. The two agree to far less than one 6 dp
+/// step at the fixtures below, so the hand derivation and the spot-priced helpers still describe the
+/// figures; the executable-capacity tests at the end of the file pin the difference.
 /// The gap is not decorative: on this fixture the two read 48,917.368421 against 50,085.966322,
 /// and after one maximal P8 they read ZERO against 2,471.443554. Every test below is written so
 /// that substituting the superseded form kills it.
@@ -596,10 +600,12 @@ contract RealizationTest is ForkFixture {
         router.contraction(id, exitF, to);
     }
 
-    /// @dev `r*`'s fiat budget arm, `(Z_F - z* P_R)/(P_R - rho)`, derived in the test off
-    /// quantities the core merely reports -- `Depth.t.sol:_parkedFiatCeiling` generalized to a
-    /// non-zero `z*`. The `min` in `liquidCapacity` chooses between THIS and `residualDepth(id)`,
-    /// and `_assertBudgetArmBinds` is what pins which one it takes.
+    /// @dev `r*`'s fiat budget arm at the SPOT price, `(Z_F - z* P_R)/(P_R - rho)`, derived in the
+    /// test off quantities the core merely reports -- `Depth.t.sol:_parkedFiatCeiling` generalized to
+    /// a non-zero `z*`. This is the superseded model, kept for two uses: the old figure that the
+    /// non-vacuity assertions compare against, and the reading of which arm the `min` takes. The
+    /// contract itself prices the pull at `Y_F/X_R` and holds back two fiat wei, so its arm sits a
+    /// few thousand wei from this one at these fixtures, far inside one 6 dp step.
     function _budgetArm(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
         uint256 pr = _pR(meta, id);
@@ -613,8 +619,8 @@ contract RealizationTest is ForkFixture {
         return Math.min(c.zR, Math.mulDiv(c.zF, 1e18, _pR(meta, id)));
     }
 
-    /// @dev HOW FINELY THE BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number that
-    /// decides whether comparing the two ceilings means anything at a given state. The arm is
+    /// @dev HOW FINELY THE SPOT-PRICED BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number
+    /// that decides whether comparing the two ceilings means anything at a given state. The arm is
     /// `(Z_F - z* P_R)/(P_R - rho)`, so `d(arm)/d(rho) = arm/(P_R - rho) ~ X_R/(P_R - rho)` --
     /// an amplification of 3.26e19 on the drained fixture, i.e. 32.6 wei of arm for every
     /// WAD-unit of error in `rho`. And `rho` carries error: MEASURED at the drained state, it
@@ -639,7 +645,11 @@ contract RealizationTest is ForkFixture {
         assertGt(sRes, arm, string.concat(at, ": S^res_R is STRICTLY the larger arm"));
         gap = sRes - arm;
         assertGt(gap, _armResolutionWei(id), string.concat(at, ": and by more than rho can resolve"));
-        assertEq(meta.liquidCapacity(id), (zStar + arm) / 1e12, string.concat(at, ": and the min took the budget one"));
+        // The contract prices the pull at the position's own ratio, so its figure equals the spot-priced
+        // one only to within one 6 dp unit; an exact match would be luck of the floor.
+        assertApproxEqAbs(
+            meta.liquidCapacity(id), (zStar + arm) / 1e12, 1, string.concat(at, ": and the min took the budget one")
+        );
         emit log_named_uint(string.concat("gap S^res_R - budget arm, wei @ ", at), gap);
     }
 
@@ -1513,17 +1523,22 @@ contract RealizationTest is ForkFixture {
     }
 
     /// @dev Each case deploys and trades live Base-fork currencies and quotes the picker's contractions.
+    /// A 64-case run of this test took 48 seconds with its setup, so the 100,000 cases of the nightly
+    /// profile would take hours; nightly runs twice the CI count.
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency0(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
         public
     {
         _assertCapacityIsExecutable(_funded(), usdcSeed, ftSeed, justAbove);
     }
 
-    /// @dev The other token order, where the spot price reads low instead of high.
+    /// @dev The other token order, where the spot price reads low instead of high. A 64-case run took 37
+    /// seconds with its setup.
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency1(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
         public
     {

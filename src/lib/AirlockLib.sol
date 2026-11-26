@@ -18,7 +18,9 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
-/// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring
+/// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring.
+/// The position's redemption leg is also read floored, which liquidCapacity allows for separately as the
+/// fiat one redemption-token wei costs, rounded up
 uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
 
 /// @notice The core's airlock: moves dollars between the float, each currency's hub and its headroom, and
@@ -263,22 +265,37 @@ library AirlockLib {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (c.terminated) return 0;
 
-        uint256 rate = CoreLib.pR(c);
-        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // what the parked books can exercise
         uint256 sRes = CoreLib.residualDepth(currencies, poolManager, id); // what the pool may still give up
         // A balanced pull returns the position's own fiat per redemption token, not the spot price: the
-        // spot price reads high when FT is currency0, and the budget arm amplifies that. The ratio stays a
-        // fraction, so no division rounds the rate before the budget is divided by it.
+        // spot price reads high when FT is currency0, and the budget arm amplifies that.
         (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
+        return capacityOf(c.zR, c.zF, CoreLib.pR(c), sRes, xR, yF);
+    }
+
+    /// @dev The arithmetic of liquidCapacity, USDC 6 dp, rounded down. zR and zF are the parked books, rate
+    /// is the protocol rate, sRes what the pool may still give up, and xR and yF the position's own legs.
+    /// The ratio stays a fraction, so no division rounds the rate before the budget is divided by it
+    function capacityOf(uint256 zR, uint256 zF, uint256 rate, uint256 sRes, uint256 xR, uint256 yF)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 zStar = Math.min(zR, Math.mulDiv(zF, 1e18, rate)); // what the parked books can exercise
         uint256 pullFiat = Math.mulDiv(rate, xR, 1e18, Math.Rounding.Ceil); // the fiat exercising xR needs
 
+        // Cannot underflow: zStar never needs more than the parked fiat to exercise.
+        uint256 budget = zF - Math.mulDiv(zStar, rate, 1e18);
+
+        // The fiat one redemption-token wei costs, rounded up. The position's legs are read rounded down, so a
+        // pull can fall this far short of the fiat its own exercise needs, besides the 2-wei holdback.
+        uint256 q = Math.ceilDiv(rate, 1e18);
         uint256 rStar;
-        if (pullFiat > yF) {
-            // Cannot underflow: zStar never needs more than the parked fiat to exercise.
-            uint256 budget = c.zF - Math.mulDiv(zStar, rate, 1e18);
+        if (pullFiat + q > yF) {
             budget = budget > CAPACITY_BUDGET_HOLDBACK ? budget - CAPACITY_BUDGET_HOLDBACK : 0;
-            rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat - yF));
-        } else {
+            rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat + q - yF));
+        } else if (xR > 0 && Math.mulDiv(yF - pullFiat - q, sRes, xR) + budget >= CAPACITY_BUDGET_HOLDBACK) {
+            // The share of the pull's surplus fiat that sRes draws, less the wei above, and the spare parked fiat
+            // cover the holdback. Without them none of the pool leg is taken, since the exercise could fall short.
             rStar = sRes;
         }
         return (zStar + rStar) / USDC_TO_WAD;
