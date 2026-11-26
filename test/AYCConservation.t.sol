@@ -35,6 +35,7 @@ contract AYCConservationHandler is Test {
     uint256 public deposited;
     uint256 public withdrawn;
     uint256 public maxPostMarkResidual;
+    uint256 public maxPostMarkResidualNoFreeFloat;
     uint256 public claimReverts;
     uint256 public lossNotMarkedReverts;
 
@@ -114,9 +115,16 @@ contract AYCConservationHandler is Test {
     }
 
     function mark() external {
+        // A mark books a loss against the unreserved float only. With none left it cannot clear the one unit
+        // that drawFloat tolerates, so that state is bounded by the dust instead of required to be zero.
+        bool noFreeFloat = core.aU() <= core.aResU();
         try keeper.markYield() {
             uint256 residual = residualNow();
-            if (residual > maxPostMarkResidual) maxPostMarkResidual = residual;
+            if (noFreeFloat) {
+                if (residual > maxPostMarkResidualNoFreeFloat) maxPostMarkResidualNoFreeFloat = residual;
+            } else if (residual > maxPostMarkResidual) {
+                maxPostMarkResidual = residual;
+            }
         } catch {}
     }
 }
@@ -204,12 +212,65 @@ contract AYCConservationTest is Test {
         targetContract(address(handler));
     }
 
+    function _lossOfOneUnitOnEveryVenue() internal {
+        handler.wobble(0, 1);
+        handler.wobble(1, 1);
+        handler.wobble(2, 1);
+    }
+
+    function test_mark_withFreeFloatBooksTheUnit() public {
+        handler.request(type(uint256).max - 1);
+        handler.fulfill();
+        _lossOfOneUnitOnEveryVenue();
+
+        assertGe(core.aU() - core.aResU(), 1, "an unreserved unit is left");
+        assertEq(handler.residualNow(), 1, "every venue lost a unit and the reserve covers two");
+        handler.mark();
+
+        assertEq(handler.residualNow(), 0, "the mark books the unit from the free float");
+        assertEq(handler.maxPostMarkResidual(), 0);
+        assertEq(handler.maxPostMarkResidualNoFreeFloat(), 0);
+    }
+
+    function test_mark_withNoFreeFloatLeavesTheToleratedUnitAndTheClaimPaysItLess() public {
+        // A dust request and a deposit settle first, so the next reservation rounds up to the whole float.
+        handler.request(18_057);
+        handler.deposit(1_749_584_028);
+        handler.fulfill();
+        handler.wobble(999_999_999_999_999_999, 6_276);
+        handler.wobble(4_621, 2_503_108_016);
+        handler.request(type(uint256).max - 1);
+        handler.fulfill();
+        handler.wobble(15_233, 927_187_167);
+
+        assertEq(core.aU(), core.aResU(), "the whole float is reserved");
+        assertEq(handler.residualNow(), 1, "every venue lost a unit and the reserve covers two");
+        handler.mark();
+
+        assertEq(handler.residualNow(), 1, "the mark has no free float to book the unit from");
+        assertEq(handler.maxPostMarkResidualNoFreeFloat(), 1);
+        assertEq(handler.maxPostMarkResidual(), 0);
+        (uint256 reserved, uint256 backing, bool lossMarked) = core.vaultLiquidity();
+        assertTrue(lossMarked, "the tolerated unit keeps vault pricing open");
+        assertEq(backing, reserved, "the claim backing holds");
+
+        uint256 claimable = vault.maxRedeem(lp);
+        uint256 balanceBefore = usdc.balanceOf(lp);
+        vm.prank(lp);
+        vault.redeem(claimable, lp, lp);
+        assertEq(usdc.balanceOf(lp) - balanceBefore, reserved - 1, "the claim pays the unit less");
+    }
+
     function invariant_residualNeverAboveOneUnitFromRoundingAlone() public view {
         assertLe(handler.residualNow(), 1, "pre-mark residual above the one-unit dust");
     }
 
     function invariant_postMarkResidualZero() public view {
-        assertEq(handler.maxPostMarkResidual(), 0, "a mark leaves a residual");
+        assertEq(handler.maxPostMarkResidual(), 0, "a mark with free float leaves a residual");
+    }
+
+    function invariant_postMarkResidualWithoutFreeFloatWithinDust() public view {
+        assertLe(handler.maxPostMarkResidualNoFreeFloat(), 1, "a mark with no free float leaves more than the dust");
     }
 
     function invariant_vaultStaysPricedAndClaimsPayable() public view {
