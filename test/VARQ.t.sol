@@ -596,6 +596,8 @@ contract VARQTest is ForkFixture {
     /// @dev The Hub holds only 10 USDC, which caps the reverse fill well under the request.
     /// The rest runs the ordinary exit, and the caller gets one USDC payout: the OTC leg plus the
     /// exit's, where the exit's alone is measured from the same state with the trigger disarmed.
+    /// The exit buys whole dollars of redemption token, so up to 1e12 wei of it stays unbought, and
+    /// the fiat that would have paid for and exercised it parks instead: `1e12 * (rho + P_R) / 1e18`.
     function test_otcReversePartialFill_sendsTheRemainderThroughContraction() public {
         _useFeeCurrency();
         uint256 ftIn = _expandFor(1_000e6);
@@ -614,7 +616,8 @@ contract VARQTest is ForkFixture {
         uint256 zFAfter = core.currency(id).zF;
         assertEq(_usdc(alice), usdcOut, "one USDC payout to the recipient");
         assertGe(zFAfter - zFBefore, filled, "Z_F took the OTC fiat");
-        assertLe(zFAfter - zFBefore, filled + 1e8, "plus only the exit's rounding sweep");
+        uint256 unboughtWorth = Math.mulDiv(1e12, _rho(core, id) + _pR(core, id), 1e18);
+        assertLe(zFAfter - zFBefore, filled + 1e8 + unboughtWorth, "plus only the exit's rounding sweep");
         assertEq(c.ft.balanceOf(address(core)), zFAfter, "the core holds exactly the book it claims");
         assertEq(c.ft.balanceOf(alice), 0, "no FT refund");
 

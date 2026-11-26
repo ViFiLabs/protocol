@@ -322,6 +322,9 @@ contract RouteTest is ForkFixture {
     /// an error under roughly `1e12` wei of `Z_F` is invisible to `navL()` by construction,
     /// not by a gap in this test. That floor is `navL()`'s own granularity, present on every
     /// mark it takes, not something specific to the round trip.
+    /// @dev The exit buys whole dollars of redemption token, so under one dollar of it stays unbought
+    /// and its fiat parks in `Z_F`, where `navL()` marks it. That is the at most two units a trip
+    /// above the purse: one dollar of R, and the fiat that would have paid for it, at the premium's price.
     function test_roundTrip_doesNotDrainTheProtocol() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
@@ -339,10 +342,13 @@ contract RouteTest is ForkFixture {
             vm.stopPrank();
 
             assertGe(meta.navL(), navBefore, "a round trip never drains the protocol");
-            assertEq(
-                meta.navL() - navBefore,
-                _cU(meta, id) - purseBefore,
-                "and moves navL by exactly the over-collateralization the exit's floored dollar leg left behind"
+            uint256 navGain = meta.navL() - navBefore;
+            uint256 purseGain = _cU(meta, id) - purseBefore;
+            assertGe(navGain, purseGain, "and navL rises by at least the over-collateralization the exit left behind");
+            assertLe(
+                navGain - purseGain,
+                2 * (i + 1),
+                "and by no more than two units a trip over it, the parked fiat of the sub-dollar R left unbought"
             );
         }
     }

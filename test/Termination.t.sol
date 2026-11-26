@@ -2990,13 +2990,13 @@ contract TerminationTest is ForkFixture {
         assertEq(c.zR, 0, "the parked R is cancelled, whichever leg bound the exercise");
         assertEq(c.zF, 0, "and so is the parked fiat");
         assertLt(c.rt.totalSupply(), 1e12, "S_R is the pool's wei, under one raw unit");
-        // THE ONE CORNER WHERE THE CEILED CLAIM PASSES THE ESCROW, REACHED THROUGH THE PUBLIC
-        // SURFACE: the mark ahead of the lock spent the purse on the impairment, the exercise
-        // floored the rest to nothing, and the ceiling turns a claim worth a fraction of a unit
-        // into one whole unit. The partition releases nothing and keeps what it has, and no
-        // holder is short: the claim itself floors to zero.
+        // The mark ahead of the lock spent the purse on the impairment and the exercise floored the
+        // rest to nothing, and the ceiling turns a claim worth a fraction of a unit into one whole
+        // unit. The whole-dollar exit left the escrow one raw unit, so the ceiled claim now equals
+        // the escrow instead of passing it. The partition releases nothing and keeps what it has,
+        // and no holder is short: the claim itself floors to zero.
         assertEq(_userClaim(wF, c.lockedD), 1, "the dust claim ceils to one raw unit");
-        assertEq(c.sU, 0, "against an escrow the impairment already emptied, so nothing was released");
+        assertEq(c.sU, 1, "against the one raw unit the exit left in escrow, so nothing was released");
         vm.prank(issuer);
         assertEq(meta.claimFiat(drained, wF), 0, "and the holder's claim is worth zero units, so it still clears");
         assertGe(meta.navL(), meta.aU(), "navL() still answers, stepping over the closed entry");
@@ -3008,7 +3008,38 @@ contract TerminationTest is ForkFixture {
     /// capacity the whole redemption supply and nothing else is left to push `unmet` past it.
     /// That is canon's own boundary doing the right thing -- "P8 drains `X_R` flat" (`:406`), so
     /// `removeDepth` can raise everything termination would and the venue is not the instrument.
+    /// @dev THE EXIT'S WHOLE-DOLLAR BUY-BACK MOVES THIS BY ONE RAW UNIT. It leaves `S_R` on a dollar
+    /// boundary, and the gauge floors the pool's R apart from the parked R (21,854 wei here) while
+    /// `unmet` floors all of `S_R`, so a venue that lost everything leaves the gauge one raw unit
+    /// short of `unmet` (40,115.966321 against 40,115.966322 USDC) and the raise closes the VFE. A
+    /// venue that still returns one raw unit brings `unmet` back onto the gauge, and that is the
+    /// refusal asserted here.
     function test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry() public {
+        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
+        bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
+        _exitGenesisBook(meta, drained);
+        DataTypes.Currency memory a = meta.currency(drained);
+        _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
+        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
+        _repriceVenue(1); // the venue still returns one raw unit
+
+        uint256 capacity = _capacity(drained);
+        uint256 unmet = _mU(drained) - _valueAum() - _vaultClaim(drained);
+        assertEq(
+            unmet,
+            meta.currency(drained).rt.totalSupply() / 1e12 - 1,
+            "unmet is this VFE's own S_R less the one unit the venue returns"
+        );
+        assertGe(capacity, unmet, "and its capacity covers that, because x(W_F) has collapsed to nothing");
+        assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
+
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(drained).terminated, "the raise spared a VFE whose own gauge covers it");
+    }
+
+    /// @dev The same drained VFE after a total venue loss: the gauge is one raw unit under `unmet`, as
+    /// the dev note above explains, so the raise closes it.
+    function test_terminate_closesADrainedVfeAloneInTheRegistryWhenTheVenueIsATotalLoss() public {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
@@ -3020,11 +3051,11 @@ contract TerminationTest is ForkFixture {
         uint256 capacity = _capacity(drained);
         uint256 unmet = _mU(drained) - _valueAum() - _vaultClaim(drained);
         assertEq(unmet, meta.currency(drained).rt.totalSupply() / 1e12, "unmet is bounded by this VFE's own S_R");
-        assertGe(capacity, unmet, "and its capacity covers that, because x(W_F) has collapsed to nothing");
+        assertEq(capacity + 1, unmet, "and the gauge is one raw unit short of it");
         assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
 
         keeper.realizeForLoss();
-        assertFalse(meta.currency(drained).terminated, "the raise spared a VFE whose own gauge covers it");
+        assertTrue(meta.currency(drained).terminated, "so the raise closes the VFE");
     }
 
     /// @dev THE PREDICATE IS PER-VFE THOUGH ITS CONDITION IS ALL BUT REGISTRY-WIDE, and this is
