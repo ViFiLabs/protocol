@@ -15,6 +15,8 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 
 /// @notice One caller that expands, then marks the yield, in a single transaction. The expansion runs in its
 /// own lock inside the swapper and the mark opens a fresh lock inside the keeper
@@ -284,6 +286,33 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
         uint256 fee = meta.currency(id).qU;
         assertGt(fee, 0, "the expansion paid a fee");
         assertEq(_lossCeiling(), before_ + fee, "the exit-value equity moves by the vault fee share");
+    }
+
+    // The exit value of the circulating fiat rounds up to a whole USDC unit, so the equity rounds down. The
+    // equity is built here from the pool's own balances, and a loss at it leaves the currency live while one unit
+    // past it closes the currency. Rounding the exit value down instead puts the threshold one unit higher
+    function test_markYield_theEquityRoundsTheExitValueUp() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 pooledFt = _vpammFt(meta, id);
+        uint256 circulatingFt = c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - pooledFt;
+        uint256 exitR =
+            ExitMath.optimalR(circulatingFt, c.rt.balanceOf(Addresses.POOL_MANAGER), pooledFt, _pR(meta, id));
+        assertGt(exitR % USDC_TO_WAD, 0, "the exit value is not a whole USDC unit, so the rounding direction counts");
+
+        uint256 equity = c.sU + c.hU + c.qU - Math.ceilDiv(exitR, USDC_TO_WAD);
+        uint256 threshold = meta.aU() - meta.aResU() + equity;
+        assertEq(_lossCeiling(), threshold, "the core reads the exit value rounded up");
+
+        uint256 snap = vm.snapshotState();
+        _impair(threshold);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "a loss at the threshold leaves the currency live");
+        vm.revertToState(snap);
+
+        vm.clearMockedCalls();
+        _impair(threshold + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "a loss one unit past the threshold closes the currency");
     }
 
     // The fee-share claim above holds at an oracle rate equal to the protocol rate. With the oracle one percent
