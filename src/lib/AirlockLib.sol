@@ -284,13 +284,16 @@ library AirlockLib {
         // Cannot underflow: zStar never needs more than the parked fiat to exercise.
         uint256 budget = zF - Math.mulDiv(zStar, rate, 1e18);
 
+        // The fiat one redemption-token wei costs, rounded up. The position's legs are read rounded down, so a
+        // pull can fall this far short of the fiat its own exercise needs, besides the 2-wei holdback.
+        uint256 q = Math.ceilDiv(rate, 1e18);
         uint256 rStar;
-        if (pullFiat > yF) {
+        if (pullFiat + q > yF) {
             budget = budget > CAPACITY_BUDGET_HOLDBACK ? budget - CAPACITY_BUDGET_HOLDBACK : 0;
-            rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat - yF));
-        } else if (xR > 0 && Math.mulDiv(yF - pullFiat, sRes, xR) + budget >= CAPACITY_BUDGET_HOLDBACK) {
-            // The share of the pull's surplus fiat that sRes draws, and the spare parked fiat, cover the
-            // holdback. Without them none of the pool leg is taken, since the exercise could fall a wei short.
+            rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat + q - yF));
+        } else if (xR > 0 && Math.mulDiv(yF - pullFiat - q, sRes, xR) + budget >= CAPACITY_BUDGET_HOLDBACK) {
+            // The share of the pull's surplus fiat that sRes draws, less the wei above, and the spare parked fiat
+            // cover the holdback. Without them none of the pool leg is taken, since the exercise could fall short.
             rStar = sRes;
         }
         return (zStar + rStar) / USDC_TO_WAD;
