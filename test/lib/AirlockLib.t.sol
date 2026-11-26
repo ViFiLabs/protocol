@@ -22,6 +22,9 @@ contract AirlockLibCapacityTest is Test {
     /// nearly pays for the exercise and the margin is a few wei.
     uint256 internal constant EDGE_SURPLUS = 1e6;
 
+    /// @dev The largest token amount a v4 position can move in or out, `type(int128).max` (about 1.7e38).
+    uint256 internal constant MAX_POOL_AMOUNT = uint256(uint128(type(int128).max));
+
     AirlockLibHarness internal harness;
 
     struct Pool {
@@ -74,6 +77,13 @@ contract AirlockLibCapacityTest is Test {
         p.sqrtP = uint160(sq);
         uint256 le = bound(liqSeed, minLiqExp, 30);
         p.liq = uint128(10 ** le + (liqSeed % 10 ** le));
+        // A position's token amounts move through the pool as int128, so neither leg can exceed that. At
+        // low prices a large liquidity would put a leg past it; scale the liquidity down instead.
+        (uint256 x, uint256 y) = _reserves(p);
+        uint256 biggest = Math.max(x, y);
+        if (biggest > MAX_POOL_AMOUNT) {
+            p.liq = uint128(Math.max(1, Math.mulDiv(p.liq, MAX_POOL_AMOUNT, biggest)));
+        }
     }
 
     /// @dev Whether a removal of `rOut` redemption tokens passes the parked-fiat check.
