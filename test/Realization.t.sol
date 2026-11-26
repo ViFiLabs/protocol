@@ -1513,17 +1513,22 @@ contract RealizationTest is ForkFixture {
     }
 
     /// @dev Each case deploys and trades live Base-fork currencies and quotes the picker's contractions.
+    /// A 64-case run of this test took 48 seconds with its setup, so the 100,000 cases of the nightly
+    /// profile would take hours; nightly runs twice the CI count.
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency0(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
         public
     {
         _assertCapacityIsExecutable(_funded(), usdcSeed, ftSeed, justAbove);
     }
 
-    /// @dev The other token order, where the spot price reads low instead of high.
+    /// @dev The other token order, where the spot price reads low instead of high. A 64-case run took 37
+    /// seconds with its setup.
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency1(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
         public
     {
