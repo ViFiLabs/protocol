@@ -57,8 +57,8 @@ library OtcLib {
 
     /// @dev Storage slots of MetaVifi's float, aU, and currency registry, currencyIds. The core's storage is
     /// append-only, so they never move; the library reads them to value the whole core the way nav() does
-    uint256 private constant FLOAT_SLOT = 0;
-    uint256 private constant CURRENCY_IDS_SLOT = 5;
+    uint256 internal constant FLOAT_SLOT = 0;
+    uint256 internal constant CURRENCY_IDS_SLOT = 5;
 
     /// @dev The largest magnitude, WAD, the closed-form clip works with: 1e36 is a trillion trillion tokens, far
     /// above any supply, and keeps the squares in the discriminant inside 256 bits
@@ -75,7 +75,7 @@ library OtcLib {
         mapping(bytes32 ccy => DataTypes.OtcNet net) netOf;
     }
 
-    bytes32 private constant OTC_STORAGE_LOCATION =
+    bytes32 internal constant OTC_STORAGE_LOCATION =
         keccak256(abi.encode(uint256(keccak256("vifi.storage.OtcLib")) - 1)) & ~bytes32(uint256(0xff));
 
     /// @dev The observer's reads for one call, kept in memory to stay inside the stack limit of the
