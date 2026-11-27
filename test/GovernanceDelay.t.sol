@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -9,6 +10,8 @@ import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
@@ -78,7 +81,10 @@ contract GovernanceDelayTest is ForkFixture {
     function test_delayedCurator_cannotCallDirectly() public {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        meta.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            makeAddr("adapter"),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
     }
 
     /// @dev Executing before the delay has elapsed is refused by the QUEUE, not by the core --
@@ -272,7 +278,13 @@ contract GovernanceDelayTest is ForkFixture {
     /// whether the scheduled call actually landed rather than only whether it reverted.
     function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
         return abi.encodeCall(
-            MetaVifi.listAdapter, (adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days))
+            MetaVifi.listAdapter,
+            (
+                adapter,
+                DataTypes.AdmissionParams(
+                    type(uint256).max, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
+                )
+            )
         );
     }
 
@@ -282,7 +294,8 @@ contract GovernanceDelayTest is ForkFixture {
 
     function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
         ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days);
+        DataTypes.AdmissionParams memory params =
+            DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
 
         vm.startPrank(curator);
@@ -340,5 +353,114 @@ contract GovernanceDelayTest is ForkFixture {
         vm.prank(curator);
         governance.execute(calls[0].to, calls[0].data);
         assertEq(meta.admissionParams(venue).exposureCap, 10_000e6);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The venue gas-cap door                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _listedVenue() internal returns (address venue) {
+        venue = _testAdapter();
+        bytes memory listing = _setAdapterCall(venue);
+        vm.prank(curator);
+        governance.schedule(address(meta), listing, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), listing);
+    }
+
+    function _raiseData(address venue, uint256 readGas, uint256 writeGas) internal view returns (bytes memory) {
+        return Deploy.raiseAdapterGasCapsCall(meta, venue, readGas, writeGas)[0].data;
+    }
+
+    /// @dev Only the Curator, through the queue, can raise a venue's gas caps. A direct call from the Curator, the
+    /// Owner, the Admin or a stranger is refused by the core with the selector named
+    function test_raiseAdapterGasCaps_noOneCanCallItDirectly() public {
+        address venue = _listedVenue();
+        address[4] memory callers = [curator, owner, admin, makeAddr("stranger")];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.raiseAdapterGasCaps.selector
+                )
+            );
+            meta.raiseAdapterGasCaps(venue, 450_000, 900_000);
+        }
+        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "nothing moved");
+    }
+
+    /// @dev The queue itself refuses every role but the Curator: the Owner, the Admin, the Allocator and a stranger
+    /// cannot schedule the call
+    function test_raiseAdapterGasCaps_onlyTheCuratorCanScheduleIt() public {
+        address venue = _listedVenue();
+        bytes memory data = _raiseData(venue, 450_000, 900_000);
+        address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert();
+            governance.schedule(address(meta), data, 0);
+        }
+    }
+
+    function test_raiseAdapterGasCaps_queuesCuratorRaiseAndExecutesAfterDelay() public {
+        address venue = _listedVenue();
+        bytes memory data = _raiseData(venue, 450_000, 900_000);
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "unchanged while queued");
+
+        vm.warp(block.timestamp + CURATOR_DELAY - 1);
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+
+        vm.warp(block.timestamp + 1);
+        vm.expectEmit(true, false, false, true, address(meta));
+        emit IAYCRegistry.AdapterGasCapsRaised(venue, AYC_READ_GAS_MIN, 450_000, AYC_WRITE_GAS_MIN, 900_000);
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+        assertEq(meta.admissionParams(venue).readGas, 450_000);
+        assertEq(meta.admissionParams(venue).writeGas, 900_000);
+    }
+
+    /// @dev The Guardian's veto cancels a queued raise, and the raise cannot be executed afterwards
+    function test_raiseAdapterGasCaps_theGuardianVetoCancelsIt() public {
+        address venue = _listedVenue();
+        bytes memory data = _raiseData(venue, 450_000, 900_000);
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+        vm.prank(guardian);
+        governance.cancel(curator, address(meta), data);
+
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "the veto held");
+    }
+
+    /// @dev A queued call that would lower a cap reverts when it runs, so a raise-only door stays raise-only
+    /// through the queue
+    function test_raiseAdapterGasCaps_aLoweringRevertsWhenExecuted() public {
+        address venue = _listedVenue();
+        bytes memory raise = _raiseData(venue, 450_000, 900_000);
+        vm.prank(curator);
+        governance.schedule(address(meta), raise, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), raise);
+
+        bytes memory lower = _raiseData(venue, 400_000, 900_000);
+        vm.prank(curator);
+        governance.schedule(address(meta), lower, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.AYC__GasCapLowered.selector, venue, 450_000, 900_000, 400_000, 900_000)
+        );
+        governance.execute(address(meta), lower);
     }
 }

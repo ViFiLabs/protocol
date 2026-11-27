@@ -44,6 +44,10 @@ contract AycLibHarness {
         AycLib.delistAdapter(registry, aycMarked, venue);
     }
 
+    function raiseAdapterGasCaps(address venue, uint256 readGas, uint256 writeGas) external {
+        AycLib.raiseAdapterGasCaps(registry, venue, readGas, writeGas);
+    }
+
     function setBufferFloor(uint256 floor) external {
         bufferFloor = floor;
     }

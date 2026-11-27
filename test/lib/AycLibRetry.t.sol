@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -32,8 +33,12 @@ contract AycLibRetryTest is Test {
         first = new FaultyAYCAdapter(address(core), address(asset));
         second = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 2 * CAP);
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days));
-        core.listAdapter(address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
+        core.listAdapter(
+            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         core.deployIdle(address(first), CAP);
         core.deployIdle(address(second), CAP);
         assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
@@ -130,7 +135,9 @@ contract AycLibRetryTest is Test {
     function test_fund_retriesTheFirstRefusedVenueNotTheLastOne() public {
         FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), CAP);
-        core.listAdapter(address(third), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(third), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         core.deployIdle(address(third), CAP);
         first.setLiquidityCap(60e6);
         first.setLiquidityReport(0);

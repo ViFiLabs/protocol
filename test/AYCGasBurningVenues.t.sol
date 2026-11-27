@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
@@ -130,7 +131,9 @@ abstract contract GasVenueFixture is ForkFixture {
         for (uint256 i = 0; i < 3; i++) {
             venues[i] = _newVenue();
             uint256 cap = i == 0 ? type(uint256).max : 4_000e6;
-            meta.listAdapter(venues[i], DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days));
+            meta.listAdapter(
+                venues[i], DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            );
             meta.deployIdle(venues[i], 4_000e6);
         }
 
@@ -368,7 +371,11 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
         vm.stopPrank();
         for (uint256 i = 0; i < 3; i++) {
             venues[i] = new GasScriptedVenue(address(meta), Addresses.USDC);
-            _listAboveTheRamp(meta, address(venues[i]), DataTypes.AdmissionParams(EACH, 2_000, 21 days, 7 days));
+            _listAboveTheRamp(
+                meta,
+                address(venues[i]),
+                DataTypes.AdmissionParams(EACH, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            );
             meta.deployIdle(address(venues[i]), EACH);
         }
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
@@ -201,7 +202,12 @@ contract RealizationTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
+            )
+        );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -1047,7 +1053,11 @@ contract RealizationTest is ForkFixture {
     function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
         (,, bytes32[] memory ids) = _twoLive();
         FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(healthy), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(healthy),
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         _fillFloat(10_000e6);
         meta.deployIdle(address(healthy), 9_000e6); // the extra float raises the buffer floor, so 1,000 stay idle
 

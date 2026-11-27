@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {AYC_READ_GAS, AYC_WRITE_GAS} from "src/interfaces/IBaseAYCAdapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -27,8 +27,16 @@ contract AYCVenueGasForkTest is AycFixture {
         super.setUp();
         meta.delistAdapter(address(adapter));
         prime = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        _listAboveTheRamp(meta, address(prime), DataTypes.AdmissionParams(40_000e6, MAX_GAIN_BPS, 21 days, 7 days));
-        _listAboveTheRamp(meta, address(adapter), DataTypes.AdmissionParams(25_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(prime),
+            DataTypes.AdmissionParams(40_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
+        _listAboveTheRamp(
+            meta,
+            address(adapter),
+            DataTypes.AdmissionParams(25_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         _fillFloat(100_000e6);
         meta.deployIdle(address(prime), PRIME_DEPLOYED);
         meta.deployIdle(address(adapter), SUSDS_DEPLOYED);
@@ -41,13 +49,13 @@ contract AYCVenueGasForkTest is AycFixture {
 
     function _assertReads(BaseAYCAdapter venue) internal {
         venue.valuationInUSDC();
-        assertLt(_used(), AYC_READ_GAS / 2, "valuationInUSDC uses under half the read cap");
+        assertLt(_used(), AYC_READ_GAS_MIN / 2, "valuationInUSDC uses under half the read cap");
         venue.priceUpdatedAt();
-        assertLt(_used(), AYC_READ_GAS / 2, "priceUpdatedAt");
+        assertLt(_used(), AYC_READ_GAS_MIN / 2, "priceUpdatedAt");
         venue.withdrawableNow();
-        assertLt(_used(), AYC_READ_GAS / 2, "withdrawableNow");
+        assertLt(_used(), AYC_READ_GAS_MIN / 2, "withdrawableNow");
         venue.principal();
-        assertLt(_used(), AYC_READ_GAS / 2, "principal");
+        assertLt(_used(), AYC_READ_GAS_MIN / 2, "principal");
     }
 
     function test_fork_everyColdReadIsUnderHalfTheReadCap() public {
@@ -62,11 +70,11 @@ contract AYCVenueGasForkTest is AycFixture {
         for (uint256 i = 0; i < 2; i++) {
             vm.prank(address(meta));
             venues[i].withdrawExact(1_000e6, address(meta));
-            assertLt(_used(), AYC_WRITE_GAS / 2, "a part pull uses under half the write cap");
+            assertLt(_used(), AYC_WRITE_GAS_MIN / 2, "a part pull uses under half the write cap");
             uint256 live = venues[i].valuationInUSDC();
             vm.prank(address(meta));
             venues[i].withdrawExact(live, address(meta));
-            assertLt(_used(), AYC_WRITE_GAS / 2, "a full pull uses under half the write cap");
+            assertLt(_used(), AYC_WRITE_GAS_MIN / 2, "a full pull uses under half the write cap");
         }
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -112,7 +113,10 @@ contract AYCWithdrawalFrictionFundingTest is Test {
 
         usdc.mint(address(this), 10_000e6);
         usdc.approve(address(adapter), type(uint256).max);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(10_000e6, 10_000, 21 days, 7 days));
+        core.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(10_000e6, 10_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         adapter.seedPosition(10_000e6);
         core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), 10_000e6));
     }
@@ -207,7 +211,9 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         MockERC4626 secondVenue = new MockERC4626(IERC20(address(usdc)), "second", "second");
         ERC4626Adapter second = new ERC4626Adapter(address(core), address(usdc), address(secondVenue));
         usdc.mint(address(core), 100e6);
-        core.listAdapter(address(second), DataTypes.AdmissionParams(100e6, 0, 21 days, 7 days));
+        core.listAdapter(
+            address(second), DataTypes.AdmissionParams(100e6, 0, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         core.deployIdle(address(second), 100e6);
 
         assertEq(core.fund(1e6), 0);
@@ -281,7 +287,10 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
 
         usdc.mint(address(this), deposit);
         usdc.approve(address(adapter), type(uint256).max);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(deposit, 10_000, 21 days, 7 days));
+        core.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(deposit, 10_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         adapter.seedPosition(deposit);
         core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), deposit));
     }

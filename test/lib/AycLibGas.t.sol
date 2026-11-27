@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {AYC_READ_GAS, AYC_WRITE_GAS, IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
-import {AYC_MAX_VENUES, AYC_PATH_OVERHEAD_GAS} from "src/lib/AycLib.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -48,7 +48,9 @@ contract AycLibGasTest is Test {
     function _venue(uint256 held) internal returns (GasScriptedVenue v) {
         v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), held);
-        core.listAdapter(address(v), DataTypes.AdmissionParams(held, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(v), DataTypes.AdmissionParams(held, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         venues.push(v);
         if (held != 0) core.deployIdle(address(v), held);
     }
@@ -89,11 +91,11 @@ contract AycLibGasTest is Test {
     /// @dev The venue call runs one frame down, as the core's does, so the isolated test transaction's own
     /// intrinsic gas does not come out of the gas the venue is given
     function entryProbe(GasScriptedVenue v, bytes4 selector) external returns (uint256 g) {
-        if (selector == VALUATION) g = v.valuationInUSDC{gas: AYC_READ_GAS}();
-        else if (selector == PRICE) g = v.priceUpdatedAt{gas: AYC_READ_GAS}();
-        else if (selector == LIQUIDITY) g = v.withdrawableNow{gas: AYC_READ_GAS}();
-        else if (selector == PRINCIPAL) g = v.principal{gas: AYC_READ_GAS}();
-        else g = v.withdrawExact{gas: AYC_WRITE_GAS}(0, address(this));
+        if (selector == VALUATION) g = v.valuationInUSDC{gas: AYC_READ_GAS_MIN}();
+        else if (selector == PRICE) g = v.priceUpdatedAt{gas: AYC_READ_GAS_MIN}();
+        else if (selector == LIQUIDITY) g = v.withdrawableNow{gas: AYC_READ_GAS_MIN}();
+        else if (selector == PRINCIPAL) g = v.principal{gas: AYC_READ_GAS_MIN}();
+        else g = v.withdrawExact{gas: AYC_WRITE_GAS_MIN}(0, address(this));
     }
 
     function _burn(bytes4 selector, uint256 count) internal {
@@ -114,17 +116,18 @@ contract AycLibGasTest is Test {
     function _fundRequired(uint256 n) internal pure returns (uint256) {
         // Per venue: valuation and liquidity reads, a pull and the full-pull fallback. One retry, which needs a
         // second venue: valuation and liquidity reads and a pull.
-        uint256 budget = n * (2 * AYC_READ_GAS + 2 * AYC_WRITE_GAS) + (n > 1 ? 2 * AYC_READ_GAS + AYC_WRITE_GAS : 0);
+        uint256 budget =
+            n * (2 * AYC_READ_GAS_MIN + 2 * AYC_WRITE_GAS_MIN) + (n > 1 ? 2 * AYC_READ_GAS_MIN + AYC_WRITE_GAS_MIN : 0);
         return (budget * 64 + 62) / 63;
     }
 
     function _markRequired(uint256 n) internal pure returns (uint256) {
         // Per venue: valuation, price time and a principal read in each of the two places that make one
-        return (n * 4 * AYC_READ_GAS * 64 + 62) / 63;
+        return (n * 4 * AYC_READ_GAS_MIN * 64 + 62) / 63;
     }
 
     function _raiseRequired(uint256 n) internal pure returns (uint256) {
-        return (n * 3 * AYC_READ_GAS * 64 + 62) / 63;
+        return (n * 3 * AYC_READ_GAS_MIN * 64 + 62) / 63;
     }
 
     /// @dev Finds the least gas limit at which the call is not refused by the floor, and checks the refusal one
@@ -163,10 +166,10 @@ contract AycLibGasTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_caps_haveTwiceTheMeasuredColdCalls() public pure {
-        assertEq(AYC_READ_GAS, 300_000);
-        assertEq(AYC_WRITE_GAS, 750_000);
-        assertGe(AYC_READ_GAS, 2 * MEASURED_READ, "the read cap is at least twice the heaviest cold read");
-        assertGe(AYC_WRITE_GAS, 2 * MEASURED_WRITE, "the write cap is at least twice the heaviest cold withdrawal");
+        assertEq(AYC_READ_GAS_MIN, 300_000);
+        assertEq(AYC_WRITE_GAS_MIN, 750_000);
+        assertGe(AYC_READ_GAS_MIN, 2 * MEASURED_READ, "the read cap is at least twice the heaviest cold read");
+        assertGe(AYC_WRITE_GAS_MIN, 2 * MEASURED_WRITE, "the write cap is at least twice the heaviest cold withdrawal");
     }
 
     /// @dev A venue that needs exactly the gas the cap gives it is read. One that needs a unit more is silent
@@ -257,7 +260,7 @@ contract AycLibGasTest is Test {
         assertEq(asset.balanceOf(address(core)), PAY);
         // Spending the whole cap leaves nothing for the venue's own transfer, so it refuses
         asset.burn(address(core), PAY);
-        v.script(WITHDRAW, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS);
+        v.script(WITHDRAW, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex""));
         core.fund(PAY);
     }
@@ -311,7 +314,7 @@ contract AycLibGasTest is Test {
         _burn(VALUATION, 3);
         core.aycStatus();
         // Each burner: a valuation to its cap and a principal read, which answers
-        assertLt(vm.lastFrameGas().gasTotalUsed, 3 * AYC_READ_GAS + 200_000, "three burners cost three caps");
+        assertLt(vm.lastFrameGas().gasTotalUsed, 3 * AYC_READ_GAS_MIN + 200_000, "three burners cost three caps");
     }
 
     /// @dev A failing venue call in a Curator or Allocator door costs its cap, not the whole transaction
@@ -320,7 +323,7 @@ contract AycLibGasTest is Test {
         v.script(PRINCIPAL, GasScriptedVenue.Mode.Burn, 0);
         (bool ok,) = _call(address(core), abi.encodeCall(core.delistAdapter, (address(v))), TX_GAS);
         assertFalse(ok, "the delisting fails as a whole");
-        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS, "and costs one cap");
+        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS_MIN, "and costs one cap");
     }
 
     function test_deployIdle_aBurningPrincipalRevertsWithinItsCap() public {
@@ -329,7 +332,7 @@ contract AycLibGasTest is Test {
         asset.mint(address(core), HELD);
         (bool ok,) = _call(address(core), abi.encodeCall(core.deployIdle, (address(v), HELD)), TX_GAS);
         assertFalse(ok, "the deposit fails as a whole");
-        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS, "and costs one cap");
+        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS_MIN, "and costs one cap");
     }
 
     /// @dev The valuation read that prices the deposit runs under the read cap as well: the venue answers
@@ -337,7 +340,9 @@ contract AycLibGasTest is Test {
     function test_deployIdle_aBurningValuationAfterTheDepositRevertsWithinItsCap() public {
         GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
-        core.listAdapter(address(v), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(v), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         bytes memory data = abi.encodeCall(core.deployIdle, (address(v), HELD));
 
         // Control: without the script the deposit goes through
@@ -349,17 +354,19 @@ contract AycLibGasTest is Test {
         v.script(IBaseAYCAdapter.deposit.selector, GasScriptedVenue.Mode.Burn, 0);
         (ok,) = _call(address(core), data, TX_GAS);
         assertFalse(ok, "the deposit fails as a whole");
-        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS, "and costs one cap");
+        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS_MIN, "and costs one cap");
     }
 
     function test_listAdapter_aBurningListingViewRevertsWithinItsCap() public {
         GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
         v.script(IBaseAYCAdapter.isSynchronous.selector, GasScriptedVenue.Mode.Burn, 0);
-        bytes memory data =
-            abi.encodeCall(core.listAdapter, (address(v), DataTypes.AdmissionParams(0, 0, 21 days, 7 days)));
+        bytes memory data = abi.encodeCall(
+            core.listAdapter,
+            (address(v), DataTypes.AdmissionParams(0, 0, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN))
+        );
         (bool ok,) = _call(address(core), data, TX_GAS);
         assertFalse(ok, "the listing fails as a whole");
-        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS, "and costs one cap");
+        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS_MIN, "and costs one cap");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -541,8 +548,8 @@ contract AycLibGasTest is Test {
         _venues(3);
         venues[0].script(VALUATION, GasScriptedVenue.Mode.Burn, 0);
         venues[1].script(VALUATION, GasScriptedVenue.Mode.Burn, 0);
-        venues[2].script(VALUATION, GasScriptedVenue.Mode.Spend, AYC_READ_GAS / 2 - 10_000);
-        venues[2].script(PRICE, GasScriptedVenue.Mode.Spend, AYC_READ_GAS / 2 - 10_000);
+        venues[2].script(VALUATION, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN / 2 - 10_000);
+        venues[2].script(PRICE, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN / 2 - 10_000);
         bytes memory data = abi.encodeCall(core.markYield, ());
         uint256 gStar = _assertFloor(data, _markRequired(3));
         (bool ok,) = _call(address(core), data, gStar);
@@ -559,50 +566,5 @@ contract AycLibGasTest is Test {
         assertFalse(_isFloorRevert(ok, ret));
         (ok,) = _call(address(core), abi.encodeCall(core.aycValue, ()), 400_000);
         assertTrue(ok);
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                     The venue count bound                  */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function test_listAdapter_listsUpToTheBoundAndRefusesTheNext() public {
-        _venues(AYC_MAX_VENUES - 1);
-        GasScriptedVenue empty = _venue(0);
-        assertEq(core.adapterCount(), AYC_MAX_VENUES);
-        GasScriptedVenue extra = new GasScriptedVenue(address(core), address(asset));
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(0, 0, 21 days, 7 days);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__TooManyVenues.selector, AYC_MAX_VENUES));
-        core.listAdapter(address(extra), params);
-        // A delisting frees a place
-        core.delistAdapter(address(empty));
-        core.listAdapter(address(extra), params);
-        assertEq(core.adapterCount(), AYC_MAX_VENUES);
-    }
-
-    /// @dev Restated from first principles: the count at which the worst path, with its retry, the 64/63 reserve
-    /// and the overhead, still fits one transaction
-    function test_maxVenues_isTheLargestCountThatFitsTheTransactionGasCap() public pure {
-        uint256 largest;
-        for (uint256 n = 1; n < 100; n++) {
-            if (_fundRequired(n) + AYC_PATH_OVERHEAD_GAS <= TX_GAS) largest = n;
-        }
-        assertEq(AYC_MAX_VENUES, largest);
-        assertGt(_fundRequired(largest + 1) + AYC_PATH_OVERHEAD_GAS, TX_GAS, "one more does not fit");
-    }
-
-    /// @dev At the bound the mark and the write-down fit as well, since fund is the heaviest path
-    function test_maxVenues_theMarkAndTheWriteDownFitToo() public pure {
-        assertLe(_markRequired(AYC_MAX_VENUES) + AYC_PATH_OVERHEAD_GAS, TX_GAS);
-        assertLe(_raiseRequired(AYC_MAX_VENUES) + AYC_PATH_OVERHEAD_GAS, TX_GAS);
-    }
-
-    function test_fuzz_budgetsGrowByOneVenueEachAndFitUnderTheBound(uint256 count) public pure {
-        count = bound(count, 1, AYC_MAX_VENUES);
-        assertLe(_fundRequired(count) + AYC_PATH_OVERHEAD_GAS, TX_GAS, "fund fits");
-        assertLe(
-            _markRequired(count) + AYC_PATH_OVERHEAD_GAS,
-            _fundRequired(count) + AYC_PATH_OVERHEAD_GAS,
-            "mark is lighter"
-        );
     }
 }

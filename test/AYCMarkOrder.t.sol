@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -93,11 +94,23 @@ contract AycMarkOrderHarness {
     }
 
     function list(address venue, uint256 cap) external {
-        AycLib.listAdapter(registry, marked, venue, DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days), 7 days);
+        AycLib.listAdapter(
+            registry,
+            marked,
+            venue,
+            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN),
+            7 days
+        );
     }
 
     function listWithGainBps(address venue, uint256 cap, uint256 gainBps) external {
-        AycLib.listAdapter(registry, marked, venue, DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days), 7 days);
+        AycLib.listAdapter(
+            registry,
+            marked,
+            venue,
+            DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN),
+            7 days
+        );
     }
 
     function deploy(address venue, uint256 amount) external {

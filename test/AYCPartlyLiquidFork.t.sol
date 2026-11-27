@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -27,8 +28,16 @@ contract AYCPartlyLiquidForkTest is AycFixture {
         // The base fixture lists sUSDS alone. It is empty, so it can leave and join again behind Prime.
         meta.delistAdapter(address(adapter));
         prime = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        _listAboveTheRamp(meta, address(prime), DataTypes.AdmissionParams(40_000e6, MAX_GAIN_BPS, 21 days, 7 days));
-        _listAboveTheRamp(meta, address(adapter), DataTypes.AdmissionParams(25_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(prime),
+            DataTypes.AdmissionParams(40_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
+        _listAboveTheRamp(
+            meta,
+            address(adapter),
+            DataTypes.AdmissionParams(25_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         _fillFloat(100_000e6);
         meta.deployIdle(address(prime), PRIME_DEPLOYED);
         meta.deployIdle(address(adapter), SUSDS_DEPLOYED);

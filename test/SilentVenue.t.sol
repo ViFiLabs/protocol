@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
@@ -35,7 +36,11 @@ contract SilentVenueTest is AycFixture {
     function setUp() public override {
         super.setUp();
         silent = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(silent), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(silent),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
@@ -382,7 +387,11 @@ contract SilentVenueTest is AycFixture {
 
     function test_freezeWindowZero_neverFreezes() public {
         FaultyAYCAdapter open = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(open), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0));
+        _listAboveTheRamp(
+            meta,
+            address(open),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         _createNgn();
         meta.deployIdle(address(open), VENUE_DEPOSIT);
         open.setUnreadable(true);
@@ -396,9 +405,16 @@ contract SilentVenueTest is AycFixture {
     function test_listAdapter_refusesAFreezeWindowAboveThePauseCeiling() public {
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
-        meta.listAdapter(address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1));
+        meta.listAdapter(
+            address(venue),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
 
-        _listAboveTheRamp(meta, address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(venue),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         assertEq(meta.admissionParams(address(venue)).freezeWindow, 7 days);
     }
 }

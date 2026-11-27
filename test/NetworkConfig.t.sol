@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {
+    AYC_READ_GAS_MAX,
+    AYC_READ_GAS_MIN,
+    AYC_WRITE_GAS_MAX,
+    AYC_WRITE_GAS_MIN
+} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -395,17 +401,19 @@ contract NetworkConfigTest is Test {
 
     function test_resolveAdmissionParams_readsQuotedUsdcCapAndZeroGainCeiling() public view {
         DataTypes.AdmissionParams memory params = wrapper.admissionParams(
-            '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400\nfreeze_window = 86400'
+            '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400\nfreeze_window = 86400\nread_gas = 300000\nwrite_gas = 750000'
         );
         assertEq(params.exposureCap, 25_000e6);
         assertEq(params.maxGainBps, 0);
         assertEq(params.maxAge, 21 days);
         assertEq(params.freezeWindow, 1 days);
+        assertEq(params.readGas, AYC_READ_GAS_MIN);
+        assertEq(params.writeGas, AYC_WRITE_GAS_MIN);
     }
 
     function test_resolveAdmissionParams_acceptsZeroCapAndRefusesOutOfRangeGain() public {
         DataTypes.AdmissionParams memory params = wrapper.admissionParams(
-            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400\nfreeze_window = 0"
+            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400\nfreeze_window = 0\nread_gas = 300000\nwrite_gas = 750000"
         );
         assertEq(params.exposureCap, 0);
         assertEq(params.maxGainBps, 10_000);
@@ -414,10 +422,11 @@ contract NetworkConfigTest is Test {
     }
 
     function test_resolveAdmissionParams_acceptsMaxAgeBounds() public view {
-        DataTypes.AdmissionParams memory minimum =
-            wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0");
+        DataTypes.AdmissionParams memory minimum = wrapper.admissionParams(
+            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0\nread_gas = 300000\nwrite_gas = 750000"
+        );
         DataTypes.AdmissionParams memory maximum = wrapper.admissionParams(
-            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 0"
+            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 0\nread_gas = 300000\nwrite_gas = 750000"
         );
         assertEq(minimum.maxAge, 1 days);
         assertEq(maximum.maxAge, 30 days);
@@ -430,6 +439,26 @@ contract NetworkConfigTest is Test {
         wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86399");
         vm.expectRevert(bytes("max_age"));
         wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592001");
+    }
+
+    /// @dev The gas caps are read from the config and refused outside the compiled range, at both ends
+    function test_resolveAdmissionParams_readsAndRangeChecksTheGasCaps() public {
+        string memory head = "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0";
+        DataTypes.AdmissionParams memory top =
+            wrapper.admissionParams(string.concat(head, "\nread_gas = 1200000\nwrite_gas = 3000000"));
+        assertEq(top.readGas, AYC_READ_GAS_MAX);
+        assertEq(top.writeGas, AYC_WRITE_GAS_MAX);
+        vm.expectRevert(bytes("read_gas"));
+        wrapper.admissionParams(string.concat(head, "\nread_gas = 299999\nwrite_gas = 750000"));
+        vm.expectRevert(bytes("read_gas"));
+        wrapper.admissionParams(string.concat(head, "\nread_gas = 1200001\nwrite_gas = 750000"));
+        vm.expectRevert(bytes("write_gas"));
+        wrapper.admissionParams(string.concat(head, "\nread_gas = 300000\nwrite_gas = 749999"));
+        vm.expectRevert(bytes("write_gas"));
+        wrapper.admissionParams(string.concat(head, "\nread_gas = 300000\nwrite_gas = 3000001"));
+        // A missing key parses to nothing and reverts in the parser
+        vm.expectRevert();
+        wrapper.admissionParams(head);
     }
 
     function test_resolveAdmissionParams_refusesMissingCap() public {

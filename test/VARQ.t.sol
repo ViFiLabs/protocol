@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -162,7 +163,12 @@ contract VARQTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        core.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
+            )
+        );
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);

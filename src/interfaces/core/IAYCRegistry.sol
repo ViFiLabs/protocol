@@ -8,7 +8,7 @@ interface IAYCRegistry {
     /// @notice Emitted when a venue is listed
     /// @param adapter The venue's adapter
     /// @param params The venue's principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age
-    /// and freeze window, in seconds
+    /// and freeze window, in seconds, and its read and withdrawal gas caps, in gas
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 
     /// @notice Emitted when a venue is delisted
@@ -25,6 +25,16 @@ interface IAYCRegistry {
     /// @param adapter The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp
     event AdapterCapStepped(address indexed adapter, uint256 newCap);
+
+    /// @notice Emitted when the Curator raises a venue's gas caps
+    /// @param adapter The venue's adapter
+    /// @param oldReadGas The read gas cap before the raise, in gas
+    /// @param newReadGas The read gas cap after the raise, in gas
+    /// @param oldWriteGas The withdrawal gas cap before the raise, in gas
+    /// @param newWriteGas The withdrawal gas cap after the raise, in gas
+    event AdapterGasCapsRaised(
+        address indexed adapter, uint256 oldReadGas, uint256 newReadGas, uint256 oldWriteGas, uint256 newWriteGas
+    );
 
     /// @notice Emitted when a venue's valuation cannot be read, or its price is older than its maximum
     /// age, while marking or paying out
@@ -46,10 +56,14 @@ interface IAYCRegistry {
     /// plus the priced AYC total when the call runs, so a donation lifts the bound by its share of it. After
     /// listing only the cap moves, through stepAdapterCap. The adapter must report at most one raw USDC
     /// unit of valuation rounding; the Curator verifies that bound against the venue implementation.
-    /// Reverts when the registry already holds the largest venue count that one transaction's gas can serve
+    /// The core forwards at most readGas to each read of the venue and writeGas to its exact withdrawal. A
+    /// venue that needs more gas than its cap reads as silent or refuses; raising the cap is the remedy. The
+    /// listing reverts when a cap is outside its compiled range, or when the venue set, with this venue,
+    /// could not make a payout, a mark or a write-down inside one transaction's gas
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
-    /// seconds (1 day to 30 days), and freeze window, in seconds (0 to the pause maximum)
+    /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
+    /// (300,000 to 1,200,000 gas) and withdrawal gas cap (750,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
     /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp
@@ -61,6 +75,17 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp; a value scaled to 18 decimals exceeds the ceiling
     function stepAdapterCap(address venue, uint256 newCap) external;
+
+    /// @notice Raises a listed venue's read and withdrawal gas caps
+    /// @dev Governance only, through the Curator, under the Curator's execution delay and the Guardian's
+    /// cancel. A cap never falls: a lower value reverts, and an equal value leaves that cap as it is. Use it
+    /// when a venue has grown heavier and reads as silent or refuses. Reverts above the compiled maximum, or
+    /// when the venue set with the new caps could not make a payout, a mark or a write-down inside one
+    /// transaction's gas
+    /// @param venue The venue's adapter
+    /// @param readGas The new read gas cap, in gas, at most 1,200,000
+    /// @param writeGas The new withdrawal gas cap, in gas, at most 3,000,000
+    function raiseAdapterGasCaps(address venue, uint256 readGas, uint256 writeGas) external;
 
     /// @notice Delists an empty venue and sweeps what it still holds to the core
     /// @dev Governance only, through the Curator. Reverts unless the venue's principal and watermark are

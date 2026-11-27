@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -116,7 +117,9 @@ contract StepAdapterCapTest is ForkFixture {
 
     function test_stepAdapterCap_curatorStepsAndNoLedgerMoves() public {
         vm.prank(curator);
-        meta.listAdapter(address(venue), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            address(venue), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         uint256 aU = meta.aU();
         uint256 marked = meta.aycMarked(address(venue));
@@ -144,7 +147,11 @@ contract StepAdapterCapTest is ForkFixture {
         FaultyAYCAdapter adapter = new FaultyAYCAdapter(address(delayed), address(asset));
         asset.mint(address(delayed), AUM);
         bytes memory list = abi.encodeCall(
-            MetaVifi.listAdapter, (address(adapter), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days))
+            MetaVifi.listAdapter,
+            (
+                address(adapter),
+                DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            )
         );
         vm.prank(curator);
         governance.schedule(address(delayed), list, 0);

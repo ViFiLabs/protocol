@@ -22,7 +22,8 @@ import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
-import {AYC_READ_GAS, IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {AYC_READ_GAS_MIN, IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The VifiKeeper entry the vault calls to mark AYC yield in a fresh lock
 interface IVifiKeeperMark {
@@ -475,12 +476,22 @@ contract VifiUSDC is
         uint256 count = IAYCRegistry(i_metaVifi).adapterCount();
         for (uint256 i = 0; i < count; i++) {
             address venue = IAYCRegistry(i_metaVifi).adapters(i);
-            try IBaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS}() returns (uint256 live) {
+            try IBaseAYCAdapter(venue).valuationInUSDC{gas: _readGasOf(venue)}() returns (uint256 live) {
                 uint256 marked = IRealizer(i_metaVifi).aycMarked(venue);
                 if (live > marked) unmarked += live - marked;
             } catch {}
         }
         return liveNav() + unmarked * USDC_TO_WAD; // widening is exact
+    }
+
+    /// @dev The read gas cap the registry holds for a venue, never below the compiled floor. A registry that does
+    /// not answer gives the floor, so a preview never reverts on it
+    function _readGasOf(address venue) internal view returns (uint256) {
+        try IAYCRegistry(i_metaVifi).admissionParams(venue) returns (DataTypes.AdmissionParams memory params) {
+            return Math.max(AYC_READ_GAS_MIN, params.readGas);
+        } catch {
+            return AYC_READ_GAS_MIN;
+        }
     }
 
     /// @dev The fee charged on gross USDC, rounded up to a raw unit.

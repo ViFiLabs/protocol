@@ -24,6 +24,8 @@ library DataTypes {
         uint256 maxGainBps; // Maximum admitted gain over principal, bps.
         uint256 maxAge; // Maximum price age, seconds.
         uint256 freezeWindow; // How long a silent venue closes the vault's price doors, seconds.
+        uint256 readGas; // Gas the core forwards to each of the venue's reads, at least the compiled floor.
+        uint256 writeGas; // Gas the core forwards to the venue's exact withdrawal, at least the compiled floor.
     }
 
     /// @dev The exposure-cap ramp, fixed at construction. Each bound is a share of AUM when the cap is written.

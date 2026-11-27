@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -205,7 +206,10 @@ contract AYCConservationTest is Test {
         vault.deposit(LP_SEED, lp);
         vm.stopPrank();
         for (uint256 i = 0; i < venues.length; i++) {
-            core.listAdapter(address(venues[i]), DataTypes.AdmissionParams(100e6, 2_000, 21 days, 7 days));
+            core.listAdapter(
+                address(venues[i]),
+                DataTypes.AdmissionParams(100e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            );
         }
         for (uint256 i = 0; i < venues.length; i++) {
             core.deployIdle(address(venues[i]), 90e6);

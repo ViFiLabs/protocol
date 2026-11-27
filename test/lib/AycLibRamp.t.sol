@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -47,7 +48,10 @@ contract AycLibRampTest is Test {
     }
 
     function _list(AycLibHarness target, FaultyAYCAdapter adapter, uint256 cap) internal {
-        target.listAdapter(address(adapter), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days));
+        target.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
     }
 
     function _cap(FaultyAYCAdapter adapter) internal view returns (uint256) {

@@ -9,12 +9,19 @@ uint256 constant AYC_ROUNDING_UNIT = 1;
 uint256 constant AYC_WITHDRAW_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
 // A deposit may credit this many raw units less than it sends. Morpho Prime loses at most one, sUSDS at most two.
 uint256 constant AYC_DEPOSIT_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
-// The gas the core forwards to each venue read. The heaviest measured cold read, Morpho Prime's valuation at
-// 145,515 gas, is under half of it. A venue that needs more reads as silent.
-uint256 constant AYC_READ_GAS = 300_000;
-// The gas the core forwards to a venue's exact withdrawal, which reads the venue's value twice. The heaviest
-// measured cold withdrawal, Morpho Prime at 364,173 gas, is under half of it. A venue that needs more refuses.
-uint256 constant AYC_WRITE_GAS = 750_000;
+// The least gas the core may forward to a venue read, and the gas the launch venue gets. The heaviest measured
+// cold read, Morpho Prime's valuation at 145,515 gas, is under half of it. A venue that needs more reads as
+// silent until the Curator raises its cap.
+uint256 constant AYC_READ_GAS_MIN = 300_000;
+// The most gas a venue read may be given: four times the floor, so a venue that grows heavier has room to be
+// raised, and the venue set must still fit one transaction.
+uint256 constant AYC_READ_GAS_MAX = 1_200_000;
+// The least gas the core may forward to a venue's exact withdrawal, which reads the venue's value twice, and the
+// gas the launch venue gets. The heaviest measured cold withdrawal, Morpho Prime at 364,173 gas, is under half
+// of it. A venue that needs more refuses until the Curator raises its cap.
+uint256 constant AYC_WRITE_GAS_MIN = 750_000;
+// The most gas a venue's exact withdrawal may be given: four times the floor.
+uint256 constant AYC_WRITE_GAS_MAX = 3_000_000;
 
 /// @notice Interface for an AYC venue adapter: the core deposits USDC into a yield venue through it and
 /// withdraws exact USDC amounts back
@@ -33,8 +40,8 @@ interface IBaseAYCAdapter {
     /// floored, so the cut rounds up. Reverts unless to receives exactly usdcOut, if the venue's value cannot
     /// be read before or after the payment, or if the value consumed exceeds usdcOut by more than two raw
     /// USDC units. A pull of the whole counted value empties the venue; value above the gain ceiling stays
-    /// in it until the core sweeps it at delisting. The core forwards at most AYC_WRITE_GAS to the call, and
-    /// reads at most four bytes of a revert
+    /// in it until the core sweeps it at delisting. The core forwards at most the venue's write gas cap to
+    /// the call, and reads at most four bytes of a revert
     /// @param usdcOut The amount to pay, in USDC 6 dp; zero leaves the basis unchanged
     /// @param to The recipient
     /// @return consumed The fall in valuationInUSDC across the call, in USDC 6 dp; at most two raw units
@@ -54,8 +61,8 @@ interface IBaseAYCAdapter {
     /// ceiling
     /// @dev Read from the venue's own preview, which the venue's rate and tokens sent to the adapter can move,
     /// and which can revert. Never use it as a settlement price or as proof the venue can pay. The core
-    /// forwards at most AYC_READ_GAS to each venue read, here and in priceUpdatedAt, withdrawableNow and
-    /// principal; a venue that needs more reads as silent
+    /// forwards at most the venue's read gas cap to each venue read, here and in priceUpdatedAt,
+    /// withdrawableNow and principal; a venue that needs more reads as silent until the Curator raises it
     /// @return value The value, in USDC 6 dp, rounded down
     function valuationInUSDC() external view returns (uint256 value);
 
