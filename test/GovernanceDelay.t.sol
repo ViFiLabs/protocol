@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {
+    AYC_READ_GAS_MAX,
+    AYC_READ_GAS_MIN,
+    AYC_WRITE_GAS_MAX,
+    AYC_WRITE_GAS_MIN
+} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -10,7 +15,7 @@ import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
@@ -344,7 +349,8 @@ contract GovernanceDelayTest is ForkFixture {
         vm.warp(block.timestamp + CURATOR_DELAY);
         vm.prank(curator);
         governance.execute(address(meta), listing);
-        SafeBatch.Call[] memory calls = Deploy.stepAdapterCapCall(meta, venue, 10_000e6);
+        SafeBatch.Call[] memory calls =
+            Deploy.stepAdapterCapCall(meta, venue, 10_000e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         vm.prank(curator);
         governance.schedule(calls[0].to, calls[0].data, 0);
@@ -356,7 +362,7 @@ contract GovernanceDelayTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   The venue gas-cap door                   */
+    /*             The venue gas caps on stepAdapterCap           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _listedVenue() internal returns (address venue) {
@@ -370,29 +376,27 @@ contract GovernanceDelayTest is ForkFixture {
     }
 
     function _raiseData(address venue, uint256 readGas, uint256 writeGas) internal view returns (bytes memory) {
-        return Deploy.raiseAdapterGasCapsCall(meta, venue, readGas, writeGas)[0].data;
+        return Deploy.stepAdapterCapCall(meta, venue, AYC_KEEP_EXPOSURE_CAP, readGas, writeGas)[0].data;
     }
 
     /// @dev Only the Curator, through the queue, can raise a venue's gas caps. A direct call from the Curator, the
     /// Owner, the Admin or a stranger is refused by the core with the selector named
-    function test_raiseAdapterGasCaps_noOneCanCallItDirectly() public {
+    function test_stepAdapterCapGas_noOneCanCallItDirectly() public {
         address venue = _listedVenue();
         address[4] memory callers = [curator, owner, admin, makeAddr("stranger")];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(
-                    MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.raiseAdapterGasCaps.selector
-                )
+                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector)
             );
-            meta.raiseAdapterGasCaps(venue, 450_000, 900_000);
+            meta.stepAdapterCap(venue, AYC_KEEP_EXPOSURE_CAP, 450_000, 900_000);
         }
         assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "nothing moved");
     }
 
     /// @dev The queue itself refuses every role but the Curator: the Owner, the Admin, the Allocator and a stranger
     /// cannot schedule the call
-    function test_raiseAdapterGasCaps_onlyTheCuratorCanScheduleIt() public {
+    function test_stepAdapterCapGas_onlyTheCuratorCanScheduleIt() public {
         address venue = _listedVenue();
         bytes memory data = _raiseData(venue, 450_000, 900_000);
         address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
@@ -403,7 +407,7 @@ contract GovernanceDelayTest is ForkFixture {
         }
     }
 
-    function test_raiseAdapterGasCaps_queuesCuratorRaiseAndExecutesAfterDelay() public {
+    function test_stepAdapterCapGas_queuesCuratorRaiseAndExecutesAfterDelay() public {
         address venue = _listedVenue();
         bytes memory data = _raiseData(venue, 450_000, 900_000);
 
@@ -426,7 +430,7 @@ contract GovernanceDelayTest is ForkFixture {
     }
 
     /// @dev The Guardian's veto cancels a queued raise, and the raise cannot be executed afterwards
-    function test_raiseAdapterGasCaps_theGuardianVetoCancelsIt() public {
+    function test_stepAdapterCapGas_theGuardianVetoCancelsIt() public {
         address venue = _listedVenue();
         bytes memory data = _raiseData(venue, 450_000, 900_000);
 
@@ -444,7 +448,7 @@ contract GovernanceDelayTest is ForkFixture {
 
     /// @dev A queued call that would lower a cap reverts when it runs, so a raise-only door stays raise-only
     /// through the queue
-    function test_raiseAdapterGasCaps_aLoweringRevertsWhenExecuted() public {
+    function test_stepAdapterCapGas_aLoweringRevertsWhenExecuted() public {
         address venue = _listedVenue();
         bytes memory raise = _raiseData(venue, 450_000, 900_000);
         vm.prank(curator);
@@ -462,5 +466,43 @@ contract GovernanceDelayTest is ForkFixture {
             abi.encodeWithSelector(Errors.AYC__GasCapLowered.selector, venue, 450_000, 900_000, 400_000, 900_000)
         );
         governance.execute(address(meta), lower);
+    }
+
+    /// @dev A raise of one venue to both maxima fits alone, so it passes when nothing else is listed
+    function test_stepAdapterCapGas_aMaximumRaiseOfTheOnlyVenueFits() public {
+        address venue = _listedVenue();
+        bytes memory data = _raiseData(venue, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MAX);
+        assertEq(meta.admissionParams(venue).writeGas, AYC_WRITE_GAS_MAX);
+    }
+
+    /// @dev The one-transaction bound is checked when the raise runs. A raise that fitted when it was scheduled
+    /// reverts when a listing that landed in between leaves no room for it
+    function test_stepAdapterCapGas_theBoundIsCheckedAgainWhenItRunsAfterAListingLands() public {
+        address venue = _listedVenue();
+        bytes memory raise = _raiseData(venue, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        vm.prank(curator);
+        governance.schedule(address(meta), raise, 0);
+
+        bytes memory listing = abi.encodeCall(
+            MetaVifi.listAdapter,
+            (_testAdapter(), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN))
+        );
+        vm.prank(curator);
+        governance.schedule(address(meta), listing, 0);
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), listing);
+        assertEq(meta.adapterCount(), 2);
+
+        vm.prank(curator);
+        vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
+        governance.execute(address(meta), raise);
+        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "nothing moved");
     }
 }

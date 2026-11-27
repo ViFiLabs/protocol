@@ -249,7 +249,7 @@ max_age = 2_592_000
 # final size, not for its first cap.
 freeze_window = 604_800
 # Gas the core forwards to each read of the venue, and to its exact withdrawal. A venue that needs more reads
-# as silent, or refuses, until the Curator raises the cap with `raiseAdapterGasCaps`. Code admits 300_000 to
+# as silent, or refuses, until the Curator raises the cap with `stepAdapterCap`. Code admits 300_000 to
 # 1_200_000 for reads and 750_000 to 3_000_000 for withdrawals. The defaults are 2x the heaviest measured cold
 # call of Morpho Prime.
 read_gas = 300_000

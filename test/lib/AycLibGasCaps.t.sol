@@ -235,7 +235,8 @@ contract AycLibGasCapsTest is Test {
         assertEq(core.admissionParams(address(v)).writeGas, 1_000_000, "write raised alone");
         core.raiseAdapterGasCaps(address(v), 500_000, 1_000_000);
         assertEq(core.admissionParams(address(v)).readGas, 500_000, "read raised alone");
-        // Both equal is a no-op that is allowed
+        // Both equal changes nothing, which reverts
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NothingToStep.selector, address(v)));
         core.raiseAdapterGasCaps(address(v), 500_000, 1_000_000);
     }
 

@@ -3,6 +3,11 @@ pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+// The value of newCap in stepAdapterCap that leaves the exposure cap, and the ramp, untouched.
+uint256 constant AYC_KEEP_EXPOSURE_CAP = type(uint256).max;
+// The value of a gas cap in stepAdapterCap that leaves that gas cap as it is.
+uint256 constant AYC_KEEP_GAS_CAP = 0;
+
 /// @notice Interface for the core's registry of AYC venues
 interface IAYCRegistry {
     /// @notice Emitted when a venue is listed
@@ -26,7 +31,8 @@ interface IAYCRegistry {
     /// @param newCap The new principal cap, in USDC 6 dp
     event AdapterCapStepped(address indexed adapter, uint256 newCap);
 
-    /// @notice Emitted when the Curator raises a venue's gas caps
+    /// @notice Emitted when the Curator raises a venue's gas caps through stepAdapterCap
+    /// @dev Emitted only when a gas cap moves. A call that moves the exposure cap emits AdapterCapStepped
     /// @param adapter The venue's adapter
     /// @param oldReadGas The read gas cap before the raise, in gas
     /// @param newReadGas The read gas cap after the raise, in gas
@@ -66,26 +72,25 @@ interface IAYCRegistry {
     /// (300,000 to 1,200,000 gas) and withdrawal gas cap (750,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
-    /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp
-    /// @dev Governance only, through the Curator. A cut always passes. A raise waits the ramp window
-    /// after the listing or the last raise, adds at most the step share of AUM and reaches at most the
-    /// ceiling share. AUM is idle USDC plus the priced AYC total when the step runs, so a donation before
-    /// a scheduled step lifts the bounds by its share of it. A step to zero from a nonzero cap closes the
-    /// venue for good: no later step raises its cap until it is emptied, delisted and listed again
-    /// @param venue The venue's adapter
-    /// @param newCap The new principal cap, in USDC 6 dp; a value scaled to 18 decimals exceeds the ceiling
-    function stepAdapterCap(address venue, uint256 newCap) external;
-
-    /// @notice Raises a listed venue's read and withdrawal gas caps
+    /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp, and raises its gas caps
     /// @dev Governance only, through the Curator, under the Curator's execution delay and the Guardian's
-    /// cancel. A cap never falls: a lower value reverts, and an equal value leaves that cap as it is. Use it
-    /// when a venue has grown heavier and reads as silent or refuses. Reverts above the compiled maximum, or
+    /// cancel. The exposure cap moves only when newCap is not AYC_KEEP_EXPOSURE_CAP. A cut always passes. A
+    /// raise waits the ramp window after the listing or the last raise, adds at most the step share of AUM
+    /// and reaches at most the ceiling share. AUM is idle USDC plus the priced AYC total when the step runs,
+    /// so a donation before a scheduled step lifts the bounds by its share of it. A step to zero from a
+    /// nonzero cap closes the venue for good: no later step raises its cap until it is emptied, delisted and
+    /// listed again. The gas caps move only when readGas or writeGas is not AYC_KEEP_GAS_CAP. A gas cap never
+    /// falls: a lower value reverts, and an equal value leaves that cap as it is. A gas raise does not touch
+    /// the ramp, works on a closed or zero-cap venue, and leaves the exposure cap as it is. Use it when a venue
+    /// has grown heavier and reads as silent or refuses. A gas cap reverts above its compiled maximum, or
     /// when the venue set with the new caps could not make a payout, a mark or a write-down inside one
-    /// transaction's gas
+    /// transaction's gas, checked when the call runs. A call that changes nothing reverts
     /// @param venue The venue's adapter
-    /// @param readGas The new read gas cap, in gas, at most 1,200,000
-    /// @param writeGas The new withdrawal gas cap, in gas, at most 3,000,000
-    function raiseAdapterGasCaps(address venue, uint256 readGas, uint256 writeGas) external;
+    /// @param newCap The new principal cap, in USDC 6 dp, or AYC_KEEP_EXPOSURE_CAP; a value scaled to 18
+    /// decimals exceeds the ceiling
+    /// @param readGas The new read gas cap, in gas, at most 1,200,000, or AYC_KEEP_GAS_CAP
+    /// @param writeGas The new withdrawal gas cap, in gas, at most 3,000,000, or AYC_KEEP_GAS_CAP
+    function stepAdapterCap(address venue, uint256 newCap, uint256 readGas, uint256 writeGas) external;
 
     /// @notice Delists an empty venue and sweeps what it still holds to the core
     /// @dev Governance only, through the Curator. Reverts unless the venue's principal and watermark are

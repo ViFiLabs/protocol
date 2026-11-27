@@ -49,6 +49,7 @@ library Errors {
     error AYC__WriteGasOutOfRange(uint256 writeGas);
     error AYC__GasCapLowered(address venue, uint256 readGas, uint256 writeGas, uint256 newReadGas, uint256 newWriteGas);
     error AYC__GasBudgetTooLarge(uint256 required, uint256 limit);
+    error AYC__NothingToStep(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

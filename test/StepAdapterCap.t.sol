@@ -11,6 +11,7 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 /// @notice `stepAdapterCap` on the core: the compiled ramp the constructor accepts, the Curator gate,
 /// and the Curator delay. The ramp arithmetic itself is `test/lib/AycLibRamp.t.sol`.
@@ -111,7 +112,7 @@ contract StepAdapterCapTest is ForkFixture {
             vm.expectRevert(
                 abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector)
             );
-            meta.stepAdapterCap(address(venue), 0);
+            meta.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         }
     }
 
@@ -127,7 +128,7 @@ contract StepAdapterCapTest is ForkFixture {
         vm.expectEmit(true, false, false, true, address(meta));
         emit IAYCRegistry.AdapterCapStepped(address(venue), STEP);
         vm.prank(curator);
-        meta.stepAdapterCap(address(venue), STEP);
+        meta.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         vm.snapshotGasLastCall("stepAdapterCap");
 
         assertEq(meta.admissionParams(address(venue)).exposureCap, STEP);
@@ -164,9 +165,10 @@ contract StepAdapterCapTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.stepAdapterCap.selector)
         );
-        delayed.stepAdapterCap(address(adapter), STEP);
+        delayed.stepAdapterCap(address(adapter), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
-        bytes memory step = abi.encodeCall(MetaVifi.stepAdapterCap, (address(adapter), STEP));
+        bytes memory step =
+            abi.encodeCall(MetaVifi.stepAdapterCap, (address(adapter), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP));
         vm.prank(curator);
         governance.schedule(address(delayed), step, 0);
         vm.prank(curator);

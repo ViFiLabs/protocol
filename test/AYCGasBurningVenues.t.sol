@@ -19,6 +19,7 @@ import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 /// @notice Cyfrin's venue that holds plain USDC and behaves until `burning` is set. From then on its valuation
 /// read never returns: it spends all the gas it is given
@@ -241,7 +242,7 @@ contract AYCCyfrinGasBurningVenuesTest is GasVenueFixture {
         (bool delisted,) = address(meta).call{gas: TX_GAS}(abi.encodeCall(meta.delistAdapter, (venues[0])));
         assertFalse(delisted, "delistAdapter reverts on a venue that does not answer");
 
-        meta.stepAdapterCap(venues[0], 0);
+        meta.stepAdapterCap(venues[0], 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(meta.adapters(0), venues[0], "a closed venue is still read by every mark");
     }
 }

@@ -197,7 +197,7 @@ library Deploy {
     }
 
     /// @dev The read gas cap the core forwards to each read of the venue, gas, inside the compiled range. A venue
-    /// that outgrows it reads as silent until the Curator raises it with `raiseAdapterGasCaps`.
+    /// that outgrows it reads as silent until the Curator raises it with `stepAdapterCap`.
     function resolveReadGas(string memory toml) internal pure returns (uint256 readGas) {
         readGas = _tolerantUint(toml, ".ayc.read_gas");
         require(readGas >= AYC_READ_GAS_MIN && readGas <= AYC_READ_GAS_MAX, "read_gas");
@@ -1125,22 +1125,12 @@ library Deploy {
             SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.delistAdapter, (venue))});
     }
 
-    /// @notice The Curator's move of one listed AYC venue's exposure cap, as one call for one Safe transaction.
-    /// @dev A cut always passes. A raise must fit the ramp, so the proposal simulates it first.
-    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap)
-        internal
-        pure
-        returns (SafeBatch.Call[] memory calls)
-    {
-        calls = new SafeBatch.Call[](1);
-        calls[0] = SafeBatch.Call({
-            to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap))
-        });
-    }
-
-    /// @notice The Curator's raise of one listed AYC venue's gas caps, as one call for one Safe transaction.
-    /// @dev A cap never falls, and the venue set must still fit one transaction, so the proposal simulates it first.
-    function raiseAdapterGasCapsCall(MetaVifi meta, address venue, uint256 readGas, uint256 writeGas)
+    /// @notice The Curator's move of one listed AYC venue's exposure cap and gas caps, as one call for one Safe
+    /// transaction.
+    /// @dev Pass `AYC_KEEP_EXPOSURE_CAP` as `newCap` to leave the exposure cap, and zero as a gas cap to leave
+    /// that gas cap. A cut always passes. A raise must fit the ramp, a gas cap never falls, and the venue set must
+    /// still fit one transaction, so the proposal simulates it first.
+    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap, uint256 readGas, uint256 writeGas)
         internal
         pure
         returns (SafeBatch.Call[] memory calls)
@@ -1149,7 +1139,7 @@ library Deploy {
         calls[0] = SafeBatch.Call({
             to: address(meta),
             value: 0,
-            data: abi.encodeCall(IAYCRegistry.raiseAdapterGasCaps, (venue, readGas, writeGas))
+            data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap, readGas, writeGas))
         });
     }
 

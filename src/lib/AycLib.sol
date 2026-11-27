@@ -14,7 +14,7 @@ import {
     AYC_WRITE_GAS_MAX,
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
@@ -122,15 +122,50 @@ library AycLib {
         emit IAYCRegistry.AdapterListed(venue, params);
     }
 
-    /// @dev A cut always passes and keeps the raise clock. A step to zero from a nonzero cap closes the
-    /// venue: its cap is never raised again until it is delisted
+    /// @dev The exposure cap moves only when newCap is not the keep value, and the ramp runs only then: a cut
+    /// always passes and keeps the raise clock, and a step to zero from a nonzero cap closes the venue, whose
+    /// cap is never raised again until it is delisted. A gas cap moves only when it is nonzero and above the
+    /// venue's own, and that path never reads the ramp, the closed flag or the raise clock, so the remedy for
+    /// a heavier venue works on a closed or zero-cap venue. A call that moves neither reverts
     function stepAdapterCap(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
         address venue,
-        uint256 newCap
+        uint256 newCap,
+        uint256 readGas,
+        uint256 writeGas
     ) external {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        DataTypes.AdmissionParams storage params = registry.params[venue];
+        uint256 oldReadGas = params.readGas;
+        uint256 oldWriteGas = params.writeGas;
+        uint256 newReadGas = readGas == AYC_KEEP_GAS_CAP ? oldReadGas : readGas;
+        uint256 newWriteGas = writeGas == AYC_KEEP_GAS_CAP ? oldWriteGas : writeGas;
+        require(
+            newReadGas >= oldReadGas && newWriteGas >= oldWriteGas,
+            Errors.AYC__GasCapLowered(venue, oldReadGas, oldWriteGas, newReadGas, newWriteGas)
+        );
+        bool gasRaised = newReadGas > oldReadGas || newWriteGas > oldWriteGas;
+        bool exposureMoves = newCap != AYC_KEEP_EXPOSURE_CAP;
+        require(exposureMoves || gasRaised, Errors.AYC__NothingToStep(venue));
+        if (gasRaised) {
+            _requireGasCaps(newReadGas, newWriteGas);
+            _requireFits(_gasTotals(registry, venue, newReadGas, newWriteGas));
+        }
+        if (exposureMoves) _stepExposure(registry, marked, venue, newCap);
+        if (gasRaised) {
+            params.readGas = newReadGas;
+            params.writeGas = newWriteGas;
+            emit IAYCRegistry.AdapterGasCapsRaised(venue, oldReadGas, newReadGas, oldWriteGas, newWriteGas);
+        }
+    }
+
+    function _stepExposure(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 newCap
+    ) private {
         uint256 oldCap = registry.params[venue].exposureCap;
         if (newCap > oldCap) {
             // Reopening would book every gain the venue reported while closed, so it never reopens.
@@ -148,29 +183,6 @@ library AycLib {
         registry.params[venue].exposureCap = newCap;
         if (newCap == 0 && oldCap != 0) registry.closed[venue] = true;
         emit IAYCRegistry.AdapterCapStepped(venue, newCap);
-    }
-
-    /// @dev Raises one venue's gas caps, never lowers them. A cap that stays equal is allowed, so one cap can
-    /// be raised alone. The caps stay inside the compiled range and the venue set must still fit one transaction
-    function raiseAdapterGasCaps(
-        DataTypes.AycRegistry storage registry,
-        address venue,
-        uint256 readGas,
-        uint256 writeGas
-    ) external {
-        require(registry.listed[venue], Errors.AYC__NotListed(venue));
-        DataTypes.AdmissionParams storage params = registry.params[venue];
-        uint256 oldReadGas = params.readGas;
-        uint256 oldWriteGas = params.writeGas;
-        require(
-            readGas >= oldReadGas && writeGas >= oldWriteGas,
-            Errors.AYC__GasCapLowered(venue, oldReadGas, oldWriteGas, readGas, writeGas)
-        );
-        _requireGasCaps(readGas, writeGas);
-        _requireFits(_gasTotals(registry, venue, readGas, writeGas));
-        params.readGas = readGas;
-        params.writeGas = writeGas;
-        emit IAYCRegistry.AdapterGasCapsRaised(venue, oldReadGas, readGas, oldWriteGas, writeGas);
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment

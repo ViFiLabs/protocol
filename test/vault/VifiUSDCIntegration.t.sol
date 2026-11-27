@@ -22,6 +22,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract VifiUSDCIntegrationTest is ForkFixture {
     MetaVifi internal core;
@@ -597,6 +598,24 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         assertLt(vault.previewDeposit(ASSETS), quoteBefore, "the venue's gain is in the quote");
     }
 
+    /// @dev The same venue at the default cap is not read past it: its valuation costs more than that cap, so its
+    /// gain stays out of the quote. The raised cap above is what lets the gain in, not a larger shared read limit
+    function test_previews_aVenueAtTheDefaultCapIsNotReadPastIt() public {
+        core.deployIdle(address(first), DEPLOYED);
+        GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
+        _listAboveTheRamp(
+            core,
+            address(heavy),
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
+        core.deployIdle(address(heavy), DEPLOYED / 4);
+        uint256 quoteBefore = vault.previewDeposit(ASSETS);
+
+        fundUSDC(address(heavy), IERC20(Addresses.USDC).balanceOf(address(heavy)) + GAIN);
+        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, 400_000);
+        assertEq(vault.previewDeposit(ASSETS), quoteBefore, "the gain is out of the quote at the default cap");
+    }
+
     function test_previews_equalTheCallsWithAFundedPrimeVenue() public {
         ERC4626Adapter prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _listAboveTheRamp(
@@ -662,7 +681,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     function test_previews_stayOnTheSafeSideWithAClosedVenueThatGained() public {
         core.deployIdle(address(first), DEPLOYED);
         _gain(first, GAIN);
-        core.stepAdapterCap(address(first), 0);
+        core.stepAdapterCap(address(first), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         _assertOnTheSafeSide("with a closed venue");
     }
 

@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {AYC_KEEP_EXPOSURE_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -27,8 +28,8 @@ contract AycLibHarness {
         AycLib.listAdapter(registry, aycMarked, venue, params, 7 days);
     }
 
-    function stepAdapterCap(address venue, uint256 newCap) external {
-        AycLib.stepAdapterCap(registry, aycMarked, venue, newCap);
+    function stepAdapterCap(address venue, uint256 newCap, uint256 readGas, uint256 writeGas) external {
+        AycLib.stepAdapterCap(registry, aycMarked, venue, newCap, readGas, writeGas);
     }
 
     /// @dev The listing and step doors read the core's USDC through this getter, as on `MetaVifi`.
@@ -44,8 +45,9 @@ contract AycLibHarness {
         AycLib.delistAdapter(registry, aycMarked, venue);
     }
 
+    /// @dev A gas-only step: the exposure cap and the ramp stay as they are.
     function raiseAdapterGasCaps(address venue, uint256 readGas, uint256 writeGas) external {
-        AycLib.raiseAdapterGasCaps(registry, venue, readGas, writeGas);
+        AycLib.stepAdapterCap(registry, aycMarked, venue, AYC_KEEP_EXPOSURE_CAP, readGas, writeGas);
     }
 
     function setBufferFloor(uint256 floor) external {

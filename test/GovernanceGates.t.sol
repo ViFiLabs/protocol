@@ -92,8 +92,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[16] memory selectors = _gatedSelectors();
-        uint64[16] memory expected = _expectedRoles();
+        bytes4[15] memory selectors = _gatedSelectors();
+        uint64[15] memory expected = _expectedRoles();
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -808,7 +808,7 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[16] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[15] memory) {
         return [
             MetaVifi.setVault.selector,
             MetaVifi.setFactory.selector,
@@ -816,7 +816,6 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.listAdapter.selector,
             MetaVifi.delistAdapter.selector,
             MetaVifi.stepAdapterCap.selector,
-            MetaVifi.raiseAdapterGasCaps.selector,
             MetaVifi.pushToHub.selector,
             MetaVifi.pullFromHub.selector,
             IAYCRegistry.deployIdle.selector,
@@ -873,7 +872,7 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[16] memory gated = _gatedSelectors();
+        bytes4[15] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
@@ -881,13 +880,13 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
-    function _expectedRoles() internal view returns (uint64[16] memory) {
+    function _expectedRoles() internal view returns (uint64[15] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
         uint64 o = governance.OWNER_ROLE();
-        return [ad, ad, ad, c, c, c, c, a, a, a, a, g, g, a, c, o];
+        return [ad, ad, ad, c, c, c, a, a, a, a, g, g, a, c, o];
     }
 
     function _testAdapter() internal returns (address) {

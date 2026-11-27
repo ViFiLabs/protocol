@@ -149,7 +149,7 @@ COVERAGE_MIN ?= 95
 .PHONY: propose-rebind-proof-request bind-proof-request propose-retune-oracle-guard
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
-.PHONY: propose-step-adapter-cap propose-raise-adapter-gas-caps
+.PHONY: propose-step-adapter-cap
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build safe-tx-hash
@@ -164,7 +164,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	propose-currency-admission propose-rebind-proof-request propose-retune-oracle-guard \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
-	propose-step-adapter-cap propose-raise-adapter-gas-caps
+	propose-step-adapter-cap
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -529,22 +529,17 @@ propose-delist-adapter: check-rpc check-core check-adapter
 		--sig "run(address,address)" $(CORE) $(ADAPTER) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-# Simulates the Curator moving the listed ADAPTER's exposure cap to CAP (USDC6) and writes the Safe
-# batch, in the same shapes as propose-list-adapter. A raise outside the ramp fails the simulation.
+# Simulates the Curator moving the listed ADAPTER's exposure cap to CAP (USDC6), raising its read and
+# withdrawal gas caps to READ_GAS and WRITE_GAS (gas), or both, and writes the Safe batch, in the same shapes
+# as propose-list-adapter. An unset CAP leaves the exposure cap, an unset gas cap leaves that cap. A raise
+# outside the ramp, a lower gas cap, a gas cap above the compiled maximum, a venue set that would not fit one
+# transaction, or a call that changes nothing fails the simulation.
+KEEP_EXPOSURE_CAP = 115792089237316195423570985008687907853269984665640564039457584007913129639935
 propose-step-adapter-cap: check-rpc check-core check-adapter
-	@test -n "$(CAP)" || { echo "error: CAP is unset - the new exposure cap in USDC6"; exit 1; }
+	@test -n "$(CAP)$(READ_GAS)$(WRITE_GAS)" || { echo "error: set CAP, READ_GAS or WRITE_GAS"; exit 1; }
 	@$(FORGE) script script/propose/ProposeStepAdapterCap.s.sol:ProposeStepAdapterCap \
-		--sig "run(address,address,uint256)" $(CORE) $(ADAPTER) $(CAP) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-# Simulates the Curator raising the listed ADAPTER's read and withdrawal gas caps to READ_GAS and WRITE_GAS
-# (gas) and writes the Safe batch, in the same shapes as propose-list-adapter. A lower cap, a cap above the
-# compiled maximum or a venue set that would not fit one transaction fails the simulation.
-propose-raise-adapter-gas-caps: check-rpc check-core check-adapter
-	@test -n "$(READ_GAS)" || { echo "error: READ_GAS is unset - the new read gas cap"; exit 1; }
-	@test -n "$(WRITE_GAS)" || { echo "error: WRITE_GAS is unset - the new withdrawal gas cap"; exit 1; }
-	@$(FORGE) script script/propose/ProposeRaiseAdapterGasCaps.s.sol:ProposeRaiseAdapterGasCaps \
-		--sig "run(address,address,uint256,uint256)" $(CORE) $(ADAPTER) $(READ_GAS) $(WRITE_GAS) \
+		--sig "run(address,address,uint256,uint256,uint256)" $(CORE) $(ADAPTER) \
+		$(if $(CAP),$(CAP),$(KEEP_EXPOSURE_CAP)) $(if $(READ_GAS),$(READ_GAS),0) $(if $(WRITE_GAS),$(WRITE_GAS),0) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).

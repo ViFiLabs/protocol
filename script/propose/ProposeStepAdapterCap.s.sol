@@ -6,20 +6,24 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 
-/// @notice Checks a listed AYC venue and writes the Curator Safe batch that moves its exposure cap.
+/// @notice Checks a listed AYC venue and writes the Curator Safe batch that moves its exposure cap, raises its
+/// gas caps, or both.
 /// @dev This script sends no transaction. The simulation runs `stepAdapterCap` as the configured
 /// Curator Safe, so a raise outside the ramp (too soon, too large, above the ceiling, or on a closed
-/// venue) stops the run before any batch is written. Batch shapes match `ProposeListAdapter`.
+/// venue), a lower or out-of-range gas cap, a venue set that would not fit one transaction, or a call that
+/// changes nothing stops the run before any batch is written. Pass `AYC_KEEP_EXPOSURE_CAP` as `newCap` to leave
+/// the exposure cap, and zero as a gas cap to leave it. Batch shapes match `ProposeListAdapter`.
 contract ProposeStepAdapterCap is ScriptUtils {
-    function run(address core, address adapter, uint256 newCap) external {
+    function run(address core, address adapter, uint256 newCap, uint256 readGas, uint256 writeGas) external {
         _requireCode(core, "core");
         MetaVifi meta = MetaVifi(core);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
 
-        SafeBatch.Call[] memory calls = Deploy.stepAdapterCapCall(meta, adapter, newCap);
+        SafeBatch.Call[] memory calls = Deploy.stepAdapterCapCall(meta, adapter, newCap, readGas, writeGas);
         uint32 delay = Deploy.curatorDelay(gov, curator, calls);
         _simulateCuratorBatch(gov, curator, calls, delay);
         console.log("simulated as the Curator: stepAdapterCap succeeds");
@@ -55,7 +59,9 @@ contract ProposeStepAdapterCap is ScriptUtils {
         console.log("chain:          %s", block.chainid);
         console.log("MetaVifi:       %s", core);
         console.log("venue:          %s", adapter);
-        console.log("new cap:        %s", newCap);
+        console.log("new cap:        %s", newCap == AYC_KEEP_EXPOSURE_CAP ? "kept" : vm.toString(newCap));
+        console.log("read gas:       %s", readGas == AYC_KEEP_GAS_CAP ? "kept" : vm.toString(readGas));
+        console.log("write gas:      %s", writeGas == AYC_KEEP_GAS_CAP ? "kept" : vm.toString(writeGas));
         console.log("delay seconds:  %s", delay);
         console.log("batch:          %s", path);
     }

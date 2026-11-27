@@ -11,6 +11,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract AycLibTest is Test {
     AdapterAssetMock internal asset;
@@ -549,7 +550,7 @@ contract AycLibTest is Test {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
         asset.mint(address(first), 10e6);
-        core.stepAdapterCap(address(first), 0);
+        core.stepAdapterCap(address(first), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         core.fund(asset.balanceOf(address(core)) + 105e6);
         assertEq(core.pendingGain(), 0);

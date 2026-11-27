@@ -606,13 +606,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    function stepAdapterCap(address venue, uint256 newCap) external onlyGovernance {
-        AycLib.stepAdapterCap(ayc, aycMarked, venue, newCap);
-    }
-
-    /// @inheritdoc IAYCRegistry
-    function raiseAdapterGasCaps(address venue, uint256 readGas, uint256 writeGas) external onlyGovernance {
-        AycLib.raiseAdapterGasCaps(ayc, venue, readGas, writeGas);
+    function stepAdapterCap(address venue, uint256 newCap, uint256 readGas, uint256 writeGas) external onlyGovernance {
+        AycLib.stepAdapterCap(ayc, aycMarked, venue, newCap, readGas, writeGas);
     }
 
     /// @inheritdoc IAYCRegistry

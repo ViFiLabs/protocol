@@ -16,6 +16,7 @@ import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract FractionalQuoteAYCAdapter is BaseAYCAdapter {
     uint256 public rate = 1e18;
@@ -119,7 +120,7 @@ contract AycMarkOrderHarness {
     }
 
     function closeVenue(address venue) external {
-        AycLib.stepAdapterCap(registry, marked, venue, 0);
+        AycLib.stepAdapterCap(registry, marked, venue, 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     function delist(address venue) external {
