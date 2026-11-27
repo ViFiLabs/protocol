@@ -546,9 +546,9 @@ are wired for that currency, end to end.
 - Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
   Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
   trading transaction: a quote read from a pool that someone moved earlier in the block approves its
-  own price. Never derive the minimum from the oracle rate. A buy's vpAMM leg and a sell are priced
-  at the live vpAMM price, not at the oracle rate, so an oracle-rate bound does not protect the buy
-  and can revert an honest sell.
+  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate
+  plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
+  rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
   TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
   exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
