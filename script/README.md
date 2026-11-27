@@ -300,6 +300,19 @@ make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 ramp forbids. It writes `step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json`
 and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
+The Curator raises a listed venue's gas caps with `raiseAdapterGasCaps`. Each venue's read and withdrawal caps are set
+at listing from `[ayc].read_gas` and `[ayc].write_gas`. A venue that needs more gas than its cap reads as silent or
+refuses until the cap is raised. A cap never falls, stays inside the compiled maximum, and the venue set must still fit
+one transaction:
+
+```
+make propose-raise-adapter-gas-caps    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> READ_GAS=<gas> WRITE_GAS=<gas>
+```
+
+`propose-raise-adapter-gas-caps` simulates the raise as the configured Curator, so a lower cap, a cap above the maximum
+or a venue set that would not fit stops the run. It writes `raise-adapter-gas-caps.<adapter>.curator.json`, or the
+`.schedule.curator.json` and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+
 Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.
 
@@ -611,7 +624,7 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, `[ayc].read_gas`, `[ayc].write_gas` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `raiseAdapterGasCaps`) for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
