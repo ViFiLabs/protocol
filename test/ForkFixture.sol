@@ -138,8 +138,14 @@ abstract contract ForkFixture is Test {
     /// realization and termination all run through it. `_deployKeeper` sets it.
     VifiKeeper internal keeper;
 
+    /// @dev Forks Base at the pinned block. With VIFI_FORK_LATEST set it forks the chain head instead, which is
+    /// how the nightly gas monitor reads the venues as they are now
     function setUp() public virtual {
-        vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+        if (vm.envOr("VIFI_FORK_LATEST", false)) {
+            vm.createSelectFork(vm.envString("RPC_BASE"));
+        } else {
+            vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+        }
     }
 
     function _fixtureGate() internal returns (OracleGate) {
