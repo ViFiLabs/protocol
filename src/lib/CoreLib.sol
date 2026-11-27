@@ -9,7 +9,6 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
@@ -90,15 +89,6 @@ library CoreLib {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
         return Math.mulDiv(c.sU, 1e18, sR);
-    }
-
-    /// @notice Returns what the core's AYC position can be realized for, USDC 6 dp, rounded down; zero when no
-    /// venue is bound
-    /// @dev The venue's own preview of the whole position, not a cost basis. An over-report would price vault
-    /// shares against money that is not there
-    function aycValue(BaseAYCAdapter adapter) internal view returns (uint256) {
-        if (address(adapter) == address(0)) return 0;
-        return adapter.valuationInUSDC();
     }
 
     /// @notice Splits one fee into the vault's share and the Guarantors' share, and returns the live
