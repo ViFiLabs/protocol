@@ -37,6 +37,12 @@ abstract contract VARQExactIOBase is ForkFixture {
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant FEE = 3e15; // 0.3%, under the factory's MAX_GAMMA
     uint256 internal constant FLOOR_F25 = 0.25e18;
+    /// @dev A floor this close to the genesis level leaves the desk about 0.1% of the parked book to sell, far under
+    /// what the NAV cap allows, so the floor binds first.
+    uint256 internal constant FLOOR_NEAR_GENESIS = 0.999e18;
+    /// @dev A request the desk fills whole inside the NAV cap: USDC 6 dp, and the fiat it buys, WAD
+    uint256 internal constant SMALL_USDC = 20e6;
+    uint256 internal constant SMALL_FIAT = 20_000e18;
     /// @dev D120's bounds on an exact-out expansion's input over the least, in raw USDC units.
     uint256 internal constant MAX_OVERCHARGE_NO_FEE = 2;
     uint256 internal constant MAX_OVERCHARGE = 3;
@@ -586,9 +592,9 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_otcForward_clipsExactlyAtTheZFFloor() public {
         bytes32 cid = idFee;
         _openForward(cid);
-        core.setOtcFloors(cid, FLOOR_F25, 0);
+        core.setOtcFloors(cid, FLOOR_NEAR_GENESIS, 0);
         uint256 floorLevel = _floorZFLevel(cid);
-        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+        assertGt(floorLevel, 0, "not vacuous: the floor retains a real level");
         uint256 cap = _forwardCap(cid);
         uint256 slack = _fmr(cid) / 1e6;
         int256[2] memory amounts = [-int256(cap + 1_000e6), int256(60_000_000e18)];
@@ -608,7 +614,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             _assertBooks(cid);
             vm.revertToState(snap);
 
-            int256 small = j == 0 ? -int256(1_000e6) : int256(100_000e18);
+            int256 small = j == 0 ? -int256(SMALL_USDC) : int256(SMALL_FIAT);
             vm.recordLogs();
             (uint256 usdcIn,) = caller.expandIO(cid, small, alice);
             (filled,) = _otcFill(vm.getRecordedLogs());

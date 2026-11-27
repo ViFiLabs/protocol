@@ -4,6 +4,12 @@ pragma solidity 0.8.30;
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Interface for the OTC desk on the core
+/// @dev A fill may be clipped by a bound on the desk's effect on nav(), within plus or minus 5 bps of nav(). The
+/// part of a request the clip leaves unfilled runs through VARQ in the same call at its ordinary price, and the
+/// bound never reverts a call. The bound reads every live currency, so where the desk's effect in any one of them
+/// cannot be computed the desk fills nothing in any currency and VARQ serves the whole request. The bound is in
+/// bps of nav(), which counts the dollars owed to queued vault redemptions, so against the vault's share price it
+/// is nav() over the share-priced assets times as many bps
 interface IOTCDesk {
     /// @notice DEPRECATED: the desk no longer prices off a premium over the oracle rate - use OtcPricesSet instead.
     /// @param ccy The currency
@@ -23,7 +29,9 @@ interface IOTCDesk {
     event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
 
     /// @notice Emitted when an expansion or contraction is filled, wholly or in part, by the OTC desk
-    /// @dev Any unfilled remainder runs through the VARQ leg and is emitted as Expansion or Contraction
+    /// @dev Any unfilled remainder runs through the VARQ leg and is emitted as Expansion or Contraction. A fill
+    /// smaller than the amount requested was limited by the parked books, the hub, or the bound on the desk's
+    /// effect on nav()
     /// @param ccy The currency
     /// @param forward True for a forward fill (USDC in, FT out), false for a reverse fill
     /// @param caller The caller of the expansion or contraction

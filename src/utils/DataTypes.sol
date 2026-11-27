@@ -153,6 +153,12 @@ library DataTypes {
         uint32 markTime; // timestamp the mark was last raised
     }
 
+    /// @notice What one currency's desk fills add up to, kept apart from the currency's own books
+    struct OtcNet {
+        int128 fiat; // net fiat the desk sold: forward fills add the fiat paid out, reverse fills subtract the fiat taken in, WAD
+        int128 usdc; // net USDC the fills booked to the hub: forward fills add the net of the fee, reverse fills subtract the gross paid out, USDC 6 dp
+    }
+
     /// @notice Why an OTC door fills or refuses, in the order the door checks run
     enum OtcDoor {
         Open, // every check passes

@@ -7,7 +7,7 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {OtcLibHarness, RateSourceStub, NoSharesStub} from "test/utils/OtcLibHarness.sol";
-import {Slot0Stub, SupplyStub} from "test/utils/OtcProbe.sol";
+import {PricePoolStub, SupplyStub} from "test/utils/OtcProbe.sol";
 
 /// @notice The OTC library's observer and door checks on a stubbed pool, where the street price is set to the
 /// wei: the 10 bps band edge, the reverse mark's raise, decay and rounding, and the saturation edge
@@ -32,7 +32,11 @@ contract OtcLibTest is Test {
 
     uint256 internal constant FIAT_IN = 1_000_000e18;
 
-    Slot0Stub internal pm;
+    /// @dev The stub supplies are scaled by this, with the rate unchanged, so the circulating fiat is above any
+    /// fill the tests try; the desk's cap refuses a fill larger than the fiat in circulation
+    uint256 internal constant SUPPLY_SCALE = 1e12;
+
+    PricePoolStub internal pm;
     OtcLibHarness internal harness;
     RateSourceStub internal rates;
     NoSharesStub internal hook;
@@ -43,12 +47,13 @@ contract OtcLibTest is Test {
     function setUp() public {
         vm.warp(1_000_000_000);
         vm.roll(100);
-        pm = new Slot0Stub();
+        pm = new PricePoolStub();
         harness = new OtcLibHarness(address(pm));
+        pm.setPriceSlot(harness.poolStateSlot());
         rates = new RateSourceStub(PROTOCOL_RATE);
         hook = new NoSharesStub();
-        ft = new SupplyStub(PROTOCOL_RATE);
-        rt = new SupplyStub(1e18);
+        ft = new SupplyStub(PROTOCOL_RATE * SUPPLY_SCALE);
+        rt = new SupplyStub(1e18 * SUPPLY_SCALE);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

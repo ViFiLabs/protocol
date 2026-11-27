@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -44,7 +46,14 @@ contract NoSharesStub {
 contract OtcLibHarness {
     IPoolManager internal immutable i_poolManager;
 
+    int24 internal constant SEED_TICK_SPACING = 60;
+
+    // The library reads the core's float and registry by slot, so this layout mirrors the core's: the float at
+    // slot 0, the registry mapping at slot 4 and the registry list at slot 5. A layout test pins the core's own
+    uint256 internal aU;
+    uint256[3] internal gap;
     mapping(bytes32 => DataTypes.Currency) internal currencies;
+    bytes32[] internal currencyIds;
     mapping(bytes32 => DataTypes.OtcState) internal otcOf;
     mapping(bytes32 => uint256) internal rentPerShare;
 
@@ -72,8 +81,19 @@ contract OtcLibHarness {
         c.ssammKey.hooks = IHooks(hook);
         c.gamma = gamma;
         c.hU = hU;
+        c.vpammKey.tickSpacing = SEED_TICK_SPACING; // the library reads the position through the key's full-range ticks
+        currencyIds.push(ccy);
         otcOf[ccy].pFwd = pFwd;
         otcOf[ccy].pRev = pRev;
+    }
+
+    /// @dev The PoolManager storage slot of the seeded currencies' pool state, which holds the price. Every seeded
+    /// currency has the same vpAMM key, so they share one
+    function poolStateSlot() external pure returns (bytes32) {
+        PoolKey memory key;
+        key.tickSpacing = SEED_TICK_SPACING;
+        // v4-core's PoolManager keeps its pools mapping at slot 6
+        return keccak256(abi.encodePacked(PoolId.unwrap(PoolIdLibrary.toId(key)), bytes32(uint256(6))));
     }
 
     function observe(bytes32 ccy) external {

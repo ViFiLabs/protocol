@@ -5,16 +5,26 @@ import {Test} from "@forge-std/Test.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
+import {ForkFixture} from "test/ForkFixture.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {OtcLib} from "src/lib/OtcLib.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 /// @notice One actor, two cores. Every action runs on both: the desk-on core, where the Allocator posts door
@@ -500,5 +510,453 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
     /// @dev No reverse fill clears while the block's price is more than one fee under the decayed mark
     function invariant_otc_noReverseFillUnderTheMark() public view {
         assertFalse(handler.reverseUnderTheMark(), "a reverse fill cleared under the decayed mark");
+    }
+}
+
+/// @notice One actor, a depositor and a vault-share holder, all against the same desk-on core and a real vault. After
+/// every call the desk filled, each currency's desk effect, recomputed from the two stored numbers, sits in the cap's
+/// band or between its value before the call and zero. The effect is read with the handler's own reading of the pool
+/// and checked against nav() so the two definitions cannot drift apart
+/// @dev No call is allowed to revert: every action is bounded to what the core and the vault accept, and a revert is
+/// counted and fails the campaign
+contract OtcCapHandler is Test {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
+    MetaVifi internal immutable i_core;
+    VifiUSDC internal immutable i_vault;
+    TestSwapper internal immutable i_router;
+    bytes32 internal immutable i_id;
+    address internal immutable i_rateSource;
+    address internal immutable i_holder; // the vault-share holder, who redeems
+    uint256 internal immutable i_oR0;
+
+    address internal depositor = makeAddr("capDepositor");
+
+    uint256 internal constant START_USDC = 10_000_000e6;
+    uint256 internal constant MAX_BUY = 30_000e6;
+    uint256 internal constant MAX_DEPOSIT = 60_000e6;
+    uint256 internal constant MAX_EXACT_OUT = 4_000e6;
+    uint256 internal constant MAX_WARP = 30 days;
+    uint256 internal constant MAX_PRINT_BPS = 300;
+    uint256 internal constant WAD_TO_USDC = 1e12;
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant DECAY = 7 days;
+    int256 internal constant UNITS = 3;
+    /// @dev The ruled cap, bps of nav(), written here so a change to the library's constant is seen
+    uint256 internal constant CAP_BPS = 5;
+
+    bool public bandBroken;
+    bool public navMismatch;
+    uint256 public reverts;
+    uint256 public vaultClosed; // vault entries refused while theta is under its floor
+    uint256 public deskFills;
+    uint256 public clippedForward;
+    uint256 public clippedReverse;
+    uint256 public deposits;
+    uint256 public strikes;
+    uint256 public ops;
+    uint256 internal requestedShares;
+
+    constructor(MetaVifi core, VifiUSDC vault, TestSwapper router, bytes32 id, address rateSource, address holder) {
+        i_core = core;
+        i_vault = vault;
+        i_router = router;
+        i_id = id;
+        i_rateSource = rateSource;
+        i_holder = holder;
+        i_oR0 = core.currency(id).rateSource.rate(id);
+        deal(Addresses.USDC, address(router), START_USDC, true);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The handler's own reading                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _net() internal view returns (int256 fiat, int256 usdc) {
+        bytes32 slot = keccak256(abi.encode(i_id, uint256(OtcLib.OTC_STORAGE_LOCATION) + 1));
+        uint256 w = uint256(vm.load(address(i_core), slot));
+        // forge-lint: disable-next-line(unsafe-typecast) , the two halves of the word are the two int128 fields
+        fiat = int256(int128(uint128(w)));
+        // forge-lint: disable-next-line(unsafe-typecast) , the two halves of the word are the two int128 fields
+        usdc = int256(int128(uint128(w >> 128)));
+    }
+
+    function _curve(DataTypes.Currency memory c) internal view returns (uint256 xR, uint256 yF, uint256 pooledF) {
+        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
+        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
+        PoolId pid = c.vpammKey.toId();
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        (uint160 sqrtP,,,) = pm.getSlot0(pid);
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(i_core), lower, upper, bytes32(0));
+        uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtP);
+        uint256 amt1 = Math.mulDiv(liq, sqrtP, 1 << 96);
+        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        (uint256 r0, uint256 r1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtP, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        pooledF = c.ftIsCurrency0 ? r0 : r1;
+    }
+
+    function _exitV(uint256 circ, uint256 xR, uint256 yF, uint256 pr) internal pure returns (uint256) {
+        if (circ == 0) return 0;
+        return Math.ceilDiv(ExitMath.optimalR(circ, xR, yF, pr), WAD_TO_USDC) * WAD_TO_USDC;
+    }
+
+    /// @dev The effect, USDC 6 dp, and the currency's equity at exit value, WAD
+    function _read() internal view returns (int256 effect, uint256 equity) {
+        DataTypes.Currency memory c = i_core.currency(i_id);
+        (int256 fiat, int256 usdc) = _net();
+        (uint256 xR, uint256 yF, uint256 pooledF) = _curve(c);
+        uint256 circ = c.ft.totalSupply() - pooledF - c.zF;
+        uint256 pr = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+        uint256 eNow = _exitV(circ, xR, yF, pr);
+        // forge-lint: disable-next-line(unsafe-typecast) , the figures are far inside int256
+        uint256 eBase = _exitV(uint256(int256(circ) - fiat), xR, yF, pr);
+        // forge-lint: disable-next-line(unsafe-typecast) , the figures are far inside int256
+        effect = usdc - (int256(eNow) - int256(eBase)) / int256(WAD_TO_USDC);
+        uint256 assets = (c.sU + c.hU + c.qU) * WAD_TO_USDC;
+        equity = assets > eNow ? assets - eNow : 0;
+    }
+
+    function _street() internal view returns (uint256) {
+        DataTypes.Currency memory c = i_core.currency(i_id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_core.poolManager(), c.vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
+        uint256 rho = c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + rho;
+    }
+
+    function _fiat() internal view returns (uint256) {
+        return i_core.currency(i_id).ft.balanceOf(address(i_router));
+    }
+
+    /// @dev What the call's recorded logs say about the desk: whether it filled, and whether the fill was smaller
+    /// than the request
+    function _desk(bool forward) internal returns (bool filled, bool clipped) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+        for (uint256 k = 0; k < logs.length; k++) {
+            if (logs[k].emitter != address(i_core) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
+                continue;
+            }
+            if ((uint256(logs[k].topics[2]) != 0) != forward) continue;
+            (, uint256 amountIn, uint256 done,,) =
+                abi.decode(logs[k].data, (uint256, uint256, uint256, uint256, uint256));
+            filled = true;
+            clipped = done < amountIn;
+        }
+    }
+
+    /// @dev After a call the desk filled: the effect sits in the band or between its old value and zero, with the
+    /// cap taken from nav() before the call
+    function _checkBand(int256 d0, int256 cap0) internal {
+        (int256 d1,) = _read();
+        if (d1 > SignedMath.max(cap0, d0) + UNITS || d1 < SignedMath.min(-cap0, d0) - UNITS) bandBroken = true;
+    }
+
+    function _checkNav() internal {
+        (, uint256 equity) = _read();
+        if (i_core.aU() * WAD_TO_USDC + equity != i_core.nav()) navMismatch = true;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Handlers                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _before() internal returns (int256 d0, int256 cap0) {
+        (d0,) = _read();
+        // forge-lint: disable-next-line(unsafe-typecast) , nav is far inside int256
+        cap0 = int256(i_core.nav() / WAD_TO_USDC * CAP_BPS / BPS);
+        vm.recordLogs();
+    }
+
+    function _after(bool forward, int256 d0, int256 cap0) internal {
+        (bool filled, bool clipped) = _desk(forward);
+        if (filled) {
+            deskFills++;
+            if (clipped) {
+                if (forward) clippedForward++;
+                else clippedReverse++;
+            }
+            _checkBand(d0, cap0);
+        }
+        _checkNav();
+    }
+
+    function buy(uint256 seed, bool exactOut) external {
+        ops++;
+        uint256 usd = bound(seed, 1e6, MAX_BUY);
+        (int256 d0, int256 cap0) = _before();
+        if (exactOut) {
+            try i_router.expand(i_id, int256(Math.mulDiv(usd, _street(), 1e6)), address(i_router)) {}
+            catch {
+                reverts++;
+            }
+        } else {
+            try i_router.expansion(i_id, usd, address(i_router)) {}
+            catch {
+                reverts++;
+            }
+        }
+        _after(true, d0, cap0);
+    }
+
+    function sell(uint256 seed, bool exactOut) external {
+        ops++;
+        uint256 fiat = Math.mulDiv(_fiat(), bound(seed, 1, 100), 100);
+        if (fiat == 0) return;
+        (int256 d0, int256 cap0) = _before();
+        if (exactOut) {
+            // a USDC target worth about half the fiat, so the exit does not run past the actor's balance
+            uint256 target = Math.mulDiv(fiat, 1e6, _street()) / 2;
+            // and no more than the pool can pay out in one exact-out exit
+            if (target > MAX_EXACT_OUT) target = MAX_EXACT_OUT;
+            if (target == 0) return;
+            try i_router.contract_(i_id, int256(target), address(i_router)) {}
+            catch {
+                reverts++;
+            }
+        } else {
+            try i_router.contraction(i_id, fiat, address(i_router)) {}
+            catch {
+                reverts++;
+            }
+        }
+        _after(false, d0, cap0);
+    }
+
+    /// @dev A depositor joins the vault
+    function deposit(uint256 seed) external {
+        ops++;
+        uint256 amount = bound(seed, 1_000e6, MAX_DEPOSIT);
+        deal(Addresses.USDC, depositor, amount, true);
+        vm.startPrank(depositor);
+        IERC20(Addresses.USDC).approve(address(i_vault), amount);
+        try i_vault.deposit(amount, depositor) {
+            deposits++;
+        } catch (bytes memory reason) {
+            _vaultRefusal(reason);
+        }
+        vm.stopPrank();
+        _checkNav();
+    }
+
+    /// @dev The share holder queues a part of its shares and anyone strikes the epoch once it is eligible
+    function redeem(uint256 seed) external {
+        ops++;
+        uint256 shares = Math.mulDiv(i_vault.balanceOf(i_holder), bound(seed, 1, 20), 100);
+        if (shares == 0) return;
+        vm.startPrank(i_holder);
+        try i_vault.requestRedeem(shares, i_holder, i_holder) {}
+        catch (bytes memory reason) {
+            _vaultRefusal(reason);
+            vm.stopPrank();
+            return;
+        }
+        vm.stopPrank();
+        requestedShares += shares;
+        strike();
+    }
+
+    /// @dev Waits for the epoch the request sits in to become eligible and settles every epoch up to it
+    function strike() public {
+        uint64 epoch = i_vault.openEpochIndex();
+        (, uint64 eligible,,,,) = i_vault.epochAt(epoch);
+        if (vm.getBlockTimestamp() < eligible) vm.warp(eligible);
+        vm.roll(block.number + 1);
+        try this.settleThrough(epoch) {
+            strikes++;
+        } catch (bytes memory reason) {
+            _vaultRefusal(reason);
+        }
+        _checkNav();
+    }
+
+    function settleThrough(uint64 epoch) external {
+        while (i_vault.settlementEpochIndex() <= epoch) i_vault.fulfillEpoch();
+    }
+
+    /// @dev The vault closes its entries while a currency's theta is under its floor, which a large purchase can cause,
+    /// and it keeps a short epoch as its settlement epoch until the epoch is whole. Both refusals are the vault's own
+    /// rules and not a failure of the desk; any other revert counts
+    function _vaultRefusal(bytes memory reason) internal {
+        bytes4 sel = bytes4(reason);
+        if (sel == Errors.Vault__TerminationPending.selector || sel == VifiUSDC.AlreadyFulfilled.selector) {
+            vaultClosed++;
+        } else {
+            reverts++;
+        }
+    }
+
+    function nextBlock() external {
+        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + 2);
+    }
+
+    function warp(uint256 seed) external {
+        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + bound(seed, 1, MAX_WARP));
+    }
+
+    /// @dev The Allocator posts, reposts or switches off the doors: each price is zero or between half and three
+    /// times the live street price
+    function post(uint256 seedF, uint256 seedR) external {
+        uint256 s = _street();
+        try i_core.setOtcPrices(i_id, _price(seedF, s), _price(seedR, s)) {}
+        catch {
+            reverts++;
+        }
+    }
+
+    function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
+        if (seed % 5 == 0) return 0;
+        return Math.mulDiv(s, 5_000 + (seed / 5) % 25_001, 10_000);
+    }
+
+    /// @dev An oracle print up to MAX_PRINT_BPS either way of the start rate
+    function print(uint256 seed, bool down) external {
+        uint256 b = bound(seed, 0, MAX_PRINT_BPS);
+        uint256 rate = Math.mulDiv(i_oR0, down ? 10_000 - b : 10_000 + b, 10_000);
+        vm.mockCall(i_rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+    }
+
+    /// @dev A fixed opening script, so every run has driven a clipped forward fill, a clipped reverse fill, a
+    /// deposit and a strike whatever the seed: the router buys fiat with the desk shut, the reverse mark decays,
+    /// the desk opens, the router sells to the reverse door, buys from the forward door, a depositor joins, the
+    /// holder redeems, and the router buys again
+    function prelude() external {
+        uint256 s = _street();
+        i_core.setOtcPrices(i_id, 0, 0);
+        this.nextBlock();
+        this.buy(MAX_BUY, false);
+        DataTypes.OtcSnapshot memory sn = i_core.otcSnapshot(i_id);
+        uint256 street = _street();
+        if (sn.mark > street) {
+            uint256 decay =
+                Math.mulDiv(uint256(sn.mark) - street, 1e18 * DECAY, uint256(sn.mark) * i_core.currency(i_id).gamma);
+            vm.warp(uint256(sn.markTime) + decay + 1 days);
+        }
+        this.nextBlock();
+        s = _street();
+        i_core.setOtcPrices(i_id, s / 2, s / 2);
+        this.sell(100, false);
+        this.nextBlock();
+        this.buy(MAX_BUY, false);
+        this.nextBlock();
+        this.deposit(40_000e6);
+        this.nextBlock();
+        this.redeem(10);
+        this.nextBlock();
+        this.buy(MAX_BUY, true);
+    }
+}
+
+/// forge-config: default.invariant.fail-on-revert = true
+/// forge-config: pr.invariant.fail-on-revert = true
+/// forge-config: ci.invariant.fail-on-revert = true
+/// forge-config: nightly.invariant.fail-on-revert = true
+/// forge-config: debug.invariant.fail-on-revert = true
+contract OtcCapInvariantTest is ForkFixture {
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant HUB = 25_000e6;
+    uint256 internal constant GAMMA_20BPS = 0.002e18;
+
+    OtcCapHandler internal handler;
+    MetaVifi internal core;
+    VifiUSDC internal vault;
+    bytes32 internal id;
+
+    function setUp() public override {
+        super.setUp();
+        core = _deployGovernedCore(RR_MAX);
+        TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(core));
+        vault = new VifiUSDC(address(core), Addresses.USDC, address(governance), 1 days, 2 days);
+        core.setVault(address(vault));
+        governance.bindVault(address(vault));
+        ERC4626Adapter adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        ViFiFactory factory = _deployFactory(core);
+        core.setFactory(address(factory));
+        _deployKeeper(core, factory);
+
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), GENESIS_FLOAT);
+        vault.deposit(GENESIS_FLOAT, lp);
+        vm.stopPrank();
+        vault.setFees(25, 25, 0, 0);
+
+        address gate = _gateFor("NGN");
+        id = _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: "NGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: gate,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: 66650670505745287797,
+                buffer: 0.5e18,
+                gamma: GAMMA_20BPS,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: 1_000,
+                ssammFee: 0,
+                ssammHook: address(_deployHookFor(1_000)),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+        core.pushToHub(id, HUB);
+        vm.mockCall(gate, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
+
+        handler = new OtcCapHandler(core, vault, router, id, gate, lp);
+        governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
+        governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
+        handler.prelude();
+        bytes4[] memory selectors = new bytes4[](8);
+        selectors[0] = OtcCapHandler.buy.selector;
+        selectors[1] = OtcCapHandler.sell.selector;
+        selectors[2] = OtcCapHandler.deposit.selector;
+        selectors[3] = OtcCapHandler.redeem.selector;
+        selectors[4] = OtcCapHandler.nextBlock.selector;
+        selectors[5] = OtcCapHandler.warp.selector;
+        selectors[6] = OtcCapHandler.post.selector;
+        selectors[7] = OtcCapHandler.print.selector;
+        targetContract(address(handler));
+        targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
+        targetSender(makeAddr("capInvariantSender"));
+    }
+
+    /// @dev The opening script drove a clipped forward fill, a clipped reverse fill, a deposit and a strike, so the
+    /// campaign never runs without them
+    function test_cap_isFiveBps() public pure {
+        assertEq(OtcLib.NAV_CAP_BPS, 5, "the library's cap is the ruled 5 bps");
+    }
+
+    function test_prelude_drivesTheCap() public view {
+        assertGt(handler.clippedForward(), 0, "a clipped forward fill");
+        assertGt(handler.clippedReverse(), 0, "a clipped reverse fill");
+        assertGt(handler.deposits(), 0, "a deposit");
+        assertGt(handler.strikes(), 0, "a strike");
+        assertEq(handler.reverts(), 0, "no handler call reverted");
+    }
+
+    /// @dev After every call the desk filled, the currency's effect is in the band or between its old value and zero
+    function invariant_otc_theEffectStaysInTheBand() public view {
+        assertFalse(handler.bandBroken(), "a fill left the effect outside the band");
+    }
+
+    /// @dev The handler's reading of the exit values agrees with nav() after every action
+    function invariant_otc_navRebuildsFromTheBooks() public view {
+        assertFalse(handler.navMismatch(), "nav() differs from the rebuild");
+    }
+
+    /// @dev No handler call reverted: the cap never refuses a caller
+    function invariant_otc_noHandlerCallReverts() public view {
+        assertEq(handler.reverts(), 0, "a handler call reverted");
     }
 }

@@ -26,6 +26,14 @@ contract OtcTest is OtcDeskFixture {
     /// @dev 30 bps, `Fees.t.sol`'s own rate for the entry-path cliff.
     uint256 internal constant GAMMA_30BPS = 0.003e18;
 
+    /// @dev A floor this close to the genesis level leaves the desk a book of about 0.1% of it to sell, far under
+    /// what the NAV cap allows, so the floor binds first.
+    uint256 internal constant FLOOR_NEAR_GENESIS = 0.999e18;
+
+    /// @dev The differential fills' ceiling in USDC. A fill this small moves nav() by well under the desk's cap
+    /// even at an 8% gap between the street and mint prices, so the cap clips none of them.
+    uint256 internal constant DIFFERENTIAL_FILL = 100e6;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       The controls                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -106,10 +114,10 @@ contract OtcTest is OtcDeskFixture {
     /// ordinary expansion in the same call. The whole input is taken, nothing is refunded, and the floor holds.
     function test_forward_stopsAtTheGenesisFloorAndExpandsTheRest() public {
         _post(_street(id) / 2, 0);
-        meta.setOtcFloors(id, FLOOR_F25, 0);
+        meta.setOtcFloors(id, FLOOR_NEAR_GENESIS, 0);
 
         uint256 floorLevel = _floorZF(id);
-        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+        assertGt(floorLevel, 0, "not vacuous: the floor retains a real level");
 
         // The cap, mirrored from the PRE-fill book so the assertion is independent of the return
         // value: `(zF - floor)/((1-gamma)p)`, less the fee-floor slack.
@@ -388,8 +396,8 @@ contract OtcTest is OtcDeskFixture {
     /// its own trigger is always crossed. The price rules are checked by `OtcPricing.t.sol`; this checks what
     /// a fill does with a price.
     /// @dev EVERY FILL IS SIZED TO LAND FULLY INSIDE THE OTC BOOK: `usdIn`/`fiatIn` is chosen as a fraction of the
-    /// CURRENT cap, read fresh before each fill. A fill past the cap blends into ordinary expansion or
-    /// contraction, which this reference does not model.
+    /// CURRENT cap, read fresh before each fill, and held under DIFFERENTIAL_FILL so the NAV cap leaves it whole.
+    /// A fill past either cap blends into ordinary expansion or contraction, which this reference does not model.
     function test_differential_forwardAndReverseFillsMatchTheReference() public {
         rateSource = _gateFor("NGND");
         _fillFloat(GENESIS_FLOAT);
@@ -468,7 +476,7 @@ contract OtcTest is OtcDeskFixture {
             uint256 held = floorLevel + p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
             uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
-            usdIn = cap / 10;
+            usdIn = cap / 10 < DIFFERENTIAL_FILL ? cap / 10 : DIFFERENTIAL_FILL;
         }
         if (usdIn == 0) return (0, want);
 
@@ -519,6 +527,8 @@ contract OtcTest is OtcDeskFixture {
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
 
         fiatIn = Math.mulDiv(_street(ccy), c.hU, 1e6) / 10;
+        uint256 ceiling = Math.mulDiv(_street(ccy), DIFFERENTIAL_FILL, 1e6);
+        if (fiatIn > ceiling) fiatIn = ceiling;
         if (fiatIn == 0) return (0, want);
         uint256 p = _street(ccy);
 
