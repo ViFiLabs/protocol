@@ -160,11 +160,13 @@ contract UnbookedGainTest is ForkFixture {
 
         holder.contract_(id, int256(exit), address(holder));
         assertEq(meta.aycMarked(address(second)), 0, "the payout cleared the watermark");
+        assertApproxEqAbs(meta.pendingGain(), 500e6, 2, "the core reports the gain that left with the payout");
 
         keeper.markYield();
         uint256 booked = _escrow() + exit - escrowBefore;
         console.log("gain booked by the next mark (raw)", booked);
         assertApproxEqAbs(booked, 1_000e6, 2, "the whole gain is booked");
+        assertEq(meta.pendingGain(), 0, "and none of it is pending");
 
         // Later marks do not find the rest, with the first venue paying again or not.
         vm.clearMockedCalls();
@@ -181,10 +183,12 @@ contract UnbookedGainTest is ForkFixture {
         vm.mockCallRevert(address(first), abi.encodeWithSignature("valuationInUSDC()"), "silent");
         keeper.markYield();
         assertApproxEqAbs(_escrow() + exit - escrowBefore, 0, 2, "the silent venue leaves no backing slack");
+        assertGt(meta.pendingGain(), 0, "the paid-out gain is still pending");
 
         vm.clearMockedCalls();
         keeper.markYield();
         assertApproxEqAbs(_escrow() + exit - escrowBefore, 1_000e6, 2, "pending gain is booked after recovery");
+        assertEq(meta.pendingGain(), 0, "and none of it is pending");
         assertEq(keeper.markYield(), 0, "the gain is not booked twice");
     }
 }

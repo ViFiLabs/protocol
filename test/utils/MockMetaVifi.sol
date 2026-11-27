@@ -190,13 +190,23 @@ contract MockMetaVifi {
         return (venueMarked + unmarkedGain, unreadable, aycFrozenHeld);
     }
 
+    /// @notice Venue gain already paid out as USDC that no mark has booked, USDC-6. The next `markYield`
+    /// books up to `pendingGainBookable` of it, as the real mark books it only into live currencies.
+    uint256 public pendingGain;
+
+    /// @dev What a mark can credit of `pendingGain`: all of it, or less where no live currency can take it.
+    uint256 internal pendingGainBookable = type(uint256).max;
+
     /// @dev `VifiKeeper.markYield`, collapsed: the gain books into the marked book, as the real
-    /// mark books it into the escrow, and the venue's watermark rises with it.
+    /// mark books it into the escrow, and the venue's watermark rises with it. A pending gain left the
+    /// venue, so it books without moving the watermark.
     function markYield() external returns (uint256 y) {
-        y = unmarkedGain;
+        uint256 bookedPending = pendingGain < pendingGainBookable ? pendingGain : pendingGainBookable;
+        y = unmarkedGain + bookedPending;
         bookValue += y;
-        venueMarked += y;
+        venueMarked += unmarkedGain;
         unmarkedGain = 0;
+        pendingGain -= bookedPending;
         marks += 1;
     }
 
@@ -204,6 +214,15 @@ contract MockMetaVifi {
 
     function setUnmarkedGain(uint256 amount) external {
         unmarkedGain = amount;
+    }
+
+    function setPendingGain(uint256 amount) external {
+        pendingGain = amount;
+    }
+
+    /// @dev Caps what a mark books of the pending gain, as a core with no live currency books none of it
+    function setPendingGainBookable(uint256 amount) external {
+        pendingGainBookable = amount;
     }
 
     /// @dev Funds the venue with principal the NAV already counts: the watermark rises and no ledger moves

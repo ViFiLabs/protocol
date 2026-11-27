@@ -800,15 +800,44 @@ contract VifiUSDCPreviewTest is VifiUSDCFixture {
         assertEq(quotedAssets, paid, "previewMint equals mint");
     }
 
+    /// @dev A gain already paid out of a venue is in no venue's value, so the preview reads it from the core,
+    /// and the call's mark books it
+    function test_previews_countAGainThatWasPaidOut() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueMarked(500e6);
+        metaVifi.setPendingGain(100e6);
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertApproxEqRel(quotedShares, 100e18, 1e9, "the 100 gain lifts the price to 1.10");
+        assertApproxEqAbs(quotedAssets, 110e6, 1, "and the mint costs 110");
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev Where the mark can book none of the pending gain, the previews stay on the side ERC-4626 allows
+    function test_previews_stayOnTheSafeSideWhenTheMarkBooksNoneOfAPendingGain() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setPendingGain(100e6);
+        metaVifi.setPendingGainBookable(0);
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertLt(quotedShares, minted, "previewDeposit is under deposit");
+        assertGt(quotedAssets, paid, "previewMint is over mint");
+    }
+
     function test_fuzz_previews_equalTheCallsWithAVenueAndAGain(
         uint256 principal,
         uint256 gain,
+        uint256 pending,
         uint256 assets,
         uint256 shares
     ) public {
         _deposit(alice, 100e6);
         metaVifi.setVenueMarked(bound(principal, 0, 1_000_000e6));
         metaVifi.setUnmarkedGain(bound(gain, 0, 1_000e6));
+        metaVifi.setPendingGain(bound(pending, 0, 1_000e6));
         assets = bound(assets, 1e6, 1_000_000e6);
         shares = bound(shares, 1e18, 1_000_000e18);
         uint256 quotedShares = vault.previewDeposit(assets);
@@ -816,5 +845,25 @@ contract VifiUSDCPreviewTest is VifiUSDCFixture {
         (uint256 minted, uint256 paid) = _calls(assets, shares);
         assertEq(quotedShares, minted, "previewDeposit equals deposit");
         assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev Whatever part of the pending gain the mark books, the previews never promise more than the calls
+    function test_fuzz_previews_boundTheCallsWhenTheMarkBooksPartOfAPendingGain(
+        uint256 pending,
+        uint256 bookable,
+        uint256 assets,
+        uint256 shares
+    ) public {
+        _deposit(alice, 100e6);
+        pending = bound(pending, 0, 1_000e6);
+        metaVifi.setPendingGain(pending);
+        metaVifi.setPendingGainBookable(bound(bookable, 0, pending));
+        assets = bound(assets, 1e6, 1_000_000e6);
+        shares = bound(shares, 1e18, 1_000_000e18);
+        uint256 quotedShares = vault.previewDeposit(assets);
+        uint256 quotedAssets = vault.previewMint(shares);
+        (uint256 minted, uint256 paid) = _calls(assets, shares);
+        assertLe(quotedShares, minted, "previewDeposit <= deposit");
+        assertGe(quotedAssets, paid, "previewMint >= mint");
     }
 }
