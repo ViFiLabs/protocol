@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {aycValueOf} from "test/utils/AycViews.sol";
+import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -69,6 +69,7 @@ contract UniversalRouterTest is ForkFixture {
     /// @dev The exact outputs the exact-out tests ask for: 500k cNGN (6 dp), and 100 USDC.
     uint256 internal constant CNGN_OUT = 500_000e6;
     uint256 internal constant USDC_OUT = 100e6;
+    uint256 internal constant VENUE_DRAW_IN = 20_000e6;
 
     /// @dev The balances and books `_assertTrade` compares against, read before the trade.
     struct TradeSnapshot {
@@ -223,15 +224,18 @@ contract UniversalRouterTest is ForkFixture {
     /// through the stock router draws the venue, and V4Quoter, which runs the same path, still
     /// quotes it to the wei, exact-in and exact-out.
     function test_quoterMatchesExecutionWhenTheVenuePays() public {
-        uint256 cngnIn = _buyCngn();
-        core.deployIdle(core.adapters(0), IERC20(Addresses.USDC).balanceOf(address(core)));
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 0, "not vacuous: nothing idle");
+        // The buy is sized so the exit below pays more than the buffer floor, which stays idle.
+        (V4Currency cInBuy, PathKey[] memory pathBuy, V4Currency cOutBuy) = _forward();
+        uint256 cngnIn = _trade(cInBuy, pathBuy, cOutBuy, VENUE_DRAW_IN, 0, false);
+        uint256 floor_ = idleFloorOf(core);
+        core.deployIdle(core.adapters(0), deployableIdleOf(core));
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), floor_, "not vacuous: only the floor is idle");
         uint256 venueBefore = aycValueOf(core);
 
         (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _reverse();
         uint256 quotedIn = _quote(cIn, path, cngnIn / 2);
         uint256 usdcOut = _trade(cIn, path, cOut, cngnIn / 2, 0, false);
-        assertGt(usdcOut, 0, "not vacuous");
+        assertGt(usdcOut, floor_, "not vacuous: the exit pays more than the idle USDC");
         assertEq(usdcOut, quotedIn, "exact-in: quote == execution");
         assertLt(aycValueOf(core), venueBefore, "and the venue paid it");
 

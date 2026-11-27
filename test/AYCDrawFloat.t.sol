@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -56,7 +56,8 @@ contract AYCDrawFloatTest is Test {
         usdc.mint(address(this), 10e6);
         IERC20(address(usdc)).approve(address(core), type(uint256).max);
         core.putFloat(10e6);
-        core.deployIdle(address(venue), 10e6);
+        // The core keeps one percent of its NAV idle, so the venue takes the float less that floor.
+        core.deployIdle(address(venue), 10e6 - 10e6 / BUFFER_FLOOR_DIVISOR);
     }
 
     /// @dev A residual of two raw units is above the one-unit dust, so the whole float cannot be drawn.

@@ -7,7 +7,7 @@ import {AycFixture} from "test/Ayc.t.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -289,7 +289,9 @@ contract SilentVenueTest is AycFixture {
 
         _createNgn();
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
-        meta.deployIdle(address(adapter), _idle());
+        // The buffer floor stays idle, so the draw pays that much from idle USDC before it pulls from the venue.
+        meta.deployIdle(address(adapter), _idle() - meta.navL() / BUFFER_FLOOR_DIVISOR);
+        uint256 keptIdle = _idle();
         uint256 held = meta.aycMarked(address(silent));
         uint256 silentBalance = IERC20(Addresses.USDC).balanceOf(address(silent));
         uint256 healthyMarkedBefore = meta.aycMarked(address(adapter));
@@ -307,8 +309,8 @@ contract SilentVenueTest is AycFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(lp) - lpBalanceBefore, draw);
         assertEq(meta.aycMarked(address(silent)), held);
         assertEq(IERC20(Addresses.USDC).balanceOf(address(silent)), silentBalance);
-        assertGe(healthyConsumed, draw);
-        assertEq(meta.aU(), floatBefore - healthyConsumed);
+        assertGe(healthyConsumed, draw - keptIdle);
+        assertEq(meta.aU(), floatBefore - healthyConsumed - keptIdle);
 
         uint256 floatAfterDraw = meta.aU();
         _fillFloat(MANAGER_FEE);

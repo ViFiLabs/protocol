@@ -5,7 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -103,9 +103,12 @@ contract AYCConservationHandler is Test {
     }
 
     function deploy(uint256 venueSeed, uint256 amountSeed) external {
+        // A deposit may take idle USDC down to the buffer floor and no lower.
         uint256 idle = usdc.balanceOf(address(core));
-        if (idle == 0) return;
-        uint256 amount = bound(amountSeed, 1, idle > 40e6 ? 40e6 : idle);
+        uint256 floor_ = core.navL() / BUFFER_FLOOR_DIVISOR;
+        if (idle <= floor_) return;
+        uint256 room = idle - floor_;
+        uint256 amount = bound(amountSeed, 1, room > 40e6 ? 40e6 : room);
         vm.prank(admin);
         try core.deployIdle(address(venues[venueSeed % 3]), amount) {} catch {}
     }

@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
-import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
+import {aycValueOf, aycFrozenHeldOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -401,10 +401,12 @@ contract ContractionTest is ContractionFixture {
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
-        meta.deployIdle(meta.adapters(0), _idle());
-        assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
+        uint256 kept = idleFloorOf(meta);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        assertEq(_idle(), kept, "every idle dollar above the buffer floor is deployed before the contraction");
         uint256 expected = _optR(id, exitF) / 1e12;
         expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18, Math.Rounding.Ceil);
+        assertGt(expected, kept, "not vacuous: the payout exceeds the idle USDC");
         uint256 venueBefore = aycValueOf(meta);
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 aUBefore = meta.aU();
@@ -415,8 +417,12 @@ contract ContractionTest is ContractionFixture {
         assertEq(usdcOut, expected, "the exit pays what the quadratic priced");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
         assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
-        assertEq(venueBefore - aycValueOf(meta), usdcOut + friction, "the venue fell by the payout plus friction");
-        assertEq(markedBefore - meta.aycMarked(address(adapter)), usdcOut + friction, "the watermark followed it");
+        assertEq(
+            venueBefore - aycValueOf(meta), usdcOut - kept + friction, "the venue fell by the shortfall plus friction"
+        );
+        assertEq(
+            markedBefore - meta.aycMarked(address(adapter)), usdcOut - kept + friction, "the watermark followed it"
+        );
     }
 
     /// @notice Canon's Proposition 5 (`core-maths.md:361`): every contraction leaves the
@@ -483,7 +489,7 @@ contract ContractionTest is ContractionFixture {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), deployableIdleOf(meta));
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
         vm.snapshotGasLastCall("contraction one venue");
         assertGt(paid, 0);
@@ -496,7 +502,7 @@ contract ContractionTest is ContractionFixture {
         SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
         _listAboveTheRamp(meta, address(sky), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 1e6);
-        meta.deployIdle(address(sky), _idle());
+        meta.deployIdle(address(sky), deployableIdleOf(meta));
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
         vm.snapshotGasLastCall("contraction two venues");
         assertGt(paid, 1e6);
@@ -511,7 +517,7 @@ contract ContractionTest is ContractionFixture {
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         _listAboveTheRamp(meta, address(sibling), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         meta.deployIdle(address(adapter), 1_000e6);
-        meta.deployIdle(address(sibling), _idle());
+        meta.deployIdle(address(sibling), deployableIdleOf(meta));
         uint256 held = meta.aycMarked(address(adapter));
         vm.mockCallRevert(
             address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), "unreadable vault"

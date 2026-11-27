@@ -32,6 +32,7 @@ library Errors {
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
     error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
+    error AYC__BufferFloorBreached(uint256 idle, uint256 amount, uint256 floor);
     error AYC__DeprecatedSelector();
     error AYC__UnreadableVenue(address venue);
     error AYC__StaleVenue(address venue, uint256 updatedAt, uint256 maxAge);

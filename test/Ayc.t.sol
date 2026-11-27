@@ -7,7 +7,7 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
@@ -163,6 +163,27 @@ abstract contract AycFixture is ForkFixture {
 
     function _idle() internal view returns (uint256) {
         return IERC20(Addresses.USDC).balanceOf(address(meta));
+    }
+
+    /// @dev The buffer floor `deployIdle` leaves idle, one percent of `navL()`.
+    function _idleFloor() internal view returns (uint256) {
+        return meta.navL() / BUFFER_FLOOR_DIVISOR;
+    }
+
+    /// @dev The most `deployIdle` takes now: every idle dollar above the buffer floor.
+    function _deployableIdle() internal view returns (uint256) {
+        return _idle() - _idleFloor();
+    }
+
+    /// @dev The idle dollars the friction tests keep, above the buffer floor, and the venue pull a purse that
+    /// exceeds them by `PURSE_OVER_IDLE` makes. The pull is the amount whose 1-unit PSM3 rounding was measured.
+    uint256 internal constant KEPT_IDLE = 1_000e6;
+    uint256 internal constant PURSE_OVER_IDLE = 2_500e6;
+
+    /// @dev Deploys every idle dollar but `kept`, which must sit at or above the buffer floor.
+    function _deployLeavingIdle(uint256 kept) internal {
+        assertGe(kept, _idleFloor(), "the dollars kept clear the buffer floor");
+        meta.deployIdle(address(adapter), _idle() - kept);
     }
 
     function _ids(bytes32 a) internal pure returns (bytes32[] memory ids) {
@@ -356,12 +377,14 @@ contract AycTest is AycFixture {
         uint256 sBBefore = meta.currency(b).sU;
         uint256 floatBefore = meta.aU();
 
-        meta.deployIdle(address(adapter), _idle());
+        uint256 floor_ = _idleFloor();
+
+        meta.deployIdle(address(adapter), _deployableIdle());
 
         assertEq(meta.currency(a).sU, sABefore, "NGN's escrow is untouched");
         assertEq(meta.currency(b).sU, sBBefore, "GHS's escrow is untouched");
         assertApproxEqAbs(meta.aU(), floatBefore, 2, "the float moves only by the venue's rounding, not by the amount");
-        assertEq(_idle(), 0, "and yet every idle dollar really did leave");
+        assertEq(_idle(), floor_, "and yet every idle dollar above the buffer floor really did leave");
     }
 
     /// @dev PSM3 FLOORS, AND THE FLOAT PAYS FOR IT. `swapExactIn` rounds down converting into
@@ -421,12 +444,18 @@ contract AycTest is AycFixture {
         address rt = address(meta.currency(id).rt);
         uint256 floatBefore = meta.aU();
 
+        // The buffer floor reads `navL()`, which reads the token's supply. Booking the friction adds no read.
+        vm.record();
+        meta.navL();
+        (bytes32[] memory floorReads,) = vm.accesses(rt);
+        assertGt(floorReads.length, 0, "not vacuous: the floor reads the token");
+
         vm.record();
         meta.deployIdle(address(adapter), 25_000e6);
         (bytes32[] memory reads, bytes32[] memory writes) = vm.accesses(rt);
 
         assertEq(floatBefore - meta.aU(), 1, "exercise nonzero venue friction");
-        assertEq(reads.length, 0, "friction must not scan currency token storage");
+        assertEq(reads.length, floorReads.length, "friction must not scan currency token storage beyond the floor");
         assertEq(writes.length, 0);
     }
 
@@ -457,11 +486,12 @@ contract AycTest is AycFixture {
     /// entitled to make.
     function test_maxDraw_boundsByTheFloatLedgerNotTheIdleBalance() public {
         _createNgn();
-        meta.deployIdle(address(adapter), _idle());
+        uint256 floor_ = _idleFloor();
+        meta.deployIdle(address(adapter), _deployableIdle());
 
-        assertEq(_idle(), 0, "not one idle dollar left");
+        assertEq(_idle(), floor_, "only the buffer floor is left idle");
         assertEq(meta.maxDraw(), meta.aU(), "maxDraw is the float ledger");
-        assertGt(meta.maxDraw(), 0, "which still says dollars are allocatable");
+        assertGt(meta.maxDraw(), _idle(), "which says far more is allocatable than the idle balance holds");
     }
 
     /// @dev The other half of that: the draw the ledger permits actually pays, out of the
@@ -469,8 +499,9 @@ contract AycTest is AycFixture {
     /// it asked for and the venue's position falls by it.
     function test_drawFloat_paysOutOfTheVenueWhenIdleIsShort() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         uint256 aycBefore = aycValueOf(meta);
+        uint256 idleBefore = _idle();
         uint256 draw = 20_000e6;
 
         vm.prank(lp);
@@ -478,7 +509,9 @@ contract AycTest is AycFixture {
 
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received exactly what it asked for");
         assertEq(_idle(), 0, "the core kept none of it back");
-        assertApproxEqAbs(aycBefore - aycValueOf(meta), draw, 1, "and the venue's position fell by it");
+        assertApproxEqAbs(
+            aycBefore - aycValueOf(meta), draw - idleBefore, 1, "and the venue's position fell by what idle was short"
+        );
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
@@ -488,15 +521,22 @@ contract AycTest is AycFixture {
         bytes32 id = _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(1_000e6);
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         uint256 aycBefore = aycValueOf(meta);
+        uint256 idleBefore = _idle();
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+        assertLt(idleBefore, 1_000e6, "not vacuous: the buffer floor is less than the purse, so idle is short");
 
         meta.collectManagerFee(address(this), 1_000e6);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1_000e6, "the Owner was paid in full");
         assertEq(meta.tU(), 0, "the purse is empty");
-        assertApproxEqAbs(aycBefore - aycValueOf(meta), 1_000e6, 1, "and the venue's position fell by it");
+        assertApproxEqAbs(
+            aycBefore - aycValueOf(meta),
+            1_000e6 - idleBefore,
+            1,
+            "and the venue's position fell by what idle was short"
+        );
         _assertBackingCoversBuckets(_ids(id), "after a purse collection that reached into the venue");
     }
 
@@ -507,20 +547,24 @@ contract AycTest is AycFixture {
     function test_collectManagerFee_theFloatBearsTheVenueFriction() public {
         bytes32 id = _createNgn();
         vm.prank(lp);
-        meta.accrueManagerFee(2_500e6);
-        meta.deployIdle(address(adapter), _idle());
+        meta.accrueManagerFee(PURSE_OVER_IDLE + KEPT_IDLE);
+        _deployLeavingIdle(KEPT_IDLE);
         uint256 aUBefore = meta.aU();
         uint256 mUBefore = _mU(_ids(id));
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
 
         vm.expectEmit(address(meta));
-        emit IManagerFees.ManagerFeeCollected(address(this), 2_500e6, 1);
-        meta.collectManagerFee(address(this), 2_500e6);
+        emit IManagerFees.ManagerFeeCollected(address(this), PURSE_OVER_IDLE + KEPT_IDLE, 1);
+        meta.collectManagerFee(address(this), PURSE_OVER_IDLE + KEPT_IDLE);
 
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
+        assertEq(
+            IERC20(Addresses.USDC).balanceOf(address(this)) - before,
+            PURSE_OVER_IDLE + KEPT_IDLE,
+            "the Owner was paid in full"
+        );
         assertEq(meta.tU(), 0, "the whole purse was collected in one call");
         assertEq(aUBefore - meta.aU(), 1, "the float bore the venue's 1-unit friction");
-        assertEq(mUBefore - _mU(_ids(id)), 2_500e6 + 1, "M_U fell by the payout and the friction");
+        assertEq(mUBefore - _mU(_ids(id)), PURSE_OVER_IDLE + KEPT_IDLE + 1, "M_U fell by the payout and the friction");
         _assertBackingCoversBuckets(_ids(id), "after a purse collection that paid friction");
     }
 
@@ -531,13 +575,13 @@ contract AycTest is AycFixture {
     function test_collectManagerFee_refusesWhenNoUnreservedFloatCanAbsorbTheFriction() public {
         _createNgn();
         vm.prank(lp);
-        meta.accrueManagerFee(2_500e6);
-        meta.deployIdle(address(adapter), _idle());
+        meta.accrueManagerFee(PURSE_OVER_IDLE + KEPT_IDLE);
+        _deployLeavingIdle(KEPT_IDLE);
         vm.prank(lp);
         meta.reserveFloat(type(uint256).max);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
-        meta.collectManagerFee(address(this), 2_500e6);
+        meta.collectManagerFee(address(this), PURSE_OVER_IDLE + KEPT_IDLE);
     }
 
     /// @dev `T_U` is a booked USD claim that does not ride vault risk, so a stale venue that holds
@@ -578,7 +622,7 @@ contract AycTest is AycFixture {
     /// withheld stay in the core, which keeps the books square.
     function test_drawFloat_withholdsTheFrictionTheFreeFloatCannotAbsorb() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         uint256 max = meta.maxDraw();
 
         vm.prank(lp);
@@ -594,7 +638,7 @@ contract AycTest is AycFixture {
     /// withheld, so the claimant is paid in full.
     function test_drawFloat_paysInFullWhenTheFreeFloatAbsorbsTheFriction() public {
         _createNgn();
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         uint256 max = meta.maxDraw();
 
         vm.prank(lp);
@@ -617,8 +661,9 @@ contract AycTest is AycFixture {
     function _drawWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
         // No currency claims: almost 100% of principal can leave through the float door.
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         uint256 basis = adapter.principal();
+        uint256 idleBefore = _idle();
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 donation = basis * yieldBps / 10_000;
         fundUSDC(address(this), donation);
@@ -636,7 +681,8 @@ contract AycTest is AycFixture {
             .previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, IERC20(Addresses.SUSDS).balanceOf(address(adapter)));
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received the exact payout");
         assertApproxEqAbs(aycValueOf(meta), gross, 4, "the remaining yield is visible after the withdrawal");
-        assertApproxEqAbs(before - aycValueOf(meta), draw, 4, "only rounding is charged as friction");
+        uint256 pulled = draw > idleBefore ? draw - idleBefore : 0;
+        assertApproxEqAbs(before - aycValueOf(meta), pulled, 4, "only rounding is charged as friction");
         assertLe(meta.aycMarked(address(adapter)), aycValueOf(meta));
         _assertBackingCoversBuckets(new bytes32[](0), "after a draw against unmarked yield");
     }
@@ -647,15 +693,18 @@ contract AycTest is AycFixture {
     /// does not care where the assets sit. Only the Issuer's stake arrives, idle.
     function test_registerCurrency_succeedsWithEveryDollarDeployed() public {
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(address(adapter), _idle());
-        assertEq(_idle(), 0, "every dollar is in the venue before the currency exists");
+        uint256 floor_ = _idleFloor();
+        meta.deployIdle(address(adapter), _deployableIdle());
+        assertEq(_idle(), floor_, "every dollar above the buffer floor is in the venue before the currency exists");
 
         bytes32 id = _createCurrency("NGN", PROVISION);
 
         assertEq(meta.currency(id).sU, PROVISION, "the whole provision was booked as escrow, Definition 10");
         assertEq(_cU(meta, id), PROVISION / 2, "of which the zeta buffer is the purse, out of the same deployed float");
         assertEq(meta.currency(id).hU, 0, "and the hub is empty, having only been passed through");
-        assertEq(_idle(), GenesisMath.issuerUsdc(PROVISION), "and the only USDC that moved is the Issuer's stake");
+        assertEq(
+            _idle(), floor_ + GenesisMath.issuerUsdc(PROVISION), "and the only USDC that moved is the Issuer's stake"
+        );
         _assertBackingCoversBuckets(_ids(id), "after a genesis funded entirely out of AYC");
     }
 
@@ -686,10 +735,11 @@ contract AycTest is AycFixture {
     /// break the bound rather than eat into a cushion.
     function test_backing_hasNoSlackTheInequalityCouldHideBehind() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(address(adapter), _idle());
+        uint256 floor_ = _idleFloor();
+        meta.deployIdle(address(adapter), _deployableIdle());
         DataTypes.Currency memory c = meta.currency(id);
         assertEq(meta.aU() + c.sU + c.hU + c.qU + c.bU, _idle() + aycValueOf(meta), "M_U == value(USDC) + value(AYC)");
-        assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
+        assertEq(_idle(), floor_, "and the right-hand side is the AYC term and the buffer floor");
     }
 
     /// @dev AN INVARIANT ASSERTED ONCE IS A SNAPSHOT. This drives the whole money-moving
@@ -713,11 +763,12 @@ contract AycTest is AycFixture {
         _mint(b, MINT_IN_2);
         _assertBackingCoversBuckets(_ids(a, b), "after a mint on the second currency");
 
-        // Deploy everything so the draw below MUST come out of the venue -- otherwise the
+        // Deploy everything above the buffer floor so the draw below MUST come out of the venue -- otherwise the
         // last assertion measures an idle balance and the whole test proves nothing new.
-        meta.deployIdle(address(adapter), _idle());
-        assertEq(_idle(), 0, "nothing idle is left to pay from");
-        _assertBackingCoversBuckets(_ids(a, b), "with every dollar deployed");
+        uint256 floor_ = _idleFloor();
+        meta.deployIdle(address(adapter), _deployableIdle());
+        assertEq(_idle(), floor_, "only the buffer floor is left to pay from");
+        _assertBackingCoversBuckets(_ids(a, b), "with every dollar above the floor deployed");
 
         uint256 draw = meta.maxDraw() / 2;
         vm.prank(lp);
@@ -784,10 +835,10 @@ contract AycTest is AycFixture {
     /// same bookkeeping the next mark would read a loss where only principal left.
     function test_markYield_doesNotRecognizeWithdrawnPrincipal() public {
         _createNgn();
-        // EVERY idle dollar, so the draw below has no choice but to reach into the venue.
+        // EVERY idle dollar above the buffer floor, so the draw below has no choice but to reach into the venue.
         // Deploying a fixed amount and leaving idle behind makes `_fund` a no-op and the
         // test vacuous — it then passes whether or not the withdrawal is booked at all.
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         uint256 aycBefore = aycValueOf(meta);
 
         vm.prank(lp);
@@ -983,7 +1034,7 @@ contract AycTest is AycFixture {
         uint256 twoTermA = ca.sU + ca.hU;
         uint256 twoTermB = cb.sU + cb.hU;
 
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), _deployableIdle());
         vm.warp(block.timestamp + 30 days);
         _refreshSusdsRho();
         uint256 gain = aycValueOf(meta) - meta.aycMarked(address(adapter));

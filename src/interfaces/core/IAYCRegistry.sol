@@ -66,6 +66,8 @@ interface IAYCRegistry {
     /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
     /// never the venue's valuation, so a donation to the venue cannot loosen it. The first deposit into
     /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer.
+    /// Reverts when the deposit would leave idle USDC below floatBufferFloor. That floor binds idle USDC,
+    /// which includes the dollars reserved for redeemers and each currency's escrow.
     /// Reverts when the venue credits more than two raw units less than amount, so the float never pays
     /// a larger shortfall; the Allocator deploys into another venue instead
     /// @param venue The venue's adapter

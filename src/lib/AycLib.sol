@@ -140,14 +140,17 @@ library AycLib {
         emit IAYCRegistry.AdapterDelisted(venue);
     }
 
-    /// @dev Deposits amount into a trusted venue within its cap. Returns the cost booked against the
-    /// unreserved float: deposit rounding plus any new rounding buffer for this valuation source
+    /// @dev Deposits amount into a trusted venue within its cap, leaving at least floor of idle USDC in
+    /// the core. The caller supplies floor as MetaVifi.floatBufferFloor. The cap check runs before the
+    /// floor check. Returns the cost booked against the unreserved float: deposit rounding plus any
+    /// new rounding buffer for this valuation source
     function deployIdle(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
         IERC20 usdc,
         address venue,
-        uint256 amount
+        uint256 amount,
+        uint256 floor
     ) external returns (uint256 friction) {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
         uint256 beforeValue;
@@ -170,6 +173,10 @@ library AycLib {
             cap != 0 && amount <= cap && principal <= cap - amount,
             Errors.AYC__ExposureCapExceeded(venue, principal, amount, cap)
         );
+        // Idle USDC includes the dollars reserved for redeemers and each currency's escrow. Only the
+        // floor must stay idle. Open: whether the reserved dollars may sit in a venue.
+        uint256 idle = usdc.balanceOf(address(this));
+        require(idle >= amount && idle - amount >= floor, Errors.AYC__BufferFloorBreached(idle, amount, floor));
         usdc.forceApprove(venue, amount);
         adapter.deposit(amount);
         uint256 afterValue = adapter.valuationInUSDC();
