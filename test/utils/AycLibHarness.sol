@@ -3,11 +3,15 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AycLib} from "src/lib/AycLib.sol";
+import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 contract AycLibHarness {
     DataTypes.AycRegistry internal registry;
     mapping(address => uint256) public aycMarked;
+    // No currency is registered, so the mark books no gain and no loss and only reads and records the venues.
+    mapping(bytes32 => DataTypes.Currency) internal currencies;
+    bytes32[] internal currencyIds;
     IERC20 internal immutable i_usdc;
 
     /// @dev The idle USDC floor the harness hands the library; zero until a test sets it.
@@ -55,6 +59,14 @@ contract AycLibHarness {
 
     function fund(uint256 amount) external returns (uint256) {
         return AycLib.fund(registry, aycMarked, i_usdc, amount);
+    }
+
+    function markYield() external returns (uint256 y, uint256 newAU, uint256 shortfall) {
+        return WaterfallLib.markYield(currencies, currencyIds, aycMarked, 0, 0, i_usdc, registry);
+    }
+
+    function silentSince(address venue) external view returns (uint256) {
+        return registry.silentSince[venue];
     }
 
     function pendingGain() external view returns (uint256) {
