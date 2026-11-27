@@ -23,9 +23,7 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// core's own prices, never at a posted price: the mint price for a forward fill and the street price for a
 /// reverse one, each on the vault's side of the block and live values. The supply ratio is never used as a
 /// price
-/// @dev Every fill is also clipped so the desk's standing effect on nav() stays inside NAV_CAP_BPS: each
-/// currency keeps the net fiat and net USDC of its desk fills in this library's namespace, and a fill recomputes
-/// the effect from them. The part a clip leaves unfilled runs through VARQ in the same call
+/// @dev A fill is also clipped to the bound on the desk's effect on nav() that IOTCDesk describes
 library OtcLib {
     /// @notice The highest either parked-book floor may be: the whole genesis book, WAD
     uint256 internal constant MAX_OTC_FLOOR = 1e18;
@@ -64,8 +62,12 @@ library OtcLib {
     /// above any supply, and keeps the squares in the discriminant inside 256 bits
     uint256 private constant ROOT_LIMIT = 1e36;
 
+    /// @dev The 4 of the discriminant b^2 - 4ac and the 2 of the root's numerator and denominator
+    int256 private constant QUADRATIC_FOUR = 4;
+    uint256 private constant QUADRATIC_TWO = 2;
+
     /// @dev The most times a clipped fill is re-measured against the exact booking maths before the desk gives
-    /// the fill up. The closed-form size is within a few raw units, so one or two passes settle it
+    /// the fill up. The closed-form size sits under the edge in every state tried, so the passes are a safety net
     uint256 private constant REFINE_PASSES = 8;
 
     // A linked library has no storage base to hold its state, so the namespaced struct sits here.
@@ -341,6 +343,8 @@ library OtcLib {
         f.p = p;
         f.s = _standing(poolManager, currencies, ccy);
         (filled, otcUsdc) = _fillReverse(rentPerShare, c, ccy, fiatIn, f);
+        // The gross less the fee equals usdcOut exactly while a fiat unit is worth under a raw USDC unit, so this
+        // branch does not run; it stays as the mirror of the forward trim
         if (otcUsdc > usdcOut) {
             uint256 surplus = otcUsdc - usdcOut;
             c.hU += surplus;
@@ -530,18 +534,9 @@ library OtcLib {
     /*                    The standing nav cap                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A currency's desk effect is what its desk fills have added to nav() at the current state: the net
-    /// USDC they booked to the hub, less the rise in the exit value of the circulating fiat that the net fiat
-    /// they sold caused. Fees booked to the vault's fee share are not part of it. It is recomputed from the two
-    /// stored net numbers at every fill, so it follows the curve and the protocol rate between fills, and it
-    /// falls only when the desk's own fills unwind it
-    /// @dev Reads the core the way nav() does, in one loop: the float and every live currency's equity at exit
-    /// value, plus every live currency's desk effect. Returns ok == false, and the desk fills nothing, when any
-    /// live currency's effect is undefined: its circulating fiat is below the net fiat its desk sold, or an exit
-    /// cannot be sized. Then sets the band the fill may leave the effect in. Each quantity, the currency's own
-    /// effect and the sum over the live currencies, may end anywhere in the cap's band or anywhere between its
-    /// value now and zero, so a quantity that has drifted past the cap is never pushed further out and a fill
-    /// that brings it back is never refused
+    /// @dev Reads the core the way nav() does, in one loop, with every live currency's desk effect: the net USDC
+    /// its fills booked less the exit value its net fiat sold added, fees left out. ok is false when any live
+    /// currency's effect cannot be computed. Sets the band the fill may leave the effect in
     function _standing(IPoolManager poolManager, mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 ccy)
         private
         view
@@ -735,12 +730,9 @@ library OtcLib {
         return filled < filled0 ? filled : filled0;
     }
 
-    /// @dev The exit value, in redemption tokens, at which a fill reaches its band edge. A fill of f fiat moves
-    /// the circulating fiat by f and the effect by the USDC it books less the change in the exit value, and the
-    /// exit value x of c fiat solves c = yF*x/(xR - x) + x*pR. Substituting the edge into that equation gives
-    /// one quadratic a*u^2 + b*u - k*xR = 0 in the exit value u at the edge, with w the exit value the edge
-    /// puts at a zero fill, price p fiat per USD, a = p - pR, k = circ - p*w and b = yF - a*xR + k. The one
-    /// root inside (0, xR) is returned. All in WAD
+    /// @dev The exit value u, in redemption tokens, at which a fill reaches its band edge: the root in (0, xR) of
+    /// a*u^2 + b*u - k*xR = 0 with a = p - pR, k = circ - p*w and b = yF - a*xR + k, where w is the exit value the
+    /// edge puts at a zero fill and p is the fill's price, fiat per USD. All in WAD
     function _root(Standing memory s, uint256 p, int256 w) private pure returns (bool ok, uint256 u) {
         int256 a = SafeCast.toInt256(p) - SafeCast.toInt256(s.pRate);
         int256 k = SafeCast.toInt256(s.circ) - _mulDivS(SafeCast.toInt256(p), w, 1e18);
@@ -748,17 +740,17 @@ library OtcLib {
         int256 t = _mulDivS(a, k, 1e18);
         // Past this size the discriminant could overflow; no real currency is near it, and the clip gives up
         if (SignedMath.abs(b) > ROOT_LIMIT || SignedMath.abs(t) > ROOT_LIMIT || s.xR > ROOT_LIMIT) return (false, 0);
-        int256 disc = b * b + 4 * t * SafeCast.toInt256(s.xR);
+        int256 disc = b * b + QUADRATIC_FOUR * t * SafeCast.toInt256(s.xR);
         if (disc < 0) return (false, 0);
         uint256 sq = Math.sqrt(SafeCast.toUint256(disc));
         if (k > 0) {
             // The product form of the root: no cancellation, and sound for a of either sign
             int256 den = b + SafeCast.toInt256(sq);
             if (den <= 0) return (false, 0);
-            u = Math.mulDiv(2 * SafeCast.toUint256(k), s.xR, SafeCast.toUint256(den));
+            u = Math.mulDiv(QUADRATIC_TWO * SafeCast.toUint256(k), s.xR, SafeCast.toUint256(den));
         } else {
             if (a <= 0 || b >= 0) return (false, 0);
-            u = Math.mulDiv(sq + SignedMath.abs(b), 1e18, 2 * SafeCast.toUint256(a));
+            u = Math.mulDiv(sq + SignedMath.abs(b), 1e18, QUADRATIC_TWO * SafeCast.toUint256(a));
         }
         return (u < s.xR, u);
     }

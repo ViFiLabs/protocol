@@ -83,4 +83,59 @@ contract ExitMathTest is Test {
         inputs[5] = vm.toString(pR);
         return abi.decode(vm.ffi(inputs), (uint256));
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        tryOptimalR                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The two copies are called through the contract so a revert is catchable
+    function _optimalR(uint256 exitF, uint256 xR, uint256 yF, uint256 pR) external pure returns (uint256) {
+        return ExitMath.optimalR(exitF, xR, yF, pR);
+    }
+
+    function _tryOptimalR(uint256 exitF, uint256 xR, uint256 yF, uint256 pR) external pure returns (bool, uint256) {
+        return ExitMath.tryOptimalR(exitF, xR, yF, pR);
+    }
+
+    /// @dev Up to 1e12 tokens of fiat and reserves and a rate up to 1e6 fiat per redemption token, tryOptimalR never
+    /// reverts and gives the root optimalR gives; on a zero rate it reports not ok where optimalR refuses
+    function test_fuzz_tryOptimalR_agreesWithOptimalR(uint256 exitF, uint256 xR, uint256 yF, uint256 pR) public view {
+        exitF = bound(exitF, 0, 1e30);
+        xR = bound(xR, 0, 1e30);
+        yF = bound(yF, 0, 1e30);
+        pR = bound(pR, 0, 1e24);
+        (bool ok, uint256 r) = this._tryOptimalR(exitF, xR, yF, pR);
+        try this._optimalR(exitF, xR, yF, pR) returns (uint256 expected) {
+            assertTrue(ok, "optimalR solved, so tryOptimalR reports ok");
+            assertEq(r, expected, "and gives the same root");
+        } catch {
+            assertFalse(ok, "optimalR refused, so tryOptimalR reports not ok");
+            assertEq(r, 0, "with a zero root");
+        }
+    }
+
+    /// @dev The real root never goes missing for a nonzero rate: b^2 is never below 4ac before rounding and both
+    /// floors keep it so, which is why tryOptimalR has no missing-root branch
+    function test_fuzz_tryOptimalR_aNonzeroRateAlwaysSizes(uint256 exitF, uint256 xR, uint256 yF, uint256 pR)
+        public
+        view
+    {
+        exitF = bound(exitF, 0, 1e30);
+        xR = bound(xR, 0, 1e30);
+        yF = bound(yF, 0, 1e30);
+        pR = bound(pR, 1, 1e24);
+        (bool ok,) = this._tryOptimalR(exitF, xR, yF, pR);
+        assertTrue(ok, "a nonzero rate always sizes");
+    }
+
+    /// @dev Like optimalR, tryOptimalR reverts on arithmetic overflow, here once exitF + yF + pR x xR passes about
+    /// 3.4e38
+    function test_tryOptimalR_revertsOnOverflowAsOptimalRDoes() public {
+        vm.expectRevert(abi.encodeWithSignature("Panic(uint256)", uint256(0x11)));
+        this._tryOptimalR(4e38, WAD, WAD, WAD);
+        vm.expectRevert(abi.encodeWithSignature("Panic(uint256)", uint256(0x11)));
+        this._optimalR(4e38, WAD, WAD, WAD);
+        (bool ok,) = this._tryOptimalR(3e38, WAD, WAD, WAD);
+        assertTrue(ok, "3e38 still sizes");
+    }
 }

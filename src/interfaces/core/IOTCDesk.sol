@@ -4,16 +4,12 @@ pragma solidity 0.8.30;
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Interface for the OTC desk on the core
-/// @dev The desk's fills are bounded by their standing effect on nav(). A currency's effect is the net USDC its
-/// desk fills booked to the hub, less what the net fiat they sold added to the exit value of the circulating fiat;
-/// fees are left out. It is signed and stays until fills in the other direction unwind it. A fill is clipped so
-/// that each live currency's effect, and the sum over the live currencies, stay within 5 bps either side of nav()
-/// as it stood before the fill. The part of a request the clip leaves unfilled runs through VARQ in the same call,
-/// at its ordinary price, and the call never reverts because of the bound. A fill that moves an effect back
-/// toward zero is not clipped. When the effect of a live currency cannot be computed the desk fills nothing and
-/// VARQ serves the whole request. The bound is in bps of nav(), which counts the dollars owed to queued vault
-/// redemptions; against the vault's share price the same bound is nav() over the share-priced assets times as
-/// many bps
+/// @dev A fill may be clipped by a bound on the desk's effect on nav(), within plus or minus 5 bps of nav(). The
+/// part of a request the clip leaves unfilled runs through VARQ in the same call at its ordinary price, and the
+/// bound never reverts a call. The bound reads every live currency, so where the desk's effect in any one of them
+/// cannot be computed the desk fills nothing in any currency and VARQ serves the whole request. The bound is in
+/// bps of nav(), which counts the dollars owed to queued vault redemptions, so against the vault's share price it
+/// is nav() over the share-priced assets times as many bps
 interface IOTCDesk {
     /// @notice DEPRECATED: the desk no longer prices off a premium over the oracle rate - use OtcPricesSet instead.
     /// @param ccy The currency
