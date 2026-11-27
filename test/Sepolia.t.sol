@@ -9,7 +9,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -338,8 +338,10 @@ contract SepoliaDeploymentTest is Test {
         assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
         assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 
-        // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
-        meta.deployIdle(meta.adapters(0), IERC20(address(usdc)).balanceOf(address(meta)));
+        // 4. Deploy the rest of the idle balance above the buffer floor, so a withdrawal MUST come out of the
+        //    venue for everything past the floor.
+        uint256 kept = meta.navL() / BUFFER_FLOOR_DIVISOR;
+        meta.deployIdle(meta.adapters(0), IERC20(address(usdc)).balanceOf(address(meta)) - kept);
 
         // 5. The LP exits, and the exit is ASYNCHRONOUS now: request, wait out the cooldown,
         // fulfil, then claim. The rented strategy's synchronous `withdraw` is what vifiUSDC
@@ -363,7 +365,11 @@ contract SepoliaDeploymentTest is Test {
 
         assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, paid, "the LP was paid what it claimed");
         assertApproxEqAbs(paid, WITHDRAW, 1, "and that is the amount it asked to exit");
-        assertEq(venueBefore - IERC20(address(usdc)).balanceOf(address(vault)), paid, "the venue paid it");
+        assertEq(
+            venueBefore - IERC20(address(usdc)).balanceOf(address(vault)),
+            paid - kept,
+            "the venue paid what idle lacked"
+        );
         assertApproxEqAbs(
             adapter.principal(),
             Math.mulDiv(basisBefore, vault.balanceOf(address(adapter)), sharesBefore),
