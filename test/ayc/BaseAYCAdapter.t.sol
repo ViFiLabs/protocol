@@ -15,6 +15,7 @@ contract BaseAYCAdapterTest is Test {
     BaseAYCAdapterHarness internal adapter;
     FaultyAYCAdapter internal callbackAdapter;
     bool internal callbackWithdraw;
+    bool internal callbackSweep;
     address internal payee = makeAddr("payee");
 
     function setUp() public {
@@ -152,6 +153,25 @@ contract BaseAYCAdapterTest is Test {
         }
     }
 
+    /// @dev The accepted residual of the floored basis: a part pull at the ceiling takes the ceiling down by at
+    /// most two raw units more than it pays, at any ceiling up to a doubling, and never by less
+    function test_fuzz_withdrawExact_atTheCeilingConsumesAtMostTwoUnitsMoreThanPaid(
+        uint256 depositSeed,
+        uint256 payoutSeed
+    ) public {
+        uint256 deposit = bound(depositSeed, 1e6, 1_000_000e6);
+        _deposit(deposit);
+        asset.mint(address(adapter), deposit * 100);
+        uint256 ceiling = adapter.valuationInUSDC();
+        assertEq(ceiling, deposit + deposit * MAX_GAIN_BPS / 10_000, "the venue reads at its ceiling");
+        uint256 payout = bound(payoutSeed, 1, ceiling - 1);
+
+        uint256 consumed = adapter.withdrawExact(payout, payee);
+
+        assertGe(consumed, payout, "the ceiling falls by at least what was paid");
+        assertLe(consumed - payout, 2, "and by at most two raw units more");
+    }
+
     function test_deposit_addsOnlyTheNewDepositsAllowance() public {
         _deposit(10_000e6);
         asset.mint(address(adapter), 1_000_000e6);
@@ -162,7 +182,8 @@ contract BaseAYCAdapterTest is Test {
     }
 
     function reenter() external {
-        if (callbackWithdraw) callbackAdapter.withdrawExact(0, payee);
+        if (callbackSweep) callbackAdapter.sweep(payee);
+        else if (callbackWithdraw) callbackAdapter.withdrawExact(0, payee);
         else callbackAdapter.deposit(0);
     }
 
@@ -188,5 +209,107 @@ contract BaseAYCAdapterTest is Test {
         callbackAdapter.withdrawExact(10e6, payee);
         assertEq(callbackAdapter.principal(), 100e6);
         assertEq(asset.balanceOf(payee), 0);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           Sweep                            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_sweep_paysTheValueAboveTheCeilingAfterAFullPull() public {
+        _deposit(100_000e6);
+        asset.mint(address(adapter), 25_000e6);
+        assertEq(adapter.valuationInUSDC(), 120_000e6, "the venue reads at its ceiling");
+
+        adapter.withdrawExact(120_000e6, payee);
+        assertEq(adapter.principal(), 0, "a full pull at the ceiling clears the basis");
+        assertEq(asset.balanceOf(address(adapter)), 5_000e6, "and the value above the ceiling stays behind");
+        assertEq(adapter.valuationInUSDC(), 0, "where the valuation cannot see it");
+
+        uint256 paid = adapter.sweep(address(this));
+
+        assertEq(paid, 5_000e6, "the sweep pays the whole excess");
+        assertEq(asset.balanceOf(address(this)), 5_000e6, "to the recipient");
+        assertEq(asset.balanceOf(address(adapter)), 0, "and the adapter holds nothing");
+        assertEq(adapter.principal(), 0, "the basis stays zero");
+        asset.mint(address(adapter), 1_000_000e6);
+        assertEq(adapter.valuationInUSDC(), 0, "so the swept USDC renews no gain allowance");
+    }
+
+    function test_sweep_sweepsATransferMadeAfterTheAdapterWasEmptied() public {
+        _deposit(10_000e6);
+        adapter.withdrawExact(10_000e6, payee);
+        assertEq(asset.balanceOf(address(adapter)), 0);
+        asset.mint(address(adapter), 7e6);
+
+        assertEq(adapter.sweep(payee), 7e6);
+        assertEq(asset.balanceOf(payee), 10_000e6 + 7e6);
+        assertEq(asset.balanceOf(address(adapter)), 0);
+    }
+
+    function test_sweep_paysZeroWhenTheAdapterHoldsNothing() public {
+        assertEq(adapter.sweep(payee), 0);
+        assertEq(asset.balanceOf(payee), 0);
+    }
+
+    function test_sweep_revertsForAnyoneButTheCore() public {
+        vm.prank(payee);
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
+        adapter.sweep(payee);
+    }
+
+    function test_sweep_revertsWhileTheBasisIsOpen() public {
+        _deposit(10_000e6);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__SweepWithBasis.selector, 10_000e6));
+        adapter.sweep(payee);
+        assertEq(asset.balanceOf(address(adapter)), 10_000e6, "nothing moved");
+        assertEq(adapter.principal(), 10_000e6);
+    }
+
+    function test_sweep_refusesReentry() public {
+        callbackAdapter = new FaultyAYCAdapter(address(this), address(asset));
+        asset.mint(address(callbackAdapter), 5e6);
+        callbackAdapter.setReentry(false, true);
+        callbackSweep = true;
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        callbackAdapter.sweep(payee);
+        assertEq(asset.balanceOf(payee), 0);
+        assertEq(asset.balanceOf(address(callbackAdapter)), 5e6);
+    }
+
+    function test_sweep_revertsWhenTheVenueCannotRedeem() public {
+        callbackAdapter = new FaultyAYCAdapter(address(this), address(asset));
+        asset.mint(address(callbackAdapter), 5e6);
+        callbackAdapter.setSweepFails(true);
+        vm.expectRevert(bytes("FaultyAYCAdapter: cannot sweep"));
+        callbackAdapter.sweep(payee);
+        assertEq(asset.balanceOf(address(callbackAdapter)), 5e6);
+    }
+
+    function test_sweep_reportsWhatTheRecipientReceivedFromAShortVenue() public {
+        callbackAdapter = new FaultyAYCAdapter(address(this), address(asset));
+        asset.mint(address(callbackAdapter), 10e6);
+        callbackAdapter.setSweepShortBy(3);
+        assertEq(callbackAdapter.sweep(payee), 10e6 - 3, "the paid amount is the balance change, not the quote");
+        assertEq(asset.balanceOf(payee), 10e6 - 3);
+    }
+
+    function test_fuzz_sweep_paysEverythingLeftAfterAFullPull(uint256 depositSeed, uint256 donationSeed) public {
+        uint256 deposit = bound(depositSeed, 1e6, 1_000_000e6);
+        uint256 donation = bound(donationSeed, 0, deposit * 100);
+        _deposit(deposit);
+        asset.mint(address(adapter), donation);
+        uint256 pulled = adapter.valuationInUSDC();
+        adapter.withdrawExact(pulled, payee);
+        assertEq(adapter.principal(), 0);
+
+        uint256 left = asset.balanceOf(address(adapter));
+        uint256 paid = adapter.sweep(address(this));
+
+        assertEq(paid, left, "the sweep pays everything the full pull left");
+        assertEq(asset.balanceOf(address(adapter)), 0);
+        assertEq(asset.balanceOf(payee) + asset.balanceOf(address(this)), deposit + donation, "nothing is lost");
+        assertEq(adapter.principal(), 0);
+        asset.mint(address(adapter), deposit * 100);
+        assertEq(adapter.valuationInUSDC(), 0, "and no allowance is renewed");
     }
 }
