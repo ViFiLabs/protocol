@@ -13,7 +13,9 @@ interface IManagerFees {
     /// @notice Pays amount of the booked manager fees to to
     /// @dev Owner only, through governance. Reverts while the core is globally paused. It pays to rather than
     /// the caller because a call relayed through VifiGovernance.execute arrives from the governance contract
-    /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the float bears the friction
+    /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the float bears the
+    /// friction. In that case the call reverts as a whole,
+    /// before it pulls from any venue, if the gas left is below what every venue call of the payout can use
     /// @param to The recipient, normally the Owner itself. Never zero
     /// @param amount The fees to collect, in USDC 6 dp, at most the booked fees
     function collectManagerFee(address to, uint256 amount) external;

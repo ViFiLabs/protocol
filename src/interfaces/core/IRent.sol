@@ -10,7 +10,9 @@ interface IRent {
     event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
     /// @notice Pays holder the rent their position in id has accrued
-    /// @dev Permissionless; the payout always goes to holder, not the caller
+    /// @dev Permissionless; the payout always goes to holder, not the caller. When idle USDC does not cover
+    /// the payment, the venues pay the rest, and the call reverts as a whole, before it pulls from any venue,
+    /// if the gas left is below what every venue call of the payment can use
     /// @param id The currency the rent accrued in
     /// @param holder The Guarantor to pay
     /// @return usdcOut The amount paid, in USDC 6 dp
