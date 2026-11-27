@@ -14,6 +14,9 @@ import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
 uint256 constant AYC_AGE_WARN_BPS = 7_000;
+// A venue that refused its pull in fund is asked again at most this many times, and only for the
+// first refusal. One retry bounds the extra calls a payout can make to one venue's reads and one pull.
+uint256 constant AYC_FUND_RETRIES = 1;
 
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads
 /// @dev External library bodies execute by delegatecall. The core supplies storage pointers
@@ -202,9 +205,12 @@ library AycLib {
         }
     }
 
-    /// @dev Withdraws from venues in payment order until the core holds amount of idle USDC. Returns the
-    /// friction: what the venues consumed above what they paid. Reverts with VenueCannotPay if they
-    /// cannot cover it
+    /// @dev Withdraws from venues in payment order until the core holds amount of idle USDC. A venue that
+    /// refused its pull is asked once more, after the later venues have paid, for the shortfall that is
+    /// left. Returns the friction: what the venues consumed above what they paid. Reverts with
+    /// VenueCannotPay if they cannot cover it. That can still happen while the venues together hold
+    /// enough: when two partly liquid venues both report zero, or report more than they can pay, a
+    /// venue that refused the first ask is not asked in smaller parts
     function fund(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -215,43 +221,86 @@ library AycLib {
         if (idle >= amount || registry.venues.length == 0) return 0;
         bytes memory lastReason;
         uint256 n = registry.venues.length;
+        // The first venue that refused its pull, n while none has. It is retried only if a venue
+        // listed after it paid, because otherwise the shortfall it was asked for has not changed.
+        uint256 refusedAt = n;
+        bool paidAfterRefusal;
         for (uint256 i = 0; i < n; i++) {
-            address venue = registry.venues[i];
-            // Funding follows the answering rule stated in the library header.
-            (uint256 live, bool answered) = _answer(venue);
-            if (!answered) {
-                emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
+            (uint256 pullFriction, bool tried, bool paid, bytes memory reason) =
+                _tryVenue(registry, marked, registry.venues[i], amount - idle, true);
+            if (!tried) continue;
+            if (!paid) {
+                lastReason = reason;
+                if (refusedAt == n) refusedAt = i;
                 continue;
             }
-            uint256 pull = Math.min(amount - idle, live);
-            // Cap by what the venue reports it can pay now, so a partly liquid position pays what
-            // it can instead of the whole pull reverting. A reported zero or a failed read is
-            // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
-            uint256 withdrawable = _withdrawableNow(venue);
-            if (withdrawable != 0) pull = Math.min(pull, withdrawable);
-            if (pull == 0) continue;
-            try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
-                _settlePull(registry, marked, venue, consumed, pull);
-                if (consumed > pull) friction += consumed - pull;
-            } catch (bytes memory reason) {
-                if (reason.length < 4 || bytes4(reason) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector) {
-                    lastReason = reason;
-                    continue;
-                }
-                // A coarse venue cannot pay a part within the bound. Asking for its whole counted
-                // value empties the position and consumes exactly that value, so the pull pays no
-                // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
-                try BaseAYCAdapter(venue).withdrawExact(live, address(this)) returns (uint256 consumed) {
-                    _settlePull(registry, marked, venue, consumed, live);
-                } catch (bytes memory fullReason) {
-                    lastReason = fullReason;
-                    continue;
-                }
-            }
+            friction += pullFriction;
+            if (refusedAt != n) paidAfterRefusal = true;
             idle = usdc.balanceOf(address(this));
             if (idle >= amount) return friction;
         }
+        if (paidAfterRefusal) {
+            address refused = registry.venues[refusedAt];
+            for (uint256 r = 0; r < AYC_FUND_RETRIES; r++) {
+                (uint256 pullFriction, bool tried, bool paid, bytes memory reason) =
+                    _tryVenue(registry, marked, refused, amount - idle, false);
+                if (!tried) break;
+                if (!paid) {
+                    lastReason = reason;
+                    continue;
+                }
+                friction += pullFriction;
+                idle = usdc.balanceOf(address(this));
+                if (idle >= amount) return friction;
+            }
+        }
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
+    }
+
+    /// @dev One venue's attempt inside fund. tried is false when the venue is silent or has nothing to
+    /// pull, and paid is false when it refused. The retry passes fullPullFallback as false, because the
+    /// first ask has already tried the full pull of a venue that refuses on friction
+    function _tryVenue(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 need,
+        bool fullPullFallback
+    ) private returns (uint256 friction, bool tried, bool paid, bytes memory reason) {
+        // Funding follows the answering rule stated in the library header.
+        (uint256 live, bool answered) = _answer(venue);
+        if (!answered) {
+            emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
+            return (0, false, false, reason);
+        }
+        uint256 pull = Math.min(need, live);
+        // Cap by what the venue reports it can pay now, so a partly liquid position pays what
+        // it can instead of the whole pull reverting. A reported zero or a failed read is
+        // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
+        uint256 withdrawable = _withdrawableNow(venue);
+        if (withdrawable != 0) pull = Math.min(pull, withdrawable);
+        if (pull == 0) return (0, false, false, reason);
+        try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
+            _settlePull(registry, marked, venue, consumed, pull);
+            if (consumed > pull) friction = consumed - pull;
+            return (friction, true, true, reason);
+        } catch (bytes memory failure) {
+            if (
+                !fullPullFallback || failure.length < 4
+                    || bytes4(failure) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector
+            ) {
+                return (0, true, false, failure);
+            }
+            // A coarse venue cannot pay a part within the bound. Asking for its whole counted
+            // value empties the position and consumes exactly that value, so the pull pays no
+            // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
+            try BaseAYCAdapter(venue).withdrawExact(live, address(this)) returns (uint256 consumed) {
+                _settlePull(registry, marked, venue, consumed, live);
+                return (0, true, true, reason);
+            } catch (bytes memory fullReason) {
+                return (0, true, false, fullReason);
+            }
+        }
     }
 
     /// @dev A successful pull moves the watermark by the value consumed. A remaining watermark

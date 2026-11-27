@@ -26,6 +26,8 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     uint256 public liquidityCap = type(uint256).max;
     uint256 internal priceUpdatedAtValue;
     bool internal priceUpdatedAtSet;
+    uint256 internal liquidityReport;
+    bool internal liquidityReportSet;
 
     constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
 
@@ -33,6 +35,13 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     /// partly liquid venue sets this below its value.
     function setLiquidityCap(uint256 value) external {
         liquidityCap = value;
+    }
+
+    /// @dev What `withdrawableNow` reports, apart from what `_withdraw` can pay (`liquidityCap`): zero is
+    /// the Morpho Vaults V2 report, a value above the cap is an overstated one.
+    function setLiquidityReport(uint256 value) external {
+        liquidityReport = value;
+        liquidityReportSet = true;
     }
 
     function setPriceUpdatedAt(uint256 value) external {
@@ -146,7 +155,7 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     /// read failure on `withdrawExact`'s post-withdrawal check without also hiding liquidity.
     function withdrawableNow() external view override returns (uint256) {
         require(!liquidityUnreadable, "FaultyAYCAdapter: liquidity unreadable");
-        return liquidityCap;
+        return liquidityReportSet ? liquidityReport : liquidityCap;
     }
 
     function _grossValueUSD() internal view override returns (uint256) {
