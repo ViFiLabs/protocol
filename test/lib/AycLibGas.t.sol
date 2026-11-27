@@ -397,6 +397,8 @@ contract AycLibGasTest is Test {
         (bool ok, bytes memory ret) = _call(address(core), abi.encodeCall(core.fund, (PAY)), TX_GAS);
         assertFalse(ok);
         assertEq(ret.length, 0, "an empty revert");
+        // Reading a word that is not there would halt the frame and burn every unit of gas it holds
+        assertLt(vm.lastFrameGas().gasTotalUsed, TX_GAS / 4, "the refusal is cheap");
         assertEq(asset.balanceOf(address(core)), 0, "the venue's transfer was undone");
     }
 
