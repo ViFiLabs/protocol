@@ -178,8 +178,10 @@ contract OtcPricingTest is OtcDeskFixture {
     /*                 Cyfrin #3 and #9: the print                */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A stronger print and a small posted reverse price. Minting and selling the fiat back to the desk
-    /// returns no more than was paid in. The old desk returned more.
+    /// @dev A stronger print and a small posted reverse price. Minting and selling the fiat back to the desk in the
+    /// same block, or while the door is shut, returns no more than was paid in. The old desk returned more. Once the
+    /// reverse mark has decayed and the door has re-opened, the sale pays the pushed street price and can return more
+    /// than was paid in.
     function test_cyfrin3_mintThenSellToTheDeskReturnsNoMoreThanPaid() public {
         _post(0, oR0 + 5e18);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(1_300e18));
