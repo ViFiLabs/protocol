@@ -6,6 +6,7 @@ import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {OtcLib} from "src/lib/OtcLib.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -21,10 +22,12 @@ enum Doors {
     ReverseOnly
 }
 
-/// @notice Measures the desk's standing effect on the exit-value NAV with one door open at a time. Every flow runs
-/// with both doors open (the known numbers), the forward door only and the reverse door only. F and H also run
-/// split across two blocks and across a switch of the open door between blocks. Log lines starting with
-/// "ACTOR NET", "PAYER LOSS" and "HUB NET" carry the results
+/// @notice The desk's flows with one door open at a time, run against the desk's standing cap on its effect on the
+/// exit-value NAV. Every flow runs with both doors open, the forward door only and the reverse door only. F and H
+/// also run split across two blocks and across a switch of the open door between blocks. Each flow asserts that
+/// the payer's loss, or the redeemer's strike gain, stays inside twice the cap as a share of the notional. The
+/// pinned numbers are what the pinned fork block gives with the cap on; the numbers without it are in the
+/// remediation report. Log lines starting with "ACTOR NET", "PAYER LOSS" and "HUB NET" carry the results
 contract Otc420SingleDoorTest is ForkFixture {
     uint256 internal constant GAMMA_20BPS = 0.002e18;
     uint256 internal constant FEE_BPS = 25;
@@ -47,6 +50,9 @@ contract Otc420SingleDoorTest is ForkFixture {
     uint256 internal constant X_F = 15_000e6;
     uint256 internal constant DEPOSIT_H = 100_000e6;
     uint256 internal constant ONE_BLOCK = 2; // seconds, the wait that splits two legs into two blocks
+    // The band is signed, so desk fills around one strike can move nav() by twice the cap; a few raw units cover rounding
+    uint256 internal constant SWING_BPS = 2 * OtcLib.NAV_CAP_BPS;
+    int256 internal constant UNITS = 5;
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
@@ -286,6 +292,7 @@ contract Otc420SingleDoorTest is ForkFixture {
         o.gain = int256(obl) - int256(obl0);
         o.actorNet = o.gain - (ft == 0 ? int256(0) : int256(x)) + int256(back);
         o.payerLoss = int256(lpBefore) - int256(_lpValue(vault.sharePrice()));
+        assertLe(o.gain, _swing(batch), "the strike gain stays inside twice the cap as a share of the batch");
         emit log_named_uint("  fiat bought, 18d", ft);
         emit log_named_uint("  USDC back from the sell leg", back);
         emit log_named_int("  strike gain vs the price before the buy, USDC 6dp", o.gain);
@@ -330,6 +337,7 @@ contract Otc420SingleDoorTest is ForkFixture {
         uint256 valueAfter = Math.mulDiv(shares, priceAfter, SHARE_PRICE_TO_USDC);
         uint256 fair = dep - Math.ceilDiv(dep * FEE_BPS, BPS);
         o.payerLoss = int256(fair) - int256(valueAfter);
+        assertLe(o.payerLoss, _swing(dep), "the depositor's loss stays inside twice the cap as a share of the deposit");
         // The attacker holds no shares, so its net is the round trip cost
         o.actorNet = (ft == 0 ? int256(0) : int256(back) - int256(x));
         int256 lpGain = int256(Math.mulDiv(vault.balanceOf(lp), priceAfter, SHARE_PRICE_TO_USDC))
@@ -390,6 +398,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
         (,,,, uint256 obl,) = vault.epochAt(1);
         o.payerLoss = int256(honestObl) - int256(obl);
+        assertLe(o.payerLoss, _swing(honestObl), "the queue's loss stays inside twice the cap as a share of the queue");
         int256 costUsd = (int256(ft) - int256(ftBack)) * 1e18 / int256(s) / int256(WAD_TO_USDC);
         o.actorNet = -costUsd;
         int256 lpGain = int256(Math.mulDiv(vault.balanceOf(lp), vault.sharePrice(), SHARE_PRICE_TO_USDC))
@@ -452,6 +461,11 @@ contract Otc420SingleDoorTest is ForkFixture {
         return _result(o, s0, s4);
     }
 
+    /// @dev The most a flow may move value from the payer, USDC 6 decimals: the notional times the signed band's width
+    function _swing(uint256 notional) internal pure returns (int256) {
+        return int256(notional * SWING_BPS / BPS) + UNITS;
+    }
+
     /// @dev Pins one flow's three results, USDC 6 decimals; the numbers are what the pinned fork block gives
     function _pin(Out memory o, int256 gain, int256 actorNet, int256 payerLoss) internal pure {
         assertEq(o.gain, gain, "strike gain");
@@ -463,17 +477,17 @@ contract Otc420SingleDoorTest is ForkFixture {
     /*                      Tests: F, one block                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The known +130.98 USDC run
+    /// @dev The redeemer's strike gain was 190.92 USDC and its net +130.98 USDC before the cap
     function test_F_oneBlock_bothDoors() public {
         Out memory o = _flowF("F one block", Doors.Both, Doors.Both, 0, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
-    /// @dev The known -158.96 USDC run with the reverse door shut
+    /// @dev The same flow with the reverse door shut; before the cap the strike gain was 190.92 USDC and the net -158.96
     function test_F_oneBlock_forwardOnly() public {
         Out memory o = _flowF("F one block", Doors.ForwardOnly, Doors.ForwardOnly, 0, X_F, QUEUE, HUB_F);
-        assertEq(o.gain, 190_916_963, "strike gain");
-        assertEq(o.actorNet, -158_961_313, "actor net");
+        assertEq(o.gain, 30_845_410, "strike gain");
+        assertEq(o.actorNet, -43_966_359, "actor net");
         assertLt(o.payerLoss, 0, "the vault's other holders gain");
     }
 
@@ -490,13 +504,13 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_F_twoBlocks_bothDoors() public {
         Out memory o = _flowF("F two blocks", Doors.Both, Doors.Both, ONE_BLOCK, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
     function test_F_twoBlocks_forwardOnly() public {
         Out memory o = _flowF("F two blocks", Doors.ForwardOnly, Doors.ForwardOnly, ONE_BLOCK, X_F, QUEUE, HUB_F);
-        assertEq(o.gain, 190_916_963, "strike gain");
-        assertEq(o.actorNet, -158_961_313, "actor net");
+        assertEq(o.gain, 30_845_410, "strike gain");
+        assertEq(o.actorNet, -43_966_359, "actor net");
     }
 
     function test_F_twoBlocks_reverseOnly() public {
@@ -510,48 +524,48 @@ contract Otc420SingleDoorTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The forward door is open for the buy and the Allocator opens the reverse door instead for the sell.
-    /// The result equals the both-doors run at every wait
+    /// The result equals the both-doors run at every wait, and stays inside the bound
     function test_F_switched_wait1Block() public {
         Out memory o = _flowF("F switched", Doors.ForwardOnly, Doors.ReverseOnly, ONE_BLOCK, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
     function test_F_switched_wait1Hour() public {
         Out memory o = _flowF("F switched", Doors.ForwardOnly, Doors.ReverseOnly, 1 hours, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
     function test_F_switched_wait1Day() public {
         Out memory o = _flowF("F switched", Doors.ForwardOnly, Doors.ReverseOnly, 1 days, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
     function test_F_switched_wait7Days() public {
         Out memory o = _flowF("F switched", Doors.ForwardOnly, Doors.ReverseOnly, 7 days, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
     function test_F_switched_wait30Days() public {
         Out memory o = _flowF("F switched", Doors.ForwardOnly, Doors.ReverseOnly, 30 days, X_F, QUEUE, HUB_F);
-        _pin(o, 190_916_963, 130_976_963, 131_455_450);
+        _pin(o, 30_845_410, -43_966_359, -153_982_965);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Tests: H, one block                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The known run: the depositor loses 298.23 USDC and the attacker pays 59.94
+    /// @dev Before the cap the depositor lost 298.23 USDC; now the depositor gains
     function test_H_oneBlock_bothDoors() public {
         Out memory o = _flowH("H one block", Doors.Both, Doors.Both, 0, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     /// @dev The pump stays in the NAV and nothing unwinds it, so the depositor is not hurt
     function test_H_oneBlock_forwardOnly() public {
         Out memory o = _flowH("H one block", Doors.ForwardOnly, Doors.ForwardOnly, 0, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, -9_735_073, "depositor loss");
-        assertEq(o.actorNet, -349_878_276, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_oneBlock_reverseOnly() public {
@@ -560,11 +574,11 @@ contract Otc420SingleDoorTest is ForkFixture {
         assertEq(o.actorNet, -59_940_001, "attacker cost");
     }
 
-    /// @dev The known larger run: X 25,000, hub 40,000
+    /// @dev The larger run, X 25,000 and hub 40,000, which cost the depositor 857.84 USDC before the cap
     function test_H_bigHub_bothDoors() public {
         Out memory o = _flowH("H one block, X 25k, hub 40k", Doors.Both, Doors.Both, 0, 25_000e6, DEPOSIT_H, 40_000e6);
-        assertEq(o.payerLoss, 857_837_436, "depositor loss");
-        assertEq(o.actorNet, -99_900_000, "attacker cost");
+        assertEq(o.payerLoss, -16_584_077, "depositor loss");
+        assertEq(o.actorNet, -110_085_421, "attacker cost");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -573,14 +587,14 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_H_twoBlocks_bothDoors() public {
         Out memory o = _flowH("H two blocks", Doors.Both, Doors.Both, ONE_BLOCK, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_twoBlocks_forwardOnly() public {
         Out memory o = _flowH("H two blocks", Doors.ForwardOnly, Doors.ForwardOnly, ONE_BLOCK, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, -9_735_073, "depositor loss");
-        assertEq(o.actorNet, -349_878_276, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_twoBlocks_reverseOnly() public {
@@ -594,35 +608,35 @@ contract Otc420SingleDoorTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The forward door is open for the pump and the Allocator opens the reverse door instead for the unpump.
-    /// The result equals the both-doors run at every wait
+    /// The result equals the both-doors run at every wait, and stays inside the bound
     function test_H_switched_wait1Block() public {
         Out memory o = _flowH("H switched", Doors.ForwardOnly, Doors.ReverseOnly, ONE_BLOCK, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_switched_wait1Hour() public {
         Out memory o = _flowH("H switched", Doors.ForwardOnly, Doors.ReverseOnly, 1 hours, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_switched_wait1Day() public {
         Out memory o = _flowH("H switched", Doors.ForwardOnly, Doors.ReverseOnly, 1 days, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_switched_wait7Days() public {
         Out memory o = _flowH("H switched", Doors.ForwardOnly, Doors.ReverseOnly, 7 days, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     function test_H_switched_wait30Days() public {
         Out memory o = _flowH("H switched", Doors.ForwardOnly, Doors.ReverseOnly, 30 days, X_F, DEPOSIT_H, HUB_H);
-        assertEq(o.payerLoss, 298_230_403, "depositor loss");
-        assertEq(o.actorNet, -59_940_000, "attacker cost");
+        assertEq(o.payerLoss, -9_948_395, "depositor loss");
+        assertEq(o.actorNet, -70_125_421, "attacker cost");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -631,32 +645,32 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_E_oneBlock_bothDoors_x5k() public {
         Out memory o = _flowE("E one block, X 5k", Doors.Both, Doors.Both, 0, 5_000e6, HUB_F);
-        assertEq(o.payerLoss, 58_610_584, "queue loss");
+        assertEq(o.payerLoss, 22_887_077, "queue loss");
     }
 
     function test_E_oneBlock_bothDoors_x15k() public {
         Out memory o = _flowE("E one block, X 15k", Doors.Both, Doors.Both, 0, 15_000e6, HUB_F);
-        assertEq(o.payerLoss, 143_467_449, "queue loss");
-        assertEq(o.actorNet, -61_421_100, "attacker cost");
+        assertEq(o.payerLoss, 18_912_503, "queue loss");
+        assertEq(o.actorNet, -61_122_043, "attacker cost");
     }
 
     function test_E_oneBlock_bothDoors_x24k() public {
         Out memory o = _flowE("E one block, X 24k", Doors.Both, Doors.Both, 0, 24_000e6, HUB_F);
-        assertEq(o.payerLoss, 195_324_272, "queue loss");
+        assertEq(o.payerLoss, 15_337_573, "queue loss");
     }
 
     /// @dev The sale goes through VARQ, which makes no dip, so the queue does not lose
     function test_E_oneBlock_forwardOnly_x15k() public {
         Out memory o = _flowE("E one block, X 15k", Doors.ForwardOnly, Doors.ForwardOnly, 0, 15_000e6, HUB_F);
         assertEq(o.payerLoss, -5_962_033, "queue loss");
-        assertEq(o.actorNet, -66_188_326, "attacker cost");
+        assertEq(o.actorNet, -61_305_965, "attacker cost");
     }
 
-    /// @dev The sale goes to the reverse door and makes the dip, so the queue loses what it loses with both doors
+    /// @dev The sale goes to the reverse door, which clips it as it does with both doors
     function test_E_oneBlock_reverseOnly_x15k() public {
         Out memory o = _flowE("E one block, X 15k", Doors.ReverseOnly, Doors.ReverseOnly, 0, 15_000e6, HUB_F);
-        assertEq(o.payerLoss, 143_467_449, "queue loss");
-        assertEq(o.actorNet, -66_641_222, "attacker cost");
+        assertEq(o.payerLoss, 18_912_503, "queue loss");
+        assertEq(o.actorNet, -61_489_013, "attacker cost");
     }
 
     function test_E_oneBlock_forwardOnly_x5k() public {
@@ -666,8 +680,8 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_E_oneBlock_reverseOnly_x5k() public {
         Out memory o = _flowE("E one block, X 5k", Doors.ReverseOnly, Doors.ReverseOnly, 0, 5_000e6, HUB_F);
-        assertEq(o.payerLoss, 58_610_584, "queue loss");
-        assertEq(o.actorNet, -21_086_777, "attacker cost");
+        assertEq(o.payerLoss, 22_887_077, "queue loss");
+        assertEq(o.actorNet, -20_563_567, "attacker cost");
     }
 
     function test_E_oneBlock_forwardOnly_x24k() public {
@@ -677,22 +691,22 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_E_oneBlock_reverseOnly_x24k() public {
         Out memory o = _flowE("E one block, X 24k", Doors.ReverseOnly, Doors.ReverseOnly, 0, 24_000e6, HUB_F);
-        assertEq(o.payerLoss, 195_324_272, "queue loss");
-        assertEq(o.actorNet, -111_018_667, "attacker cost");
+        assertEq(o.payerLoss, 15_337_573, "queue loss");
+        assertEq(o.actorNet, -98_299_434, "attacker cost");
     }
 
     /// @dev E with the open door switched between the sale and the buy-back: the sale goes to the reverse door,
     /// the Allocator then opens the forward door and shuts the reverse door
     function test_E_switched_wait1Block_x15k() public {
         Out memory o = _flowE("E switched", Doors.ReverseOnly, Doors.ForwardOnly, ONE_BLOCK, 15_000e6, HUB_F);
-        assertEq(o.payerLoss, 143_467_449, "queue loss");
-        assertEq(o.actorNet, -61_421_100, "attacker cost");
+        assertEq(o.payerLoss, 18_912_503, "queue loss");
+        assertEq(o.actorNet, -58_701_476, "attacker cost");
     }
 
     function test_E_switched_wait7Days_x15k() public {
         Out memory o = _flowE("E switched", Doors.ReverseOnly, Doors.ForwardOnly, 7 days, 15_000e6, HUB_F);
-        assertEq(o.payerLoss, 143_467_449, "queue loss");
-        assertEq(o.actorNet, -61_421_100, "attacker cost");
+        assertEq(o.payerLoss, 18_912_503, "queue loss");
+        assertEq(o.actorNet, -58_701_476, "attacker cost");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -701,7 +715,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_G_bothDoors_dep100k_x24k() public {
         Out memory o = _flowG("G dep 100k, X 24k", Doors.Both, 100_000e6, 24_000e6);
-        assertEq(o.actorNet, -240_382_528, "actor net");
+        assertEq(o.actorNet, -582_197_944, "actor net");
     }
 
     function test_G_forwardOnly_dep100k_x24k() public {
@@ -711,12 +725,12 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_G_reverseOnly_dep100k_x24k() public {
         Out memory o = _flowG("G dep 100k, X 24k", Doors.ReverseOnly, 100_000e6, 24_000e6);
-        assertEq(o.actorNet, -594_751_790, "actor net");
+        assertEq(o.actorNet, -582_197_944, "actor net");
     }
 
     function test_G_bothDoors_dep250k_x24k() public {
         Out memory o = _flowG("G dep 250k, X 24k", Doors.Both, 250_000e6, 24_000e6);
-        assertEq(o.actorNet, -751_351_439, "actor net");
+        assertEq(o.actorNet, -1_320_942_868, "actor net");
     }
 
     function test_G_forwardOnly_dep250k_x24k() public {
@@ -726,12 +740,12 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_G_reverseOnly_dep250k_x24k() public {
         Out memory o = _flowG("G dep 250k, X 24k", Doors.ReverseOnly, 250_000e6, 24_000e6);
-        assertEq(o.actorNet, -1_333_390_045, "actor net");
+        assertEq(o.actorNet, -1_320_942_868, "actor net");
     }
 
     function test_G_bothDoors_dep100k_x39k() public {
         Out memory o = _flowG("G dep 100k, X 39k", Doors.Both, 100_000e6, 39_000e6);
-        assertEq(o.actorNet, -189_442_509, "actor net");
+        assertEq(o.actorNet, -633_853_369, "actor net");
     }
 
     function test_G_forwardOnly_dep100k_x39k() public {
@@ -741,7 +755,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     function test_G_reverseOnly_dep100k_x39k() public {
         Out memory o = _flowG("G dep 100k, X 39k", Doors.ReverseOnly, 100_000e6, 39_000e6);
-        assertEq(o.actorNet, -664_744_112, "actor net");
+        assertEq(o.actorNet, -633_853_369, "actor net");
     }
 }
 
@@ -914,17 +928,17 @@ contract Otc420HeldMintTest is OtcDeskFixture {
     function test_heldMint_audited_reverseOnly() public {
         (Res memory on, Res memory off) = _audited(Doors.ReverseOnly);
         // the known numbers
-        assertEq(int256(on.out) - int256(MINT_AUDITED), 118_113_962, "desk-on minus paid");
+        assertEq(int256(on.out) - int256(MINT_AUDITED), -32_441_419, "desk-on minus paid");
         assertEq(int256(off.out) - int256(MINT_AUDITED), -79_920_001, "desk-off minus paid");
-        assertEq(on.hubPaidAtSale, 20_158_430_824, "hub paid");
+        assertEq(on.hubPaidAtSale, 2_228_479_148, "hub paid");
     }
 
-    /// @dev The forward door fills the mint, so the street price does not move and the later sale earns nothing
-    /// over the desk-off result
+    /// @dev The forward door fills only the room the cap leaves, so the rest of the mint pushes the street price and
+    /// the later sale earns a bounded amount over the desk-off result
     function test_heldMint_audited_bothDoors() public {
         (Res memory on, Res memory off) = _audited(Doors.Both);
-        assertFalse(on.rhoMovedAtMint, "the desk filled the mint");
-        assertEq(int256(on.out) - int256(MINT_AUDITED), -79_920_000, "desk-on minus paid");
+        assertTrue(on.rhoMovedAtMint, "the cap left part of the mint to VARQ");
+        assertEq(int256(on.out) - int256(MINT_AUDITED), 2_383_388, "desk-on minus paid");
         assertEq(int256(off.out) - int256(MINT_AUDITED), -79_920_001, "desk-off minus paid");
     }
 
@@ -932,27 +946,27 @@ contract Otc420HeldMintTest is OtcDeskFixture {
     function test_heldMint_audited_forwardOnly() public {
         (Res memory on,) = _audited(Doors.ForwardOnly);
         assertEq(on.hubPaidAtSale, 0, "no hub payment");
-        assertEq(int256(on.out) - int256(MINT_AUDITED), -662_545_878, "desk-on minus paid");
+        assertEq(int256(on.out) - int256(MINT_AUDITED), -90_105_421, "desk-on minus paid");
     }
 
     function test_heldMint_inRule_reverseOnly() public {
         (Res memory on, Res memory off) = _inRule(Doors.ReverseOnly);
         // the known numbers
-        assertEq(int256(on.out) - int256(MINT_IN_RULE), 30_747_089, "desk-on minus paid");
+        assertEq(int256(on.out) - int256(MINT_IN_RULE), 18_698_553, "desk-on minus paid");
         assertEq(int256(off.out) - int256(MINT_IN_RULE), -31_968_001, "desk-off minus paid");
-        assertEq(on.hubPaidAtSale, 8_046_840_771, "hub paid");
+        assertEq(on.hubPaidAtSale, 4_368_796_312, "hub paid");
     }
 
     function test_heldMint_inRule_bothDoors() public {
         (Res memory on, Res memory off) = _inRule(Doors.Both);
-        assertFalse(on.rhoMovedAtMint, "the desk filled the mint");
-        assertEq(int256(on.out) - int256(MINT_IN_RULE), -31_968_000, "desk-on minus paid");
+        assertTrue(on.rhoMovedAtMint, "the cap left part of the mint to VARQ");
+        assertEq(int256(on.out) - int256(MINT_IN_RULE), 19_592_400, "desk-on minus paid");
         assertEq(int256(off.out) - int256(MINT_IN_RULE), -31_968_001, "desk-off minus paid");
     }
 
     function test_heldMint_inRule_forwardOnly() public {
         (Res memory on,) = _inRule(Doors.ForwardOnly);
         assertEq(on.hubPaidAtSale, 0, "no hub payment");
-        assertEq(int256(on.out) - int256(MINT_IN_RULE), -133_762_267, "desk-on minus paid");
+        assertEq(int256(on.out) - int256(MINT_IN_RULE), -62_942_694, "desk-on minus paid");
     }
 }

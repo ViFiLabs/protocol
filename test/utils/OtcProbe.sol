@@ -20,6 +20,25 @@ contract Slot0Stub {
     }
 }
 
+/// @notice A PoolManager stand-in that answers the extsload of one pool's slot 0 with the configured price and every
+/// other extsload with zero, so the pool holds no position: the core reads a price and zero liquidity
+contract PricePoolStub {
+    bytes32 internal word;
+    bytes32 internal priceSlot;
+
+    function setSqrtPrice(uint160 sqrtPriceX96) external {
+        word = bytes32(uint256(sqrtPriceX96));
+    }
+
+    function setPriceSlot(bytes32 slot) external {
+        priceSlot = slot;
+    }
+
+    function extsload(bytes32 slot) external view returns (bytes32) {
+        return slot == priceSlot ? word : bytes32(0);
+    }
+}
+
 /// @notice A token stand-in that reports a fixed supply and nothing else
 contract SupplyStub {
     uint256 public totalSupply;
