@@ -7,8 +7,8 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// @notice Read lens over MetaVifi: named getters over the core's public functions
 /// @dev Holds no state but the core address and reads only the core's ABI, never its storage, so a new lens can
 /// replace it without a core change. Every value is a live read that swaps, marks and fee growth move inside a
-/// block: quote with it, then settle through the core's own guarded functions. Never use a value here as a
-/// settlement price or a hard floor
+/// block. A trade's bound comes from a quote read before the trade, never from a value here. Never use a value
+/// here as a settlement price or a hard floor
 interface IViFiLens {
     /// @notice Returns the float a consumer other than the vault may take now
     /// @dev The float less any loss not yet marked and less the vault's reservations; zero when the float cannot
