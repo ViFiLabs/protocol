@@ -287,31 +287,41 @@ refuses a venue that still holds principal, a watermark or value, or whose valua
 It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
-The Curator moves a listed venue's exposure cap with `stepAdapterCap` (issue #113). A cut always
-passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied,
-delisted and listed again, and the proposal prints a warning for it. A raise must fit the
-`[ayc.ramp]` bounds:
+The Curator moves a listed venue's exposure cap and raises its gas caps with `stepAdapterCap` (issue #113). A cut
+always passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied, delisted and
+listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
+withdrawal gas caps are set at listing from `[ayc].read_gas` and `[ayc].write_gas`. A venue that needs more gas than
+its cap reads as silent or refuses until the cap is raised. A gas cap never falls, stays inside the compiled maximum,
+and the venue set must still fit one transaction. A listing leaves room for that: `listAdapter` refuses a venue set
+that could not have every gas cap doubled inside one transaction, which admits two venues at the default caps. A gas
+raise does not touch the ramp and works on a closed venue:
 
 ```
 make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> CAP=<usdc6>
+make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> READ_GAS=<gas> WRITE_GAS=<gas>
 ```
 
-`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the
-ramp forbids. It writes `step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json`
-and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+An unset `CAP` leaves the exposure cap, and an unset `READ_GAS` or `WRITE_GAS` leaves that gas cap. Set at least one. A
+call that changes nothing fails.
 
-The Curator raises a listed venue's gas caps with `raiseAdapterGasCaps`. Each venue's read and withdrawal caps are set
-at listing from `[ayc].read_gas` and `[ayc].write_gas`. A venue that needs more gas than its cap reads as silent or
-refuses until the cap is raised. A cap never falls, stays inside the compiled maximum, and the venue set must still fit
-one transaction:
+`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the ramp forbids, a lower
+or out-of-range gas cap, or a venue set that would not fit one transaction. It writes
+`step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json` pair for a
+delayed Curator, and sends no transaction. The gas bound is checked again when the call runs, so a listing that lands
+between scheduling and execution can make a scheduled raise revert.
+
+The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
+the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
+cap, and of `withdrawExact` at a small, a near-full and a full pull against the withdrawal cap. The post-build step of
+`buildspecs/nightly.yml` runs it every night against the latest Base block, and it can be run by hand:
 
 ```
-make propose-raise-adapter-gas-caps    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> READ_GAS=<gas> WRITE_GAS=<gas>
+VIFI_FORK_LATEST=true RPC_BASE=<base rpc> forge test --isolate --match-path test/AYCGasMonitor.t.sol -vv
 ```
 
-`propose-raise-adapter-gas-caps` simulates the raise as the configured Curator, so a lower cap, a cap above the maximum
-or a venue set that would not fit stops the run. It writes `raise-adapter-gas-caps.<adapter>.curator.json`, or the
-`.schedule.curator.json` and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+It logs every ratio, prints a warning at 60% of a cap and fails above 75%. Raise the cap with `stepAdapterCap` at the
+warning, because the raise waits the Curator delay. An `AdapterUnreadable` event for an honest venue and a
+`VenueCannotPay` revert are alerts too.
 
 Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.
@@ -624,7 +634,7 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, `[ayc].read_gas`, `[ayc].write_gas` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `raiseAdapterGasCaps`) for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, `[ayc].read_gas`, `[ayc].write_gas` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
