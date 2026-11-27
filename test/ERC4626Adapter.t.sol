@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
 import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
+import {ZeroAssetsRefusingVault} from "test/utils/AdversarialVaults.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -30,6 +31,10 @@ contract ERC4626AdapterTest is ForkFixture {
 
     // What PSM3 refuses. Its sUSDS inventory caps deposits at 1,072,325 USDC.
     uint256 internal constant BEYOND_PSM3 = 1_800_000e6;
+
+    // `ZeroAssetsRefusingVault` mints a million shares per raw USDC unit, and the seed deposit sets its supply
+    uint256 internal constant SHARES_PER_RAW_UNIT = 1e6;
+    uint256 internal constant SEED = 1_000e6;
 
     ERC4626Adapter internal adapter;
     address internal metaVifi = makeAddr("metaVifi");
@@ -267,6 +272,64 @@ contract ERC4626AdapterTest is ForkFixture {
         vm.prank(metaVifi);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__SweepWithBasis.selector, 1_000e6));
         adapter.sweep(metaVifi);
+    }
+
+    /*  a vault that refuses a redemption paying zero assets  */
+
+    /// @dev An adapter over a vault whose share unit is worth a millionth of a raw USDC and that refuses a
+    /// zero-asset redemption. Another depositor's seed gives the vault a supply, and `shares` of it go to the adapter
+    function _adapterHolding(uint256 shares)
+        internal
+        returns (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault)
+    {
+        refusingVault = new ZeroAssetsRefusingVault(IERC20(Addresses.USDC));
+        refusing = new ERC4626Adapter(metaVifi, Addresses.USDC, address(refusingVault));
+        address seeder = makeAddr("seeder");
+        fundUSDC(seeder, SEED);
+        vm.startPrank(seeder);
+        IERC20(Addresses.USDC).approve(address(refusingVault), SEED);
+        refusingVault.deposit(SEED, seeder);
+        refusingVault.transfer(address(refusing), shares);
+        vm.stopPrank();
+    }
+
+    function test_sweep_leavesABalanceWorthNoRawUnitInTheVault() public {
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(SHARES_PER_RAW_UNIT - 1);
+        assertEq(refusingVault.previewRedeem(SHARES_PER_RAW_UNIT - 1), 0, "the balance is worth no raw unit");
+
+        vm.expectCall(address(refusingVault), abi.encodeWithSelector(IERC4626.redeem.selector), 0);
+        vm.prank(metaVifi);
+        assertEq(refusing.sweep(metaVifi), 0, "the sweep pays nothing");
+        assertEq(refusingVault.balanceOf(address(refusing)), SHARES_PER_RAW_UNIT - 1, "the balance stays in the vault");
+    }
+
+    function test_sweep_redeemsABalanceWorthOneRawUnitInFull() public {
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(SHARES_PER_RAW_UNIT);
+        assertEq(refusingVault.previewRedeem(SHARES_PER_RAW_UNIT), 1, "the balance is worth one raw unit");
+
+        vm.expectCall(address(refusingVault), abi.encodeWithSelector(IERC4626.redeem.selector), 1);
+        vm.prank(metaVifi);
+        assertEq(refusing.sweep(metaVifi), 1, "the sweep pays the raw unit");
+        assertEq(refusingVault.balanceOf(address(refusing)), 0, "and no share is left");
+    }
+
+    /// @dev Below one raw unit the balance stays; from one raw unit up every share is redeemed, the remainder of a
+    /// partial unit included
+    function test_fuzz_sweep_redeemsInFullOrLeavesTheWholeBalance(uint256 shares) public {
+        shares = bound(shares, 1, 5 * SHARES_PER_RAW_UNIT);
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(shares);
+        uint256 worth = refusingVault.previewRedeem(shares);
+
+        vm.prank(metaVifi);
+        uint256 paid = refusing.sweep(metaVifi);
+
+        if (worth == 0) {
+            assertEq(paid, 0, "a balance worth no raw unit pays nothing");
+            assertEq(refusingVault.balanceOf(address(refusing)), shares, "and stays whole");
+        } else {
+            assertEq(paid, worth, "a balance worth a raw unit pays its value");
+            assertEq(refusingVault.balanceOf(address(refusing)), 0, "and is redeemed in full");
+        }
     }
 }
 
