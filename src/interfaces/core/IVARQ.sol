@@ -23,8 +23,8 @@ interface IVARQ {
     /// @dev Must be called inside an open PoolManager lock. The caller pays the USDC in
     /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own. The part
     /// the OTC desk does not fill pays the mint at the oracle rate plus a vpAMM swap at spot, which an
-    /// earlier swap in the same block can move, so an oracle-rate bound does not protect it. Set the bound
-    /// from a quote read before the trade
+    /// earlier trade through the core in the same block can move, so an oracle-rate bound does not protect
+    /// it. Set the bound from a quote read before the trade
     /// @param id The currency to expand
     /// @param amount Negative for an exact USDC input, positive for an exact FT output
     /// @param recipient The address that receives the FT
@@ -39,9 +39,9 @@ interface IVARQ {
     /// @dev Must be called inside an open PoolManager lock. The caller pays the FT in
     /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own. The USDC
     /// out is priced on the supply ratio and the vpAMM spot price, not on the oracle rate, and an earlier
-    /// swap in the same block can move the spot price. Set the bound from a quote read before the trade. An
-    /// exact FT input redeems whole dollars of redemption token, and the FT it does not use stays in the
-    /// core instead of coming back to the caller
+    /// trade through the core in the same block can move the spot price. Set the bound from a quote read
+    /// before the trade. An exact FT input redeems whole dollars of redemption token, and the FT it does
+    /// not use stays in the core instead of coming back to the caller
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC

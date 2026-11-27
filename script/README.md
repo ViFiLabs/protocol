@@ -546,10 +546,9 @@ are wired for that currency, end to end.
 - Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
   Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
   trading transaction: a quote read from a pool that someone moved earlier in the block approves its
-  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate plus
-  a vpAMM leg at spot, so an oracle-rate minimum leaves the vpAMM leg open to a sandwich. A sell is
-  priced on the supply ratio and the vpAMM spot price, not on the oracle rate, so an oracle-rate
-  minimum can revert an honest sell.
+  own price. Never derive the minimum from the oracle rate. A buy's vpAMM leg and a sell are priced
+  at the live vpAMM price, not at the oracle rate, so an oracle-rate bound does not protect the buy
+  and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
   TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
   exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
@@ -560,6 +559,8 @@ output is exact and the input is rounded up, at most a few raw units over the le
 
 ## Integrator notes
 
+- Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
+  oracle rate. See the smoke test above.
 - Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the
   PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
   holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
