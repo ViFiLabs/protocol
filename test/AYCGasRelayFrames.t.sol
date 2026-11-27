@@ -4,6 +4,8 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
 import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {AYC_KEEP_EXPOSURE_CAP} from "src/interfaces/core/IAYCRegistry.sol";
+import {AYC_RAISE_ROOM_FACTOR} from "src/lib/AycLib.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -31,16 +33,17 @@ contract GasRelay {
 
 /// @notice The venue bound against the deepest real payout path. A contraction runs router -> PoolManager.unlock ->
 /// router callback -> PoolManager.swap -> VARQ hook -> core -> AycLib.fund, and a smart account adds frames in front
-/// of the router, each of which keeps 1/64 of the gas it forwards before the floor is checked. The bound admits five
-/// venues at the default caps and allows for three such frames, so a contraction that reaches `fund` through the
-/// largest admitted venue set and three relays still fits a transaction at the 2^24 gas cap.
+/// of the router, each of which keeps 1/64 of the gas it forwards before the floor is checked. A listing leaves
+/// room to double every venue's caps, which admits two venues at the default caps, and the bound allows for three
+/// such frames, so a contraction that reaches `fund` through the largest admitted venue set and three relays still
+/// fits a transaction at the 2^24 gas cap, before and after both venues' caps are doubled.
 /// @dev Runs on a local chain and needs no RPC. The venues are honest scripted venues holding USDC.
 contract AYCGasRelayFramesTest is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216; // 2^24
     // A transaction adds 21,000 intrinsic gas and its calldata, at most 16 gas a byte over about 100 bytes
     uint256 internal constant TX_EXTRA = 21_000 + 100 * 16;
     // The largest default-cap venue set the bound admits, and the relay frames it allows for
-    uint256 internal constant VENUES = 5;
+    uint256 internal constant VENUES = 2;
     uint256 internal constant RELAYS = 3;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant PAD = PROVISION / 50;
@@ -169,9 +172,9 @@ contract AYCGasRelayFramesTest is ForkFixture {
         return hi;
     }
 
-    /// @dev Five default venues, the largest set the bound admits: a contraction through zero to three relays
+    /// @dev Two default venues, the largest set a listing admits: a contraction through zero to three relays
     /// succeeds at a transaction gas limit of exactly 2^24
-    function test_contraction_fiveDefaultVenuesThroughThreeRelaysFitsTheTransactionGasCap() public {
+    function test_contraction_twoDefaultVenuesThroughThreeRelaysFitsTheTransactionGasCap() public {
         _listVenues(VENUES);
         _assertReachesTheVenues();
         for (uint256 k = 0; k <= RELAYS; k++) {
@@ -188,13 +191,32 @@ contract AYCGasRelayFramesTest is ForkFixture {
         assertLt(least + TX_EXTRA + 300_000, TX_GAS, "with more than one more relay frame to spare");
     }
 
-    /// @dev The sixth default venue is refused at listing: the bound is what keeps the payout inside a transaction
-    function test_listAdapter_theSixthDefaultVenueIsRefused() public {
+    /// @dev The room a listing keeps is used: after both venues' caps are doubled, the largest raise the room
+    /// reserves, the contraction through three relays still fits 2^24 gas
+    function test_contraction_afterBothVenuesAreDoubledItStillFitsTheTransactionGasCap() public {
         _listVenues(VENUES);
-        GasScriptedVenue sixth = new GasScriptedVenue(address(meta), Addresses.USDC);
-        vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
+        for (uint256 i = 0; i < VENUES; i++) {
+            meta.stepAdapterCap(
+                address(venues[i]),
+                AYC_KEEP_EXPOSURE_CAP,
+                AYC_RAISE_ROOM_FACTOR * AYC_READ_GAS_MIN,
+                AYC_RAISE_ROOM_FACTOR * AYC_WRITE_GAS_MIN
+            );
+        }
+        _assertReachesTheVenues();
+        for (uint256 k = 0; k <= RELAYS; k++) {
+            assertTrue(_contractVia(k, TX_GAS - TX_EXTRA), "the contraction fits 2^24 gas");
+        }
+    }
+
+    /// @dev The third default venue is refused at listing: the room to double every venue's caps is what keeps a
+    /// raised payout inside a transaction
+    function test_listAdapter_theThirdDefaultVenueIsRefused() public {
+        _listVenues(VENUES);
+        GasScriptedVenue third = new GasScriptedVenue(address(meta), Addresses.USDC);
+        vm.expectPartialRevert(Errors.AYC__NoRaiseRoom.selector);
         meta.listAdapter(
-            address(sixth), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(third), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
         );
     }
 }

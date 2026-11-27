@@ -27,8 +27,10 @@ contract AycLibGasCapsTest is Test {
     uint256 internal constant RELAY_FRAMES = 3;
     uint256 internal constant HELD = 100e6;
     uint256 internal constant PAY = 50e6;
-    // The most default-cap venues the bound admits, restated from the model below
-    uint256 internal constant DEFAULT_VENUES = 5;
+    // The most default-cap venues a listing admits, restated from the model below. The bound alone admits five
+    uint256 internal constant ROOM_VENUES = 2;
+    // The factor a listing leaves room to raise every venue's caps by
+    uint256 internal constant ROOM_FACTOR = 2;
 
     bytes4 internal constant VALUATION = IBaseAYCAdapter.valuationInUSDC.selector;
     bytes4 internal constant PRICE = IBaseAYCAdapter.priceUpdatedAt.selector;
@@ -148,12 +150,49 @@ contract AycLibGasCapsTest is Test {
         }
     }
 
+    /// @dev The caps a listing checks the bound with: each cap times the room factor, held at its compiled maximum
+    function _doubled(uint256[] memory r, uint256[] memory w)
+        internal
+        pure
+        returns (uint256[] memory dr, uint256[] memory dw)
+    {
+        dr = new uint256[](r.length);
+        dw = new uint256[](w.length);
+        for (uint256 i = 0; i < r.length; i++) {
+            dr[i] = r[i] * ROOM_FACTOR > AYC_READ_GAS_MAX ? AYC_READ_GAS_MAX : r[i] * ROOM_FACTOR;
+            dw[i] = w[i] * ROOM_FACTOR > AYC_WRITE_GAS_MAX ? AYC_WRITE_GAS_MAX : w[i] * ROOM_FACTOR;
+        }
+    }
+
+    function _roomNeeded(uint256[] memory r, uint256[] memory w) internal pure returns (uint256) {
+        (uint256[] memory dr, uint256[] memory dw) = _doubled(r, w);
+        return _needed(_worst(dr, dw));
+    }
+
+    function _roomFits(uint256[] memory r, uint256[] memory w) internal pure returns (bool) {
+        return _roomNeeded(r, w) <= TX_GAS;
+    }
+
     function test_model_fiveDefaultVenuesFitAndSixDoNot() public pure {
         (uint256[] memory r5, uint256[] memory w5) = _defaults(5);
         (uint256[] memory r6, uint256[] memory w6) = _defaults(6);
         assertEq(_needed(_worst(r5, w5)), 14_717_244, "five venues: 11,850,000 of caps");
         assertLe(_needed(_worst(r5, w5)), TX_GAS);
         assertGt(_needed(_worst(r6, w6)), TX_GAS, "six venues: 13,950,000 of caps");
+    }
+
+    /// @dev The room rule's count, by arithmetic: with every cap doubled, two default venues fit one transaction and
+    /// three do not, although the plain bound admits five. The audit counted three by doubling one venue at a time
+    function test_model_twoDefaultVenuesHaveRoomToDoubleAndThreeDoNot() public pure {
+        for (uint256 n = 1; n <= 5; n++) {
+            (uint256[] memory r, uint256[] memory w) = _defaults(n);
+            assertLe(_needed(_worst(r, w)), TX_GAS, "the plain bound admits up to five default venues");
+            assertEq(_roomFits(r, w), n <= ROOM_VENUES, "the room rule admits two");
+        }
+        (uint256[] memory r2, uint256[] memory w2) = _defaults(2);
+        (uint256[] memory r3, uint256[] memory w3) = _defaults(3);
+        assertEq(_roomNeeded(r2, w2), 13_918_481, "two venues with every cap doubled");
+        assertEq(_roomNeeded(r3, w3), 18_391_565, "three venues with every cap doubled");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -199,10 +238,15 @@ contract AycLibGasCapsTest is Test {
     function test_listAdapter_writeGasRange() public {
         _listRevert(AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN - 1, _writeRange(AYC_WRITE_GAS_MIN - 1));
         _list(AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
-        _list(AYC_READ_GAS_MIN, AYC_WRITE_GAS_MAX);
         _listRevert(AYC_READ_GAS_MIN, AYC_WRITE_GAS_MAX + 1, _writeRange(AYC_WRITE_GAS_MAX + 1));
         _listRevert(AYC_READ_GAS_MIN, 0, _writeRange(0));
-        assertEq(core.adapterCount(), 2);
+        assertEq(core.adapterCount(), 1);
+    }
+
+    /// @dev Both maxima are accepted for one venue, which the room rule leaves with no room to raise
+    function test_listAdapter_theMaximumCapsAreAcceptedForOneVenue() public {
+        _list(AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        assertEq(core.adapterCount(), 1);
     }
 
     function test_listAdapter_storesTheCaps() public {
@@ -294,30 +338,100 @@ contract AycLibGasCapsTest is Test {
     /*                  The bound on the venue set                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_bound_fiveDefaultVenuesAreListedAndTheSixthIsRefused() public {
-        for (uint256 i = 0; i < DEFAULT_VENUES; i++) {
+    /// @dev Two default venues are listed and the third is refused for want of room, with the model's figure. The
+    /// third fits the plain bound, so the refusal is the room rule's, not the bound's
+    function test_room_twoDefaultVenuesAreListedAndTheThirdIsRefused() public {
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
             _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
         }
-        assertEq(core.adapterCount(), DEFAULT_VENUES);
-        (uint256[] memory r6, uint256[] memory w6) = _defaults(DEFAULT_VENUES + 1);
-        GasScriptedVenue sixth = new GasScriptedVenue(address(core), address(asset));
+        assertEq(core.adapterCount(), ROOM_VENUES);
+        (uint256[] memory r3, uint256[] memory w3) = _defaults(ROOM_VENUES + 1);
+        assertLe(_needed(_worst(r3, w3)), TX_GAS, "fixture: the third fits the plain bound");
+        GasScriptedVenue third = new GasScriptedVenue(address(core), address(asset));
         DataTypes.AdmissionParams memory params = _params(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(_worst(r6, w6)), TX_GAS));
-        core.listAdapter(address(sixth), params);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(r3, w3), TX_GAS));
+        core.listAdapter(address(third), params);
         // A delisting frees room
         core.delistAdapter(address(venues[0]));
-        core.listAdapter(address(sixth), params);
-        assertEq(core.adapterCount(), DEFAULT_VENUES);
+        core.listAdapter(address(third), params);
+        assertEq(core.adapterCount(), ROOM_VENUES);
     }
 
-    /// @dev A bigger venue takes more of the budget: one venue at the maximum caps leaves room for fewer others
+    /// @dev A listing that fails the plain bound reverts with the bound's error, before the room rule is asked
+    function test_room_aListingOverThePlainBoundReportsTheBound() public {
+        _venue(0, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        reads.push(AYC_READ_GAS_MAX);
+        writes.push(AYC_WRITE_GAS_MAX);
+        GasScriptedVenue second = new GasScriptedVenue(address(core), address(asset));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(_worst(reads, writes)), TX_GAS)
+        );
+        core.listAdapter(address(second), _params(0, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX));
+    }
+
+    /// @dev After the admitted maximum of default venues is listed, each venue can be raised to twice its caps on
+    /// its own, and all of them can be raised together: the room is real, and the raise path asks only the plain
+    /// bound
+    function test_room_everyAdmittedVenueCanBeRaisedTwiceOneAtATimeAndAllTogether() public {
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
+            _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
+        }
+        // One at a time, each from the listed state
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
+            uint256 snap = vm.snapshotState();
+            core.raiseAdapterGasCaps(
+                address(venues[i]), ROOM_FACTOR * AYC_READ_GAS_MIN, ROOM_FACTOR * AYC_WRITE_GAS_MIN
+            );
+            assertEq(core.admissionParams(address(venues[i])).readGas, ROOM_FACTOR * AYC_READ_GAS_MIN);
+            assertEq(core.admissionParams(address(venues[i])).writeGas, ROOM_FACTOR * AYC_WRITE_GAS_MIN);
+            vm.revertToState(snap);
+        }
+        // All together, one raise after the other, ending with every venue at twice its caps
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
+            core.raiseAdapterGasCaps(
+                address(venues[i]), ROOM_FACTOR * AYC_READ_GAS_MIN, ROOM_FACTOR * AYC_WRITE_GAS_MIN
+            );
+            reads[i] = ROOM_FACTOR * AYC_READ_GAS_MIN;
+            writes[i] = ROOM_FACTOR * AYC_WRITE_GAS_MIN;
+        }
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
+            assertEq(core.admissionParams(address(venues[i])).readGas, ROOM_FACTOR * AYC_READ_GAS_MIN);
+        }
+        assertLe(_needed(_worst(reads, writes)), TX_GAS, "the doubled set fits one transaction");
+        _assertFloorsEqualTheModel();
+    }
+
+    /// @dev The raise path keeps the plain bound, so the reserved room can be used past the factor: one venue of
+    /// two raised to three times its caps is accepted, although a listing at those caps would not be
+    function test_room_aRaisePastTheRoomIsAcceptedWhileThePlainBoundHolds() public {
+        _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
+        _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
+        reads[0] = 3 * AYC_READ_GAS_MIN;
+        writes[0] = 3 * AYC_WRITE_GAS_MIN;
+        assertLe(_needed(_worst(reads, writes)), TX_GAS, "fixture: the plain bound holds");
+        assertFalse(_roomFits(reads, writes), "fixture: the room rule would refuse a listing at these caps");
+        core.raiseAdapterGasCaps(address(venues[0]), 3 * AYC_READ_GAS_MIN, 3 * AYC_WRITE_GAS_MIN);
+        assertEq(core.admissionParams(address(venues[0])).readGas, 3 * AYC_READ_GAS_MIN);
+    }
+
+    /// @dev A venue at both maxima has no room to double, and the room rule counts it at its maximum, so it is
+    /// listed alone and leaves no room for a second venue
+    function test_room_aVenueAtTheMaximumCountsAtTheMaximum() public {
+        _venue(0, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        assertEq(core.adapterCount(), 1);
+        GasScriptedVenue second = new GasScriptedVenue(address(core), address(asset));
+        vm.expectRevert();
+        core.listAdapter(address(second), _params(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN));
+    }
+
+    /// @dev A bigger venue takes more of the budget: one venue at the maximum caps leaves room for no other
     function test_bound_aHeavyVenueLeavesRoomForFewerOthers() public {
         _venue(0, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
         uint256 listed = 1;
         while (true) {
             reads.push(AYC_READ_GAS_MIN);
             writes.push(AYC_WRITE_GAS_MIN);
-            bool fits = _needed(_worst(reads, writes)) <= TX_GAS;
+            bool fits = _roomFits(reads, writes);
             if (!fits) {
                 reads.pop();
                 writes.pop();
@@ -331,18 +445,20 @@ contract AycLibGasCapsTest is Test {
             core.listAdapter(address(v), _params(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN));
         }
         assertEq(core.adapterCount(), listed);
-        assertLt(listed, DEFAULT_VENUES, "fewer than five venues fit beside one at the maximum");
+        assertLt(listed, ROOM_VENUES, "fewer than two venues fit beside one at the maximum");
         GasScriptedVenue extra = new GasScriptedVenue(address(core), address(asset));
         vm.expectRevert();
         core.listAdapter(address(extra), _params(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN));
     }
 
-    /// @dev The largest read cap one raise may reach with four other default venues, found by the model, is
-    /// accepted, and one gas more is refused with the model's figure
+    /// @dev With the other cap at its maximum, the largest read cap one raise of two venues may reach, found by
+    /// the model, is accepted, and one gas more is refused with the model's figure
     function test_bound_aRaiseIsAcceptedAtTheLargestFittingReadCapAndRefusedAboveIt() public {
-        for (uint256 i = 0; i < DEFAULT_VENUES; i++) {
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
             _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
         }
+        core.raiseAdapterGasCaps(address(venues[0]), AYC_READ_GAS_MIN, AYC_WRITE_GAS_MAX);
+        writes[0] = AYC_WRITE_GAS_MAX;
         uint256 best = AYC_READ_GAS_MIN;
         for (uint256 g = AYC_READ_GAS_MIN; g <= AYC_READ_GAS_MAX; g += 1_000) {
             reads[0] = g;
@@ -356,19 +472,21 @@ contract AycLibGasCapsTest is Test {
             best = g;
         }
         assertLt(best, AYC_READ_GAS_MAX, "the edge lies inside the range");
-        core.raiseAdapterGasCaps(address(venues[0]), best, AYC_WRITE_GAS_MIN);
+        core.raiseAdapterGasCaps(address(venues[0]), best, AYC_WRITE_GAS_MAX);
         reads[0] = best + 1;
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(_worst(reads, writes)), TX_GAS)
         );
-        core.raiseAdapterGasCaps(address(venues[0]), best + 1, AYC_WRITE_GAS_MIN);
+        core.raiseAdapterGasCaps(address(venues[0]), best + 1, AYC_WRITE_GAS_MAX);
         assertEq(core.admissionParams(address(venues[0])).readGas, best, "the refused raise changed nothing");
     }
 
     function test_bound_aRaiseIsAcceptedAtTheLargestFittingWriteCapAndRefusedAboveIt() public {
-        for (uint256 i = 0; i < DEFAULT_VENUES; i++) {
+        for (uint256 i = 0; i < ROOM_VENUES; i++) {
             _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
         }
+        core.raiseAdapterGasCaps(address(venues[0]), AYC_READ_GAS_MAX, AYC_WRITE_GAS_MIN);
+        reads[0] = AYC_READ_GAS_MAX;
         uint256 best = AYC_WRITE_GAS_MIN;
         for (uint256 g = AYC_WRITE_GAS_MIN; g <= AYC_WRITE_GAS_MAX; g += 1_000) {
             writes[0] = g;
@@ -381,12 +499,12 @@ contract AycLibGasCapsTest is Test {
             best = g;
         }
         assertLt(best, AYC_WRITE_GAS_MAX, "the edge lies inside the range");
-        core.raiseAdapterGasCaps(address(venues[0]), AYC_READ_GAS_MIN, best);
+        core.raiseAdapterGasCaps(address(venues[0]), AYC_READ_GAS_MAX, best);
         writes[0] = best + 1;
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(_worst(reads, writes)), TX_GAS)
         );
-        core.raiseAdapterGasCaps(address(venues[0]), AYC_READ_GAS_MIN, best + 1);
+        core.raiseAdapterGasCaps(address(venues[0]), AYC_READ_GAS_MAX, best + 1);
     }
 
     /// @dev With a single venue every cap pair in the range fits: the range is sized so one venue always can
@@ -423,7 +541,6 @@ contract AycLibGasCapsTest is Test {
     function test_floors_followTheCapsOfEachVenue() public {
         _venue(0, 450_000, 900_000);
         _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
-        _venue(0, 700_000, 1_500_000);
         _assertFloorsEqualTheModel();
     }
 
@@ -441,7 +558,7 @@ contract AycLibGasCapsTest is Test {
     }
 
     /// @dev For any venue count and any caps in the range, every floor equals the model's sum. A venue the bound
-    /// refuses is left out, so the set the library holds is the set the model sees
+    /// or the room rule refuses is left out, so the set the library holds is the set the model sees
     function test_fuzz_everyFloorEqualsTheModelSum(uint256 seed, uint8 count) public {
         uint256 n = bound(count, 1, 5);
         for (uint256 i = 0; i < n; i++) {
@@ -455,6 +572,13 @@ contract AycLibGasCapsTest is Test {
                     abi.encodeWithSelector(
                         Errors.AYC__GasBudgetTooLarge.selector, _needed(_worst(reads, writes)), TX_GAS
                     )
+                );
+                core.listAdapter(address(v), _params(0, r, w));
+                reads.pop();
+                writes.pop();
+            } else if (!_roomFits(reads, writes)) {
+                vm.expectRevert(
+                    abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(reads, writes), TX_GAS)
                 );
                 core.listAdapter(address(v), _params(0, r, w));
                 reads.pop();
@@ -633,19 +757,19 @@ contract AycLibGasCapsTest is Test {
 
     /// @dev The four listing views run under the cap the listing itself names
     function test_site_listingViews() public {
-        GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
-        v.script(IBaseAYCAdapter.metaVifi.selector, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.listAdapter(address(v), _params(0, RAISED_READ, AYC_WRITE_GAS_MIN));
-        GasScriptedVenue u = new GasScriptedVenue(address(core), address(asset));
-        u.script(IBaseAYCAdapter.usdc.selector, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.listAdapter(address(u), _params(0, RAISED_READ, AYC_WRITE_GAS_MIN));
-        GasScriptedVenue t = new GasScriptedVenue(address(core), address(asset));
-        t.script(IBaseAYCAdapter.isSynchronous.selector, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.listAdapter(address(t), _params(0, RAISED_READ, AYC_WRITE_GAS_MIN));
-        GasScriptedVenue s = new GasScriptedVenue(address(core), address(asset));
-        s.script(IBaseAYCAdapter.valuationRoundingBound.selector, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.listAdapter(address(s), _params(0, RAISED_READ, AYC_WRITE_GAS_MIN));
-        assertEq(core.adapterCount(), 4);
+        bytes4[4] memory views = [
+            IBaseAYCAdapter.metaVifi.selector,
+            IBaseAYCAdapter.usdc.selector,
+            IBaseAYCAdapter.isSynchronous.selector,
+            IBaseAYCAdapter.valuationRoundingBound.selector
+        ];
+        for (uint256 i = 0; i < views.length; i++) {
+            GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
+            v.script(views[i], GasScriptedVenue.Mode.Spend, HEAVY_READ);
+            core.listAdapter(address(v), _params(0, RAISED_READ, AYC_WRITE_GAS_MIN));
+            assertEq(core.adapterCount(), 1, "the heavy view was read under the venue's own cap");
+            core.delistAdapter(address(v));
+        }
     }
 
     /// @dev The mark's principal read, for an empty venue whose watermark is above its value, runs under the

@@ -333,17 +333,16 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertGt(lossy.principal(), 0, "the refused claim left the position untouched");
     }
 
-    /// @dev The adapter lets each part pull lose two units, so a claim spread over several coarse venues
-    /// loses two per venue. Five part pulls lose 10, the vault's cap, and that is withheld from the claimant. A
-    /// sixth venue would lose 12 and make the claim revert, but the venue bound admits five venues at the least
-    /// gas caps, so that revert cannot be reached through the number of venues
-    function test_redeem_aLossAtTheFrictionCapIsWithheld() public {
-        uint256 venueCount = 5;
+    /// @dev The adapter lets each part pull lose two units, so a claim spread over several coarse venues loses two
+    /// per venue, and the loss is withheld from the claimant. A listing admits two venues at the default caps, so
+    /// the loss is at most four raw units, under the vault's cap of ten: that cap cannot be reached through the
+    /// number of venues
+    function test_redeem_aLossOnEachPartPullIsWithheld() public {
+        uint256 venueCount = 2;
         uint256 lossPerPull = 2; // the adapter's withdrawal tolerance
-        uint256 frictionCap = 10;
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 6_000e6);
-        // The fixture's empty Prime venue leaves, so five venues fit the registry's venue bound
+        // The fixture's empty Prime venue leaves, so two venues fit the registry's venue bound
         core.delistAdapter(address(adapter));
         FaultyAYCAdapter[] memory venues = new FaultyAYCAdapter[](venueCount);
         uint256 perVenue = core.deployableFloat() / venueCount;
@@ -358,8 +357,8 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         }
         _queueAndFulfill(vault, shares);
 
-        // Each of the first four venues can pay 1,100e6 now, and the donation leaves the fifth a part pull too.
-        uint256 liquidity = 1_100e6;
+        // The first venue can pay 2,500e6 now, and the donation leaves the second a part pull too.
+        uint256 liquidity = 2_500e6;
         deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + 500e6);
         uint256 owed = vault.maxWithdraw(lp);
         uint256 lastPull = owed - IERC20(Addresses.USDC).balanceOf(address(core)) - (venueCount - 1) * liquidity;
@@ -372,7 +371,11 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
         vm.prank(lp);
         vault.redeem(shares, lp, lp);
-        assertEq(owed - (IERC20(Addresses.USDC).balanceOf(lp) - before), frictionCap, "a loss at the cap is withheld");
+        assertEq(
+            owed - (IERC20(Addresses.USDC).balanceOf(lp) - before),
+            venueCount * lossPerPull,
+            "the loss of each pull is withheld"
+        );
     }
 
     /// @dev A whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
@@ -559,12 +562,13 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _assertEqualToTheCalls("with a funded venue");
     }
 
-    /// @dev Venues that burn all their gas no longer stop the previews: each valuation read costs the read cap,
-    /// the burners add nothing to the quote, and the call finishes under the transaction gas cap
+    /// @dev A venue that burns all its gas no longer stops the previews: its valuation read costs the read cap,
+    /// the burner adds nothing to the quote, and the call finishes under the transaction gas cap
     function test_previews_surviveVenuesThatBurnAllTheirGas() public {
+        core.delistAdapter(address(second));
         core.deployIdle(address(first), DEPLOYED);
         uint256 before_ = vault.previewDeposit(ASSETS);
-        for (uint256 i = 0; i < 3; i++) {
+        for (uint256 i = 0; i < 1; i++) {
             GasScriptedVenue burner = new GasScriptedVenue(address(core), Addresses.USDC);
             _listAboveTheRamp(
                 core,
@@ -576,13 +580,14 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         }
         (bool ok, bytes memory ret) =
             address(vault).call{gas: 16_777_216}(abi.encodeCall(vault.previewDeposit, (ASSETS)));
-        assertTrue(ok, "previewDeposit finishes with three burners listed");
-        assertEq(abi.decode(ret, (uint256)), before_, "the burners add nothing to the quote");
+        assertTrue(ok, "previewDeposit finishes with a burner listed");
+        assertEq(abi.decode(ret, (uint256)), before_, "the burner adds nothing to the quote");
     }
 
     /// @dev The preview reads each venue under that venue's own read cap: a venue whose valuation costs more than
     /// the default cap but less than its raised cap still shows its gain in the quote
     function test_previews_readAVenueUnderItsOwnCap() public {
+        core.delistAdapter(address(second));
         core.deployIdle(address(first), DEPLOYED);
         GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
         _listAboveTheRamp(
@@ -601,6 +606,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     /// @dev The same venue at the default cap is not read past it: its valuation costs more than that cap, so its
     /// gain stays out of the quote. The raised cap above is what lets the gain in, not a larger shared read limit
     function test_previews_aVenueAtTheDefaultCapIsNotReadPastIt() public {
+        core.delistAdapter(address(second));
         core.deployIdle(address(first), DEPLOYED);
         GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
         _listAboveTheRamp(
@@ -617,6 +623,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     }
 
     function test_previews_equalTheCallsWithAFundedPrimeVenue() public {
+        core.delistAdapter(address(second));
         ERC4626Adapter prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _listAboveTheRamp(
             core,
@@ -669,6 +676,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
 
     /// @dev An unreadable venue adds nothing, and the mark defers the other venue's gain while it is silent
     function test_previews_stayOnTheSafeSideWithAnUnreadableVenue() public {
+        core.delistAdapter(address(second));
         FaultyAYCAdapter silent = _listFaulty(0);
         core.deployIdle(address(first), DEPLOYED);
         core.deployIdle(address(silent), DEPLOYED / 2);

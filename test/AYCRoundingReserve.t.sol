@@ -26,7 +26,7 @@ contract AYCRoundingReserveTest is Test {
         core.splitEscrow(30e6, 20e6);
         core.list(address(first), 40e6);
         core.list(address(second), 30e6);
-        core.list(address(third), 30e6);
+        core.seedVenue(address(third), 30e6, 2_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
         core.deploy(address(third), 30e6);

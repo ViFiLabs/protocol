@@ -50,6 +50,7 @@ library Errors {
     error AYC__GasCapLowered(address venue, uint256 readGas, uint256 writeGas, uint256 newReadGas, uint256 newWriteGas);
     error AYC__GasBudgetTooLarge(uint256 required, uint256 limit);
     error AYC__NothingToStep(address venue);
+    error AYC__NoRaiseRoom(uint256 required, uint256 limit);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

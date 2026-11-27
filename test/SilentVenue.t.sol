@@ -386,6 +386,7 @@ contract SilentVenueTest is AycFixture {
     }
 
     function test_freezeWindowZero_neverFreezes() public {
+        meta.delistAdapter(address(adapter));
         FaultyAYCAdapter open = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         _listAboveTheRamp(
             meta,
@@ -403,6 +404,7 @@ contract SilentVenueTest is AycFixture {
     }
 
     function test_listAdapter_refusesAFreezeWindowAboveThePauseCeiling() public {
+        meta.delistAdapter(address(adapter));
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
         meta.listAdapter(

@@ -24,6 +24,8 @@ contract MarkGainBookedTest is AycFixture {
 
     function setUp() public override {
         super.setUp();
+        // Two default-cap venues are the most a listing admits, so the fixture's Sky venue leaves
+        meta.delistAdapter(address(adapter));
         first = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         second = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         _listAboveTheRamp(

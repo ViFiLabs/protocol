@@ -114,6 +114,18 @@ contract AycMarkOrderHarness {
         );
     }
 
+    /// @dev Test-only: puts a venue in the registry without the listing checks. A listing refuses a third venue at the
+    /// default caps for want of room to double them, and the mark and payout algorithms are written for any number
+    /// of venues, so the suites that exercise them over three venues seat the third this way
+    function seedVenue(address venue, uint256 cap, uint256 gainBps) external {
+        registry.listed[venue] = true;
+        registry.params[venue] =
+            DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
+        registry.roundingBound[venue] = BaseAYCAdapter(venue).valuationRoundingBound();
+        registry.capRaisedAt[venue] = block.timestamp;
+        registry.venues.push(venue);
+    }
+
     function deploy(address venue, uint256 amount) external {
         // This harness has no NAV, so it holds no idle floor.
         aU -= AycLib.deployIdle(registry, marked, i_usdc, venue, amount, 0);
@@ -262,7 +274,7 @@ contract AYCMultiVenueMarkTest is Test {
         core.splitEscrow(30e6, 20e6);
         core.listWithGainBps(address(first), 40e6, 2_000);
         core.listWithGainBps(address(second), 30e6, 100);
-        core.listWithGainBps(address(third), 30e6, 5_000);
+        core.seedVenue(address(third), 30e6, 5_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
         core.deploy(address(third), 30e6);
@@ -334,7 +346,7 @@ contract AYCMixedAdapterMarkTest is Test {
         core.splitEscrow(30e6, 20e6);
         core.listWithGainBps(address(first), 40e6, 2_000);
         core.listWithGainBps(address(second), 30e6, 100);
-        core.listWithGainBps(address(third), 30e6, 5_000);
+        core.seedVenue(address(third), 30e6, 5_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
         core.deploy(address(third), 30e6);
@@ -431,7 +443,7 @@ contract AYCFractionalQuoteBoundTest is Test {
         core.splitEscrow(30e6, 20e6);
         core.list(address(first), 40e6);
         core.list(address(second), 30e6);
-        core.list(address(third), 30e6);
+        core.seedVenue(address(third), 30e6, 2_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
         core.deploy(address(third), 30e6);
@@ -461,7 +473,7 @@ contract AYCFractionalQuoteBoundTest is Test {
         asset.mint(address(core), 100e6);
         core.list(address(cash), 30e6);
         core.list(address(first), 40e6);
-        core.list(address(second), 30e6);
+        core.seedVenue(address(second), 30e6, 2_000);
         core.deploy(address(cash), 30e6);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
@@ -518,7 +530,7 @@ contract AYCFractionalQuoteFuzzTest is Test {
         core.splitEscrow(30e6, 20e6);
         core.list(address(first), 40e6);
         core.list(address(second), 30e6);
-        core.list(address(third), 30e6);
+        core.seedVenue(address(third), 30e6, 2_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
         core.deploy(address(third), 30e6);

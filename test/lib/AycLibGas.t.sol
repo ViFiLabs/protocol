@@ -269,14 +269,14 @@ contract AycLibGasTest is Test {
     /*                   Venues that burn their gas               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev One, two and three of three venues burn all their gas in each call the core makes. The mark, the
+    /// @dev One and two of two venues burn all their gas in each call the core makes. The mark, the
     /// status read and a payout all finish under the transaction gas cap
     function test_burners_everyCallIsSurvivedUnderTheTransactionGasCap() public {
         bytes4[5] memory selectors = [VALUATION, PRICE, LIQUIDITY, PRINCIPAL, WITHDRAW];
         for (uint256 s = 0; s < selectors.length; s++) {
-            for (uint256 count = 1; count <= 3; count++) {
+            for (uint256 count = 1; count <= 2; count++) {
                 uint256 snap = vm.snapshotState();
-                _venues(3);
+                _venues(2);
                 _burn(selectors[s], count);
                 // The mark reads a principal only for an empty venue that shows a loss
                 if (selectors[s] == PRINCIPAL) {
@@ -295,7 +295,7 @@ contract AycLibGasTest is Test {
         (bool ok,) = _call(address(core), abi.encodeCall(core.markYield, ()), TX_GAS);
         assertTrue(ok, string.concat("markYield completes: ", label));
         bool silent = selector == VALUATION || selector == PRICE;
-        for (uint256 i = 0; i < 3; i++) {
+        for (uint256 i = 0; i < 2; i++) {
             bool burning = i < count;
             assertEq(core.silentSince(address(venues[i])) != 0, silent && burning, string.concat("silence: ", label));
         }
@@ -310,11 +310,11 @@ contract AycLibGasTest is Test {
 
     /// @dev A burner costs the call about its cap and the rest of the call is unaffected
     function test_burners_aStatusReadCostsAtMostTheCaps() public {
-        _venues(3);
-        _burn(VALUATION, 3);
+        _venues(2);
+        _burn(VALUATION, 2);
         core.aycStatus();
         // Each burner: a valuation to its cap and a principal read, which answers
-        assertLt(vm.lastFrameGas().gasTotalUsed, 3 * AYC_READ_GAS_MIN + 200_000, "three burners cost three caps");
+        assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS_MIN + 200_000, "two burners cost two caps");
     }
 
     /// @dev A failing venue call in a Curator or Allocator door costs its cap, not the whole transaction
@@ -453,7 +453,7 @@ contract AycLibGasTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_fund_theFloorIsTheSumOfTheCapsTimes64Over63() public {
-        for (uint256 n = 1; n <= 3; n++) {
+        for (uint256 n = 1; n <= 2; n++) {
             uint256 snap = vm.snapshotState();
             _venues(n);
             _assertFloor(abi.encodeCall(core.fund, (PAY)), _fundRequired(n));
@@ -482,7 +482,7 @@ contract AycLibGasTest is Test {
     }
 
     function test_fund_noFloorWhenIdleUsdcCoversThePayout() public {
-        _venues(3);
+        _venues(2);
         asset.mint(address(core), PAY);
         (bool ok,) = _call(address(core), abi.encodeCall(core.fund, (PAY)), 100_000);
         assertTrue(ok, "idle USDC covers it with no venue call, so no floor");
@@ -491,7 +491,7 @@ contract AycLibGasTest is Test {
     /// @dev For any venue count and any gas limit: below the floor the call is refused by the floor, at or
     /// above it the floor does not refuse
     function test_fuzz_fund_revertsBelowTheFloorAndOnlyThen(uint256 count, uint256 gasLimit) public {
-        count = bound(count, 1, 4);
+        count = bound(count, 1, 2);
         gasLimit = bound(gasLimit, 400_000, TX_GAS);
         _venues(count);
         uint256 required = _fundRequired(count);
@@ -507,7 +507,7 @@ contract AycLibGasTest is Test {
     }
 
     function test_markYield_theFloorIsTheSumOfTheCapsTimes64Over63() public {
-        uint256[3] memory counts = [uint256(1), 2, 3];
+        uint256[2] memory counts = [uint256(1), 2];
         for (uint256 i = 0; i < counts.length; i++) {
             uint256 snap = vm.snapshotState();
             _venues(counts[i]);
@@ -530,9 +530,9 @@ contract AycLibGasTest is Test {
 
     /// @dev Below the floor the mark reverts before it records any silence. Above it the same call records it
     function test_markYield_belowTheFloorRevertsAsAWholeAndWritesNothing() public {
-        _venues(3);
+        _venues(2);
         venues[0].script(VALUATION, GasScriptedVenue.Mode.Revert, 0);
-        uint256 required = _markRequired(3);
+        uint256 required = _markRequired(2);
         uint256 snap = vm.snapshotState();
         (bool ok, bytes memory ret) = _call(address(core), abi.encodeCall(core.markYield, ()), required - 500_000);
         assertTrue(_isFloorRevert(ok, ret));
@@ -543,24 +543,23 @@ contract AycLibGasTest is Test {
         assertEq(core.silentSince(address(venues[0])), block.timestamp, "silence recorded above the floor");
     }
 
-    /// @dev At the least gas the floor admits, after two burners, a venue that needs half its cap is still read
+    /// @dev At the least gas the floor admits, after a burner, a venue that needs half its cap is still read
     function test_markYield_atTheFloorAHeavyHonestVenueAfterBurnersStaysTrusted() public {
-        _venues(3);
+        _venues(2);
         venues[0].script(VALUATION, GasScriptedVenue.Mode.Burn, 0);
-        venues[1].script(VALUATION, GasScriptedVenue.Mode.Burn, 0);
-        venues[2].script(VALUATION, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN / 2 - 10_000);
-        venues[2].script(PRICE, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN / 2 - 10_000);
+        venues[1].script(VALUATION, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN / 2 - 10_000);
+        venues[1].script(PRICE, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN / 2 - 10_000);
         bytes memory data = abi.encodeCall(core.markYield, ());
-        uint256 gStar = _assertFloor(data, _markRequired(3));
+        uint256 gStar = _assertFloor(data, _markRequired(2));
         (bool ok,) = _call(address(core), data, gStar);
         assertTrue(ok, "the mark completes at the least gas the floor admits");
-        assertEq(core.silentSince(address(venues[2])), 0, "the heavy honest venue was read");
+        assertEq(core.silentSince(address(venues[1])), 0, "the heavy honest venue was read");
         assertGt(core.silentSince(address(venues[0])), 0);
     }
 
     /// @dev Views have no floor: a status read at little gas answers
     function test_views_haveNoFloor() public {
-        _venues(3);
+        _venues(2);
         (bool ok, bytes memory ret) = _call(address(core), abi.encodeCall(core.aycStatus, ()), 400_000);
         assertTrue(ok, "aycStatus answers at 400,000 gas");
         assertFalse(_isFloorRevert(ok, ret));

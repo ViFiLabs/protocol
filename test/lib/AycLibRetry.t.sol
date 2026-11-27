@@ -130,30 +130,21 @@ contract AycLibRetryTest is Test {
         core.fund(90e6);
     }
 
-    /// @dev With three venues the retry goes to the first venue that refused, not to the last. The first
-    /// can pay 60, the second pays nothing, and the third pays its 30: the 50 left fits the first only.
-    function test_fund_retriesTheFirstRefusedVenueNotTheLastOne() public {
-        FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), CAP);
-        core.listAdapter(
-            address(third), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
-        );
-        core.deployIdle(address(third), CAP);
+    /// @dev The retry goes to the venue that refused, after a later venue has paid its part. The first can pay
+    /// 60 and reports zero, so the 80 asked of it is refused, and the second pays its 30: the 50 left fits the
+    /// first
+    function test_fund_retriesTheRefusedVenueAfterALaterVenuePaidItsPart() public {
         first.setLiquidityCap(60e6);
         first.setLiquidityReport(0);
-        second.setLiquidityCap(0);
-        second.setLiquidityReport(0);
-        third.setLiquidityCap(30e6);
+        second.setLiquidityCap(30e6);
 
         _expectWithdrawals(first, 2);
         _expectWithdrawals(second, 1);
-        _expectWithdrawals(third, 1);
         core.fund(80e6);
 
         assertEq(asset.balanceOf(address(core)), 80e6);
         assertEq(first.principal(), CAP - 50e6, "the first venue paid the 50 left");
-        assertEq(second.principal(), CAP, "the second venue paid nothing");
-        assertEq(third.principal(), CAP - 30e6);
+        assertEq(second.principal(), CAP - 30e6);
     }
 
     /// @dev A retry that is still above the refused venue's liquidity reverts, and the venue is asked

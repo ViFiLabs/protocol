@@ -65,7 +65,9 @@ interface IAYCRegistry {
     /// The core forwards at most readGas to each read of the venue and writeGas to its exact withdrawal. A
     /// venue that needs more gas than its cap reads as silent or refuses; raising the cap is the remedy. The
     /// listing reverts when a cap is outside its compiled range, or when the venue set, with this venue,
-    /// could not make a payout, a mark or a write-down inside one transaction's gas
+    /// could not make a payout, a mark or a write-down inside one transaction's gas. It also reverts unless that
+    /// still holds with every listed venue's caps doubled, each at most to its compiled maximum, so every venue
+    /// keeps room for a raise. Two venues at the default caps fit; a third does not
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
     /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
