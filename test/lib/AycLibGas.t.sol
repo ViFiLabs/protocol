@@ -335,10 +335,19 @@ contract AycLibGasTest is Test {
     /// @dev The valuation read that prices the deposit runs under the read cap as well: the venue answers
     /// every read before the deposit, takes it, and burns on the read after it
     function test_deployIdle_aBurningValuationAfterTheDepositRevertsWithinItsCap() public {
-        GasScriptedVenue v = _venue(0);
-        v.script(IBaseAYCAdapter.deposit.selector, GasScriptedVenue.Mode.Burn, 0);
+        GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
-        (bool ok,) = _call(address(core), abi.encodeCall(core.deployIdle, (address(v), HELD)), TX_GAS);
+        core.listAdapter(address(v), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days));
+        bytes memory data = abi.encodeCall(core.deployIdle, (address(v), HELD));
+
+        // Control: without the script the deposit goes through
+        uint256 snap = vm.snapshotState();
+        (bool ok,) = _call(address(core), data, TX_GAS);
+        assertTrue(ok, "an honest venue takes the deposit");
+        vm.revertToState(snap);
+
+        v.script(IBaseAYCAdapter.deposit.selector, GasScriptedVenue.Mode.Burn, 0);
+        (ok,) = _call(address(core), data, TX_GAS);
         assertFalse(ok, "the deposit fails as a whole");
         assertLt(vm.lastFrameGas().gasTotalUsed, 2 * AYC_READ_GAS, "and costs one cap");
     }
