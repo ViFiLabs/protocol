@@ -21,6 +21,8 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     bool public liquidityUnreadable;
     bool public lossSparesFullPull;
     bool public priceUpdatedAtUnreadable;
+    bool public sweepFails;
+    uint256 public sweepShortBy;
     uint256 public liquidityCap = type(uint256).max;
     uint256 internal priceUpdatedAtValue;
     bool internal priceUpdatedAtSet;
@@ -83,6 +85,16 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         shortPay = value;
     }
 
+    /// @dev Makes the whole-position redemption revert, as a venue that cannot pay would.
+    function setSweepFails(bool value) external {
+        sweepFails = value;
+    }
+
+    /// @dev Makes the whole-position redemption pay this many raw units less than the balance.
+    function setSweepShortBy(uint256 value) external {
+        sweepShortBy = value;
+    }
+
     function setFailAfterPull(bool value) external {
         failAfterPull = value;
     }
@@ -107,6 +119,13 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
             i_usdc.transfer(address(0xdead), withdrawalLoss);
         }
         if (failAfterPull) unreadable = true;
+    }
+
+    function _withdrawAll(address to) internal override {
+        require(!sweepFails, "FaultyAYCAdapter: cannot sweep");
+        if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
+        uint256 balance = i_usdc.balanceOf(address(this));
+        i_usdc.transfer(to, balance > sweepShortBy ? balance - sweepShortBy : 0);
     }
 
     function isSynchronous() external view override returns (bool) {

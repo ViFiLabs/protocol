@@ -13,8 +13,9 @@ import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The base of every AYC venue adapter: the core-only gate, the cost basis, the capped valuation and
 /// the USDC functions the core calls
-/// @dev Everything here is in USDC. A venue implements _deploy, _withdraw and _grossValueUSD, converting to
-/// its own asset inside them, plus the three venue views. The core enforces admission and exposure caps
+/// @dev Everything here is in USDC. A venue implements _deploy, _withdraw, _withdrawAll and _grossValueUSD,
+/// converting to its own asset inside them, plus the three venue views. The core enforces admission and
+/// exposure caps
 abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
@@ -75,6 +76,15 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
         }
     }
 
+    /// @inheritdoc IBaseAYCAdapter
+    /// @dev The payment is the recipient's balance change, not what the venue reports
+    function sweep(address to) external onlyMetaVifi nonReentrant returns (uint256 paid) {
+        require(principal == 0, Errors.AYCAdapter__SweepWithBasis(principal));
+        uint256 beforeBalance = i_usdc.balanceOf(to);
+        _withdrawAll(to);
+        paid = i_usdc.balanceOf(to) - beforeBalance;
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Internal helpers                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -87,6 +97,8 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     function _deploy(uint256 usdcAmount) internal virtual;
     /// @dev Pays exactly usdcAmount out of the venue to to
     function _withdraw(uint256 usdcAmount, address to) internal virtual;
+    /// @dev Pays the whole position out of the venue to to, in USDC, and does nothing when the venue holds none
+    function _withdrawAll(address to) internal virtual;
     /// @dev The whole position's value, in USDC 6 dp, rounded down
     function _grossValueUSD() internal view virtual returns (uint256);
 

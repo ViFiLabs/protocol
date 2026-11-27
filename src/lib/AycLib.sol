@@ -104,7 +104,8 @@ library AycLib {
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
-    /// order. The venue's watermark is zero here, so a later relisting starts with none
+    /// order. The venue's watermark is zero here, so a later relisting starts with none. Whatever the
+    /// venue still holds is swept to the core after the removal
     function delistAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -138,6 +139,13 @@ library AycLib {
         }
         registry.venues.pop();
         emit IAYCRegistry.AdapterDelisted(venue);
+
+        // The sweep lands as idle USDC with no basis and no watermark, so it renews no gain allowance.
+        // A venue that cannot redeem reverts the whole delisting.
+        IERC20 usdc = _usdc();
+        uint256 idleBefore = usdc.balanceOf(address(this));
+        BaseAYCAdapter(venue).sweep(address(this));
+        emit IAYCRegistry.AdapterSwept(venue, usdc.balanceOf(address(this)) - idleBefore);
     }
 
     /// @dev Deposits amount into a trusted venue within its cap. Returns the cost booked against the
@@ -232,7 +240,7 @@ library AycLib {
                 }
                 // A coarse venue cannot pay a part within the bound. Asking for its whole counted
                 // value empties the position and consumes exactly that value, so the pull pays no
-                // friction. Value above the gain ceiling stays in the venue.
+                // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
                 try BaseAYCAdapter(venue).withdrawExact(live, address(this)) returns (uint256 consumed) {
                     _settlePull(registry, marked, venue, consumed, live);
                 } catch (bytes memory fullReason) {
@@ -270,9 +278,9 @@ library AycLib {
         if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IAYCRegistry.AdapterPriceAging(venue, age, maxAge);
     }
 
-    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2.
-    /// A venue with no trusted loss keeps its mark. Any amount caused by another asset stays
-    /// unassigned: a later AYC recovery cannot restore a loss that did not come from AYC
+    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2, in
+    /// listing order and whatever caused each gap. A venue with no trusted loss keeps its mark. An amount
+    /// left after every venue below its watermark is covered stays unassigned
     function lowerWatermarksForRaise(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,

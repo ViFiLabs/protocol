@@ -46,6 +46,10 @@ contract LossyAYCAdapter is BaseAYCAdapter {
         i_usdc.transfer(to, amount);
     }
 
+    function _withdrawAll(address to) internal override {
+        i_usdc.transfer(to, i_usdc.balanceOf(address(this)));
+    }
+
     function _grossValueUSD() internal view override returns (uint256) {
         return i_usdc.balanceOf(address(this));
     }

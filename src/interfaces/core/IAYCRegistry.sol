@@ -15,6 +15,12 @@ interface IAYCRegistry {
     /// @param adapter The venue's adapter
     event AdapterDelisted(address indexed adapter);
 
+    /// @notice Emitted when a delisted venue's remaining position is swept to the core
+    /// @dev Follows AdapterDelisted in the same call. The amount is zero when the venue held nothing
+    /// @param adapter The venue's adapter
+    /// @param paid The USDC the core received, in USDC 6 dp
+    event AdapterSwept(address indexed adapter, uint256 paid);
+
     /// @notice Emitted when a venue's principal cap is stepped
     /// @param adapter The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp
@@ -55,9 +61,11 @@ interface IAYCRegistry {
     /// @param newCap The new principal cap, in USDC 6 dp; a value scaled to 18 decimals exceeds the ceiling
     function stepAdapterCap(address venue, uint256 newCap) external;
 
-    /// @notice Delists an empty venue
-    /// @dev Governance only, through the Curator. Reverts unless the venue holds nothing and its
-    /// valuation reads zero
+    /// @notice Delists an empty venue and sweeps what it still holds to the core
+    /// @dev Governance only, through the Curator. Reverts unless the venue's principal and watermark are
+    /// zero and its valuation reads zero. Value left above the gain ceiling by a full pull, or sent to the
+    /// adapter since, is redeemed to the core as idle USDC, with no basis and no watermark, so it renews no
+    /// gain allowance. Reverts, and the venue stays listed, when the venue cannot redeem it
     /// @param venue The venue's adapter
     function delistAdapter(address venue) external;
 
