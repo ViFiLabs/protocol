@@ -59,6 +59,13 @@ contract ERC4626Adapter is BaseAYCAdapter {
         vault.withdraw(usdcAmount, to, address(this));
     }
 
+    /// @dev redeem of every share the adapter holds, so no share unit is left behind
+    function _withdrawAll(address to) internal override {
+        uint256 shares = vault.balanceOf(address(this));
+        if (shares == 0) return;
+        vault.redeem(shares, to, address(this));
+    }
+
     /// @dev previewRedeem over the whole share balance, rounded down by the vault. This is the value at the
     /// share price, not what the vault has free to pay; the exposure caps set at admission bound the gap
     function _grossValueUSD() internal view override returns (uint256) {

@@ -329,6 +329,119 @@ contract AycLibTest is Test {
         assertEq(core.aycValue(), 40e6);
     }
 
+    /*  delisting sweeps what the venue still holds  */
+
+    /// @dev A full pull of a venue at its gain ceiling clears the basis on the capped value, so the
+    /// value above the ceiling stays in the venue, where no read counts it. The delisting returns it
+    /// to the core as idle USDC with the basis and the watermark still at zero.
+    function test_delistAdapter_sweepsTheValueAboveTheCeilingToTheCore() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 50e6);
+        assertEq(core.aycValue(), 120e6, "the venue reads at its ceiling, 100e6 plus 20%");
+
+        core.fund(220e6);
+        assertEq(first.principal(), 0, "the pull of the whole counted value clears the basis");
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(asset.balanceOf(address(first)), 30e6, "and the value above the ceiling stays in the venue");
+        assertEq(asset.balanceOf(address(core)), 220e6);
+
+        core.delistAdapter(address(first));
+
+        assertEq(asset.balanceOf(address(first)), 0, "the venue holds nothing");
+        assertEq(asset.balanceOf(address(core)), 250e6, "the core's idle rose by the excess");
+        assertEq(first.principal(), 0, "the basis is unchanged");
+        assertEq(core.aycMarked(address(first)), 0, "and so is the watermark");
+        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_delistAdapter_sweepsATransferMadeAfterTheVenueWasEmptied() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        core.fund(200e6);
+        assertEq(asset.balanceOf(address(first)), 0);
+        asset.mint(address(first), 7e6);
+
+        core.delistAdapter(address(first));
+
+        assertEq(asset.balanceOf(address(first)), 0);
+        assertEq(asset.balanceOf(address(core)), 207e6);
+    }
+
+    /// @dev A venue that cannot redeem keeps the delisting from going through: the row, the order and the
+    /// value are all as they were, and the delisting completes once the venue can pay.
+    function test_delistAdapter_revertsAndKeepsTheVenueWhenTheSweepReverts() public {
+        _list(first, CAP);
+        _list(second, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 50e6);
+        core.fund(220e6);
+        first.setSweepFails(true);
+
+        vm.expectRevert(bytes("FaultyAYCAdapter: cannot sweep"));
+        core.delistAdapter(address(first));
+
+        assertEq(core.adapterCount(), 2, "the venue is still listed");
+        assertEq(core.adapters(0), address(first));
+        assertEq(core.admissionParams(address(first)).exposureCap, CAP);
+        assertEq(asset.balanceOf(address(first)), 30e6);
+
+        first.setSweepFails(false);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 1);
+        assertEq(asset.balanceOf(address(first)), 0);
+    }
+
+    /// @dev The core takes what a short venue pays: the delisting does not revert and no ledger is told
+    /// of the shortfall, because the basis and the watermark are zero.
+    function test_delistAdapter_takesWhatAShortVenuePays() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 50e6);
+        core.fund(220e6);
+        first.setSweepShortBy(2);
+
+        core.delistAdapter(address(first));
+
+        assertEq(asset.balanceOf(address(core)), 220e6 + 30e6 - 2, "the core received what the venue paid");
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(core.adapterCount(), 0);
+    }
+
+    /// @dev Nothing reaches a delisted venue from the core, but listing it again and delisting it again sweeps
+    /// what arrived in between.
+    function test_delistAdapter_aTransferAfterTheDelistingIsSweptByTheNextDelisting() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        core.fund(200e6);
+        core.delistAdapter(address(first));
+        asset.mint(address(first), 9e6);
+        assertEq(asset.balanceOf(address(core)), 200e6, "the transfer is not swept by itself");
+
+        _list(first, CAP);
+        core.delistAdapter(address(first));
+
+        assertEq(asset.balanceOf(address(first)), 0);
+        assertEq(asset.balanceOf(address(core)), 209e6);
+    }
+
+    /// @dev The swept USDC is idle in the core and no venue's value, so a relisted venue starts with no
+    /// allowance from it.
+    function test_delistAdapter_sweptValueRenewsNoAllowanceOnRelisting() public {
+        _list(first, CAP);
+        core.deployIdle(address(first), CAP);
+        asset.mint(address(first), 50e6);
+        core.fund(220e6);
+        core.delistAdapter(address(first));
+
+        _list(first, CAP);
+
+        assertEq(core.aycValue(), 0, "the relisted venue counts nothing");
+        assertEq(core.aycMarked(address(first)), 0);
+        assertEq(first.principal(), 0);
+        assertEq(first.valuationInUSDC(), 0);
+    }
+
     /// @dev A venue that answers with an old or a future price time is stale, and the error
     /// carries the time it reported. A venue whose time read fails is unreadable.
     function test_deployIdle_namesTheCauseOfASilentVenue() public {

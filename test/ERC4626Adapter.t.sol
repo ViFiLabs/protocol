@@ -198,6 +198,76 @@ contract ERC4626AdapterTest is ForkFixture {
         adapter.withdrawExact(500_000e6, makeAddr("payee"));
         assertGt(adapter.valuationInUSDC(), 0, "yet the withdrawal succeeded, so the zero was not a liquidity bound");
     }
+
+    /*  sweeping what a full pull left behind  */
+
+    /// @dev The inverted Cyfrin #12 case on Morpho Steakhouse Prime: shares sent to the adapter lift its value past
+    /// the ceiling, a full pull of the counted value clears the basis, and the sweep redeems every share left
+    function test_sweep_paysTheValueAboveTheCeilingAfterAFullPull() public {
+        _deposit(50_000e6);
+        IERC4626 vault = adapter.vault();
+        address donor = makeAddr("donor");
+        fundUSDC(donor, 15_000e6);
+        vm.startPrank(donor);
+        IERC20(Addresses.USDC).approve(address(vault), 15_000e6);
+        vault.deposit(15_000e6, address(adapter));
+        vm.stopPrank();
+        uint256 ceiling = adapter.principal() + adapter.principal() * MAX_GAIN_BPS / 10_000;
+        assertEq(adapter.valuationInUSDC(), ceiling, "the venue reads at its ceiling");
+
+        vm.prank(metaVifi);
+        adapter.withdrawExact(ceiling, metaVifi);
+        assertEq(adapter.principal(), 0, "a full pull at the ceiling clears the basis");
+        uint256 left = vault.previewRedeem(vault.balanceOf(address(adapter)));
+        assertApproxEqAbs(left, 5_000e6, 5, "and the excess over the ceiling stays in shares");
+        assertEq(adapter.valuationInUSDC(), 0, "where the valuation cannot see it");
+
+        uint256 coreBefore = IERC20(Addresses.USDC).balanceOf(metaVifi);
+        vm.prank(metaVifi);
+        uint256 paid = adapter.sweep(metaVifi);
+
+        assertApproxEqAbs(paid, left, 1, "the sweep redeems the shares at the vault's price");
+        assertEq(IERC20(Addresses.USDC).balanceOf(metaVifi) - coreBefore, paid);
+        assertEq(vault.balanceOf(address(adapter)), 0, "no share is left");
+        assertEq(adapter.principal(), 0, "the basis stays zero");
+        assertEq(adapter.valuationInUSDC(), 0);
+    }
+
+    function test_sweep_sweepsASharesTransferMadeAfterTheAdapterWasEmptied() public {
+        _deposit(10_000e6);
+        uint256 all = adapter.valuationInUSDC();
+        vm.prank(metaVifi);
+        adapter.withdrawExact(all, metaVifi);
+        assertEq(adapter.principal(), 0);
+
+        IERC4626 vault = adapter.vault();
+        fundUSDC(address(this), 1_000e6);
+        IERC20(Addresses.USDC).approve(address(vault), 1_000e6);
+        vault.deposit(1_000e6, address(adapter));
+
+        vm.prank(metaVifi);
+        uint256 paid = adapter.sweep(address(this));
+        assertApproxEqAbs(paid, 1_000e6, 2);
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)), paid);
+        assertEq(vault.balanceOf(address(adapter)), 0);
+    }
+
+    function test_sweep_paysZeroForAnEmptyAdapter() public {
+        vm.prank(metaVifi);
+        assertEq(adapter.sweep(address(this)), 0);
+    }
+
+    function test_sweep_revertsForAnyoneButTheCore() public {
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
+        adapter.sweep(address(this));
+    }
+
+    function test_sweep_revertsWhileTheBasisIsOpen() public {
+        _deposit(1_000e6);
+        vm.prank(metaVifi);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__SweepWithBasis.selector, 1_000e6));
+        adapter.sweep(metaVifi);
+    }
 }
 
 /// @notice A vault that answers `asset()` with something other than USDC. The one thing no

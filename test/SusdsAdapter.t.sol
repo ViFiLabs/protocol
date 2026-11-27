@@ -317,4 +317,95 @@ contract SusdsAdapterTest is ForkFixture {
         assertGt(updatedAt, 0);
         assertLe(updatedAt, block.timestamp);
     }
+
+    /*  sweeping what a full pull left behind  */
+
+    /// @dev The inverted Cyfrin #12 case on the real PSM3: sUSDS sent to the adapter lifts its value past the
+    /// ceiling, a full pull of the counted value clears the basis, and the sweep pays out what stayed behind.
+    function test_sweep_paysTheValueAboveTheCeilingAfterAFullPull() public {
+        _deposit(50_000e6);
+        uint256 donation = 15_000e6;
+        fundUSDC(address(this), donation);
+        USDC.approve(Addresses.PSM3, donation);
+        PSM.swapExactIn(Addresses.USDC, Addresses.SUSDS, donation, 0, address(adapter), 0);
+        uint256 ceiling = adapter.principal() + adapter.principal() * MAX_GAIN_BPS / 10_000;
+        assertEq(adapter.valuationInUSDC(), ceiling, "the venue reads at its ceiling");
+
+        vm.prank(metaVifi);
+        adapter.withdrawExact(ceiling, metaVifi);
+        assertEq(adapter.principal(), 0, "a full pull at the ceiling clears the basis");
+        assertGt(SUSDS.balanceOf(address(adapter)), 0, "and sUSDS worth more than the donation's share stays");
+        assertEq(adapter.valuationInUSDC(), 0, "where the valuation cannot see it");
+        uint256 left = PSM.previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, SUSDS.balanceOf(address(adapter)));
+        assertGt(left, 4_000e6, "the stranded value is the excess over the ceiling");
+
+        uint256 coreBefore = USDC.balanceOf(metaVifi);
+        vm.prank(metaVifi);
+        uint256 paid = adapter.sweep(metaVifi);
+
+        assertEq(paid, left, "the sweep pays what the preview quoted");
+        assertEq(USDC.balanceOf(metaVifi) - coreBefore, paid);
+        assertEq(SUSDS.balanceOf(address(adapter)), 0, "no sUSDS is left");
+        assertEq(adapter.principal(), 0, "the basis stays zero");
+        assertEq(adapter.valuationInUSDC(), 0);
+    }
+
+    function test_sweep_sweepsATransferMadeAfterTheAdapterWasEmptied() public {
+        _deposit(10_000e6);
+        uint256 all = adapter.valuationInUSDC();
+        vm.prank(metaVifi);
+        adapter.withdrawExact(all, metaVifi);
+        assertEq(adapter.principal(), 0);
+
+        uint256 donation = 1_000e6;
+        fundUSDC(address(this), donation);
+        USDC.approve(Addresses.PSM3, donation);
+        PSM.swapExactIn(Addresses.USDC, Addresses.SUSDS, donation, 0, address(adapter), 0);
+        uint256 quote = PSM.previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, SUSDS.balanceOf(address(adapter)));
+
+        vm.prank(metaVifi);
+        uint256 paid = adapter.sweep(address(this));
+        assertEq(paid, quote);
+        assertEq(USDC.balanceOf(address(this)), quote);
+        assertEq(SUSDS.balanceOf(address(adapter)), 0);
+    }
+
+    function test_sweep_paysZeroForAnEmptyAdapter() public {
+        vm.prank(metaVifi);
+        assertEq(adapter.sweep(address(this)), 0);
+    }
+
+    /// @dev A balance too small to buy one raw USDC unit is left where it is; PSM3 refuses a zero-out swap
+    /// only on a zero input, so the adapter skips the swap itself
+    function test_sweep_leavesABalanceWorthLessThanOneRawUnit() public {
+        deal(Addresses.SUSDS, address(adapter), 1e11);
+        assertEq(PSM.previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, 1e11), 0, "worth less than a raw unit");
+
+        vm.prank(metaVifi);
+        assertEq(adapter.sweep(address(this)), 0);
+        assertEq(SUSDS.balanceOf(address(adapter)), 1e11);
+    }
+
+    function test_sweep_revertsForAnyoneButTheCore() public {
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
+        adapter.sweep(address(this));
+    }
+
+    function test_sweep_revertsWhileTheBasisIsOpen() public {
+        _deposit(1_000e6);
+        vm.prank(metaVifi);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__SweepWithBasis.selector, 1_000e6));
+        adapter.sweep(metaVifi);
+    }
+
+    /// @dev The sweep keeps the par bound of a withdrawal: a rate provider that prices sUSDS below par makes it
+    /// revert instead of selling the position cheap, and a reverting sweep reverts the delisting
+    function test_sweep_refusesARateBelowPar() public {
+        deal(Addresses.SUSDS, address(adapter), 1_000e18);
+        vm.mockCall(PSM.rateProvider(), abi.encodeWithSignature("getConversionRate()"), abi.encode(uint256(0.9e27)));
+
+        vm.prank(metaVifi);
+        vm.expectRevert(bytes("PSM3/amountOut-too-low"));
+        adapter.sweep(address(this));
+    }
 }

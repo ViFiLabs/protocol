@@ -23,15 +23,25 @@ interface IBaseAYCAdapter {
     function deposit(uint256 usdcIn) external;
 
     /// @notice Pays exactly usdcOut USDC from the venue to to
-    /// @dev Core only. Cuts the cost basis by the share of the capped value paid out, rounded down. Reverts
-    /// unless to receives exactly usdcOut, if the venue's value cannot be read before or after the payment,
-    /// or if the value consumed exceeds usdcOut by more than two raw USDC units. A pull of the whole
-    /// counted value empties the venue; value above the gain ceiling stays in it
+    /// @dev Core only. Cuts the cost basis by the share of the capped value paid out. The remaining basis is
+    /// floored, so the cut rounds up. Reverts unless to receives exactly usdcOut, if the venue's value cannot
+    /// be read before or after the payment, or if the value consumed exceeds usdcOut by more than two raw
+    /// USDC units. A pull of the whole counted value empties the venue; value above the gain ceiling stays
+    /// in it until the core sweeps it at delisting
     /// @param usdcOut The amount to pay, in USDC 6 dp; zero leaves the basis unchanged
     /// @param to The recipient
     /// @return consumed The fall in valuationInUSDC across the call, in USDC 6 dp; at most two raw units
     /// above usdcOut on success
     function withdrawExact(uint256 usdcOut, address to) external returns (uint256 consumed);
+
+    /// @notice Pays the whole position out of the venue to to
+    /// @dev Core only, and only while the cost basis is zero. Redeems everything the adapter holds, so value
+    /// left above the gain ceiling by a full pull, and anything sent to the adapter since, goes to to. The
+    /// basis stays zero, so the USDC paid renews no gain allowance. The call pays what the venue pays and
+    /// does not revert when that is less than the quoted value. It reverts when the venue cannot redeem
+    /// @param to The recipient
+    /// @return paid The USDC that to received, in USDC 6 dp
+    function sweep(address to) external returns (uint256 paid);
 
     /// @notice Returns what the position would pay out, capped at the cost basis plus the admission row's gain
     /// ceiling
@@ -73,8 +83,9 @@ interface IBaseAYCAdapter {
     function usdc() external view returns (IERC20 token);
 
     /// @notice Returns the remaining cost basis
-    /// @dev Deposits add to it and withdrawals cut it in proportion to the capped value paid out. It caps
-    /// valuationInUSDC and the core's exposure checks; it is not a value or a promise of cash
+    /// @dev Deposits add to it and withdrawals cut it in proportion to the capped value paid out. The
+    /// remaining basis is floored, so a cut rounds up. It caps valuationInUSDC and the core's exposure
+    /// checks; it is not a value or a promise of cash
     /// @return basis The basis, in USDC 6 dp
     function principal() external view returns (uint256 basis);
 }

@@ -27,6 +27,10 @@ contract BaseAYCAdapterHarness is BaseAYCAdapter {
         i_usdc.transfer(to, amount);
     }
 
+    function _withdrawAll(address to) internal override {
+        i_usdc.transfer(to, i_usdc.balanceOf(address(this)));
+    }
+
     function isSynchronous() external pure override returns (bool) {
         return true;
     }

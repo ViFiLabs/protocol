@@ -84,6 +84,14 @@ contract SusdsAdapter is BaseAYCAdapter {
         PSM.swapExactOut(Addresses.SUSDS, Addresses.USDC, usdcAmount, maxIn, to, 0);
     }
 
+    /// @dev Swaps the whole sUSDS balance with the same par bound as a withdrawal, so a rate below par
+    /// reverts. A balance too small to buy one raw USDC unit stays in the adapter
+    function _withdrawAll(address to) internal override {
+        uint256 bal = SUSDS.balanceOf(address(this));
+        if (bal == 0 || PSM.previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, bal) == 0) return;
+        PSM.swapExactIn(Addresses.SUSDS, Addresses.USDC, bal, bal / USDC_TO_SUSDS, to, 0);
+    }
+
     /// @dev The whole sUSDS balance previewed back to USDC through PSM3, rounded down
     function _grossValueUSD() internal view override returns (uint256) {
         uint256 bal = SUSDS.balanceOf(address(this));
