@@ -6,7 +6,6 @@ import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {OtcLib} from "src/lib/OtcLib.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -19,7 +18,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 enum Doors {
     Both,
     ForwardOnly,
-    ReverseOnly
+    ReverseOnly,
+    Off
 }
 
 /// @notice The desk's flows with one door open at a time, run against the desk's standing cap on its effect on the
@@ -50,8 +50,10 @@ contract Otc420SingleDoorTest is ForkFixture {
     uint256 internal constant X_F = 15_000e6;
     uint256 internal constant DEPOSIT_H = 100_000e6;
     uint256 internal constant ONE_BLOCK = 2; // seconds, the wait that splits two legs into two blocks
+    uint256 internal constant SWING_SALE = 3_000e6; // USDC worth of fiat the holder sells, past the reverse room
     // The band is signed, so desk fills around one strike can move nav() by twice the cap; a few raw units cover rounding
-    uint256 internal constant SWING_BPS = 2 * OtcLib.NAV_CAP_BPS;
+    uint256 internal constant CAP_BPS = 5; // the ruled cap, bps of nav()
+    uint256 internal constant SWING_BPS = 2 * CAP_BPS;
     int256 internal constant UNITS = 5;
 
     MetaVifi internal meta;
@@ -76,6 +78,8 @@ contract Otc420SingleDoorTest is ForkFixture {
         int256 payerLoss;
         int256 hubNet;
         int256 gain;
+        uint256 notional; // the USDC the flow's payer or redeemer put in, for the bound
+        uint256 deskIn; // the net USDC the desk's forward fill put into the hub at the first leg
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -175,11 +179,14 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     /// @dev Posts the setting's two door prices at the stored price
     function _setDoors(Doors d) internal {
-        meta.setOtcPrices(id, d == Doors.ReverseOnly ? 0 : doorP, d == Doors.ForwardOnly ? 0 : doorP);
+        bool fwd = d == Doors.Both || d == Doors.ForwardOnly;
+        bool rev = d == Doors.Both || d == Doors.ReverseOnly;
+        meta.setOtcPrices(id, fwd ? doorP : 0, rev ? doorP : 0);
     }
 
     function _name(Doors d) internal pure returns (string memory) {
         if (d == Doors.Both) return "both doors";
+        if (d == Doors.Off) return "desk off";
         return d == Doors.ForwardOnly ? "forward door only" : "reverse door only";
     }
 
@@ -259,7 +266,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     /// @dev The queued redeemer buys X from the forward door, strikes its own epoch, sells the fiat back. The
     /// payer is the vault's other shareholders (the LP)
-    function _flowF(string memory tag, Doors dBuy, Doors dSell, uint256 wait, uint256 x, uint256 batchIn, uint256 hub)
+    function _runF(string memory tag, Doors dBuy, Doors dSell, uint256 wait, uint256 x, uint256 batchIn, uint256 hub)
         internal
         returns (Out memory o)
     {
@@ -292,9 +299,53 @@ contract Otc420SingleDoorTest is ForkFixture {
         o.gain = int256(obl) - int256(obl0);
         o.actorNet = o.gain - (ft == 0 ? int256(0) : int256(x)) + int256(back);
         o.payerLoss = int256(lpBefore) - int256(_lpValue(vault.sharePrice()));
-        assertLe(o.gain, _swing(batch), "the strike gain stays inside twice the cap as a share of the batch");
+        o.notional = gross0;
         emit log_named_uint("  fiat bought, 18d", ft);
         emit log_named_uint("  USDC back from the sell leg", back);
+        emit log_named_int("  strike gain vs the price before the buy, USDC 6dp", o.gain);
+        return _result(o, s0, s3);
+    }
+
+    /// @dev F from a desk that starts at the bottom of its band: a holder's reverse sale one block earlier took the
+    /// standing effect to minus the cap, so the redeemer's buy has twice the room. The redeemer buys x, strikes
+    /// its own epoch and sells the fiat it bought back. This is the worst case of the signed band
+    function _runFSwing(string memory tag, Doors d, uint256 saleWorth, uint256 x) internal returns (Out memory o) {
+        _boot();
+        meta.pushToHub(id, HUB_F);
+        fundUSDC(address(router), HOLDERS_IN);
+        router.expansion(id, HOLDERS_IN, address(router)); // the holder's fiat, bought through VARQ
+        _queue(QUEUE);
+        doorP = _street() * DOOR_BPS / BPS;
+        _setDoors(d);
+        _keepFresh();
+        _waitMark();
+        _toEligible();
+        _head(tag, d, d, 0);
+
+        // the holder's sale takes the desk's effect to the bottom of the band
+        _trySell(Math.mulDiv(saleWorth, _street(), 1e6));
+        _nextBlock();
+
+        uint256 price0 = vault.sharePrice();
+        uint256 lpBefore = _lpValue(price0);
+        Snap memory s0 = _snap();
+        fundUSDC(address(router), x);
+        uint256 ft = _tryBuy(x);
+        Snap memory s1 = _leg("  leg 1: actor buys X from the desk", s0);
+        o.deskIn = s1.hubU > s0.hubU ? s1.hubU - s0.hubU : 0;
+        vault.fulfillEpoch();
+        Snap memory s2 = _leg("  leg 2: epoch strike", s1);
+        (,, uint256 batch,, uint256 obl,) = vault.epochAt(1);
+        uint256 back = _trySell(ft);
+        Snap memory s3 = _leg("  leg 3: actor sells the fiat back", s2);
+
+        uint256 gross0 = Math.mulDiv(batch, price0, SHARE_PRICE_TO_USDC);
+        uint256 obl0 = gross0 - Math.ceilDiv(gross0 * FEE_BPS, BPS);
+        o.gain = int256(obl) - int256(obl0);
+        o.actorNet = o.gain - (ft == 0 ? int256(0) : int256(x)) + int256(back);
+        o.payerLoss = int256(lpBefore) - int256(_lpValue(vault.sharePrice()));
+        o.notional = gross0;
+        emit log_named_uint("  desk's net USDC into the hub at leg 1", o.deskIn);
         emit log_named_int("  strike gain vs the price before the buy, USDC 6dp", o.gain);
         return _result(o, s0, s3);
     }
@@ -305,7 +356,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     /// @dev The attacker pumps with a forward buy, an honest deposit lands, the attacker sells back. The payer is
     /// the depositor, measured against the deposit less the entry fee
-    function _flowH(string memory tag, Doors dBuy, Doors dSell, uint256 wait, uint256 x, uint256 dep, uint256 hub)
+    function _runH(string memory tag, Doors dBuy, Doors dSell, uint256 wait, uint256 x, uint256 dep, uint256 hub)
         internal
         returns (Out memory o)
     {
@@ -337,7 +388,7 @@ contract Otc420SingleDoorTest is ForkFixture {
         uint256 valueAfter = Math.mulDiv(shares, priceAfter, SHARE_PRICE_TO_USDC);
         uint256 fair = dep - Math.ceilDiv(dep * FEE_BPS, BPS);
         o.payerLoss = int256(fair) - int256(valueAfter);
-        assertLe(o.payerLoss, _swing(dep), "the depositor's loss stays inside twice the cap as a share of the deposit");
+        o.notional = dep;
         // The attacker holds no shares, so its net is the round trip cost
         o.actorNet = (ft == 0 ? int256(0) : int256(back) - int256(x));
         int256 lpGain = int256(Math.mulDiv(vault.balanceOf(lp), priceAfter, SHARE_PRICE_TO_USDC))
@@ -354,7 +405,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
     /// @dev A holder of fiat sells x, an honest queue's epoch strikes, the holder buys back. The payer is the queue.
     /// The reverse mark has decayed first, as the known runs did
-    function _flowE(string memory tag, Doors dSale, Doors dBack, uint256 wait, uint256 x, uint256 hub)
+    function _runE(string memory tag, Doors dSale, Doors dBack, uint256 wait, uint256 x, uint256 hub)
         internal
         returns (Out memory o)
     {
@@ -398,7 +449,7 @@ contract Otc420SingleDoorTest is ForkFixture {
 
         (,,,, uint256 obl,) = vault.epochAt(1);
         o.payerLoss = int256(honestObl) - int256(obl);
-        assertLe(o.payerLoss, _swing(honestObl), "the queue's loss stays inside twice the cap as a share of the queue");
+        o.notional = honestObl;
         int256 costUsd = (int256(ft) - int256(ftBack)) * 1e18 / int256(s) / int256(WAD_TO_USDC);
         o.actorNet = -costUsd;
         int256 lpGain = int256(Math.mulDiv(vault.balanceOf(lp), vault.sharePrice(), SHARE_PRICE_TO_USDC))
@@ -464,6 +515,59 @@ contract Otc420SingleDoorTest is ForkFixture {
     /// @dev The most a flow may move value from the payer, USDC 6 decimals: the notional times the signed band's width
     function _swing(uint256 notional) internal pure returns (int256) {
         return int256(notional * SWING_BPS / BPS) + UNITS;
+    }
+
+    /// @dev Runs flow F with the setting, then again from the same state with the desk off, and asserts that the desk
+    /// added no more to the redeemer's strike gain than twice the cap as a share of its batch
+    function _flowF(string memory tag, Doors dBuy, Doors dSell, uint256 wait, uint256 x, uint256 batchIn, uint256 hub)
+        internal
+        returns (Out memory o)
+    {
+        uint256 snap = vm.snapshotState();
+        o = _runF(tag, dBuy, dSell, wait, x, batchIn, hub);
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        Out memory off = _runF(string.concat(tag, ", desk off"), Doors.Off, Doors.Off, wait, x, batchIn, hub);
+        _assertAddedNoMore(o.gain - off.gain, o.notional, "the desk's addition to the strike gain");
+    }
+
+    function _flowFSwing(string memory tag, uint256 saleWorth, uint256 x) internal returns (Out memory o) {
+        uint256 snap = vm.snapshotState();
+        o = _runFSwing(tag, Doors.Both, saleWorth, x);
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        Out memory off = _runFSwing(string.concat(tag, ", desk off"), Doors.Off, saleWorth, x);
+        _assertAddedNoMore(o.gain - off.gain, o.notional, "the desk's addition to the strike gain");
+        assertGe(o.gain - off.gain, _swing(o.notional) * 9 / 10, "the swing is used: nearly the whole bound");
+    }
+
+    function _flowH(string memory tag, Doors dBuy, Doors dSell, uint256 wait, uint256 x, uint256 dep, uint256 hub)
+        internal
+        returns (Out memory o)
+    {
+        uint256 snap = vm.snapshotState();
+        o = _runH(tag, dBuy, dSell, wait, x, dep, hub);
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        Out memory off = _runH(string.concat(tag, ", desk off"), Doors.Off, Doors.Off, wait, x, dep, hub);
+        _assertAddedNoMore(o.payerLoss - off.payerLoss, o.notional, "the desk's addition to the depositor's loss");
+    }
+
+    function _flowE(string memory tag, Doors dSale, Doors dBack, uint256 wait, uint256 x, uint256 hub)
+        internal
+        returns (Out memory o)
+    {
+        uint256 snap = vm.snapshotState();
+        o = _runE(tag, dSale, dBack, wait, x, hub);
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        Out memory off = _runE(string.concat(tag, ", desk off"), Doors.Off, Doors.Off, wait, x, hub);
+        _assertAddedNoMore(o.payerLoss - off.payerLoss, o.notional, "the desk's addition to the queue's loss");
+    }
+
+    function _assertAddedNoMore(int256 added, uint256 notional, string memory what) internal {
+        emit log_named_int(string.concat("  ", what, " over the desk-off result, USDC 6dp"), added);
+        assertLe(added, _swing(notional), string.concat(what, " stays inside twice the cap as a share of the notional"));
     }
 
     /// @dev Pins one flow's three results, USDC 6 decimals; the numbers are what the pinned fork block gives
@@ -548,6 +652,29 @@ contract Otc420SingleDoorTest is ForkFixture {
     function test_F_switched_wait30Days() public {
         Out memory o = _flowF("F switched", Doors.ForwardOnly, Doors.ReverseOnly, 30 days, X_F, QUEUE, HUB_F);
         _pin(o, 30_845_410, -43_966_359, -153_982_965);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              Tests: F from the bottom of the band          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The accepted worst case: the desk starts at minus the cap, so the redeemer's buy moves nav() by twice the
+    /// cap and the strike gain reaches about twice the share a neutral start gives. It stays inside the bound
+    function test_F_swing_bothDoors_theBuyTradesTheWholeBand() public {
+        Out memory o = _flowFSwing("F swing, X 15k", SWING_SALE, X_F);
+        _pin(o, 55_702_998, -4_237_005, -4_079_252);
+    }
+
+    /// @dev The same flow with the redeemer trading only what the desk fills, the shape of the audit's emulation,
+    /// so the VARQ leg adds nothing
+    function test_F_swing_bothDoors_theRedeemerTradesOnlyTheDeskFill() public {
+        uint256 snap = vm.snapshotState();
+        Out memory large = _flowFSwing("F swing, X 15k", SWING_SALE, X_F);
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        uint256 x = Math.mulDiv(large.deskIn, 1e18, 1e18 - GAMMA_20BPS);
+        Out memory o = _flowFSwing("F swing, X = the desk fill", SWING_SALE, x);
+        _pin(o, 51_207_214, 36_447_206, 36_575_545);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -773,6 +900,7 @@ contract Otc420HeldMintTest is OtcDeskFixture {
     uint256 internal constant HOLD_AFTER_REOPEN = 1 days;
     uint256 internal constant MINT_AUDITED = 20_000e6;
     uint256 internal constant MINT_IN_RULE = 8_000e6;
+    uint256 internal constant MINT_30K = 30_000e6;
 
     struct Res {
         uint256 out;
@@ -901,10 +1029,14 @@ contract Otc420HeldMintTest is OtcDeskFixture {
 
     /// @dev Cyfrin's audited configuration: pRev at the oracle rate plus 5, a 20,000 USDC mint
     function _audited(Doors d) internal returns (Res memory on, Res memory off) {
+        return _auditedAt(d, MINT_AUDITED, "held mint, audited 20k");
+    }
+
+    function _auditedAt(Doors d, uint256 usdIn, string memory tag) internal returns (Res memory on, Res memory off) {
         _keepFresh();
         _roll(2);
         uint256 pRev = _oR(meta, id) + DOOR_OFFSET;
-        return _pair(d, MINT_AUDITED, pRev, "held mint, audited 20k");
+        return _pair(d, usdIn, pRev, tag);
     }
 
     /// @dev Cyfrin's in-rule configuration: an ordinary offramp first, pRev at 4 x gamma below the launch street
@@ -947,6 +1079,27 @@ contract Otc420HeldMintTest is OtcDeskFixture {
         (Res memory on,) = _audited(Doors.ForwardOnly);
         assertEq(on.hubPaidAtSale, 0, "no hub payment");
         assertEq(int256(on.out) - int256(MINT_AUDITED), -90_105_421, "desk-on minus paid");
+    }
+
+    /// @dev The audited configuration at 30,000 USDC
+    function test_heldMint_audited30k_reverseOnly() public {
+        (Res memory on, Res memory off) = _auditedAt(Doors.ReverseOnly, MINT_30K, "held mint, audited 30k");
+        assertEq(int256(on.out) - int256(MINT_30K), -66_321_396, "desk-on minus paid");
+        assertEq(int256(off.out) - int256(MINT_30K), -119_880_001, "desk-off minus paid");
+        assertEq(on.hubPaidAtSale, 1_967_030_438, "hub paid");
+    }
+
+    function test_heldMint_audited30k_bothDoors() public {
+        (Res memory on, Res memory off) = _auditedAt(Doors.Both, MINT_30K, "held mint, audited 30k");
+        assertTrue(on.rhoMovedAtMint, "the cap left part of the mint to VARQ");
+        assertEq(int256(on.out) - int256(MINT_30K), -24_962_214, "desk-on minus paid");
+        assertEq(int256(off.out) - int256(MINT_30K), -119_880_001, "desk-off minus paid");
+    }
+
+    function test_heldMint_audited30k_forwardOnly() public {
+        (Res memory on,) = _auditedAt(Doors.ForwardOnly, MINT_30K, "held mint, audited 30k");
+        assertEq(on.hubPaidAtSale, 0, "no hub payment");
+        assertEq(int256(on.out) - int256(MINT_30K), -130_065_421, "desk-on minus paid");
     }
 
     function test_heldMint_inRule_reverseOnly() public {

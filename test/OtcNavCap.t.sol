@@ -29,6 +29,8 @@ contract OtcNavCapTest is OtcDeskFixture {
     using StateLibrary for IPoolManager;
 
     uint256 internal constant BPS = 10_000;
+    /// @dev The ruled cap, bps of nav(), written here so a change to the library's constant is seen
+    uint256 internal constant CAP_BPS = 5;
     uint256 internal constant WAD_TO_USDC = 1e12;
     /// @dev Raw USDC units of slack for the rounding of a fill and of the exit value
     int256 internal constant UNITS = 3;
@@ -138,7 +140,7 @@ contract OtcNavCapTest is OtcDeskFixture {
 
     function _cap() internal view returns (int256) {
         // forge-lint: disable-next-line(unsafe-typecast) , nav is far inside int256
-        return int256(_navUsd() * OtcLib.NAV_CAP_BPS / BPS);
+        return int256(_navUsd() * CAP_BPS / BPS);
     }
 
     /// @dev What nav() should read, rebuilt from the books and the test's own exit values, WAD
@@ -252,6 +254,10 @@ contract OtcNavCapTest is OtcDeskFixture {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The definition and nav()                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_cap_isFiveBps() public pure {
+        assertEq(OtcLib.NAV_CAP_BPS, CAP_BPS, "the library's cap is the ruled 5 bps");
+    }
 
     /// @dev The test's rebuild of nav() agrees with the core to the wei, before and after a desk fill, so the
     /// exit values the effect is built from are the ones nav() uses
