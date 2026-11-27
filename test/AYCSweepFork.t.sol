@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "test/ForkFixture.sol";
+import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -26,6 +27,9 @@ contract AYCSweepForkTest is ForkFixture {
     // The venue's own floor-roundings on the deposit, the pull and the redemption
     uint256 internal constant ROUNDING = 6;
 
+    // What the deployment put into the venue: the float less the buffer floor, which stays idle
+    uint256 internal deployed;
+
     IERC20 internal constant USDC_TOKEN = IERC20(Addresses.USDC);
 
     MetaVifi internal meta;
@@ -45,16 +49,20 @@ contract AYCSweepForkTest is ForkFixture {
     }
 
     /// @dev The Allocator deploys the float. The venue already holds the donation, which the capped valuation
-    /// does not count, so the deposit books its full amount and the float keeps all of it
+    /// does not count, so the deposit books its full amount and the float keeps all of it. The buffer floor
+    /// stays idle, so the venue takes the float less that floor
     function _deploy(address venue) internal {
-        meta.deployIdle(venue, PRINCIPAL);
+        deployed = deployableIdleOf(meta);
+        assertEq(deployed, PRINCIPAL - PRINCIPAL / 100, "the venue takes the float less the one percent floor");
+        meta.deployIdle(venue, deployed);
     }
 
     /// @dev The vault draws the whole counted value, the pull that empties a venue at its ceiling
     function _pullTheCountedValue(address venue) internal {
         uint256 live = IBaseAYCAdapter(venue).valuationInUSDC();
-        assertEq(live, PRINCIPAL, "a zero ceiling caps the venue at its basis");
-        meta.drawFloat(live);
+        assertEq(live, deployed, "a zero ceiling caps the venue at its basis");
+        // The draw spends the idle buffer floor first, so it asks for that on top of the counted value
+        meta.drawFloat(live + USDC_TOKEN.balanceOf(address(meta)));
         assertEq(IBaseAYCAdapter(venue).principal(), 0, "the pull cleared the basis");
         assertEq(meta.aycMarked(venue), 0, "and the watermark");
         assertEq(IBaseAYCAdapter(venue).valuationInUSDC(), 0, "so no read counts what the venue still holds");

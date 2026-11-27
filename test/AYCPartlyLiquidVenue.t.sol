@@ -16,6 +16,7 @@ import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {CoreCaller} from "test/TestSwapper.sol";
+import {deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 
 /// @notice A lending vault that can pay only `liquid` of what its shares are worth, and reports that in one
 /// of three ways. Zero is what Morpho Vaults V2, the default venue, reports
@@ -72,6 +73,8 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
     ERC4626Adapter internal second;
     IERC20 internal usdc = IERC20(Addresses.USDC);
     bytes32 internal id;
+    // What the holder already holds when the exits under test start
+    uint256 internal holderStart;
 
     function setUp() public override {
         _startLocalChain();
@@ -113,7 +116,7 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
         fundUSDC(address(holder), 12_000e6);
         holder.expand(id, -int256(12_000e6), address(holder));
 
-        // Two venues. Everything idle is deployed, so each exit must be paid by the venues.
+        // Two venues. Everything idle above the buffer floor is deployed.
         firstVault = new PartlyLiquidVault(usdc);
         secondVault = new PartlyLiquidVault(usdc);
         first = new ERC4626Adapter(address(meta), Addresses.USDC, address(firstVault));
@@ -121,8 +124,13 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
         meta.listAdapter(address(first), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
         meta.listAdapter(address(second), DataTypes.AdmissionParams(SECOND_VENUE, 2_000, 21 days, 7 days));
         meta.deployIdle(address(second), SECOND_VENUE);
-        meta.deployIdle(address(first), usdc.balanceOf(address(meta)));
+        meta.deployIdle(address(first), deployableIdleOf(meta));
+        // The buffer floor stays idle after the deployment. A first exit pays it out, so each exit below
+        // is paid by the venues alone.
+        assertEq(usdc.balanceOf(address(meta)), idleFloorOf(meta), "only the buffer floor is idle");
+        _exit(usdc.balanceOf(address(meta)));
         assertEq(usdc.balanceOf(address(meta)), 0, "nothing idle");
+        holderStart = usdc.balanceOf(address(holder));
     }
 
     /// @dev Stands up what ForkFixture would have read from the Base fork, at the same addresses
@@ -172,7 +180,7 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
         _exit(EXIT);
         assertEq(FIRST_LIQUID - firstVault.liquid(), EXIT - SECOND_VENUE, "the first venue paid 5,000 on the retry");
         assertApproxEqAbs(secondBefore - second.valuationInUSDC(), SECOND_VENUE, 2, "the second venue paid all it held");
-        assertEq(usdc.balanceOf(address(holder)), EXIT, "the holder received the exit");
+        assertEq(usdc.balanceOf(address(holder)) - holderStart, EXIT, "the holder received the exit");
     }
 
     /// @dev The same happens when the report is above what the venue can pay.
@@ -182,7 +190,7 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
         _exit(EXIT);
         assertEq(FIRST_LIQUID - firstVault.liquid(), EXIT - SECOND_VENUE, "the first venue paid 5,000 on the retry");
         assertApproxEqAbs(secondBefore - second.valuationInUSDC(), SECOND_VENUE, 2, "the second venue paid all it held");
-        assertEq(usdc.balanceOf(address(holder)), EXIT, "the holder received the exit");
+        assertEq(usdc.balanceOf(address(holder)) - holderStart, EXIT, "the holder received the exit");
     }
 
     /// @dev Exiting in two pieces still works, and each piece is paid by one venue.
