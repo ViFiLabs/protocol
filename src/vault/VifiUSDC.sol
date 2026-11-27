@@ -468,8 +468,10 @@ contract VifiUSDC is
 
     /// @dev The netted NAV plus the gain each listed venue shows over its own watermark, WAD. A venue's
     /// principal is already in the NAV, so only the part over its watermark is added. A venue that does not
-    /// answer adds nothing, and a loss in one venue never offsets a gain in another. It is never below the
-    /// NAV a deposit prices at after its mark, so previews never promise more than a deposit or mint delivers
+    /// answer adds nothing, and a loss in one venue never offsets a gain in another. The gain already paid
+    /// out of a venue and not yet marked is added whole, and the mark books at most that much. It is never
+    /// below the NAV a deposit prices at after its mark, so previews never promise more than a deposit or mint
+    /// delivers
     function _previewNav() internal view returns (uint256) {
         uint256 unmarked; // USDC 6 dp
         uint256 count = IAYCRegistry(i_metaVifi).adapterCount();
@@ -480,6 +482,7 @@ contract VifiUSDC is
                 if (live > marked) unmarked += live - marked;
             } catch {}
         }
+        unmarked += IAYCRegistry(i_metaVifi).pendingGain();
         return liveNav() + unmarked * USDC_TO_WAD; // widening is exact
     }
 

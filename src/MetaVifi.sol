@@ -1446,6 +1446,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return ayc.venues[index];
     }
 
+    /// @inheritdoc IAYCRegistry
+    function pendingGain() external view returns (uint256) {
+        return ayc.pendingGain;
+    }
+
     /// @inheritdoc IDepth
     function navLP(bytes32 id) external view returns (uint256) {
         return WaterfallLib.navLP(currencies, poolManager, id);
