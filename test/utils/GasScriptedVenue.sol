@@ -121,9 +121,13 @@ contract GasScriptedVenue {
         return usdcOut;
     }
 
+    /// @dev With `deposit` scripted to Burn, the deposit succeeds and every valuation read after it burns
     function deposit(uint256 usdcIn) external {
         basis += usdcIn;
         i_usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+        if (scripts[IBaseAYCAdapter.deposit.selector].mode == Mode.Burn) {
+            scripts[IBaseAYCAdapter.valuationInUSDC.selector] = Script(Mode.Burn, 0);
+        }
     }
 
     function sweep(address to) external returns (uint256 paid) {
