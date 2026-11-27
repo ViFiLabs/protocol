@@ -36,9 +36,10 @@ interface IBaseAYCAdapter {
 
     /// @notice Pays the whole position out of the venue to to
     /// @dev Core only, and only while the cost basis is zero. Redeems everything the adapter holds, so value
-    /// left above the gain ceiling by a full pull, and anything sent to the adapter since, goes to to. The
-    /// basis stays zero, so the USDC paid renews no gain allowance. The call pays what the venue pays and
-    /// does not revert when that is less than the quoted value. It reverts when the venue cannot redeem
+    /// left above the gain ceiling by a full pull, and anything sent to the adapter since, goes to to. A
+    /// balance worth no raw USDC unit stays in the venue. The basis stays zero, so the USDC paid renews no
+    /// gain allowance. The call pays what the venue pays and does not revert when that is less than the quoted
+    /// value. It reverts when the venue cannot redeem
     /// @param to The recipient
     /// @return paid The USDC that to received, in USDC 6 dp
     function sweep(address to) external returns (uint256 paid);
