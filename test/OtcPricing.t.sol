@@ -38,6 +38,10 @@ contract OtcPricingTest is OtcDeskFixture {
     bytes4 internal constant PRICE_TOO_LOW = bytes4(keccak256("Core__OtcPriceTooLow(uint256,uint256)"));
     bytes4 internal constant NEEDS_FEE = bytes4(keccak256("Core__OtcNeedsFee()"));
 
+    /// @dev The most USDC one forward fill can be in this fixture with the desk's cap on its effect on nav(); the
+    /// parked book alone would allow about 35,000
+    uint256 internal constant MAX_CAPPED_FILL = 4_000e6;
+
     uint256 internal s0;
     uint256 internal oR0;
 
@@ -648,7 +652,10 @@ contract OtcPricingTest is OtcDeskFixture {
     /// @dev An actor with 20,000 USDC of fiat sells e of it through the core, which lifts the street price, and
     /// the next block buys the desk's whole forward capacity at the lifted price. Returns its result at the
     /// pre-pump price, with the fiat it holds valued there
-    function _pump(bool deskOn, uint256 e, uint256 w) internal returns (int256 p1, uint256 sOpen, uint256 sPumped) {
+    function _pump(bool deskOn, uint256 e, uint256 w)
+        internal
+        returns (int256 p1, uint256 sOpen, uint256 sPumped, uint256 deskFilled)
+    {
         uint256 inv = _buy(20_000e6);
         _nextBlock();
         sOpen = _street(id);
@@ -659,7 +666,10 @@ contract OtcPricingTest is OtcDeskFixture {
         uint256 got = _sell(eFiat);
         _nextBlock();
         sPumped = _street(id);
-        uint256 bought = _buy(w);
+        (uint256 bought, Fill[] memory fills) = _buyFills(w);
+        for (uint256 k = 0; k < fills.length; k++) {
+            deskFilled += fills[k].filled;
+        }
         p1 = int256(got) - int256(w) + int256(_val(bought, sOpen)) - int256(_val(eFiat, sOpen));
     }
 
@@ -671,17 +681,19 @@ contract OtcPricingTest is OtcDeskFixture {
         uint256[3] memory es = [uint256(4_000e6), 8_000e6, 16_000e6];
         for (uint256 i = 0; i < es.length; i++) {
             uint256 snap = vm.snapshotState();
-            (int256 on, uint256 sOpen, uint256 sPumped) = _pump(true, es[i], capacity);
+            (int256 on, uint256 sOpen, uint256 sPumped, uint256 filled) = _pump(true, es[i], capacity);
             vm.revertToState(snap);
-            (int256 off,,) = _pump(false, es[i], capacity);
+            (int256 off,,,) = _pump(false, es[i], capacity);
             vm.revertToState(snap);
-            int256 residual = int256(Math.mulDiv(capacity, sPumped - sOpen, sOpen));
-            assertLe(on, residual, "within the capacity times the price move");
+            // the desk's fill, not the request, is the capacity the pump can buy at the lifted price
+            int256 residual = int256(Math.mulDiv(filled, sPumped - sOpen, sOpen));
+            emit log_named_uint("desk forward fill, USDC 6dp", filled);
+            assertGt(filled, 0, "not vacuous: the desk filled");
+            assertLe(filled, MAX_CAPPED_FILL, "the cap on the desk's effect on nav() limits one forward fill");
+            assertLe(on, residual, "within the fill times the price move");
             assertGt(on, off, "the desk pays the buyer more than the core would");
             emit log_named_int("pump result with the desk on, USDC 6dp", on);
         }
-        // The desk's standing cap on its effect on nav() limits the forward capacity to a few percent of the
-        // provision, so the result is no longer a gain in this fixture; the recorded bound above still holds.
     }
 
     /// @dev When the mint price is more than the pump below the street price, the forward fill clears at it and
@@ -691,10 +703,10 @@ contract OtcPricingTest is OtcDeskFixture {
         for (uint256 i = 0; i < es.length; i++) {
             uint256 snap = vm.snapshotState();
             _strengthen(800);
-            (int256 on,,) = _pump(true, es[i], 35_000e6);
+            (int256 on,,,) = _pump(true, es[i], 35_000e6);
             vm.revertToState(snap);
             _strengthen(800);
-            (int256 off,,) = _pump(false, es[i], 35_000e6);
+            (int256 off,,,) = _pump(false, es[i], 35_000e6);
             vm.revertToState(snap);
             vm.clearMockedCalls();
             assertLe(on, off > 0 ? off : int256(0), "at or below the desk-off result");

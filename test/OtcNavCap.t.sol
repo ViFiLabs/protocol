@@ -40,6 +40,11 @@ contract OtcNavCapTest is OtcDeskFixture {
     uint256 internal constant LARGE = 20_000e6;
     uint256 internal constant FUZZ_STEPS = 6;
     uint256 internal constant ONE_MINUTE = 60;
+    /// @dev The number of live currencies the stress test runs with. The code sets no maximum: the registry grows
+    /// only through the Curator's admissions
+    uint256 internal constant STRESS_CURRENCIES = 8;
+    /// @dev The most gas one more live currency may add to a desk fill; it adds about 60,700
+    uint256 internal constant GAS_PER_CURRENCY_MAX = 65_000;
 
     bytes32[] internal live;
 
@@ -541,6 +546,89 @@ contract OtcNavCapTest is OtcDeskFixture {
         (int256 fiatAfter, int256 usdcAfter) = _net(id);
         assertEq(fiatAfter, fiatSell, "the sale left the stored fiat alone");
         assertEq(usdcAfter, usdcSell, "and the stored USDC");
+    }
+
+    /// @dev A later currency in the registry with no defined effect shuts the earlier currency's desk both ways, even
+    /// when a reverse fill toward zero would have room
+    function test_undefined_aLaterCurrencyShutsThisDesk() public {
+        bytes32 id2 = _second();
+        assertEq(meta.currencyIds(0), id, "the filling currency is read first");
+        assertEq(meta.currencyIds(1), id2, "the undefined one second");
+        _holderWithFiat(id, HOLDER_BUY);
+        _nextBlock();
+        // a whole forward fill gives the first currency a positive effect, so a reverse fill toward zero has room
+        Fill memory first = _fillForward(id, 200e6);
+        assertEq(first.filled, 200e6, "not vacuous: the desk filled while every effect was defined");
+        _nextBlock();
+        _makeUndefined(id2);
+        uint256 fiat = _held(id) / 50;
+
+        uint256 snap = vm.snapshotState();
+        _setNet(id2, 0, 0);
+        Fill memory control = _fillReverse(id, fiat);
+        assertGt(control.filled, 0, "control: the same sale fills when every effect is defined");
+        vm.revertToState(snap);
+
+        Fill memory sell = _fillReverse(id, fiat);
+        assertEq(sell.filled, 0, "no reverse fill while another currency is undefined");
+        _nextBlock();
+        Fill memory buy = _fillForward(id, 200e6);
+        assertEq(buy.filled, 0, "no forward fill while another currency is undefined");
+    }
+
+    /// @dev The per-fill read loops over every registered currency. With STRESS_CURRENCIES live currencies a desk
+    /// fill still works and each further currency adds no more than GAS_PER_CURRENCY_MAX gas
+    function test_stress_aFillReadsEveryLiveCurrencyAtTheTestedMaximum() public {
+        _open(id);
+        _nextBlock();
+        // the first fill writes the stored pair for the first time, which costs more than any later fill
+        _deskFillGas(200e6);
+        _addNumbered(2);
+        _nextBlock();
+        (uint256 gasTwo,) = _deskFillGas(200e6);
+        emit log_named_uint("GAS|desk fill, 2 live currencies", gasTwo);
+        uint256 gasMax;
+        for (uint256 n = 3; n <= STRESS_CURRENCIES; n++) {
+            _addNumbered(n);
+            _nextBlock();
+            gasMax = _stressFill(n, gasTwo);
+        }
+        emit log_named_uint("GAS|desk fill, STRESS_CURRENCIES live currencies", gasMax);
+        assertEq(_registryLength(), STRESS_CURRENCIES, "the registry holds the tested number of currencies");
+    }
+
+    /// @dev Registers one more live currency with a funded hub and a fresh rate
+    function _addNumbered(uint256 n) internal {
+        string memory name = string.concat("STR", vm.toString(n));
+        rateSource = _gateFor(name);
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 extra = _createCurrency(name, PROVISION, GAMMA_20BPS, ALPHA_BPS);
+        meta.pushToHub(extra, HUB);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
+    }
+
+    /// @dev A desk fill with n live currencies: it fills, and the gas is within the per-currency bound
+    function _stressFill(uint256 n, uint256 gasTwo) internal returns (uint256 gasN) {
+        uint256 filled;
+        (gasN, filled) = _deskFillGas(200e6);
+        _logGas(n, gasN);
+        assertGt(filled, 0, "the desk fills with this many live currencies");
+        assertLe(gasN, gasTwo + (n - 2) * GAS_PER_CURRENCY_MAX, "each live currency adds a bounded read");
+    }
+
+    function _logGas(uint256 n, uint256 gasUsed) internal {
+        emit log_named_uint("GAS|live currencies", n);
+        emit log_named_uint("GAS|desk fill gas", gasUsed);
+    }
+
+    /// @dev One desk-only forward fill of the first currency through the router: the gas of the call and the USDC
+    /// the desk filled
+    function _deskFillGas(uint256 usdc) internal returns (uint256 gasUsed, uint256 filled) {
+        fundUSDC(address(router), usdc);
+        vm.recordLogs();
+        router.expansion(id, usdc, address(router));
+        gasUsed = vm.lastCallGas().gasTotalUsed;
+        (filled,,) = _readFill(true);
     }
 
     /// @dev Writes the stored fiat one wei above the circulating fiat, the state a currency reaches when the fiat its
