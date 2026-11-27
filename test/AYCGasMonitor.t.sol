@@ -31,6 +31,13 @@ contract AYCGasMonitorTest is AycFixture {
     ERC4626Adapter internal prime;
     bool internal overFailShare;
 
+    /// @dev Forks the chain head when VIFI_FORK_LATEST is set, and the pinned block otherwise
+    function _forkBlock() internal override returns (uint256) {
+        if (!vm.envOr("VIFI_FORK_LATEST", false)) return super._forkBlock();
+        vm.selectFork(vm.createFork(vm.envString("RPC_BASE")));
+        return block.number;
+    }
+
     function setUp() public override {
         super.setUp();
         string memory toml = vm.readFile("config.toml");
