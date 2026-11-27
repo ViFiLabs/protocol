@@ -26,6 +26,7 @@ contract AYCSilentWatermarkTest is AycFixture {
         uint256 silent; // the venue that falls silent, 0 to 2
         uint256 hitSeed; // picks which of the other two venues takes the later loss
         uint256 laterLoss; // the later real loss, USDC 6 dp
+        bool stale; // the silence is a price older than the venue's maximum age, not an unreadable value
     }
 
     struct Outcome {
@@ -38,6 +39,7 @@ contract AYCSilentWatermarkTest is AycFixture {
     uint256 internal constant VENUES = 3;
     uint256 internal constant DEPOSIT = 10_000e6;
     uint256 internal constant FREEZE_WINDOW = 7 days;
+    uint256 internal constant MAX_PRICE_AGE = 21 days;
     uint256 internal constant GAIN_CEILING = DEPOSIT * MAX_GAIN_BPS / 10_000; // the most a venue's value may show above its deposit
     uint256 internal constant MAX_MOVE = DEPOSIT / 2; // a loss the float and the vault's other claims absorb
 
@@ -51,7 +53,7 @@ contract AYCSilentWatermarkTest is AycFixture {
     function setUp() public override {
         super.setUp();
         DataTypes.AdmissionParams memory params =
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_WINDOW);
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, MAX_PRICE_AGE, FREEZE_WINDOW);
         for (uint256 i = 0; i < VENUES; i++) {
             venues[i] = new FaultyAYCAdapter(address(meta), Addresses.USDC);
             _listAboveTheRamp(meta, address(venues[i]), params);
@@ -95,6 +97,18 @@ contract AYCSilentWatermarkTest is AycFixture {
         vm.warp(block.timestamp + FREEZE_WINDOW + 1);
     }
 
+    /// @dev A venue falls silent either way the core reads it as silent: its value stops answering, or its
+    /// price is older than the maximum age. Its balance does not change
+    function _fallSilent(FaultyAYCAdapter venue, bool stale) internal {
+        if (stale) venue.setPriceUpdatedAt(block.timestamp - MAX_PRICE_AGE - 1);
+        else venue.setUnreadable(true);
+    }
+
+    function _answerAgain(FaultyAYCAdapter venue, bool stale) internal {
+        if (stale) venue.setPriceUpdatedAt(block.timestamp);
+        else venue.setUnreadable(false);
+    }
+
     /// @dev One run of a scenario. With `silence` unset the venue never falls silent and every other
     /// step, mark and wait stays the same, so the two runs differ only by the silence
     function _play(Scenario memory s, bool silence) internal returns (Outcome memory o) {
@@ -102,7 +116,7 @@ contract AYCSilentWatermarkTest is AycFixture {
 
         FaultyAYCAdapter silentVenue = venues[s.silent];
         uint256 lastRead = silentVenue.valuationInUSDC();
-        if (silence) silentVenue.setUnreadable(true);
+        if (silence) _fallSilent(silentVenue, s.stale);
         keeper.markYield(); // the first mark that sees the silence starts the freeze window
         _passTheFreezeWindow();
         if (silence) assertEq(aycFrozenHeldOf(meta), 0, "the price doors are open again");
@@ -112,7 +126,7 @@ contract AYCSilentWatermarkTest is AycFixture {
         o.gap = _gap();
         o.bound = _watermarkMinusRead(s.silent, lastRead);
 
-        if (silence) silentVenue.setUnreadable(false);
+        if (silence) _answerAgain(silentVenue, s.stale);
         keeper.markYield();
         o.nav = meta.nav();
         o.navL = meta.navL();
@@ -120,7 +134,7 @@ contract AYCSilentWatermarkTest is AycFixture {
 
     /// @dev The bounds the fuzz draws from keep every loss inside what the float and the vault's other
     /// claims absorb, so a mark never leaves a shortfall
-    function _scenario(uint256 gain, uint256 loss, uint256 silent, uint256 hitSeed, uint256 laterLoss)
+    function _scenario(uint256 gain, uint256 loss, uint256 silent, uint256 hitSeed, uint256 laterLoss, bool stale)
         internal
         pure
         returns (Scenario memory)
@@ -130,26 +144,29 @@ contract AYCSilentWatermarkTest is AycFixture {
             loss: bound(loss, 0, MAX_MOVE),
             silent: bound(silent, 0, VENUES - 1),
             hitSeed: hitSeed,
-            laterLoss: bound(laterLoss, 0, MAX_MOVE)
+            laterLoss: bound(laterLoss, 0, MAX_MOVE),
+            stale: stale
         });
     }
 
     /// @dev Cyfrin's state as a scenario: the second venue (index 1) goes silent over its watermark
-    function _overMarked(uint256 laterLoss) internal pure returns (Scenario memory) {
-        return Scenario({gain: POC_GAIN, loss: POC_LOSS, silent: 1, hitSeed: 1, laterLoss: laterLoss});
+    function _overMarked(uint256 laterLoss, bool stale) internal pure returns (Scenario memory) {
+        return Scenario({gain: POC_GAIN, loss: POC_LOSS, silent: 1, hitSeed: 1, laterLoss: laterLoss, stale: stale});
     }
 
-    /// @notice Over every pair of opposite moves, every silent venue, every later loss and every venue it
-    /// lands on, a silent venue hides no more than its watermark sits over its last read, and the NAV the
-    /// vault prices on once the venue answers is the NAV it would have had with no silence
+    /// @notice Over every pair of opposite moves, every silent venue, both ways of falling silent, every
+    /// later loss and every venue it lands on, a silent venue hides no more than its watermark sits over
+    /// its last read, and the NAV the vault prices on once the venue answers is the NAV it would have had
+    /// with no silence
     function test_fuzz_silentVenue_hidesNoMoreThanItsWatermarkGapAndTheNavReturns(
         uint256 gain,
         uint256 loss,
         uint256 silent,
         uint256 hitSeed,
-        uint256 laterLoss
+        uint256 laterLoss,
+        bool stale
     ) public {
-        Scenario memory s = _scenario(gain, loss, silent, hitSeed, laterLoss);
+        Scenario memory s = _scenario(gain, loss, silent, hitSeed, laterLoss, stale);
 
         uint256 snapshot = vm.snapshotState();
         Outcome memory withSilence = _play(s, true);
@@ -162,17 +179,46 @@ contract AYCSilentWatermarkTest is AycFixture {
     }
 
     /// @notice The bound is tight. A venue that sits over its last read by 600 hides a later loss of
-    /// that size in full, a smaller loss in full, and a larger one only up to the 600
+    /// that size in full, a smaller loss in full, and a larger one only up to the 600. It holds whether the
+    /// venue went silent by an unreadable value or by a stale price
     function test_silentVenue_overMarkedHidesTheSmallerOfTheLaterLossAndTheGap() public {
         uint256[8] memory losses = [uint256(0), 1, 300e6, 599_999_999, 600e6, 600_000_001, 1_000e6, MAX_MOVE];
         uint256 snapshot = vm.snapshotState();
-        for (uint256 i = 0; i < losses.length; i++) {
-            Outcome memory o = _play(_overMarked(losses[i]), true);
-            assertEq(o.bound, int256(POC_LOSS), "the silent venue sits 600 over its last read");
-            assertEq(o.gap, int256(Math.min(losses[i], POC_LOSS)), "the hidden loss is the smaller of the two");
-            vm.revertToState(snapshot);
-            snapshot = vm.snapshotState();
+        for (uint256 mode = 0; mode < 2; mode++) {
+            for (uint256 i = 0; i < losses.length; i++) {
+                Outcome memory o = _play(_overMarked(losses[i], mode == 1), true);
+                assertEq(o.bound, int256(POC_LOSS), "the silent venue sits 600 over its last read");
+                assertEq(o.gap, int256(Math.min(losses[i], POC_LOSS)), "the hidden loss is the smaller of the two");
+                vm.revertToState(snapshot);
+                snapshot = vm.snapshotState();
+            }
         }
+    }
+
+    /// @notice The first PoC with a stale price in place of an unreadable value: the second venue's price
+    /// is older than its maximum age, it counts at its watermark, and a real 600 loss on the third venue
+    /// goes unbooked up to the gap. The next mark after the price is fresh again books it
+    function test_staleVenue_overMarkedHidesALossUpToItsGap() public {
+        _netTheTwoMoves(POC_GAIN, POC_LOSS);
+        uint256 navBefore = meta.nav();
+        uint256 lastRead = venues[1].valuationInUSDC();
+
+        _fallSilent(venues[1], true);
+        keeper.markYield();
+        _passTheFreezeWindow();
+        assertEq(aycFrozenHeldOf(meta), 0, "the price doors are open again");
+        venues[2].lose(POC_LOSS);
+        keeper.markYield();
+
+        int256 bound = _watermarkMinusRead(1, lastRead);
+        assertEq(bound, int256(POC_LOSS), "the stale venue sits 600 over its last read");
+        assertEq(_gap(), bound, "the unbooked loss is the whole gap");
+        assertEq(meta.nav(), navBefore, "nav() still counts the loss");
+
+        _answerAgain(venues[1], true);
+        keeper.markYield();
+        assertEq(_gap(), 0, "the loss is booked once the price is fresh");
+        assertEq(navBefore - meta.nav(), POC_LOSS * USDC_TO_WAD, "nav() falls by the real loss");
     }
 
     /// @notice The first PoC, as a regression on the bound. The second venue's watermark sits 600 over its
