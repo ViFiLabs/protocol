@@ -388,6 +388,27 @@ contract AycLibGasTest is Test {
         assertLt(huge, small + expansion + 20_000, "the core copies none of it");
     }
 
+    /// @dev A withdrawal that succeeds with less than one word of return data reverts the payout as a whole and
+    /// undoes the venue's transfer, as decoding the return did. What the core should do about such a venue is a
+    /// separate rule
+    function test_fund_aSuccessWithLessThanAWordOfReturnDataRevertsAsAWhole() public {
+        GasScriptedVenue v = _venue(HELD);
+        v.script(WITHDRAW, GasScriptedVenue.Mode.ShortReturn, 0);
+        (bool ok, bytes memory ret) = _call(address(core), abi.encodeCall(core.fund, (PAY)), TX_GAS);
+        assertFalse(ok);
+        assertEq(ret.length, 0, "an empty revert");
+        assertEq(asset.balanceOf(address(core)), 0, "the venue's transfer was undone");
+    }
+
+    /// @dev Return data longer than one word is read as its first word, as decoding it did
+    function test_fund_aSuccessWithMoreThanAWordOfReturnDataIsRead() public {
+        GasScriptedVenue v = _venue(HELD);
+        v.script(WITHDRAW, GasScriptedVenue.Mode.LongReturn, 0);
+        core.fund(PAY);
+        assertEq(asset.balanceOf(address(core)), PAY);
+        assertEq(core.aycMarked(address(v)), HELD - PAY, "the first word was settled as the consumed value");
+    }
+
     /// @dev The friction error is the one refusal the core acts on, and four bytes are enough to match it
     function test_fund_theFallbackFiresOnTheFourByteSelector() public {
         GasScriptedVenue v = _venue(HELD);

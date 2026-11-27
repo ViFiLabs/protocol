@@ -20,7 +20,9 @@ contract GasScriptedVenue {
         NeedsGas, // reverts unless it enters with `arg` gas
         ReportGas, // answers with the gas it entered with
         Spend, // spends `arg` gas and then answers honestly
-        FrictionOnPart // withdrawExact only: refuses a part pull with the friction error; a full pull needs `arg` gas
+        FrictionOnPart, // withdrawExact only: refuses a part pull with the friction error; a full pull needs `arg` gas
+        ShortReturn, // withdrawExact only: pays, then succeeds with no return data
+        LongReturn // withdrawExact only: pays, then returns three words, the first being the answer
     }
 
     struct Script {
@@ -102,6 +104,20 @@ contract GasScriptedVenue {
         if (reported) return answer;
         basis = usdcOut >= basis ? 0 : basis - usdcOut;
         i_usdc.safeTransfer(to, usdcOut);
+        Mode mode = scripts[IBaseAYCAdapter.withdrawExact.selector].mode;
+        if (mode == Mode.ShortReturn) {
+            assembly ("memory-safe") {
+                return(0, 0)
+            }
+        }
+        if (mode == Mode.LongReturn) {
+            assembly ("memory-safe") {
+                mstore(0, usdcOut)
+                mstore(0x20, 0)
+                mstore(0x40, 0)
+                return(0, 0x60)
+            }
+        }
         return usdcOut;
     }
 
