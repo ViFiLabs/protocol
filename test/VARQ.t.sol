@@ -144,6 +144,9 @@ contract VARQTest is ForkFixture {
     uint256 internal constant PREMIUM = 66650670505745287797;
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant FLOOR_F25 = 0.25e18;
+    /// @dev A floor this close to the genesis level leaves the desk about 0.1% of the parked book to sell, far under
+    /// what the NAV cap allows, so the floor binds first.
+    uint256 internal constant FLOOR_NEAR_GENESIS = 0.999e18;
 
     MetaVifi internal core;
     ViFiFactory internal factory;
@@ -524,7 +527,7 @@ contract VARQTest is ForkFixture {
     function test_otcPartialFill_sendsTheRemainderThroughExpansion() public {
         _useFeeCurrency();
         _openForward();
-        core.setOtcFloors(id, FLOOR_F25, 0);
+        core.setOtcFloors(id, FLOOR_NEAR_GENESIS, 0);
         uint256 cap = _forwardCap();
         assertGt(cap, 0, "not vacuous: OTC can fill some");
         uint256 usdcIn = cap + 1_000e6;
@@ -537,6 +540,8 @@ contract VARQTest is ForkFixture {
         uint256 otcFt = caller.expand(id, -int256(cap), alice);
         uint256 supplyMid = ft.totalSupply();
         assertEq(supplyMid, supplyBefore, "the cap alone was all OTC: nothing minted");
+        // the desk is shut for the remainder: a dust fill after the book is at its floor would not be the remainder
+        core.setOtcPrices(id, 0, 0);
         uint256 restFt = caller.expand(id, -int256(usdcIn - cap), alice);
         assertGt(ft.totalSupply(), supplyMid, "the remainder minted: it ran through expansion");
         vm.revertToState(snap);
