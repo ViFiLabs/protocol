@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {AycFixture} from "test/Ayc.t.sol";
+import {BackingBound} from "test/BackingBound.sol";
+import {aycFrozenHeldOf} from "test/utils/AycViews.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {USDC_TO_WAD} from "src/MetaVifi.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+
+/// @notice A silent venue counts at its watermark, and the mark lets a watermark sit off live value: a
+/// fall that slack covers keeps its watermark, and opposite moves in one mark net. The gap between the
+/// watermark and the last trusted read is the most that a silent venue can hide, or book twice. These
+/// tests check that bound on a Base fork, and that the vault's NAV is the same once the venue answers
+/// as it is when the venue never fell silent.
+/// @dev Three venues hold 10,000 USDC each. The first gains and the second loses before one mark, so the
+/// mark nets them and leaves the first under its live value and the second over it. One venue then goes
+/// silent, a later real loss lands on another, and the silent venue answers again
+contract AYCSilentWatermarkTest is AycFixture {
+    struct Scenario {
+        uint256 gain; // the first venue's gain before the first mark, USDC 6 dp
+        uint256 loss; // the second venue's loss before the first mark, USDC 6 dp
+        uint256 silent; // the venue that falls silent, 0 to 2
+        uint256 hitSeed; // picks which of the other two venues takes the later loss
+        uint256 laterLoss; // the later real loss, USDC 6 dp
+    }
+
+    struct Outcome {
+        int256 gap; // booked claims minus real holdings, while the venue is silent
+        int256 bound; // the silent venue's watermark minus its last trusted read
+        uint256 nav; // the exit-value NAV once the venue answers and a mark runs
+        uint256 navL; // the spot NAV at the same point
+    }
+
+    uint256 internal constant VENUES = 3;
+    uint256 internal constant DEPOSIT = 10_000e6;
+    uint256 internal constant FREEZE_WINDOW = 7 days;
+    uint256 internal constant GAIN_CEILING = DEPOSIT * MAX_GAIN_BPS / 10_000; // the most a venue's value may show above its deposit
+    uint256 internal constant MAX_MOVE = DEPOSIT / 2; // a loss the float and the vault's other claims absorb
+
+    // The Cyfrin state: the first venue gains 1,000, the second loses 600, one mark nets them
+    uint256 internal constant POC_GAIN = 1_000e6;
+    uint256 internal constant POC_LOSS = 600e6;
+
+    FaultyAYCAdapter[VENUES] internal venues;
+    bytes32 internal id;
+
+    function setUp() public override {
+        super.setUp();
+        DataTypes.AdmissionParams memory params =
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_WINDOW);
+        for (uint256 i = 0; i < VENUES; i++) {
+            venues[i] = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+            _listAboveTheRamp(meta, address(venues[i]), params);
+        }
+        id = _createNgn();
+        for (uint256 i = 0; i < VENUES; i++) {
+            meta.deployIdle(address(venues[i]), DEPOSIT);
+        }
+    }
+
+    /// @dev The USDC the core holds, idle and in every venue. A venue's balance is its value whether or
+    /// not it answers
+    function _realHoldings() internal view returns (uint256 total) {
+        IERC20 usdc = IERC20(Addresses.USDC);
+        total = usdc.balanceOf(address(meta)) + adapter.valuationInUSDC();
+        for (uint256 i = 0; i < VENUES; i++) {
+            total += usdc.balanceOf(address(venues[i]));
+        }
+    }
+
+    function _booked() internal view returns (uint256) {
+        return BackingBound.mU(meta, _ids(id));
+    }
+
+    function _gap() internal view returns (int256) {
+        return int256(_booked()) - int256(_realHoldings());
+    }
+
+    function _watermarkMinusRead(uint256 venue, uint256 lastRead) internal view returns (int256) {
+        return int256(meta.aycMarked(address(venues[venue]))) - int256(lastRead);
+    }
+
+    /// @dev The first venue gains and the second loses, and one mark books the net
+    function _netTheTwoMoves(uint256 gain, uint256 loss) internal {
+        fundUSDC(address(venues[0]), IERC20(Addresses.USDC).balanceOf(address(venues[0])) + gain);
+        venues[1].lose(loss);
+        keeper.markYield();
+    }
+
+    function _passTheFreezeWindow() internal {
+        vm.warp(block.timestamp + FREEZE_WINDOW + 1);
+    }
+
+    /// @dev One run of a scenario. With `silence` unset the venue never falls silent and every other
+    /// step, mark and wait stays the same, so the two runs differ only by the silence
+    function _play(Scenario memory s, bool silence) internal returns (Outcome memory o) {
+        _netTheTwoMoves(s.gain, s.loss);
+
+        FaultyAYCAdapter silentVenue = venues[s.silent];
+        uint256 lastRead = silentVenue.valuationInUSDC();
+        if (silence) silentVenue.setUnreadable(true);
+        keeper.markYield(); // the first mark that sees the silence starts the freeze window
+        _passTheFreezeWindow();
+        if (silence) assertEq(aycFrozenHeldOf(meta), 0, "the price doors are open again");
+
+        venues[(s.silent + 1 + (s.hitSeed % 2)) % VENUES].lose(s.laterLoss);
+        keeper.markYield();
+        o.gap = _gap();
+        o.bound = _watermarkMinusRead(s.silent, lastRead);
+
+        if (silence) silentVenue.setUnreadable(false);
+        keeper.markYield();
+        o.nav = meta.nav();
+        o.navL = meta.navL();
+    }
+
+    /// @dev The bounds the fuzz draws from keep every loss inside what the float and the vault's other
+    /// claims absorb, so a mark never leaves a shortfall
+    function _scenario(uint256 gain, uint256 loss, uint256 silent, uint256 hitSeed, uint256 laterLoss)
+        internal
+        pure
+        returns (Scenario memory)
+    {
+        return Scenario({
+            gain: bound(gain, 0, GAIN_CEILING),
+            loss: bound(loss, 0, MAX_MOVE),
+            silent: bound(silent, 0, VENUES - 1),
+            hitSeed: hitSeed,
+            laterLoss: bound(laterLoss, 0, MAX_MOVE)
+        });
+    }
+
+    /// @dev Cyfrin's state as a scenario: the second venue (index 1) goes silent over its watermark
+    function _overMarked(uint256 laterLoss) internal pure returns (Scenario memory) {
+        return Scenario({gain: POC_GAIN, loss: POC_LOSS, silent: 1, hitSeed: 1, laterLoss: laterLoss});
+    }
+
+    /// @notice Over every pair of opposite moves, every silent venue, every later loss and every venue it
+    /// lands on, a silent venue hides no more than its watermark sits over its last read, and the NAV the
+    /// vault prices on once the venue answers is the NAV it would have had with no silence
+    function test_fuzz_silentVenue_hidesNoMoreThanItsWatermarkGapAndTheNavReturns(
+        uint256 gain,
+        uint256 loss,
+        uint256 silent,
+        uint256 hitSeed,
+        uint256 laterLoss
+    ) public {
+        Scenario memory s = _scenario(gain, loss, silent, hitSeed, laterLoss);
+
+        uint256 snapshot = vm.snapshotState();
+        Outcome memory withSilence = _play(s, true);
+        vm.revertToState(snapshot);
+        Outcome memory control = _play(s, false);
+
+        assertLe(withSilence.gap, withSilence.bound, "booked less real holdings exceeds the watermark gap");
+        assertEq(withSilence.nav, control.nav, "nav() differs from the run with no silence");
+        assertEq(withSilence.navL, control.navL, "navL() differs from the run with no silence");
+    }
+
+    /// @notice The bound is tight. A venue that sits over its last read by 600 hides a later loss of
+    /// that size in full, a smaller loss in full, and a larger one only up to the 600
+    function test_silentVenue_overMarkedHidesTheSmallerOfTheLaterLossAndTheGap() public {
+        uint256[8] memory losses = [uint256(0), 1, 300e6, 599_999_999, 600e6, 600_000_001, 1_000e6, MAX_MOVE];
+        uint256 snapshot = vm.snapshotState();
+        for (uint256 i = 0; i < losses.length; i++) {
+            Outcome memory o = _play(_overMarked(losses[i]), true);
+            assertEq(o.bound, int256(POC_LOSS), "the silent venue sits 600 over its last read");
+            assertEq(o.gap, int256(Math.min(losses[i], POC_LOSS)), "the hidden loss is the smaller of the two");
+            vm.revertToState(snapshot);
+            snapshot = vm.snapshotState();
+        }
+    }
+
+    /// @notice The first PoC, as a regression on the bound. The second venue's watermark sits 600 over its
+    /// last read. While it is silent a real 600 loss on the third venue goes unbooked: the claims exceed
+    /// the real holdings by the whole gap and by no more. The next mark after the venue answers books it
+    function test_PoC_overMarkedSilentVenueHidesALossUpToItsGap() public {
+        _netTheTwoMoves(POC_GAIN, POC_LOSS);
+        assertEq(_gap(), 0, "the claims equal the real holdings before the silence");
+        uint256 aUBefore = meta.aU();
+        uint256 navBefore = meta.nav();
+        uint256 navLBefore = meta.navL();
+        uint256 lastRead = venues[1].valuationInUSDC();
+
+        venues[1].setUnreadable(true);
+        keeper.markYield();
+        _passTheFreezeWindow();
+        assertEq(aycFrozenHeldOf(meta), 0, "the price doors are open again");
+        venues[2].lose(POC_LOSS);
+        keeper.markYield();
+
+        int256 bound = _watermarkMinusRead(1, lastRead);
+        assertGt(bound, 0, "the silent venue sits over its last read");
+        assertGt(_gap(), 0, "a real loss is unbooked");
+        assertLe(_gap(), bound, "the unbooked loss stays within the watermark gap");
+        assertEq(_gap(), bound, "the bound is tight in this state");
+        (,, bool lossMarked) = meta.vaultLiquidity();
+        assertTrue(lossMarked, "the vault sees no unbooked loss");
+        assertEq(meta.aU(), aUBefore, "the float does not move");
+        assertEq(meta.nav(), navBefore, "nav() still counts the loss");
+        assertEq(meta.navL(), navLBefore, "navL() still counts the loss");
+
+        venues[1].setUnreadable(false);
+        keeper.markYield();
+        assertEq(_gap(), 0, "the loss is booked once the venue answers");
+        assertEq(navBefore - meta.nav(), POC_LOSS * USDC_TO_WAD, "nav() falls by the real loss");
+        assertEq(navLBefore - meta.navL(), POC_LOSS, "navL() falls by the real loss");
+    }
+
+    /// @notice The second PoC, as a regression on the bound. The first venue's watermark sits 600 under
+    /// its last read. While it is silent the mark books the second venue's covered drop against the
+    /// float, so the claims fall below the real holdings by the gap and by no more. The drop goes back
+    /// into escrow when the venue answers, and the NAV returns
+    function test_PoC_underMarkedSilentVenueBooksADropUpToItsGapAndTheNavReturns() public {
+        _netTheTwoMoves(POC_GAIN, POC_LOSS);
+        uint256 holdings = _realHoldings();
+        uint256 aUBefore = meta.aU();
+        uint256 sUBefore = meta.currency(id).sU;
+        uint256 navBefore = meta.nav();
+        uint256 navLBefore = meta.navL();
+        int256 bound = _watermarkMinusRead(0, venues[0].valuationInUSDC());
+        assertLt(bound, 0, "the silent venue sits under its last read");
+        uint256 underBy = uint256(-bound);
+
+        venues[0].setUnreadable(true);
+        keeper.markYield(); // books the second venue's covered drop against the float
+        _passTheFreezeWindow();
+        keeper.markYield();
+
+        assertEq(_realHoldings(), holdings, "no real value moved");
+        assertGe(_gap(), bound, "the claims fall below the holdings by no more than the gap");
+        assertEq(_gap(), bound, "the bound is tight in this state");
+        assertEq(aUBefore - meta.aU(), underBy, "the float took the covered drop");
+        assertEq(navLBefore - meta.navL(), underBy, "navL() reads low by the gap");
+        assertLe(navBefore - meta.nav(), underBy * USDC_TO_WAD, "nav() reads low by no more than the gap");
+
+        venues[0].setUnreadable(false);
+        keeper.markYield();
+        assertEq(meta.currency(id).sU - sUBefore, underBy, "the drop is booked back into escrow");
+        assertEq(aUBefore - meta.aU(), underBy, "the float does not get it back");
+        assertEq(meta.navL(), navLBefore, "navL() returns");
+        assertEq(meta.nav(), navBefore, "nav() returns");
+    }
+}
