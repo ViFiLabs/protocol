@@ -39,7 +39,8 @@ library ExitMath {
         return Math.mulDiv(b - root, 1e18, 2 * pR);
     }
 
-    /// @notice The same root as optimalR, reporting a zero rate as ok == false instead of reverting
+    /// @notice The same root as optimalR, reporting a zero rate or a missing real root as ok == false instead of
+    /// reverting
     /// @dev For callers that must not revert on an exit that cannot be sized. Kept as its own copy of the maths
     /// so that optimalR, which the core inlines, stays byte for byte as it was. It still reverts on arithmetic
     /// overflow, as optimalR does, for inputs above about 3.4e38
@@ -47,7 +48,7 @@ library ExitMath {
     /// @param xR The vpAMM's redemption-token reserve, WAD
     /// @param yF The vpAMM's fiat reserve, WAD
     /// @param pR The protocol rate, fiat per redemption token, WAD
-    /// @return ok False when pR is zero
+    /// @return ok False when pR is zero or rounding left no real root
     /// @return r The redemption tokens, WAD; zero when ok is false
     function tryOptimalR(uint256 exitF, uint256 xR, uint256 yF, uint256 pR) internal pure returns (bool ok, uint256 r) {
         if (pR == 0) return (false, 0);
@@ -57,8 +58,9 @@ library ExitMath {
         uint256 b = exitF + yF + Math.mulDiv(pR, xR, 1e18);
         uint256 fourAC = 4 * Math.mulDiv(Math.mulDiv(pR, xR, 1e18), exitF, 1e18);
 
-        // b^2 is never below 4ac, so the difference cannot underflow
         uint256 bb = Math.mulDiv(b, b, 1e18);
+        // This cannot fire for inputs optimalR accepts; it stays so that this function never reverts here
+        if (bb < fourAC) return (false, 0);
 
         // Scale up by 1e18 before the square root so the result stays WAD.
         uint256 root = Math.sqrt((bb - fourAC) * 1e18);

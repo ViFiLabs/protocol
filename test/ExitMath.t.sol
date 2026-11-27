@@ -115,7 +115,7 @@ contract ExitMathTest is Test {
     }
 
     /// @dev The real root never goes missing for a nonzero rate: b^2 is never below 4ac before rounding and both
-    /// floors keep it so, which is why tryOptimalR has no missing-root branch
+    /// floors keep it so, which is why the missing-root guard in tryOptimalR does not fire here
     function test_fuzz_tryOptimalR_aNonzeroRateAlwaysSizes(uint256 exitF, uint256 xR, uint256 yF, uint256 pR)
         public
         view
