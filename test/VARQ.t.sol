@@ -435,8 +435,8 @@ contract VARQTest is ForkFixture {
         _assertVenueDraw(b, usdcOut);
     }
 
-    /// @dev A venue that cannot pay the shortfall reverts the exit by name, carrying the venue's
-    /// own reason. The Morpho vault is made to refuse `withdraw` the way a lent-out vault does.
+    /// @dev A venue that cannot pay the shortfall reverts the exit by name, carrying the first four bytes
+    /// of the venue's own reason. The Morpho vault is made to refuse `withdraw` the way a lent-out vault does.
     function test_contraction_revertsWhenTheVenueCannotPay() public {
         uint256 ftIn = _expandFor(VENUE_DRAW_EXPANSION);
         uint256 snap = vm.snapshotState();
@@ -448,7 +448,9 @@ contract VARQTest is ForkFixture {
         );
         vm.mockCallRevert(Addresses.MORPHO_PRIME_USDC, abi.encodeWithSelector(IERC4626.withdraw.selector), illiquid);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, keep, owed, illiquid));
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, keep, owed, abi.encodePacked(bytes4(illiquid)))
+        );
         caller.contract_(id, -int256(ftIn), alice);
     }
 

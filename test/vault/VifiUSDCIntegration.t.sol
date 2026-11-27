@@ -12,6 +12,8 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -323,6 +325,8 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         uint256 frictionCap = 10;
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 6_000e6);
+        // The fixture's empty Prime venue leaves, so six venues fit the registry's venue bound
+        core.delistAdapter(address(adapter));
         FaultyAYCAdapter[] memory venues = new FaultyAYCAdapter[](venueCount);
         uint256 perVenue = core.deployableFloat() / venueCount;
         for (uint256 i = 0; i < venueCount; i++) {
@@ -532,6 +536,23 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         core.deployIdle(address(first), DEPLOYED);
         assertEq(first.valuationInUSDC(), DEPLOYED, "fixture: the venue holds the deployed float");
         _assertEqualToTheCalls("with a funded venue");
+    }
+
+    /// @dev Venues that burn all their gas no longer stop the previews: each valuation read costs the read cap,
+    /// the burners add nothing to the quote, and the call finishes under the transaction gas cap
+    function test_previews_surviveVenuesThatBurnAllTheirGas() public {
+        core.deployIdle(address(first), DEPLOYED);
+        uint256 before_ = vault.previewDeposit(ASSETS);
+        for (uint256 i = 0; i < 3; i++) {
+            GasScriptedVenue burner = new GasScriptedVenue(address(core), Addresses.USDC);
+            _listAboveTheRamp(core, address(burner), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days));
+            core.deployIdle(address(burner), DEPLOYED / 4);
+            burner.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Burn, 0);
+        }
+        (bool ok, bytes memory ret) =
+            address(vault).call{gas: 16_777_216}(abi.encodeCall(vault.previewDeposit, (ASSETS)));
+        assertTrue(ok, "previewDeposit finishes with three burners listed");
+        assertEq(abi.decode(ret, (uint256)), before_, "the burners add nothing to the quote");
     }
 
     function test_previews_equalTheCallsWithAFundedPrimeVenue() public {

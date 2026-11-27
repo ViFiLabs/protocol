@@ -22,7 +22,7 @@ import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
-import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {AYC_READ_GAS, IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice The VifiKeeper entry the vault calls to mark AYC yield in a fresh lock
 interface IVifiKeeperMark {
@@ -475,7 +475,7 @@ contract VifiUSDC is
         uint256 count = IAYCRegistry(i_metaVifi).adapterCount();
         for (uint256 i = 0; i < count; i++) {
             address venue = IAYCRegistry(i_metaVifi).adapters(i);
-            try IBaseAYCAdapter(venue).valuationInUSDC() returns (uint256 live) {
+            try IBaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS}() returns (uint256 live) {
                 uint256 marked = IRealizer(i_metaVifi).aycMarked(venue);
                 if (live > marked) unmarked += live - marked;
             } catch {}

@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
+import {AYC_READ_GAS} from "src/interfaces/IBaseAYCAdapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
@@ -153,7 +154,7 @@ library WaterfallLib {
         // watermark because no future valuation can carry the remainder.
         bool empty;
         if (ctx.live == 0) {
-            try BaseAYCAdapter(ctx.venue).principal() returns (uint256 principal) {
+            try BaseAYCAdapter(ctx.venue).principal{gas: AYC_READ_GAS}() returns (uint256 principal) {
                 empty = principal == 0;
             } catch {}
         }

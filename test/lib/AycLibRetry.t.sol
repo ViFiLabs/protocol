@@ -23,8 +23,8 @@ contract AycLibRetryTest is Test {
     FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
 
-    bytes internal constant EXCEEDS_LIQUIDITY =
-        abi.encodeWithSignature("Error(string)", "FaultyAYCAdapter: exceeds liquidity cap");
+    // The reason a refusal carries is the first four bytes of the venue's revert, here the Error(string) selector
+    bytes internal constant EXCEEDS_LIQUIDITY = hex"08c379a0";
 
     function setUp() public {
         asset = new AdapterAssetMock();
@@ -170,9 +170,7 @@ contract AycLibRetryTest is Test {
 
         // The first ask: the part pull and then the full pull. The retry: the part pull only.
         _expectWithdrawals(first, 3);
-        _expectCannotPay(
-            30e6, CAP, abi.encodeWithSelector(Errors.AYCAdapter__WithdrawFrictionExceeded.selector, 70e6, 70e6 + 3)
-        );
+        _expectCannotPay(30e6, CAP, abi.encodePacked(Errors.AYCAdapter__WithdrawFrictionExceeded.selector));
         core.fund(CAP);
     }
 

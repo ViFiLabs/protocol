@@ -226,7 +226,9 @@ contract AYCWithdrawalFrictionFundingTest is Test {
             fullReason
         );
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, fullReason));
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(fullReason)))
+        );
         core.fund(1);
         assertEq(adapter.principal(), 10_000e6);
     }
@@ -237,7 +239,9 @@ contract AYCWithdrawalFrictionFundingTest is Test {
             address(adapter), abi.encodeWithSelector(adapter.withdrawExact.selector, 1, address(core)), reason
         );
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, reason));
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(reason)))
+        );
         core.fund(1);
     }
 }

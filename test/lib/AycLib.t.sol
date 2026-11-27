@@ -683,7 +683,7 @@ contract AycLibTest is Test {
                 MetaVifi.VenueCannotPay.selector,
                 CAP,
                 150e6,
-                abi.encodeWithSignature("Error(string)", "FaultyAYCAdapter: cannot pay")
+                hex"08c379a0" // the Error(string) selector, the first four bytes of the venue's revert
             )
         );
         core.fund(150e6);

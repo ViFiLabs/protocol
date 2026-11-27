@@ -11,7 +11,9 @@ interface ICustodian {
     /// @notice Pays USDC out of the float to the vault
     /// @dev Vault only. Reverts above the payable float or while the core is paused. A priced claim
     /// may receive one raw USDC unit less when that is the remaining unmarked valuation residue.
-    /// Venue rounding can also reduce payment when the free float cannot absorb it
+    /// Venue rounding can also reduce payment when the free float cannot absorb it. When idle USDC falls
+    /// short, the venues pay the rest, each call under a fixed gas cap; the call then reverts as a whole,
+    /// before any venue call, if the gas left is below what every venue call can use
     /// @param amount The USDC to pay, in USDC 6 dp
     /// @return delivered The USDC sent, after any unabsorbed rounding or tolerated residue
     function drawFloat(uint256 amount) external returns (uint256 delivered);

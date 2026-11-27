@@ -44,6 +44,8 @@ library Errors {
     error AYC__CapStepTooLarge(address venue, uint256 raise, uint256 bound);
     error AYC__CapStepTooSoon(address venue, uint256 nextAt);
     error AYC__VenueClosed(address venue);
+    error AYC__GasBelowFloor(uint256 available, uint256 required);
+    error AYC__TooManyVenues(uint256 max);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

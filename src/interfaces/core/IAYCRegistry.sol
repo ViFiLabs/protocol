@@ -45,7 +45,8 @@ interface IAYCRegistry {
     /// initial share of AUM; only the first listing in the core's life skips that bound. AUM is idle USDC
     /// plus the priced AYC total when the call runs, so a donation lifts the bound by its share of it. After
     /// listing only the cap moves, through stepAdapterCap. The adapter must report at most one raw USDC
-    /// unit of valuation rounding; the Curator verifies that bound against the venue implementation
+    /// unit of valuation rounding; the Curator verifies that bound against the venue implementation.
+    /// Reverts when the registry already holds the largest venue count that one transaction's gas can serve
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
     /// seconds (1 day to 30 days), and freeze window, in seconds (0 to the pause maximum)
@@ -100,7 +101,8 @@ interface IAYCRegistry {
     /// held in silent venues still inside their freeze window
     /// @dev Reads each venue's own valuation, which can be manipulated; never use it as a settlement
     /// price. A silent venue with principal counts at its last mark; an empty venue counts at zero.
-    /// The vault takes no deposits while frozenHeld is nonzero
+    /// A venue that needs more gas than its read cap is silent, so the call finishes with the caller's own
+    /// gas. The vault takes no deposits while frozenHeld is nonzero
     /// @return total The value, in USDC 6 dp
     /// @return unreadable The unreadable or stale venues, in payment order
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
