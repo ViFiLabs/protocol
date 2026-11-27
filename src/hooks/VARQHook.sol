@@ -136,6 +136,8 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// @dev Emits HookSwap with the swap's real amounts, ordered by currency, because the PoolManager's own
     /// Swap event reports zero here; indexers read volume from HookSwap, as for ssAMMHook. Both fee fields
     /// are zero: the fee is charged inside expansion and contraction.
+    /// @dev sqrtPriceLimitX96 is ignored: the hook zeroes the swap amount, so v4 never checks it. A
+    /// swapper's slippage protection must come from the router's minimum output or maximum input.
     function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         internal
         override
