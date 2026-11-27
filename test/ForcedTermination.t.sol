@@ -8,6 +8,7 @@ import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -83,7 +84,7 @@ abstract contract ForcedTerminationFixture is ForkFixture {
     function _openNgn() internal {
         id = _open("NGN");
         // Every idle dollar goes to the venue, so a venue loss is what opens the shortfall
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
     }
 
     // Admits a currency at 20 bps and records it for the books the helpers below sum
@@ -532,7 +533,7 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         vault.fulfillEpoch();
 
         // Sending the pending amount to the core marks the loss and releases the claim
-        fundUSDC(address(meta), pending);
+        fundUSDC(address(meta), _idle() + pending); // sets the balance, so the idle buffer floor stays
         assertTrue(_lossMarked(), "the loss is marked");
         assertGt(vault.maxRedeem(lp), 0, "the priced claim is payable again");
         uint256 claimable = vault.maxRedeem(lp);
@@ -608,7 +609,7 @@ contract ForcedTerminationTwoCurrenciesTest is ForcedTerminationFixture {
         vm.stopPrank();
         id = _open("NGN");
         second = _open("NGN2");
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
     }
 
     // What the ledger stages of the loss can absorb, summed over the live currencies, USDC (6 decimals)

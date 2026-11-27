@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {aycValueOf} from "test/utils/AycViews.sol";
+import {aycValueOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
@@ -349,9 +349,14 @@ contract VARQTest is ForkFixture {
         });
     }
 
-    /// @dev Deploys all idle USDC but `keep`, so an exit paying more than `keep` must draw the rest
-    /// from the venue.
-    function _deployAllBut(uint256 keep) internal {
+    /// @dev The exit that draws on the venue is sized above the buffer floor, which stays idle.
+    uint256 internal constant VENUE_DRAW_EXPANSION = 8_000e6;
+    uint256 internal constant OTC_DRAW_EXPANSION = 4_500e6;
+
+    /// @dev Deploys all idle USDC but the buffer floor and `extra`, so an exit paying more than the returned idle
+    /// balance must draw the rest from the venue.
+    function _deployAllBut(uint256 extra) internal returns (uint256 keep) {
+        keep = idleFloorOf(core) + extra;
         core.deployIdle(core.adapters(0), _usdc(address(core)) - keep);
         assertEq(_usdc(address(core)), keep, "idle is exactly what was kept");
     }
@@ -374,12 +379,11 @@ contract VARQTest is ForkFixture {
 
     /// @dev Exact-in with idle short: the payout is what the same exit pays with idle untouched.
     function test_contraction_exactInDrawsTheShortfallFromTheVenue() public {
-        uint256 ftIn = _expandFor(1_000e6);
+        uint256 ftIn = _expandFor(VENUE_DRAW_EXPANSION);
         uint256 snap = vm.snapshotState();
         uint256 expected = caller.contract_(id, -int256(ftIn), alice);
         vm.revertToState(snap);
-        uint256 keep = expected / 3;
-        _deployAllBut(keep);
+        uint256 keep = _deployAllBut(expected / 3);
         VenueDraw memory b = _venueDraw();
 
         uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
@@ -392,8 +396,8 @@ contract VARQTest is ForkFixture {
 
     /// @dev Exact-out with idle short: the recipient gets exactly the USDC asked for.
     function test_contraction_exactOutDrawsTheShortfallFromTheVenue() public {
-        _expandFor(1_000e6);
-        uint256 want = 100e6;
+        _expandFor(VENUE_DRAW_EXPANSION);
+        uint256 want = VENUE_DRAW_EXPANSION / 2;
         uint256 snap = vm.snapshotState();
         (uint256 expectedFtIn,) = caller.contractIO(id, int256(want), alice);
         vm.revertToState(snap);
@@ -412,7 +416,7 @@ contract VARQTest is ForkFixture {
     /// `ftIn` fills OTC and the payout is the OTC leg's own `usdcOut`, from the `OtcFilled` event.
     function test_otcReverse_drawsTheShortfallFromTheVenue() public {
         _useFeeCurrency();
-        uint256 ftIn = _expandFor(1_000e6);
+        uint256 ftIn = _expandFor(OTC_DRAW_EXPANSION);
         core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn
         _armReverse();
         uint256 snap = vm.snapshotState();
@@ -421,7 +425,7 @@ contract VARQTest is ForkFixture {
         (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
         vm.revertToState(snap);
         assertEq(filled, ftIn, "not vacuous: the whole request fills OTC");
-        _deployAllBut(otcUsdc / 2);
+        _deployAllBut(otcUsdc / 10);
         VenueDraw memory b = _venueDraw();
 
         uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
@@ -434,12 +438,11 @@ contract VARQTest is ForkFixture {
     /// @dev A venue that cannot pay the shortfall reverts the exit by name, carrying the venue's
     /// own reason. The Morpho vault is made to refuse `withdraw` the way a lent-out vault does.
     function test_contraction_revertsWhenTheVenueCannotPay() public {
-        uint256 ftIn = _expandFor(1_000e6);
+        uint256 ftIn = _expandFor(VENUE_DRAW_EXPANSION);
         uint256 snap = vm.snapshotState();
         uint256 owed = caller.contract_(id, -int256(ftIn), alice);
         vm.revertToState(snap);
-        uint256 keep = owed / 3;
-        _deployAllBut(keep);
+        uint256 keep = _deployAllBut(owed / 3);
         bytes memory illiquid = abi.encodeWithSignature(
             "ERC4626ExceededMaxWithdraw(address,uint256,uint256)", address(adapter), owed - keep, 0
         );

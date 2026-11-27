@@ -895,7 +895,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
         // The free float bears deposit rounding and the first-use buffer for a new valuation source.
-        _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount));
+        _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount, floatBufferFloor()));
     }
 
     /// @inheritdoc IRegistry
@@ -1304,13 +1304,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice The float a consumer other than the vault may take: maxDraw() less the reservation, floored at
     /// zero, USDC 6 dp
     /// @dev maxDraw() is vifiUSDC's own ceiling and includes the reservation, which exists for it. Manager fees,
-    /// new reservations and deployments are bounded here instead. ViFiLens.unreservedFloat is the public read
+    /// new reservations and deployableFloat are bounded here instead. A venue deposit is bounded by the idle
+    /// USDC floor, not by this. ViFiLens.unreservedFloat is the public read
     function unreservedFloat() internal view returns (uint256) {
         uint256 payableFloat = maxDraw();
         return payableFloat > aResU ? payableFloat - aResU : 0;
     }
 
-    /// @notice The buffer floor, USDC 6 dp: the slice of the float no deployment may take, 1% of navL()
+    /// @notice The buffer floor, USDC 6 dp, 1% of navL(). A venue deposit must leave at least this much idle
+    /// USDC, and a push to a hub must leave at least this much unreserved float
     /// @dev Reads navL(), which marks every vpAMM at its live price, so a swap moves this floor.
     /// ViFiLens.floatBufferFloor is the public read
     function floatBufferFloor() internal view returns (uint256) {

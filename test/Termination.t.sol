@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
-import {aycValueOf} from "test/utils/AycViews.sol";
+import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -414,14 +414,14 @@ contract TerminationTest is ForkFixture {
     /// establishes the same posture for the same reason.
     function _genesis(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         id = _fundedCurrency(buffer, currencyName, MINT_IN);
-        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
 
         DataTypes.Currency memory c = meta.currency(id);
         assertGt(c.qU, 0, "not vacuous: Q_U is a real bucket for the partition to collapse");
         assertGt(c.bU, 0, "not vacuous: B_U is a real bucket for the partition to leave alone");
         assertEq(c.hU, HUB_PUSH, "not vacuous: H_U is non-empty BEFORE the call, not just during it");
-        assertEq(_idle(), 0, "nothing idle, so the books are tight and the loss IS the residual");
-        assertEq(_mU(id), meta.aycMarked(address(adapter)), "M_U == the watermark with nothing idle");
+        assertEq(_idle(), idleFloorOf(meta), "only the buffer floor is idle, so the loss IS the residual");
+        assertEq(_mU(id), meta.aycMarked(address(adapter)) + _idle(), "M_U == the watermark plus the idle floor");
         assertGt(meta.aU(), 0, "not vacuous: A_U is non-empty, so the first stage of the claim is real");
     }
 
@@ -649,6 +649,15 @@ contract TerminationTest is ForkFixture {
         return Math.ceilDiv(meta.residualDepth(id) + meta.currency(id).zR, 1e12);
     }
 
+    /// @dev The vault draws the idle buffer floor back, so the venue is the only backing left. The floor binds
+    /// a deployment, not a draw.
+    function _drawIdle() internal {
+        uint256 idle = _idle();
+        vm.prank(lp);
+        meta.drawFloat(idle);
+        assertEq(_idle(), 0, "nothing is idle");
+    }
+
     /// @dev `Impairment.t.sol`'s `_repriceVenue`: moves the VAULT's share price, which is what a
     /// lending venue repricing actually is. The adapter's own arithmetic is untouched and still
     /// runs.
@@ -726,7 +735,7 @@ contract TerminationTest is ForkFixture {
     function _terminatedAndOneLive() internal returns (bytes32 dead, bytes32 live) {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
         // here would close the siblings this fixture exists to keep live. Declaring first, on a
@@ -745,7 +754,7 @@ contract TerminationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
         // here would close the siblings this fixture exists to keep live. Declaring first, on a
@@ -984,7 +993,7 @@ contract TerminationTest is ForkFixture {
     function test_forceTermination_closesEveryLiveEntryInOneCallWithoutReverting() public {
         bytes32 first = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 second = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = _ids(first, second);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -1062,7 +1071,7 @@ contract TerminationTest is ForkFixture {
     function test_realizeForLoss_closesAVfeImpairedAfterTheGaugesWereDrainedFlat() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = _ids(a, b);
 
         // Exactly the registry's whole capacity past the claim: the sweep drains every gauge and
@@ -1105,7 +1114,7 @@ contract TerminationTest is ForkFixture {
     function test_markYield_reportsWhatNothingCanAbsorbRatherThanReverting() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -1150,7 +1159,7 @@ contract TerminationTest is ForkFixture {
     function test_markYield_stepsOverATerminatedEntrysUserClaim() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), deployableIdleOf(meta));
 
         vm.prank(holder);
         meta.claimFiat(dead, fiat / 2);
@@ -1202,7 +1211,7 @@ contract TerminationTest is ForkFixture {
     function test_realizeForLoss_isNotBlockedByATerminatedEntrysUserClaim() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
         bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), deployableIdleOf(meta));
 
         vm.prank(holder);
         meta.claimFiat(dead, fiat / 2);
@@ -2981,7 +2990,7 @@ contract TerminationTest is ForkFixture {
         // The second VFE is what lets `unmet` outgrow a drained currency's whole capacity.
         bytes32 healthy = _openCurrency(ZETA_HALF, "NGN");
         _mintWithFee(healthy, MINT_IN);
-        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         _repriceVenue(0); // the venue is a total loss, so backing is nothing at all
 
         _close(drained);
@@ -3021,7 +3030,8 @@ contract TerminationTest is ForkFixture {
         _exitGenesisBook(meta, drained);
         DataTypes.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
-        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        _drawIdle();
         _repriceVenue(1); // the venue still returns one raw unit
 
         uint256 capacity = _capacity(drained);
@@ -3050,7 +3060,8 @@ contract TerminationTest is ForkFixture {
         _exitGenesisBook(meta, drained);
         DataTypes.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
-        meta.deployIdle(meta.adapters(0), IERC20(Addresses.USDC).balanceOf(address(meta)));
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        _drawIdle();
         _repriceVenue(0);
 
         uint256 capacity = _capacity(drained);
@@ -3099,7 +3110,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesEvenTheEntryStage3aAsksNothingOf() public {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         meta.exposed_forcedRemoveDepth(drained, _capacity(drained) * 1e12);
         bytes32[] memory ids = _ids(drained, funded);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
@@ -3146,7 +3157,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesTheVfesStage3aDrainedFlat() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -3959,7 +3970,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Real vault shares enter through a donor deposit. No protocol storage is changed.
     function _donateUnmarkedYield(uint256 yieldBps) internal returns (uint256 before) {
-        if (_idle() != 0) meta.deployIdle(meta.adapters(0), _idle());
+        if (_idle() > idleFloorOf(meta)) meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 donation = adapter.principal() * yieldBps / 10_000;
         fundUSDC(address(this), donation);
@@ -3968,14 +3979,20 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.aycMarked(address(adapter)), marked, "the donation leaves the watermark unchanged");
         before = aycValueOf(meta);
         assertGt(before, marked, "the venue has real unmarked yield");
-        assertEq(_idle(), 0, "the payout must reach the adapter");
+        assertEq(_idle(), idleFloorOf(meta), "only the buffer floor stays idle, so a larger payout reaches the adapter");
+        idleBeforePayout = _idle();
     }
+
+    /// @dev The idle USDC when the payout was asked for, which the payout draws on before the venue.
+    uint256 internal idleBeforePayout;
 
     function _assertYieldAfterPayout(bytes32 id, uint256 before, uint256 payout) internal view {
         uint256 gross = adapter.vault().previewRedeem(adapter.vault().balanceOf(address(adapter)));
         assertGt(payout, 0, "the caller received a real payout");
         assertApproxEqAbs(aycValueOf(meta), gross, 5, "remaining yield is not hidden by the ceiling");
-        assertApproxEqAbs(before - aycValueOf(meta), payout, 5, "only venue and basis rounding is friction");
+        // The buffer floor stays idle and pays first, so the venue pays only what exceeds it.
+        uint256 fromVenue = payout > idleBeforePayout ? payout - idleBeforePayout : 0;
+        assertApproxEqAbs(before - aycValueOf(meta), fromVenue, 5, "only venue and basis rounding is friction");
         assertLe(meta.aycMarked(address(adapter)), aycValueOf(meta));
         assertLe(_mU(id), _valueAum(), "the backing covers every bucket after the payout");
     }

@@ -6,6 +6,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
@@ -258,7 +259,7 @@ contract RealizationTest is ForkFixture {
     /// derivation in the file header is taken at.
     function _funded() internal returns (bytes32 id) {
         id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
     }
 
     /// @dev A fresh strengthening rate and a deep parked-book fixture leave more parked R
@@ -271,7 +272,7 @@ contract RealizationTest is ForkFixture {
         meta.deployHubToHeadroom(id, 1_250_000e6);
         _mockOracleRate(rateSource, id, 50e18);
         meta.exposed_unboundedAddDepth(id, 50_000e6);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
 
         DataTypes.Currency memory c = meta.currency(id);
         uint256 rate = _pR(meta, id);
@@ -347,7 +348,7 @@ contract RealizationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
         // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
         // large enough to open it for `dead` closes its siblings in the same call -- and this
@@ -779,7 +780,7 @@ contract RealizationTest is ForkFixture {
     function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         ids = new bytes32[](2);
         ids[0] = a;
         ids[1] = b;
@@ -792,7 +793,7 @@ contract RealizationTest is ForkFixture {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         c = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         ids = _ids(a, b, c);
     }
 
@@ -1048,7 +1049,7 @@ contract RealizationTest is ForkFixture {
         FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         _listAboveTheRamp(meta, address(healthy), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
         _fillFloat(10_000e6);
-        meta.deployIdle(address(healthy), 10_000e6);
+        meta.deployIdle(address(healthy), 9_000e6); // the extra float raises the buffer floor, so 1,000 stay idle
 
         uint256 healthyMark = meta.aycMarked(address(healthy));
         uint256 impairedMark = meta.aycMarked(address(adapter));
@@ -1289,7 +1290,7 @@ contract RealizationTest is ForkFixture {
     function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = b;
         ids[1] = a;

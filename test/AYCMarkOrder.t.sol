@@ -101,7 +101,8 @@ contract AycMarkOrderHarness {
     }
 
     function deploy(address venue, uint256 amount) external {
-        aU -= AycLib.deployIdle(registry, marked, i_usdc, venue, amount);
+        // This harness has no NAV, so it holds no idle floor.
+        aU -= AycLib.deployIdle(registry, marked, i_usdc, venue, amount, 0);
     }
 
     function closeVenue(address venue) external {

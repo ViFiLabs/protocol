@@ -20,7 +20,8 @@ interface IViFiLens {
     /// @return assets The minimum deployment buffer, in USDC 6 dp
     function bufferFloor() external view returns (uint256 assets);
 
-    /// @notice Returns the part of the float no deployment may take
+    /// @notice Returns the buffer floor: the idle USDC a venue deposit must leave, and the unreserved float a hub
+    /// push must leave
     /// @dev One percent of the vault's NAV, which reads each currency's vpAMM price, so a swap moves it. A
     /// deployment limit, not a settlement price or a redemption limit
     /// @return assets The amount, in USDC 6 dp

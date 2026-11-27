@@ -10,6 +10,9 @@ contract AycLibHarness {
     mapping(address => uint256) public aycMarked;
     IERC20 internal immutable i_usdc;
 
+    /// @dev The idle USDC floor the harness hands the library; zero until a test sets it.
+    uint256 public bufferFloor;
+
     /// @dev The library does not check the compiled ramp ranges; the core's constructor does.
     constructor(IERC20 _usdc, DataTypes.RampParams memory _ramp) {
         i_usdc = _usdc;
@@ -37,13 +40,17 @@ contract AycLibHarness {
         AycLib.delistAdapter(registry, aycMarked, venue);
     }
 
+    function setBufferFloor(uint256 floor) external {
+        bufferFloor = floor;
+    }
+
     /// @dev Test-only: isolates the watermark from the venue's own principal and value.
     function setMarked(address venue, uint256 value) external {
         aycMarked[venue] = value;
     }
 
     function deployIdle(address venue, uint256 amount) external returns (uint256) {
-        return AycLib.deployIdle(registry, aycMarked, i_usdc, venue, amount);
+        return AycLib.deployIdle(registry, aycMarked, i_usdc, venue, amount, bufferFloor);
     }
 
     function fund(uint256 amount) external returns (uint256) {

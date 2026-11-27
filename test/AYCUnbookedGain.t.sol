@@ -7,7 +7,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
@@ -113,6 +113,7 @@ contract UnbookedGainTest is ForkFixture {
     MockERC4626 internal secondVault;
     ERC4626Adapter internal first;
     ERC4626Adapter internal second;
+    uint256 internal keptIdle;
 
     function setUp() public override {
         _core();
@@ -121,7 +122,10 @@ contract UnbookedGainTest is ForkFixture {
         first = _list(firstVault, 500_000e6);
         second = _list(secondVault, 22_000e6);
         meta.deployIdle(address(second), 22_000e6);
-        meta.deployIdle(address(first), USDC.balanceOf(address(meta)));
+        // The core keeps its buffer floor idle, so the first venue takes every other idle dollar. A payout then
+        // draws on that idle USDC before it reaches the second venue.
+        meta.deployIdle(address(first), USDC.balanceOf(address(meta)) - meta.navL() / BUFFER_FLOOR_DIVISOR);
+        keptIdle = USDC.balanceOf(address(meta));
 
         // The second venue earns 1,000 USDC that no mark has booked yet.
         MockUSDC(Addresses.USDC).mint(address(secondVault), 1_000e6);
@@ -149,7 +153,7 @@ contract UnbookedGainTest is ForkFixture {
     /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 500, and that
     /// is all the next mark books. The other 500 arrived in the core as USDC and is never booked
     function test_pullAboveTheWatermarkBooksTheWholeGainOnce() public {
-        uint256 exit = 22_500e6;
+        uint256 exit = 22_500e6 + keptIdle; // the idle USDC pays first, so the venue is asked for 22,500
         console.log("watermark before (raw)", meta.aycMarked(address(second)));
         console.log("value before (raw)", second.valuationInUSDC());
         uint256 escrowBefore = _escrow();
@@ -170,7 +174,7 @@ contract UnbookedGainTest is ForkFixture {
     }
 
     function test_pendingGainWaitsWhenAnotherVenueIsSilentAtTheMark() public {
-        uint256 exit = 22_500e6;
+        uint256 exit = 22_500e6 + keptIdle;
         uint256 escrowBefore = _escrow();
         holder.contract_(id, int256(exit), address(holder));
 
