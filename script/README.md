@@ -543,18 +543,24 @@ one small trade each way through the chain's stock Universal Router and record t
 are wired for that currency, end to end.
 
 - Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
-- Quote with the chain's `V4Quoter.quoteExactInput` over the same path. Do not pass the quote itself as
-  `amountOutMinimum`: a quote read from a manipulated pool approves its own price. Derive the minimum
-  from the oracle rate and a slippage limit you set first.
+- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
+  Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
+  trading transaction: a quote read from a pool that someone moved earlier in the block approves its
+  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate
+  plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
+  rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
   TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
   exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
 
-Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: the output
-is exact and the input is rounded up, at most a few raw units over the least (D120).
+Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
+`amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
+output is exact and the input is rounded up, at most a few raw units over the least (D120).
 
 ## Integrator notes
 
+- Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
+  oracle rate. See the smoke test above.
 - Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the
   PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
   holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
