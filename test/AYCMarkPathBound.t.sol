@@ -4,7 +4,8 @@ pragma solidity 0.8.30;
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN, IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -27,15 +28,14 @@ contract MarkPathDepositor {
     }
 }
 
-/// @notice The paths users take to the mark, on the real core, keeper and vault, with the largest venue set the
-/// bound admits at the default caps (two venues) and every venue spending its full caps in every read: valuation
-/// answering after almost its cap, price time burning its cap and failing, principal spending almost its cap, which
-/// is three capped calls each time a venue is read. The vault runs the launch fees (25 bps entry and exit) and the
-/// first epoch is one the float cannot fund in one call, the heaviest path: the vault reads every venue twice before
-/// the mark and twice after it (the float reservation and the fee booking), and the mark's floor check sits six
-/// frames below the vault's entry. Each path must complete at the transaction's gas cap, through the three relay
-/// frames a smart account may add. Needs no RPC
-contract AYCMarkPathBoundTest is ForkFixture {
+/// @notice The paths users take to the mark, on the real core, keeper and vault, with a venue set the bound admits
+/// and every venue spending its full caps in every read: valuation answering after almost its cap, price time
+/// burning its cap and failing, principal spending almost its cap, which is three capped calls each time a venue is
+/// read. The vault runs the launch fees (25 bps entry and exit) and the first epoch is one the float cannot fund in
+/// one call, the heaviest path: the vault reads every venue twice before the mark and twice after it (the float
+/// reservation and the fee booking), and the mark's floor check sits six frames below the vault's entry. Each path
+/// must complete at the transaction's gas cap, through the three relay frames a smart account may add. Needs no RPC
+abstract contract AYCMarkPathBase is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216;
     // The 21,000 a transaction costs and the calldata of the largest call here, at most 16 gas a byte
     uint256 internal constant TX_EXTRA = 21_000 + 400 * 16;
@@ -48,15 +48,24 @@ contract AYCMarkPathBoundTest is ForkFixture {
     uint256 internal constant REQUEST = 399_000e18;
     // Two reads before the mark, the mark, two reads after it
     uint64 internal constant VALUATIONS_PER_PATH = 5;
-    uint256 internal constant ADMITTED = 2;
-    // The largest read cap one of the two venues can be raised to, the other at the default
-    uint256 internal constant LARGEST_RAISE = 685_813;
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
     GasScriptedVenue[] internal venues;
     bytes32 internal id;
     address internal buyer = makeAddr("markPathBuyer");
+
+    /// @dev How many venues the set lists
+    function _venueCount() internal pure virtual returns (uint256);
+
+    /// @dev The read gas cap of the venue at index i
+    function _readCap(uint256 i) internal pure virtual returns (uint256);
+
+    /// @dev The withdrawal gas cap of the venue at index i
+    function _writeCap(uint256 i) internal pure virtual returns (uint256);
+
+    /// @dev The largest read cap the first venue can be raised to with the others at their caps
+    function _largestRaise() internal pure virtual returns (uint256);
 
     function setUp() public virtual override {
         vm.chainId(Addresses.BASE);
@@ -107,13 +116,11 @@ contract AYCMarkPathBoundTest is ForkFixture {
         fundUSDC(buyer, 1_000_000e6);
         vm.prank(buyer);
         IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
-        for (uint256 i = 0; i < ADMITTED; i++) {
+        for (uint256 i = 0; i < _venueCount(); i++) {
             GasScriptedVenue v = new GasScriptedVenue(address(meta), Addresses.USDC);
             // No freeze window, so a venue that falls silent does not close the vault
             _listAboveTheRamp(
-                meta,
-                address(v),
-                DataTypes.AdmissionParams(EACH, 2_000, 21 days, 0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                meta, address(v), DataTypes.AdmissionParams(EACH, 2_000, 21 days, 0, _readCap(i), _writeCap(i))
             );
             meta.deployIdle(address(v), EACH);
             venues.push(v);
@@ -251,7 +258,8 @@ contract AYCMarkPathBoundTest is ForkFixture {
         uint256 mark = _least(_markOk);
         _fulfilUnfunded();
         uint256 dep = _least(_depositOk);
-        console.log("least gas, two venues at their full caps: deposit", dep);
+        console.log("least gas, venues", venues.length);
+        console.log("  deposit", dep);
         console.log("  fulfillEpoch", ful);
         console.log("  markYield", mark);
         assertLe(dep + TX_EXTRA, TX_GAS);
@@ -262,7 +270,7 @@ contract AYCMarkPathBoundTest is ForkFixture {
     /// @dev One venue raised to the largest read cap the bound allows with the other at the default: deposit and
     /// fulfillEpoch still fit through three relay frames with every venue at its full caps
     function test_raiseToTheLargestAdmittedCap_thenTheVaultPathsStillFit() public {
-        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, LARGEST_RAISE, AYC_KEEP_GAS_CAP);
+        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, _largestRaise(), AYC_KEEP_GAS_CAP);
         _fullCaps();
         assertTrue(_viaRelays(address(vault), abi.encodeCall(vault.fulfillEpoch, ()), 3, TX_GAS - TX_EXTRA));
         _fulfilUnfunded();
@@ -271,7 +279,7 @@ contract AYCMarkPathBoundTest is ForkFixture {
 
     function test_raisePastTheLargestAdmittedCap_isRefused() public {
         vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
-        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, LARGEST_RAISE + 1, AYC_KEEP_GAS_CAP);
+        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, _largestRaise() + 1, AYC_KEEP_GAS_CAP);
     }
 
     /// @dev The audit's first case, a read cap of 992,146 that the old bound accepted next to nine other venues, is
@@ -282,10 +290,50 @@ contract AYCMarkPathBoundTest is ForkFixture {
     }
 
     /// @dev The audit's second case: two venues doubled, which the old bound said fits and which did not fit through
-    /// three frames. The second doubling is refused
+    /// three frames. The first doubling is accepted and the second is refused
     function test_twoVenuesDoubled_theSecondDoublingIsRefused() public {
-        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, 2 * AYC_READ_GAS_MIN, 2 * AYC_WRITE_GAS_MIN);
+        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(0), 2 * _writeCap(0));
         vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
-        meta.stepAdapterCap(address(venues[1]), AYC_KEEP_EXPOSURE_CAP, 2 * AYC_READ_GAS_MIN, 2 * AYC_WRITE_GAS_MIN);
+        meta.stepAdapterCap(address(venues[1]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(1), 2 * _writeCap(1));
+    }
+}
+
+/// @notice The launch set: Morpho Prime and sUSDS at the caps of `config.toml` and three more venues at the sUSDS
+/// caps, five venues, the registry's limit
+contract AYCMarkPathLaunchSetTest is AYCMarkPathBase {
+    function _venueCount() internal pure override returns (uint256) {
+        return 5;
+    }
+
+    function _readCap(uint256 i) internal pure override returns (uint256) {
+        return i == 0 ? 270_000 : 90_000;
+    }
+
+    function _writeCap(uint256 i) internal pure override returns (uint256) {
+        return i == 0 ? 660_000 : 280_000;
+    }
+
+    function _largestRaise() internal pure override returns (uint256) {
+        return 618_313;
+    }
+}
+
+/// @notice Two venues at the caps most suites use (300,000 gas for reads, 750,000 for withdrawals), the heaviest
+/// pair the bound admits at those caps
+contract AYCMarkPathBoundTest is AYCMarkPathBase {
+    function _venueCount() internal pure override returns (uint256) {
+        return 2;
+    }
+
+    function _readCap(uint256) internal pure override returns (uint256) {
+        return TEST_READ_GAS;
+    }
+
+    function _writeCap(uint256) internal pure override returns (uint256) {
+        return TEST_WRITE_GAS;
+    }
+
+    function _largestRaise() internal pure override returns (uint256) {
+        return 685_813;
     }
 }

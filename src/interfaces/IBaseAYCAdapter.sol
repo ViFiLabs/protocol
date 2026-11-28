@@ -9,18 +9,17 @@ uint256 constant AYC_ROUNDING_UNIT = 1;
 uint256 constant AYC_WITHDRAW_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
 // A deposit may credit this many raw units less than it sends. Morpho Prime loses at most one, sUSDS at most two.
 uint256 constant AYC_DEPOSIT_FRICTION_MAX = AYC_ROUNDING_UNIT + 1;
-// The least gas the core may forward to a venue read, and the gas the launch venue gets. The heaviest measured
-// cold read, Morpho Prime's valuation at 145,515 gas, is under half of it. A venue that needs more reads as
-// silent until the Curator raises its cap.
-uint256 constant AYC_READ_GAS_MIN = 300_000;
-// The most gas a venue read may be given: four times the floor, so a venue that grows heavier has room to be
-// raised, and the venue set must still fit one transaction.
+// The least gas the core may forward to a venue read. A listing names each venue's own cap, about twice the heaviest
+// cold read the venue was measured to make, so a lighter venue than the launch venues needs room below theirs. A
+// venue that needs more than its cap reads as silent until the Curator raises it.
+uint256 constant AYC_READ_GAS_MIN = 50_000;
+// The most gas a venue read may be given. A venue that grows heavier has room to be raised, and the venue set must
+// still fit one transaction.
 uint256 constant AYC_READ_GAS_MAX = 1_200_000;
-// The least gas the core may forward to a venue's exact withdrawal, which reads the venue's value twice, and the
-// gas the launch venue gets. The heaviest measured cold withdrawal, Morpho Prime at 364,173 gas, is under half
-// of it. A venue that needs more refuses until the Curator raises its cap.
-uint256 constant AYC_WRITE_GAS_MIN = 750_000;
-// The most gas a venue's exact withdrawal may be given: four times the floor.
+// The least gas the core may forward to a venue's exact withdrawal, which reads the venue's value twice. A venue
+// that needs more than its cap refuses until the Curator raises it.
+uint256 constant AYC_WRITE_GAS_MIN = 150_000;
+// The most gas a venue's exact withdrawal may be given.
 uint256 constant AYC_WRITE_GAS_MAX = 3_000_000;
 
 /// @notice Interface for an AYC venue adapter: the core deposits USDC into a yield venue through it and

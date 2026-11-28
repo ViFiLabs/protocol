@@ -17,8 +17,20 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @dev Foundry cannot call `internal` library functions directly, so the network config, the
 /// resolver and the currency file's chain tables are reached through this thin wrapper.
 contract NetworkConfigWrapper {
-    function admissionParams(string memory toml) external pure returns (DataTypes.AdmissionParams memory) {
-        return Deploy.resolveAdmissionParams(toml);
+    function admissionParams(string memory toml, uint256 chainId, address venue)
+        external
+        view
+        returns (DataTypes.AdmissionParams memory)
+    {
+        return Deploy.resolveAdmissionParams(toml, chainId, venue);
+    }
+
+    function readGas(string memory toml, uint256 chainId, address venue) external view returns (uint256) {
+        return Deploy.resolveReadGas(toml, chainId, venue);
+    }
+
+    function writeGas(string memory toml, uint256 chainId, address venue) external view returns (uint256) {
+        return Deploy.resolveWriteGas(toml, chainId, venue);
     }
 
     function networkConfig(uint256 chainId) external pure returns (Deploy.NetworkConfig memory) {
@@ -399,34 +411,54 @@ contract NetworkConfigTest is Test {
     /*                    AYC admission params                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    uint256 internal constant GAS_CHAIN = 8453;
+    address internal constant GAS_VENUE = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
+    // The venue address in lowercase hex, as the row's key spells it
+    string internal constant GAS_VENUE_KEY = "0xbeef0e0834849acc03f0089f01f4f1eeb06873c9";
+
+    function _admission(string memory body) internal view returns (DataTypes.AdmissionParams memory) {
+        return wrapper.admissionParams(body, GAS_CHAIN, GAS_VENUE);
+    }
+
+    function _gasRow(string memory readGas, string memory writeGas) internal pure returns (string memory) {
+        return string.concat("\n[ayc.gas.8453.", GAS_VENUE_KEY, "]\nread_gas = ", readGas, "\nwrite_gas = ", writeGas);
+    }
+
     function test_resolveAdmissionParams_readsQuotedUsdcCapAndZeroGainCeiling() public view {
-        DataTypes.AdmissionParams memory params = wrapper.admissionParams(
-            '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400\nfreeze_window = 86400\nread_gas = 300000\nwrite_gas = 750000'
+        DataTypes.AdmissionParams memory params = _admission(
+            string.concat(
+                '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400\nfreeze_window = 86400',
+                _gasRow("270000", "660000")
+            )
         );
         assertEq(params.exposureCap, 25_000e6);
         assertEq(params.maxGainBps, 0);
         assertEq(params.maxAge, 21 days);
         assertEq(params.freezeWindow, 1 days);
-        assertEq(params.readGas, AYC_READ_GAS_MIN);
-        assertEq(params.writeGas, AYC_WRITE_GAS_MIN);
+        assertEq(params.readGas, 270_000);
+        assertEq(params.writeGas, 660_000);
     }
 
     function test_resolveAdmissionParams_acceptsZeroCapAndRefusesOutOfRangeGain() public {
-        DataTypes.AdmissionParams memory params = wrapper.admissionParams(
-            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400\nfreeze_window = 0\nread_gas = 300000\nwrite_gas = 750000"
+        DataTypes.AdmissionParams memory params = _admission(
+            string.concat(
+                "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400\nfreeze_window = 0",
+                _gasRow("270000", "660000")
+            )
         );
         assertEq(params.exposureCap, 0);
         assertEq(params.maxGainBps, 10_000);
         vm.expectRevert(bytes("max_gain_bps"));
-        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001\nmax_age = 1814400");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001\nmax_age = 1814400");
     }
 
     function test_resolveAdmissionParams_acceptsMaxAgeBounds() public view {
-        DataTypes.AdmissionParams memory minimum = wrapper.admissionParams(
-            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0\nread_gas = 300000\nwrite_gas = 750000"
+        string memory row = _gasRow("270000", "660000");
+        DataTypes.AdmissionParams memory minimum = _admission(
+            string.concat("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0", row)
         );
-        DataTypes.AdmissionParams memory maximum = wrapper.admissionParams(
-            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 0\nread_gas = 300000\nwrite_gas = 750000"
+        DataTypes.AdmissionParams memory maximum = _admission(
+            string.concat("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 0", row)
         );
         assertEq(minimum.maxAge, 1 days);
         assertEq(maximum.maxAge, 30 days);
@@ -434,35 +466,77 @@ contract NetworkConfigTest is Test {
 
     function test_resolveAdmissionParams_refusesMaxAgeOutsideRange() public {
         vm.expectRevert(bytes("max_age"));
-        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 0");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 0");
         vm.expectRevert(bytes("max_age"));
-        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86399");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86399");
         vm.expectRevert(bytes("max_age"));
-        wrapper.admissionParams("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592001");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592001");
     }
 
-    /// @dev The gas caps are read from the config and refused outside the compiled range, at both ends
+    /// @dev The gas caps are read from the venue's row and refused outside the compiled range, at both ends
     function test_resolveAdmissionParams_readsAndRangeChecksTheGasCaps() public {
         string memory head = "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0";
-        DataTypes.AdmissionParams memory top =
-            wrapper.admissionParams(string.concat(head, "\nread_gas = 1200000\nwrite_gas = 3000000"));
+        DataTypes.AdmissionParams memory top = _admission(string.concat(head, _gasRow("1200000", "3000000")));
         assertEq(top.readGas, AYC_READ_GAS_MAX);
         assertEq(top.writeGas, AYC_WRITE_GAS_MAX);
+        DataTypes.AdmissionParams memory bottom = _admission(string.concat(head, _gasRow("50000", "150000")));
+        assertEq(bottom.readGas, AYC_READ_GAS_MIN);
+        assertEq(bottom.writeGas, AYC_WRITE_GAS_MIN);
         vm.expectRevert(bytes("read_gas"));
-        wrapper.admissionParams(string.concat(head, "\nread_gas = 299999\nwrite_gas = 750000"));
+        _admission(string.concat(head, _gasRow("49999", "660000")));
         vm.expectRevert(bytes("read_gas"));
-        wrapper.admissionParams(string.concat(head, "\nread_gas = 1200001\nwrite_gas = 750000"));
+        _admission(string.concat(head, _gasRow("1200001", "660000")));
         vm.expectRevert(bytes("write_gas"));
-        wrapper.admissionParams(string.concat(head, "\nread_gas = 300000\nwrite_gas = 749999"));
+        _admission(string.concat(head, _gasRow("270000", "149999")));
         vm.expectRevert(bytes("write_gas"));
-        wrapper.admissionParams(string.concat(head, "\nread_gas = 300000\nwrite_gas = 3000001"));
-        // A missing key parses to nothing and reverts in the parser
-        vm.expectRevert();
-        wrapper.admissionParams(head);
+        _admission(string.concat(head, _gasRow("270000", "3000001")));
+    }
+
+    /// @dev Each venue has its own row: two venues in one file resolve to their own caps, and a venue with no row,
+    /// on this chain or another, is refused by name
+    function test_resolveGas_eachVenueHasItsOwnRow() public {
+        string memory toml = string.concat(
+            _gasRow("270000", "660000"),
+            "\n[ayc.gas.8453.0x5875eee11cf8398102fdad704c9e96607675467a]\nread_gas = 90000\nwrite_gas = 280000"
+        );
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, GAS_VENUE), 270_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, GAS_VENUE), 660_000);
+        address susds = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 90_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 280_000);
+        vm.expectRevert(bytes("read_gas: no row for this venue"));
+        wrapper.readGas(toml, GAS_CHAIN, address(0x1234));
+        vm.expectRevert(bytes("write_gas: no row for this venue"));
+        wrapper.writeGas(toml, GAS_CHAIN, address(0x1234));
+        vm.expectRevert(bytes("read_gas: no row for this venue"));
+        wrapper.readGas(toml, 84532, GAS_VENUE);
     }
 
     function test_resolveAdmissionParams_refusesMissingCap() public {
         vm.expectRevert();
-        wrapper.admissionParams("[ayc]\nmax_gain_bps = 2000\nmax_age = 1814400");
+        _admission("[ayc]\nmax_gain_bps = 2000\nmax_age = 1814400");
+    }
+
+    /// @dev The committed rows: each launch venue's caps are twice its heaviest measured call rounded up to the next
+    /// 10,000, measured on Base at block 63,350,733 (Prime: read 130,851, withdrawal 325,746; sUSDS: read 44,978,
+    /// withdrawal 139,803), inside the compiled range and not lower than the venue needs
+    function test_configToml_eachLaunchVenueHasTwiceItsMeasuredUse() public view {
+        string memory toml = vm.readFile("config.toml");
+        address prime = Addresses.MORPHO_PRIME_USDC;
+        address susds = Addresses.SUSDS;
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 130_851));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 325_746));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 44_978));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 139_803));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 270_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 660_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 90_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 280_000);
+        // The Base Sepolia test venue is listed there too
+        wrapper.readGas(toml, 84532, 0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5);
+    }
+
+    function _upTo10k(uint256 x) internal pure returns (uint256) {
+        return (x + 9_999) / 10_000 * 10_000;
     }
 }

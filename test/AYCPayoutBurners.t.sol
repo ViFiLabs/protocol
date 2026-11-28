@@ -4,7 +4,8 @@ pragma solidity 0.8.30;
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN, IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -47,7 +48,7 @@ contract AYCPayoutBurnersTest is ForkFixture {
             _listAboveTheRamp(
                 meta,
                 address(venues[i]),
-                DataTypes.AdmissionParams(EACH, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                DataTypes.AdmissionParams(EACH, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
             );
             meta.deployIdle(address(venues[i]), EACH);
         }
@@ -66,10 +67,10 @@ contract AYCPayoutBurnersTest is ForkFixture {
     }
 
     function _fullCostBurner(GasScriptedVenue v) internal {
-        v.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
-        v.script(IBaseAYCAdapter.withdrawableNow.selector, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
+        v.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 15_000);
+        v.script(IBaseAYCAdapter.withdrawableNow.selector, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 15_000);
         v.script(
-            IBaseAYCAdapter.withdrawExact.selector, GasScriptedVenue.Mode.SpendThenFriction, AYC_WRITE_GAS_MIN - 15_000
+            IBaseAYCAdapter.withdrawExact.selector, GasScriptedVenue.Mode.SpendThenFriction, TEST_WRITE_GAS - 15_000
         );
     }
 

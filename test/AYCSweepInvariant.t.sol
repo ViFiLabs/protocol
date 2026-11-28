@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -76,7 +76,7 @@ contract AYCSweepHandler is Test {
         address venue = address(venues[venueSeed % 2]);
         if (isListed(venue)) return;
         try core.listAdapter(
-            venue, DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            venue, DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         ) {}
             catch {}
     }
@@ -106,7 +106,7 @@ contract AYCSweepInvariantTest is Test {
             venues[i] = new FaultyAYCAdapter(address(core), address(asset));
             core.listAdapter(
                 address(venues[i]),
-                DataTypes.AdmissionParams(100e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                DataTypes.AdmissionParams(100e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
             );
         }
         handler = new AYCSweepHandler(asset, core, venues, CORE_SEED);

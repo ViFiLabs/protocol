@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -26,9 +26,8 @@ contract BaseAYCAdapterTest is Test {
     }
 
     function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory) {
-        return DataTypes.AdmissionParams(
-            type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
-        );
+        return
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS);
     }
 
     function _deposit(uint256 amount) internal {

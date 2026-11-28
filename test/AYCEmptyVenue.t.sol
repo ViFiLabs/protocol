@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -123,7 +123,7 @@ contract VifiUSDCAycLossTest is Test {
 
         venue = new LossyAYCAdapter(address(core), address(usdc));
         core.listAdapter(
-            address(venue), DataTypes.AdmissionParams(40e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(venue), DataTypes.AdmissionParams(40e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
 
         usdc.mint(lp, 101e6);
@@ -136,8 +136,7 @@ contract VifiUSDCAycLossTest is Test {
         vm.prank(lp);
         vault.deposit(100e6, lp);
         core.listAdapter(
-            address(healthy),
-            DataTypes.AdmissionParams(5e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(healthy), DataTypes.AdmissionParams(5e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(venue), 40e6);
         core.deployIdle(address(healthy), 5e6);
@@ -176,8 +175,7 @@ contract VifiUSDCAycLossTest is Test {
         vm.prank(lp);
         vault.deposit(100e6, lp);
         core.listAdapter(
-            address(healthy),
-            DataTypes.AdmissionParams(5e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(healthy), DataTypes.AdmissionParams(5e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(venue), 40e6);
         core.deployIdle(address(healthy), 5e6);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycFixture} from "test/Ayc.t.sol";
@@ -53,7 +53,7 @@ contract AYCSilentWatermarkTest is AycFixture {
     function setUp() public override {
         super.setUp();
         DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(
-            100_000e6, MAX_GAIN_BPS, MAX_PRICE_AGE, FREEZE_WINDOW, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
+            100_000e6, MAX_GAIN_BPS, MAX_PRICE_AGE, FREEZE_WINDOW, TEST_READ_GAS, TEST_WRITE_GAS
         );
         // Two default-cap venues are the most a listing admits, so the fixture's Sky venue leaves
         meta.delistAdapter(address(adapter));

@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AYC_KEEP_EXPOSURE_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {AYC_RAISE_ROOM_FACTOR} from "src/lib/AycLib.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -126,9 +126,7 @@ contract AYCGasRelayFramesTest is ForkFixture {
             GasScriptedVenue v = new GasScriptedVenue(address(meta), Addresses.USDC);
             venues.push(v);
             _listAboveTheRamp(
-                meta,
-                address(v),
-                DataTypes.AdmissionParams(each, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                meta, address(v), DataTypes.AdmissionParams(each, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
             );
             meta.deployIdle(address(v), each);
         }
@@ -200,8 +198,8 @@ contract AYCGasRelayFramesTest is ForkFixture {
             meta.stepAdapterCap(
                 address(venues[i]),
                 AYC_KEEP_EXPOSURE_CAP,
-                AYC_RAISE_ROOM_FACTOR * AYC_READ_GAS_MIN,
-                AYC_RAISE_ROOM_FACTOR * AYC_WRITE_GAS_MIN
+                AYC_RAISE_ROOM_FACTOR * TEST_READ_GAS,
+                AYC_RAISE_ROOM_FACTOR * TEST_WRITE_GAS
             );
             _assertReachesTheVenues();
             for (uint256 k = 0; k <= RELAYS; k++) {
@@ -217,7 +215,7 @@ contract AYCGasRelayFramesTest is ForkFixture {
         GasScriptedVenue third = new GasScriptedVenue(address(meta), Addresses.USDC);
         vm.expectPartialRevert(Errors.AYC__NoRaiseRoom.selector);
         meta.listAdapter(
-            address(third), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(third), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 }

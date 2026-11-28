@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -126,9 +126,7 @@ contract ImpairmentTest is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(
-                type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
-            )
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));

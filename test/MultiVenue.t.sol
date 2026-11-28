@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -23,12 +23,12 @@ contract MultiVenueTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(first),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         _listAboveTheRamp(
             meta,
             address(second),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -132,13 +132,13 @@ contract MultiVenueTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(adapter),
-            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         ERC4626Adapter morpho = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _listAboveTheRamp(
             meta,
             address(morpho),
-            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         meta.deployIdle(address(adapter), 30_000e6);
         meta.deployIdle(address(morpho), 30_000e6);

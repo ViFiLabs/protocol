@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -50,8 +50,7 @@ contract AycLibRampTest is Test {
 
     function _list(AycLibHarness target, FaultyAYCAdapter adapter, uint256 cap) internal {
         target.listAdapter(
-            address(adapter),
-            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(adapter), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -378,7 +377,7 @@ contract AycLibRampTest is Test {
         _list(core, venue, 0);
         _gasOnly(venue, AYC_KEEP_GAS_CAP, RAISED_WRITE);
         assertEq(core.admissionParams(address(venue)).writeGas, RAISED_WRITE);
-        assertEq(core.admissionParams(address(venue)).readGas, AYC_READ_GAS_MIN, "the other cap is kept");
+        assertEq(core.admissionParams(address(venue)).readGas, TEST_READ_GAS, "the other cap is kept");
         assertEq(_cap(venue), 0);
     }
 
@@ -411,8 +410,8 @@ contract AycLibRampTest is Test {
         uint256 raisedAt = core.capRaisedAt(address(venue));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooSoon.selector, venue, raisedAt + WINDOW));
         core.stepAdapterCap(address(venue), INITIAL + STEP, RAISED_READ, RAISED_WRITE);
-        assertEq(core.admissionParams(address(venue)).readGas, AYC_READ_GAS_MIN);
-        assertEq(core.admissionParams(address(venue)).writeGas, AYC_WRITE_GAS_MIN);
+        assertEq(core.admissionParams(address(venue)).readGas, TEST_READ_GAS);
+        assertEq(core.admissionParams(address(venue)).writeGas, TEST_WRITE_GAS);
     }
 
     /// @dev A cut carries a gas raise, and emits both events
@@ -431,16 +430,16 @@ contract AycLibRampTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NothingToStep.selector, venue));
         _gasOnly(venue, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NothingToStep.selector, venue));
-        _gasOnly(venue, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
+        _gasOnly(venue, TEST_READ_GAS, TEST_WRITE_GAS);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NothingToStep.selector, venue));
-        _gasOnly(venue, AYC_READ_GAS_MIN, AYC_KEEP_GAS_CAP);
+        _gasOnly(venue, TEST_READ_GAS, AYC_KEEP_GAS_CAP);
     }
 
     /// @dev One gas cap may stay as it is while the other rises, by the keep value or by an equal value
     function test_stepAdapterCap_oneGasCapMayStayWhileTheOtherRises() public {
         _deployed();
         _gasOnly(venue, RAISED_READ, AYC_KEEP_GAS_CAP);
-        assertEq(core.admissionParams(address(venue)).writeGas, AYC_WRITE_GAS_MIN);
+        assertEq(core.admissionParams(address(venue)).writeGas, TEST_WRITE_GAS);
         _gasOnly(venue, RAISED_READ, RAISED_WRITE);
         assertEq(core.admissionParams(address(venue)).readGas, RAISED_READ);
         assertEq(core.admissionParams(address(venue)).writeGas, RAISED_WRITE);

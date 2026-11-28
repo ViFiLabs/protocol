@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
@@ -41,14 +41,12 @@ contract AycBufferFloorTest is ForkFixture {
         capped = new FaultyAYCAdapter(address(core), Addresses.USDC);
         wide = new FaultyAYCAdapter(address(core), Addresses.USDC);
         _listAboveTheRamp(
-            core,
-            address(capped),
-            DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            core, address(capped), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         _listAboveTheRamp(
             core,
             address(wide),
-            DataTypes.AdmissionParams(OPEN_CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(OPEN_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));

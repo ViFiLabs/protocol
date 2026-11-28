@@ -70,13 +70,14 @@ interface IAYCRegistry {
     /// and cannot skip one, and the vault reads every venue before and after its own mark. It also reverts unless
     /// that still holds with the caps of any one listed venue, this venue included, doubled, each at most to its
     /// compiled maximum, so every venue keeps room for a raise on its own. Raising two venues together is not
-    /// guaranteed to fit. At the default caps three venues fit and two have that room. A payout asks the venues
-    /// one at a time and does not bound the listing: a venue that burns its gas costs the payout the gas it
+    /// guaranteed to fit. A venue with lower caps takes less of that room, so how many venues fit depends on their
+    /// caps. A payout asks the venues one at a time and does not bound the listing: a venue that burns its gas costs the payout the gas it
     /// burns, and a payout the transaction cannot carry through the next venue reverts as a whole
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
     /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
-    /// (300,000 to 1,200,000 gas) and withdrawal gas cap (750,000 to 3,000,000 gas)
+    /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas); each is set to about twice the
+    /// gas the venue's heaviest call costs
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
     /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp, and raises its gas caps

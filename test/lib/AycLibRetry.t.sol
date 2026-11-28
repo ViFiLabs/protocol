@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -36,10 +36,10 @@ contract AycLibRetryTest is Test {
         second = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 2 * CAP);
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.listAdapter(
-            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(first), CAP);
         core.deployIdle(address(second), CAP);
@@ -296,20 +296,19 @@ contract AycLibRetryTest is Test {
         GasScriptedVenue heavy = new GasScriptedVenue(address(own), address(asset));
         asset.mint(address(own), 2 * CAP);
         own.listAdapter(
-            address(refused),
-            DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(refused), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         own.listAdapter(
-            address(heavy), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            address(heavy), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         own.deployIdle(address(refused), CAP);
         own.deployIdle(address(heavy), CAP);
         refused.setLiquidityCap(60e6);
         refused.setLiquidityReport(0);
         heavy.setLiquidityCap(30e6);
-        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
-        heavy.script(IBaseAYCAdapter.withdrawableNow.selector, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
-        heavy.script(IBaseAYCAdapter.withdrawExact.selector, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN - 60_000);
+        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 15_000);
+        heavy.script(IBaseAYCAdapter.withdrawableNow.selector, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 15_000);
+        heavy.script(IBaseAYCAdapter.withdrawExact.selector, GasScriptedVenue.Mode.Spend, TEST_WRITE_GAS - 60_000);
         bytes memory data = abi.encodeCall(own.fund, (80e6));
 
         uint256 snap = vm.snapshotState();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {aycValueOf, aycFrozenHeldOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -74,9 +74,7 @@ abstract contract ContractionFixture is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(
-                type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
-            )
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -509,7 +507,7 @@ contract ContractionTest is ContractionFixture {
         _listAboveTheRamp(
             meta,
             address(sky),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         meta.deployIdle(address(adapter), 1e6);
         meta.deployIdle(address(sky), deployableIdleOf(meta));
@@ -528,7 +526,7 @@ contract ContractionTest is ContractionFixture {
         _listAboveTheRamp(
             meta,
             address(sibling),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         meta.deployIdle(address(adapter), 1_000e6);
         meta.deployIdle(address(sibling), deployableIdleOf(meta));
@@ -555,7 +553,7 @@ contract ContractionTest is ContractionFixture {
         _listAboveTheRamp(
             meta,
             address(sibling),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
@@ -589,9 +587,7 @@ contract ContractionReentryTest is ContractionFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(
-                type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
-            )
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));

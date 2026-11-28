@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -48,9 +48,7 @@ contract AYCSweepForkTest is ForkFixture {
     function _list(address venue) internal {
         meta.listAdapter(
             venue,
-            DataTypes.AdmissionParams(
-                type(uint256).max, ZERO_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
-            )
+            DataTypes.AdmissionParams(type(uint256).max, ZERO_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 

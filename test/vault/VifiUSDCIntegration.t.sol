@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -36,7 +36,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         core.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -221,7 +221,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(susds),
-            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
@@ -281,7 +281,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(lossy),
-            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 5_000e6);
@@ -318,7 +318,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(lossy),
-            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 5_000e6);
@@ -352,7 +352,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
             _listAboveTheRamp(
                 core,
                 address(venues[i]),
-                DataTypes.AdmissionParams(perVenue, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                DataTypes.AdmissionParams(perVenue, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
             );
             core.deployIdle(address(venues[i]), perVenue);
         }
@@ -508,7 +508,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(venue),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, freezeWindow, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, freezeWindow, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -574,7 +574,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
             _listAboveTheRamp(
                 core,
                 address(burner),
-                DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
             );
             core.deployIdle(address(burner), DEPLOYED / 4);
             burner.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Burn, 0);
@@ -592,9 +592,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         core.deployIdle(address(first), DEPLOYED);
         GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
         _listAboveTheRamp(
-            core,
-            address(heavy),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, 340_000, AYC_WRITE_GAS_MIN)
+            core, address(heavy), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, 340_000, TEST_WRITE_GAS)
         );
         core.deployIdle(address(heavy), DEPLOYED / 4);
         uint256 quoteBefore = vault.previewDeposit(ASSETS);
@@ -613,7 +611,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(heavy),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(heavy), DEPLOYED / 4);
         uint256 quoteBefore = vault.previewDeposit(ASSETS);
@@ -629,7 +627,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(prime),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(prime), DEPLOYED);
         assertGt(prime.valuationInUSDC(), 0, "fixture: the venue holds a position");

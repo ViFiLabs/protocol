@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MAX, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {AYC_WRITE_GAS_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -83,7 +84,7 @@ contract GovernanceDelayTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
         meta.listAdapter(
             makeAddr("adapter"),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -281,9 +282,7 @@ contract GovernanceDelayTest is ForkFixture {
             MetaVifi.listAdapter,
             (
                 adapter,
-                DataTypes.AdmissionParams(
-                    type(uint256).max, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN
-                )
+                DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
             )
         );
     }
@@ -295,7 +294,7 @@ contract GovernanceDelayTest is ForkFixture {
     function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
         ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
         DataTypes.AdmissionParams memory params =
-            DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
+            DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS);
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
 
         vm.startPrank(curator);
@@ -386,7 +385,7 @@ contract GovernanceDelayTest is ForkFixture {
             );
             meta.stepAdapterCap(venue, AYC_KEEP_EXPOSURE_CAP, 450_000, 900_000);
         }
-        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "nothing moved");
+        assertEq(meta.admissionParams(venue).readGas, TEST_READ_GAS, "nothing moved");
     }
 
     /// @dev The queue itself refuses every role but the Curator: the Owner, the Admin, the Allocator and a stranger
@@ -408,7 +407,7 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
-        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "unchanged while queued");
+        assertEq(meta.admissionParams(venue).readGas, TEST_READ_GAS, "unchanged while queued");
 
         vm.warp(block.timestamp + CURATOR_DELAY - 1);
         vm.prank(curator);
@@ -417,7 +416,7 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + 1);
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IAYCRegistry.AdapterGasCapsRaised(venue, AYC_READ_GAS_MIN, 450_000, AYC_WRITE_GAS_MIN, 900_000);
+        emit IAYCRegistry.AdapterGasCapsRaised(venue, TEST_READ_GAS, 450_000, TEST_WRITE_GAS, 900_000);
         vm.prank(curator);
         governance.execute(address(meta), data);
         assertEq(meta.admissionParams(venue).readGas, 450_000);
@@ -438,7 +437,7 @@ contract GovernanceDelayTest is ForkFixture {
         vm.prank(curator);
         vm.expectRevert();
         governance.execute(address(meta), data);
-        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "the veto held");
+        assertEq(meta.admissionParams(venue).readGas, TEST_READ_GAS, "the veto held");
     }
 
     /// @dev A queued call that would lower a cap reverts when it runs, so a raise-only door stays raise-only
@@ -487,7 +486,7 @@ contract GovernanceDelayTest is ForkFixture {
 
         bytes memory listing = abi.encodeCall(
             MetaVifi.listAdapter,
-            (_testAdapter(), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN))
+            (_testAdapter(), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS))
         );
         vm.prank(curator);
         governance.schedule(address(meta), listing, 0);
@@ -499,6 +498,6 @@ contract GovernanceDelayTest is ForkFixture {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, 20_370_004, 16_777_216));
         governance.execute(address(meta), raise);
-        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "nothing moved");
+        assertEq(meta.admissionParams(venue).readGas, TEST_READ_GAS, "nothing moved");
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -99,7 +99,7 @@ contract AycMarkOrderHarness {
             registry,
             marked,
             venue,
-            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN),
+            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
             7 days
         );
     }
@@ -109,7 +109,7 @@ contract AycMarkOrderHarness {
             registry,
             marked,
             venue,
-            DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN),
+            DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
             7 days
         );
     }

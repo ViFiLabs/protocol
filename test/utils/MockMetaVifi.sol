@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {AYC_READ_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice `MetaVifi`, as `vifiUSDC` sees it: the float interface and a float.
@@ -190,7 +190,7 @@ contract MockMetaVifi {
 
     /// @dev Only the read gas cap is read by the vault; it is the compiled floor.
     function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory params) {
-        params.readGas = AYC_READ_GAS_MIN;
+        params.readGas = TEST_READ_GAS;
     }
 
     function aycMarked(address venueAddress) external view returns (uint256) {

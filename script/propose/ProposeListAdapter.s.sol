@@ -23,11 +23,11 @@ contract ProposeListAdapter is ScriptUtils {
         _requireCode(adapter, "adapter");
         require(IBaseAYCAdapter(adapter).metaVifi() == core, "adapter core");
         // `vault()` is the adapter's own getter name for its venue.
-        Deploy.resolveAycVenue(_config(), block.chainid, address(ERC4626Adapter(adapter).vault()));
+        address venue = Deploy.resolveAycVenue(_config(), block.chainid, address(ERC4626Adapter(adapter).vault()));
         MetaVifi meta = MetaVifi(core);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
-        DataTypes.AdmissionParams memory params = Deploy.resolveAdmissionParams(_config());
+        DataTypes.AdmissionParams memory params = Deploy.resolveAdmissionParams(_config(), block.chainid, venue);
 
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, ERC4626Adapter(adapter), params);
         uint32 delay = Deploy.curatorDelay(gov, curator, calls);
@@ -65,6 +65,8 @@ contract ProposeListAdapter is ScriptUtils {
         console.log("maxGainBps:     %s", params.maxGainBps);
         console.log("maxAge:         %s", params.maxAge);
         console.log("freezeWindow:   %s", params.freezeWindow);
+        console.log("readGas:        %s", params.readGas);
+        console.log("writeGas:       %s", params.writeGas);
         console.log("delay seconds:  %s", delay);
         console.log("batch:          %s", path);
     }

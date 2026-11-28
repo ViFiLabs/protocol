@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Test-only registry for adapter unit tests that do not deploy the protocol core.
@@ -25,8 +25,8 @@ contract AdapterRegistryMock {
             configured[venue] ? gains[venue] : i_defaultGainBps,
             21 days,
             7 days,
-            AYC_READ_GAS_MIN,
-            AYC_WRITE_GAS_MIN
+            TEST_READ_GAS,
+            TEST_WRITE_GAS
         );
     }
 }

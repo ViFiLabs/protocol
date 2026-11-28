@@ -41,17 +41,31 @@ contract AYCGasMonitorTest is AycFixture {
     function setUp() public override {
         super.setUp();
         string memory toml = vm.readFile("config.toml");
-        uint256 readGas = Deploy.resolveReadGas(toml);
-        uint256 writeGas = Deploy.resolveWriteGas(toml);
         meta.delistAdapter(address(adapter));
         prime = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _listAboveTheRamp(
-            meta, address(prime), DataTypes.AdmissionParams(40_000e6, MAX_GAIN_BPS, 21 days, 7 days, readGas, writeGas)
+            meta,
+            address(prime),
+            DataTypes.AdmissionParams(
+                40_000e6,
+                MAX_GAIN_BPS,
+                21 days,
+                7 days,
+                Deploy.resolveReadGas(toml, Addresses.BASE, Addresses.MORPHO_PRIME_USDC),
+                Deploy.resolveWriteGas(toml, Addresses.BASE, Addresses.MORPHO_PRIME_USDC)
+            )
         );
         _listAboveTheRamp(
             meta,
             address(adapter),
-            DataTypes.AdmissionParams(25_000e6, MAX_GAIN_BPS, 21 days, 7 days, readGas, writeGas)
+            DataTypes.AdmissionParams(
+                25_000e6,
+                MAX_GAIN_BPS,
+                21 days,
+                7 days,
+                Deploy.resolveReadGas(toml, Addresses.BASE, Addresses.SUSDS),
+                Deploy.resolveWriteGas(toml, Addresses.BASE, Addresses.SUSDS)
+            )
         );
         _fillFloat(100_000e6);
         meta.deployIdle(address(prime), PRIME_DEPLOYED);
