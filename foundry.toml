@@ -85,7 +85,9 @@ dynamic_test_linking = false
 # A GREEN SUITE DOES NOT PROVE THAT PATH -- the auto-linking is precisely what
 # would hide a broken one. The sequence for the first four libraries was run against
 # anvil when they landed: both addresses appear in the deployed runtime and it
-# measures the size `forge build --sizes` reports. `OtcLib`, `GuarantorLib` and
+# measures the size `forge build --sizes` reports. The order for the two links that
+# `TerminationLib` gained later, `WaterfallLib` and `AycLib`, follows the link graph
+# and was not run against anvil. `OtcLib`, `GuarantorLib` and
 # `VARQLib` came later, and only their link dependencies were checked: `forge inspect
 # <lib> bytecode` shows one placeholder for `VARQLib` and none for the other two.
 
