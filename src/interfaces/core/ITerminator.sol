@@ -69,10 +69,10 @@ interface ITerminator {
     /// holders' claims that custody still covers, and the rest of the claim is written off. That share is
     /// the same for every claimant whatever the order, and reads every AYC venue's value and idle USDC: a
     /// donation raises it, and a venue that recovers or falls before a claim moves it for that claim. Reverts
-    /// while a live currency still has depth that stands in front of the holders: the permissionless
-    /// VifiKeeper.realizeForLoss realizes it, and the claim can follow. When idle USDC does not cover the
-    /// payment, the venues pay the rest, and before each venue it asks the call reverts as a whole if the gas
-    /// left is below what that venue's capped calls can use
+    /// while such a loss stands and any currency is still live, since its position equity stands in front of
+    /// the holders: the permissionless VifiKeeper.realizeForLoss realizes it or closes the currency, and the
+    /// claim can follow. When idle USDC does not cover the payment, the venues pay the rest, and before each
+    /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can use
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
     /// @return usdcOut The amount paid, in USDC 6 dp, which can be below the claim at the locked rate

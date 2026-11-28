@@ -82,6 +82,7 @@ library AirlockLib {
         // nonzero value would credit fee income nobody paid and count it into navL().
         c.qU = 0;
         c.bU = 0;
+        c.bLossU = 0;
         // Likewise the termination fields, which only termination may write: an entry must not
         // arrive already closed or with a locked rate.
         c.terminated = false;
