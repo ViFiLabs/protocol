@@ -240,9 +240,9 @@ library VARQLib {
     }
 
     /// @dev The redemption tokens an exit exercises when the buy-back of optR left available fiat tokens, fewer
-    /// than the required for optR: whole raw USDC units, rounded down, so the burn never exceeds available.
-    /// Reverts ExerciseShortfall when that is more than MAX_EXIT_UNDERPAY_UNITS units under optR. Callers
-    /// pass available below required
+    /// than the exercise of optR requires: whole raw USDC units, rounded down, so the burn never exceeds
+    /// available. Reverts ExerciseShortfall when that is more than MAX_EXIT_UNDERPAY_UNITS units under optR.
+    /// Callers pass available below required
     function exercisable(uint256 optR, uint256 available, uint256 required, uint256 rate)
         internal
         pure
@@ -255,8 +255,8 @@ library VARQLib {
     }
 
     /// @dev The ordinary exit on exitF fiat tokens: sizes the redemption tokens to buy back, buys them on the
-    /// vpAMM, exercises what the fiat left covers, books the redemption, collects ftIn and parks what is left
-    /// over. Returns the USDC this path pays out
+    /// vpAMM, books the redemption, collects ftIn, settles the swap, exercises what the fiat left covers and
+    /// parks what is left over. Returns the USDC this path pays out
     /// @dev The swap runs first because the fiat it leaves sets how much is exercised, and so what is booked
     /// and paid. The redemption is booked before the callback, which collects the whole ftIn, the OTC leg
     /// included, before the core pays the PoolManager with it

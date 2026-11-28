@@ -42,9 +42,9 @@ interface IVARQ {
     /// trade through the core in the same block can move the spot price. Set the bound from a quote read
     /// before the trade. An exact FT input redeems whole dollars of redemption token, and the FT it does
     /// not use stays in the core instead of coming back to the caller. An exact FT input pays up to 10 raw
-    /// USDC units (0.00001 USDC) under the amount its sizing gives, instead of reverting, when the vpAMM's
-    /// rounding leaves less fiat than the full exercise needs, so the caller's own minimum output is the
-    /// protection against it; a larger gap reverts
+    /// USDC units (0.00001 USDC) under what the same exit would pay if the vpAMM's rounding left the exercise
+    /// enough fiat, instead of reverting, so the caller's own minimum output is the protection against it; a
+    /// larger gap reverts
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC
