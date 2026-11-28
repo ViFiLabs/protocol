@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {LowRateExitFixture, ExactInProbe} from "./ContractionExactIn.t.sol";
 import {ForkFixture} from "./ForkFixture.sol";
-import {TestSwapper, CoreCaller} from "./TestSwapper.sol";
+import {TestSwapper, CoreCaller, ReentrantCoreCaller} from "./TestSwapper.sol";
 import {IUniversalRouter} from "test/UniversalRouter.t.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
@@ -16,6 +16,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {Actions} from "v4-periphery/src/libraries/Actions.sol";
@@ -203,6 +204,8 @@ abstract contract FallbackProbe is ExactInProbe {
 /// redemption-token wei above a whole raw USDC unit and the pool is skewed hard. The tests put the root
 /// there on purpose, on the real core, vpAMM and PoolManager (Base fork).
 contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
+    using TransientStateLibrary for IPoolManager;
+
     uint256 internal constant WHOLE_OUTPUT = 2_000_000e6;
     uint256 internal constant ONE_USDC_RATE = 1e18;
     uint256 internal constant ONE_USDC_RATE_PREMIUM = 0.05e18;
@@ -327,6 +330,44 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         assertEq(o.rtSupplyPost, o.post.xR + o.post.zR, "the redemption supply is the pool plus the parked book");
     }
 
+    /// @notice The fee is taken on the redeemed amount, not on the amount the exit was sized for, in a state
+    /// where the two fees differ.
+    /// @dev At a fee of 5% the fee on n units is n / 20 rounded up, so a sized count of 20q + 1 pays a fee of
+    /// q + 1 while the 20q units a fallback redeems pay q.
+    function test_contraction_fallback_takesTheFeeOnTheRedeemedAmountNotTheSizedOne() public {
+        exitGamma = 0.05e18;
+        bytes32 id = _createInOrder("FE2", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
+        uint256 held = _hold(id, WHOLE_OUTPUT, 1);
+        uint256 nMax = _root(meta, id, held) / UNIT;
+        uint256 firstN = nMax - 1 - ((nMax - 2) % 20); // the largest count below nMax that is 1 modulo 20
+        bool found;
+        for (uint256 k = 0; k < 10 && !found; k++) {
+            found = _checkFeeAtCount(id, held, firstN - 20 * k);
+        }
+        assertTrue(found, "a fallback exit whose two fees differ was found");
+    }
+
+    /// @dev Looks for a fallback exit sized at `n` units and checks its fee; false when none falls back there
+    function _checkFeeAtCount(bytes32 id, uint256 held, uint256 n) internal returns (bool) {
+        for (uint256 r = 1; r <= 24; r++) {
+            uint256 exitF = _exitForRoot(meta, id, n * UNIT + r, held);
+            if (exitF == 0) continue;
+            uint256 sized = _sizedUnits(_root(meta, id, exitF));
+            if (sized % 20 != 1) continue;
+            Outcome memory o = _run(meta, router, id, exitF);
+            if (!o.ok || o.post.zR - o.pre.zR != UNIT) continue;
+            uint256 redeemed = sized - 1;
+            uint256 feeRedeemed = Math.mulDiv(redeemed, exitGamma, 1e18, Math.Rounding.Ceil);
+            assertTrue(feeRedeemed != Math.mulDiv(sized, exitGamma, 1e18, Math.Rounding.Ceil), "the fees differ");
+            assertEq(o.usdcOut, redeemed - feeRedeemed, "the payout is net of the fee on the redeemed amount");
+            assertEq(o.eventOut, o.usdcOut, "the event carries it");
+            assertEq(o.pre.sU - o.post.sU, redeemed, "the escrow falls by the redeemed amount");
+            assertEq((o.post.qU - o.pre.qU) + (o.post.bU - o.pre.bU), feeRedeemed, "and the fee books are that fee");
+            return true;
+        }
+        return false;
+    }
+
     /// @notice The nav moves by the same amount, to within one raw unit, whether the exit falls back or
     /// the same units are bought and exercised in full.
     /// @dev The control exits the size that sizes the same exercised units with no rounding to cover.
@@ -430,6 +471,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     bytes4 internal constant V4_TOO_LITTLE_RECEIVED = bytes4(keccak256("V4TooLittleReceived(uint256,uint256)"));
+    bytes4 internal constant ERC20_INSUFFICIENT_BALANCE =
+        bytes4(keccak256("ERC20InsufficientBalance(address,uint256,uint256)"));
     uint8 internal constant V4_SWAP = 0x10;
 
     /// @dev The deployed router's four-field shape of an exact-in path swap
@@ -457,8 +500,9 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     }
 
     /// @dev One exact-in swap of FT for USDC on the VARQ pool through the deployed Universal Router, with
-    /// the minimum output both on the swap and on the take
-    function urExit(bytes32 id, uint256 exitF, uint256 minOut) external returns (uint256 received) {
+    /// the minimum output both on the swap and on the take. Settled first, the FT is paid in before the
+    /// swap, the route the integrator notes give; swap first, it is settled after the swap
+    function urExit(bytes32 id, uint256 exitF, uint256 minOut, bool settleFirst) external returns (uint256 received) {
         DataTypes.Currency memory c = meta.currency(id);
         PathKey[] memory path = new PathKey[](1);
         path[0] = PathKey({
@@ -469,20 +513,47 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
             hookData: ""
         });
         V4Currency cIn = V4Currency.wrap(address(c.ft));
-        bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(
+        bytes memory swap = abi.encode(
             ExactInputParams({currencyIn: cIn, path: path, amountIn: uint128(exitF), amountOutMinimum: uint128(minOut)})
         );
-        params[1] = abi.encode(cIn, exitF);
+        bytes[] memory params = new bytes[](3);
+        bytes memory actions;
+        if (settleFirst) {
+            actions = abi.encodePacked(uint8(Actions.SETTLE), uint8(Actions.SWAP_EXACT_IN), uint8(Actions.TAKE_ALL));
+            params[0] = abi.encode(cIn, exitF, true);
+            params[1] = swap;
+        } else {
+            actions = abi.encodePacked(uint8(Actions.SWAP_EXACT_IN), uint8(Actions.SETTLE_ALL), uint8(Actions.TAKE_ALL));
+            params[0] = swap;
+            params[1] = abi.encode(cIn, exitF);
+        }
         params[2] = abi.encode(V4Currency.wrap(Addresses.USDC), minOut);
         bytes[] memory inputs = new bytes[](1);
-        inputs[0] = abi.encode(
-            abi.encodePacked(uint8(Actions.SWAP_EXACT_IN), uint8(Actions.SETTLE_ALL), uint8(Actions.TAKE_ALL)), params
-        );
+        inputs[0] = abi.encode(actions, params);
         uint256 before = IERC20(Addresses.USDC).balanceOf(alice);
         vm.prank(alice);
         IUniversalRouter(Addresses.UNIVERSAL_ROUTER).execute(abi.encodePacked(V4_SWAP), inputs, block.timestamp);
         received = IERC20(Addresses.USDC).balanceOf(alice) - before;
+    }
+
+    /// @dev `urExit` in a snapshot: whether it cleared, what it paid, and the revert data
+    function _ur(bytes32 id, uint256 exitF, bool settleFirst)
+        internal
+        returns (bool ok, uint256 received, bytes memory err)
+    {
+        uint256 snap = vm.snapshotState();
+        bytes memory ret;
+        (ok, ret) = address(this).call(abi.encodeCall(this.urExit, (id, exitF, 0, settleFirst)));
+        if (ok) received = abi.decode(ret, (uint256));
+        else err = ret;
+        vm.revertToState(snap);
+    }
+
+    function _contains(bytes memory data, bytes4 selector) internal pure returns (bool) {
+        for (uint256 i = 0; i + 4 <= data.length; i++) {
+            if (bytes4(abi.encodePacked(data[i], data[i + 1], data[i + 2], data[i + 3])) == selector) return true;
+        }
+        return false;
     }
 
     function _approveThroughPermit2(address token) internal {
@@ -503,15 +574,12 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     /// sizing, so a minimum set at the sizing refuses it, with the router naming the amount the fallback
     /// paid, and a minimum one unit lower lets it through.
     /// @dev The router checks the minimum on the output the VARQ hook returns, after the core has settled
-    /// the exit, so the check sees the paid amount, not the sized one.
+    /// the exit, so the check sees the paid amount, not the sized one. The FT is settled before the swap.
     function test_contraction_fallback_universalRouterRefusesAnExitBelowItsMinimum() public {
         (bytes32 id, uint256 exitF, uint256 sized) = _fallbackExitFor(alice);
         _approveThroughPermit2(address(meta.currency(id).ft));
-        // The hook takes the exit's FT out of the PoolManager before the router settles it, so the manager
-        // needs that much FT on hand, and the skewed pool holds little
-        deal(address(meta.currency(id).ft), Addresses.POOL_MANAGER, 2 * exitF);
 
-        (bool ok, bytes memory refusal) = address(this).call(abi.encodeCall(this.urExit, (id, exitF, sized)));
+        (bool ok, bytes memory refusal) = address(this).call(abi.encodeCall(this.urExit, (id, exitF, sized, true)));
         assertFalse(ok, "a minimum at the sizing refuses the fallback exit");
         assertEq(bytes4(refusal), V4_TOO_LITTLE_RECEIVED, "on the router's minimum output");
         (uint256 minimum, uint256 received) = this.tooLittleReceived(refusal);
@@ -519,8 +587,83 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         assertEq(received, sized - 1, "and the amount the fallback pays");
 
         assertEq(
-            this.urExit(id, exitF, sized - 1), sized - 1, "a minimum one unit lower lets it through at the paid amount"
+            this.urExit(id, exitF, sized - 1, true),
+            sized - 1,
+            "a minimum one unit lower lets it through at the paid amount"
         );
+    }
+
+    /// @notice A hook-routed FT sale that settles after the swap reverts exactly when its FT is above what the
+    /// PoolManager holds, and the same sale settled first clears.
+    /// @dev The hook takes the swap's input out of the PoolManager before the router settles it, which the
+    /// integrator notes tell routers to avoid. It is the same on the base and on the fix: the exit's own
+    /// payment to the PoolManager comes after the callback on both.
+    function test_contraction_fallback_aSwapFirstRouteFailsAboveThePoolManagersFt() public {
+        bytes32 id = _createInOrder("SWF", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
+        uint256 held = _hold(id, WHOLE_OUTPUT, 1);
+        uint256 poolFt = meta.currency(id).ft.balanceOf(Addresses.POOL_MANAGER);
+        assertLt(poolFt, held, "the expansion left the manager less FT than the holding");
+        address ft = address(meta.currency(id).ft);
+        vm.prank(address(router));
+        IERC20(ft).transfer(alice, held);
+        _approveThroughPermit2(ft);
+
+        (bool okAt,,) = _ur(id, poolFt, false);
+        assertTrue(okAt, "a sale of exactly the manager's FT clears when settled after the swap");
+        (bool okOver,, bytes memory err) = _ur(id, poolFt + 1, false);
+        assertFalse(okOver, "one wei more reverts");
+        assertTrue(_contains(err, ERC20_INSUFFICIENT_BALANCE), "on the token's balance check");
+        (bool okFirst, uint256 paid,) = _ur(id, poolFt + 1, true);
+        assertTrue(okFirst, "the same sale settled first clears");
+        assertGt(paid, 0, "and pays");
+    }
+
+    /// @notice Inside the caller's callback the redemption is already booked and the core's two PoolManager
+    /// deltas are still open: it owes the FT for the buy-back and is owed the redemption tokens.
+    /// @dev Pins the order of the exit: swap, book, callback, settle. Booked after the callback or settled
+    /// before it, the callback would see the pre-exit escrow or two closed deltas.
+    function test_contraction_fallback_booksBeforeTheCallbackAndSettlesAfterIt() public {
+        bytes32 id = _createInOrder("ORD", BRL_RATE, BRL_PREMIUM, true);
+        uint256 held = _hold(id, 200_000e6, 1);
+        _assertCallbackWindow(id, held / 3, false);
+    }
+
+    /// @notice The same window holds for an exit that falls back, with the escrow already at the paid amount.
+    function test_contraction_fallback_booksThePaidAmountBeforeTheCallbackOfAFallbackExit() public {
+        bytes32 id = _createInOrder("ORF", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
+        uint256 held = _hold(id, WHOLE_OUTPUT, 1);
+        (, uint256 exitF,) = _firstFallback(id, held);
+        _assertCallbackWindow(id, exitF, true);
+    }
+
+    DataTypes.Currency internal windowSeen;
+    int256 internal windowFtDelta;
+    int256 internal windowRtDelta;
+
+    /// @dev Called from inside the exit's callback: what the core's books and PoolManager deltas look like then
+    function recordWindow(bytes32 id) external {
+        DataTypes.Currency memory c = meta.currency(id);
+        windowSeen = c;
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        windowFtDelta = pm.currencyDelta(address(meta), V4Currency.wrap(address(c.ft)));
+        windowRtDelta = pm.currencyDelta(address(meta), V4Currency.wrap(address(c.rt)));
+    }
+
+    function _assertCallbackWindow(bytes32 id, uint256 exitF, bool expectFallback) internal {
+        ReentrantCoreCaller probe = new ReentrantCoreCaller(Addresses.POOL_MANAGER, address(meta));
+        DataTypes.Currency memory pre = meta.currency(id);
+        vm.prank(address(router));
+        IERC20(address(pre.ft)).transfer(address(probe), exitF);
+        probe.arm(address(this), abi.encodeCall(this.recordWindow, (id)));
+        probe.contract_(id, -int256(exitF), makeAddr("windowTo"));
+        assertTrue(probe.succeeded(), "the recorder ran inside the callback");
+        DataTypes.Currency memory post = meta.currency(id);
+        assertEq(post.zR != pre.zR, expectFallback, "the exit falls back as the test expects");
+        assertLt(post.sU, pre.sU, "the exit redeems something");
+        assertEq(windowSeen.sU, post.sU, "the escrow is booked before the callback, at the paid amount");
+        assertLt(windowFtDelta, 0, "the core owes the PoolManager the FT of the buy-back inside the callback");
+        assertGt(windowRtDelta, 0, "and is owed the redemption tokens");
+        assertEq(windowSeen.xR, pre.xR, "the pool ledger is written after the callback");
     }
 
     /// @notice A direct call of the core from a contract inside a lock has no minimum: the core pays the
