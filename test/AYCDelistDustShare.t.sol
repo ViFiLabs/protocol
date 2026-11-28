@@ -44,14 +44,19 @@ contract AYCDelistDustShareTest is ForkFixture {
         assertEq(IBaseAYCAdapter(adapter).valuationInUSDC(), 0, "the valuation reads zero");
     }
 
-    /// @dev Any address deposits a little into the venue and sends the adapter one share unit
-    function _sendOneShareUnit(IERC4626 vault, address adapter, uint256 seed) internal {
+    /// @dev Any address deposits a little into the venue and sends the adapter `shares` of it
+    function _sendShares(IERC4626 vault, address adapter, uint256 seed, uint256 shares) internal {
         fundUSDC(stranger, seed);
         vm.startPrank(stranger);
         USDC_TOKEN.approve(address(vault), seed);
         vault.deposit(seed, stranger);
-        IERC20(address(vault)).transfer(adapter, 1);
+        IERC20(address(vault)).transfer(adapter, shares);
         vm.stopPrank();
+    }
+
+    /// @dev Any address deposits a little into the venue and sends the adapter one share unit
+    function _sendOneShareUnit(IERC4626 vault, address adapter, uint256 seed) internal {
+        _sendShares(vault, adapter, seed, 1);
     }
 
     /// @dev The inverse of the Cyfrin #12 follow-up: a share unit worth zero USDC no longer blocks the delisting of
@@ -71,6 +76,33 @@ contract AYCDelistDustShareTest is ForkFixture {
         assertEq(meta.adapterCount(), 0, "the empty venue is delisted");
         assertEq(USDC_TOKEN.balanceOf(address(meta)), idleBefore, "the sweep brought in nothing");
         assertEq(vault.balanceOf(address(adapter)), 1, "the share unit stays in the vault");
+    }
+
+    /// @dev The residual the ruling keeps: shares worth a raw unit are redeemed, so a vault that cannot pay that
+    /// redeem keeps the delisting from going through and the venue stays listed until it can pay again
+    function test_delistAdapter_revertsAndKeepsTheVenueWhenTheVaultRefusesTheRedeem() public {
+        ZeroAssetsRefusingVault vault = new ZeroAssetsRefusingVault(USDC_TOKEN);
+        ERC4626Adapter adapter = new ERC4626Adapter(address(meta), Addresses.USDC, address(vault));
+        _deployAndEmpty(address(adapter));
+
+        uint256 oneRawUnitOfShares = 1e6;
+        _sendShares(IERC4626(address(vault)), address(adapter), 2, oneRawUnitOfShares);
+        assertGe(vault.previewRedeem(oneRawUnitOfShares), 1, "the balance is worth a raw unit");
+        vm.mockCallRevert(
+            address(vault),
+            abi.encodeWithSelector(IERC4626.redeem.selector),
+            abi.encodeWithSignature("Error(string)", "illiquid")
+        );
+
+        vm.expectRevert(bytes("illiquid"));
+        meta.delistAdapter(address(adapter));
+        assertEq(meta.adapterCount(), 1, "the venue stays listed");
+        assertEq(vault.balanceOf(address(adapter)), oneRawUnitOfShares, "and keeps its shares");
+
+        vm.clearMockedCalls();
+        meta.delistAdapter(address(adapter));
+        assertEq(meta.adapterCount(), 0, "the delisting goes through once the vault can pay");
+        assertEq(vault.balanceOf(address(adapter)), 0, "and redeems the shares");
     }
 
     /// @dev Control on the launch ERC-4626 venue: Morpho Steakhouse Prime delists with the same dust. Its balance is

@@ -313,6 +313,23 @@ contract ERC4626AdapterTest is ForkFixture {
         assertEq(refusingVault.balanceOf(address(refusing)), 0, "and no share is left");
     }
 
+    /// @dev A balance worth a raw unit is redeemed, so a vault that cannot pay that redeem reverts the sweep and the
+    /// shares stay with the adapter
+    function test_sweep_revertsWhenTheVaultRefusesToRedeemABalanceWorthARawUnit() public {
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(SHARES_PER_RAW_UNIT);
+        assertEq(refusingVault.previewRedeem(SHARES_PER_RAW_UNIT), 1, "the balance is worth one raw unit");
+        vm.mockCallRevert(
+            address(refusingVault),
+            abi.encodeWithSelector(IERC4626.redeem.selector),
+            abi.encodeWithSignature("Error(string)", "illiquid")
+        );
+
+        vm.prank(metaVifi);
+        vm.expectRevert(bytes("illiquid"));
+        refusing.sweep(metaVifi);
+        assertEq(refusingVault.balanceOf(address(refusing)), SHARES_PER_RAW_UNIT, "the shares stay with the adapter");
+    }
+
     /// @dev Below one raw unit the balance stays; from one raw unit up every share is redeemed, the remainder of a
     /// partial unit included
     function test_fuzz_sweep_redeemsInFullOrLeavesTheWholeBalance(uint256 shares) public {
