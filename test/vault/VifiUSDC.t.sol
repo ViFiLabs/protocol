@@ -815,6 +815,22 @@ contract VifiUSDCPreviewTest is VifiUSDCFixture {
         assertEq(quotedAssets, paid, "previewMint equals mint");
     }
 
+    /// @dev A venue delisted after it paid out a gain leaves that gain pending with no listed venue. The previews
+    /// read it from the core, not from a venue, so they still count it
+    function test_previews_countAPendingGainWhenNoVenueIsListed() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueDelisted(true);
+        metaVifi.setPendingGain(100e6);
+        assertEq(metaVifi.adapterCount(), 0, "no venue is listed");
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertApproxEqRel(quotedShares, 100e18, 1e9, "the 100 gain lifts the price to 1.10");
+        assertApproxEqAbs(quotedAssets, 110e6, 1, "and the mint costs 110");
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
     /// @dev Where the mark can book none of the pending gain, the previews stay on the side ERC-4626 allows
     function test_previews_stayOnTheSafeSideWhenTheMarkBooksNoneOfAPendingGain() public {
         _deposit(alice, 1_000e6);

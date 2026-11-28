@@ -185,6 +185,32 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
         assertEq(quotedAssets, paidAssets, "the previews count what the mark books");
     }
 
+    /// @dev The same payout, then the rest of the second venue goes out in a second exit and the empty venue is
+    /// delisted before any mark. The gain paid out stays pending in the core after the venue is gone, and both
+    /// previews still count it
+    function test_previews_stayOnTheSafeSideAfterThePayingVenueIsDelisted() public {
+        _payOutPastTheWatermark();
+
+        vm.mockCallRevert(address(firstVault), abi.encodeWithSelector(IERC4626.withdraw.selector), "lent out");
+        holder.contract_(id, int256(second.valuationInUSDC() + USDC.balanceOf(address(meta))), address(holder));
+        vm.clearMockedCalls();
+        assertEq(second.principal(), 0, "fixture: the second exit emptied the second venue");
+
+        meta.delistAdapter(address(second));
+        assertEq(meta.adapterCount(), 1, "fixture: only the first venue is listed");
+        assertGt(meta.pendingGain(), 0, "the paid-out gain waits in the core after the delisting");
+
+        uint256 quotedShares = vault.previewDeposit(ASSETS);
+        uint256 quotedAssets = vault.previewMint(SHARES);
+        (uint256 mintedShares, uint256 paidAssets) = _real();
+        _log(quotedShares, mintedShares, quotedAssets, paidAssets);
+
+        assertLe(quotedShares, mintedShares, "previewDeposit is no more than deposit");
+        assertGe(quotedAssets, paidAssets, "previewMint is no less than mint");
+        assertEq(quotedShares, mintedShares, "the previews count what the mark books");
+        assertEq(quotedAssets, paidAssets, "the previews count what the mark books");
+    }
+
     /// @dev CONTROL. The same payout, then a mark before the previews: nothing is left unmarked, and both
     /// previews stay on the side ERC-4626 allows
     function test_control_previewsHoldOnceTheMarkHasRun() public {

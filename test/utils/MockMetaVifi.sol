@@ -170,8 +170,11 @@ contract MockMetaVifi {
         return address(this);
     }
 
-    function adapterCount() external pure returns (uint256) {
-        return 1;
+    /// @dev Whether the venue was delisted, which leaves the registry with no listed venue
+    bool public venueDelisted;
+
+    function adapterCount() external view returns (uint256) {
+        return venueDelisted ? 0 : 1;
     }
 
     function adapters(uint256) external view returns (address) {
@@ -214,6 +217,10 @@ contract MockMetaVifi {
 
     function setUnmarkedGain(uint256 amount) external {
         unmarkedGain = amount;
+    }
+
+    function setVenueDelisted(bool value) external {
+        venueDelisted = value;
     }
 
     function setPendingGain(uint256 amount) external {
