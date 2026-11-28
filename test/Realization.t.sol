@@ -1260,6 +1260,34 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.currency(dead).sU, before.sU, "nor its escrow");
     }
 
+    /// @dev A pause does not stop the forced raise, so this is what a pause leaves of `P_R` and `rho` while it
+    /// runs. The raise burns fiat and redemption tokens in the live supply ratio and pulls depth at the live
+    /// price. Both currencies draw, and the second one draws from its pool. `rho` and `P_R` are unchanged to the wei.
+    /// The burn floors the fiat it takes, so in another state `P_R` can only rise, and only by rounding.
+    function test_realizeForLoss_underAGlobalPauseLeavesRhoAndTheProtocolRateInPlace() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        uint256 pRA = _pR(meta, a);
+        uint256 pRB = _pR(meta, b);
+        uint256 rhoA = _rho(meta, a);
+        uint256 rhoB = _rho(meta, b);
+        uint256 sRA = _sR(a);
+        uint256 sRB = _sR(b);
+        uint256 poolRB = meta.currency(b).xR;
+
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        meta.pause(true, bytes32(0), 1 days);
+        (uint256 realized,) = keeper.realizeForLoss();
+
+        assertEq(realized, UNMET, "the raise ran under the pause and placed the residual");
+        assertLt(_sR(a), sRA, "it burned redemption tokens of the first currency");
+        assertLt(_sR(b), sRB, "and of the second");
+        assertLt(meta.currency(b).xR, poolRB, "the second currency's pool gave up depth");
+        assertEq(_rho(meta, a), rhoA, "rho of the first currency did not move");
+        assertEq(_rho(meta, b), rhoB, "rho of the second did not move");
+        assertEq(_pR(meta, a), pRA, "P_R of the first currency did not move");
+        assertEq(_pR(meta, b), pRB, "P_R of the second did not move");
+    }
+
     /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS, AND THIS IS WHAT SAYS SO FROM OUTSIDE.
     /// `_absorbStage`'s docblock names the trap: a split that divided by a RUNNING total would
     /// apportion each VFE against the VFEs before it, so the first registered would be weighted
