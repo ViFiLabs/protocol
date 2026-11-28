@@ -556,6 +556,27 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _assertEqualToTheCalls("with a pending gain");
     }
 
+    /// @dev The vault draws the idle USDC, the first venue's whole principal and `over` of its gain. The second
+    /// venue holds the rest of the idle float, so the draw reaches the first venue, and the pull past its
+    /// watermark pays that part of the gain out of the venue, where it waits for the next mark
+    function _payOutOfTheFirstVenue(uint256 deployed, uint256 gain, uint256 over) internal {
+        core.deployIdle(address(first), deployed);
+        core.deployIdle(address(second), VENUE_CAP);
+        _gain(first, gain);
+        uint256 amount = IERC20(Addresses.USDC).balanceOf(address(core)) + deployed + over;
+        vm.prank(address(vault));
+        core.drawFloat(amount);
+    }
+
+    /// @dev A gain paid out of a venue is in no venue's value and waits in the core for the next mark. The
+    /// preview adds it, and the call's mark books it together with what the venue still shows
+    function test_previews_equalTheCallsWithAGainPaidOutOfAVenue() public {
+        _payOutOfTheFirstVenue(DEPLOYED, GAIN, GAIN / 2);
+        assertEq(first.valuationInUSDC() - core.aycMarked(address(first)), GAIN / 2, "fixture: half the gain is shown");
+        assertEq(core.pendingGain(), GAIN / 2, "fixture: half the gain left with the pull");
+        _assertEqualToTheCalls("with a gain paid out of a venue");
+    }
+
     /// @dev Each venue is read against its own watermark, so a gain in one counts in full
     function test_previews_equalTheCallsWithAGainInOneOfTwoVenues() public {
         core.deployIdle(address(first), DEPLOYED);
@@ -610,5 +631,21 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         core.deployIdle(address(first), deployed);
         _gain(first, gain);
         _assertEqualToTheCalls("over the fuzzed amounts");
+    }
+
+    /// @dev Over any deployed amount, any gain and any part of it paid out, the previews equal the calls
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
+    function test_fuzz_previews_equalTheCallsOverAGainPaidOutOfAVenue(uint256 deployed, uint256 gain, uint256 paidOut)
+        public
+    {
+        deployed = bound(deployed, 1e6, VENUE_CAP);
+        gain = bound(gain, 0, deployed / 10); // inside the venue's 20% gain ceiling
+        paidOut = bound(paidOut, 0, gain);
+        _payOutOfTheFirstVenue(deployed, gain, paidOut);
+        assertEq(core.pendingGain(), paidOut, "fixture: the pull left that part of the gain pending");
+        _assertEqualToTheCalls("over the fuzzed amounts with a gain paid out");
     }
 }

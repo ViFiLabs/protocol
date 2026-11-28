@@ -150,8 +150,9 @@ contract UnbookedGainTest is ForkFixture {
     }
 
     /// @dev A payout of 22,500 USDC reaches the second venue before the mark. It is more than the venue's
-    /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 500, and that
-    /// is all the next mark books. The other 500 arrived in the core as USDC and is never booked
+    /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 500 over that
+    /// watermark, and the other 500 left with the payout and waits in pendingGain. The next mark books both,
+    /// so the whole 1,000 is booked once and nothing stays pending
     function test_pullAboveTheWatermarkBooksTheWholeGainOnce() public {
         uint256 exit = 22_500e6 + keptIdle; // the idle USDC pays first, so the venue is asked for 22,500
         console.log("watermark before (raw)", meta.aycMarked(address(second)));
@@ -160,11 +161,13 @@ contract UnbookedGainTest is ForkFixture {
 
         holder.contract_(id, int256(exit), address(holder));
         assertEq(meta.aycMarked(address(second)), 0, "the payout cleared the watermark");
+        assertApproxEqAbs(meta.pendingGain(), 500e6, 2, "the core reports the gain that left with the payout");
 
         keeper.markYield();
         uint256 booked = _escrow() + exit - escrowBefore;
         console.log("gain booked by the next mark (raw)", booked);
         assertApproxEqAbs(booked, 1_000e6, 2, "the whole gain is booked");
+        assertEq(meta.pendingGain(), 0, "and none of it is pending");
 
         // Later marks do not find the rest, with the first venue paying again or not.
         vm.clearMockedCalls();
@@ -181,10 +184,12 @@ contract UnbookedGainTest is ForkFixture {
         vm.mockCallRevert(address(first), abi.encodeWithSignature("valuationInUSDC()"), "silent");
         keeper.markYield();
         assertApproxEqAbs(_escrow() + exit - escrowBefore, 0, 2, "the silent venue leaves no backing slack");
+        assertGt(meta.pendingGain(), 0, "the paid-out gain is still pending");
 
         vm.clearMockedCalls();
         keeper.markYield();
         assertApproxEqAbs(_escrow() + exit - escrowBefore, 1_000e6, 2, "pending gain is booked after recovery");
+        assertEq(meta.pendingGain(), 0, "and none of it is pending");
         assertEq(keeper.markYield(), 0, "the gain is not booked twice");
     }
 }
