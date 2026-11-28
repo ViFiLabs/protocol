@@ -745,6 +745,45 @@ contract DepthTest is ForkFixture {
         keeper.removeDepth(id, zR + residual);
     }
 
+    /// @dev A REMOVAL AT THE EXACT LIQUID CAPACITY STILL CLEARS THE PARKED-FIAT CHECK. The raise asks
+    /// for up to `liquidCapacity` in whole USDC units, and that floor normally leaves parked fiat to
+    /// spare; a capacity that is a whole number of units leaves none. So the request here is the
+    /// capacity unfloored, rebuilt from `liquidCapacity`'s own terms, and every amount below it.
+    /// @dev Killed by: a pull that rounds the fiat it returns below what the exercise burns (the raise
+    /// reverts `ParkedFiatShortfall` at its last pull and every escalating mark with it).
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 2500
+    function test_fuzz_removeDepth_clearsTheParkedFiatCheckAtTheExactCapacity(uint256 parkedSeed, uint256 drawSeed)
+        public
+    {
+        bytes32 id = _genesis();
+        uint256 parked = bound(parkedSeed, 0, 20_000e6);
+        if (parked != 0) {
+            fundUSDC(address(this), parked);
+            IERC20(Addresses.USDC).transfer(address(meta), parked);
+            meta.exposed_mint(id, parked);
+        }
+
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 pr = _pR(meta, id);
+        uint256 poolRate = _rho(meta, id);
+        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, pr));
+        uint256 rStar = meta.residualDepth(id);
+        if (pr > poolRate) {
+            uint256 budget = c.zF - Math.mulDiv(zStar, pr, 1e18);
+            rStar = Math.min(rStar, Math.mulDiv(budget, 1e18, pr - poolRate));
+        }
+        uint256 exactCapacity = zStar + rStar; // redemption tokens, WAD
+        assertEq(exactCapacity / 1e12, meta.liquidCapacity(id), "the same capacity the core publishes");
+        vm.assume(exactCapacity != 0);
+
+        // Half the runs take the edge itself, the rest any amount below it.
+        uint256 rOut = drawSeed % 2 == 0 ? exactCapacity : bound(drawSeed, 1, exactCapacity);
+        // The raise's uncapped removal: the keeper's door limits what one call moves.
+        (uint256 rExercised,) = meta.exposed_forcedRemoveDepth(id, rOut);
+        assertLe(rExercised, rOut, "never exercises more than asked");
+    }
+
     /// @notice The fiat-location P step: both depth passages write `zF`, so each refuses
     /// to finish while the core holds less fiat than `Z_F` books.
     /// @dev Production change this catches: either passage writing `zF` without running the
