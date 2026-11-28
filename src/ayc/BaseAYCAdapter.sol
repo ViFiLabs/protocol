@@ -98,6 +98,7 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     /// @dev Pays exactly usdcAmount out of the venue to to
     function _withdraw(uint256 usdcAmount, address to) internal virtual;
     /// @dev Pays the whole position out of the venue to to, in USDC, and does nothing when the venue holds none
+    /// or only a balance worth no raw USDC unit
     function _withdrawAll(address to) internal virtual;
     /// @dev The whole position's value, in USDC 6 dp, rounded down
     function _grossValueUSD() internal view virtual returns (uint256);

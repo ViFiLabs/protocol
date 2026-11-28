@@ -59,10 +59,11 @@ contract ERC4626Adapter is BaseAYCAdapter {
         vault.withdraw(usdcAmount, to, address(this));
     }
 
-    /// @dev redeem of every share the adapter holds, so no share unit is left behind
+    /// @dev redeem of every share the adapter holds. A balance worth no raw USDC unit stays in the vault, since a
+    /// vault may refuse a redemption that pays nothing
     function _withdrawAll(address to) internal override {
         uint256 shares = vault.balanceOf(address(this));
-        if (shares == 0) return;
+        if (shares == 0 || vault.previewRedeem(shares) == 0) return;
         vault.redeem(shares, to, address(this));
     }
 
