@@ -127,7 +127,7 @@ abstract contract GasVenueFixture is ForkFixture {
         fundUSDC(address(router), 10_000e6);
         router.expansion(id, 10_000e6, holder);
 
-        // Two venues, the most the bound admits at the default caps with room, listed and funded while they behave.
+        // Two venues, the most the bound admits at the suite caps with room, listed and funded while they behave.
         for (uint256 i = 0; i < 2; i++) {
             venues[i] = _newVenue();
             uint256 cap = i == 0 ? type(uint256).max : 4_000e6;

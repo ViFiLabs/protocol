@@ -34,7 +34,7 @@ contract GasRelay {
 /// @notice A payout through the deepest real path. A contraction runs router -> PoolManager.unlock -> router
 /// callback -> PoolManager.swap -> VARQ hook -> core -> AycLib.fund, and a smart account adds frames in front of the
 /// router, each of which keeps 1/64 of the gas it forwards before each venue's floor is checked. The listing bound
-/// admits two venues at the default caps with room to double either, so a contraction that reaches `fund` through
+/// admits two venues at the suite caps with room to double either, so a contraction that reaches `fund` through
 /// two venues and three relays still fits a transaction at the 2^24 gas cap, before and after any one venue's caps
 /// are doubled.
 /// @dev Runs on a local chain and needs no RPC. The venues are honest scripted venues holding USDC.
@@ -42,7 +42,7 @@ contract AYCGasRelayFramesTest is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216; // 2^24
     // A transaction adds 21,000 intrinsic gas and its calldata, at most 16 gas a byte over about 100 bytes
     uint256 internal constant TX_EXTRA = 21_000 + 100 * 16;
-    // The largest default-cap venue set the bound admits, and the relay frames it allows for
+    // The largest suite-cap venue set the bound admits, and the relay frames it allows for
     uint256 internal constant VENUES = 2;
     uint256 internal constant RELAYS = 3;
     uint256 internal constant PROVISION = 100_000e6;
@@ -119,7 +119,7 @@ contract AYCGasRelayFramesTest is ForkFixture {
         vm.etch(where, runtime);
     }
 
-    /// @dev Lists n honest venues at the default caps and deploys the same share of SPREAD into each
+    /// @dev Lists n honest venues at the suite caps and deploys the same share of SPREAD into each
     function _listVenues(uint256 n) internal {
         uint256 each = SPREAD / n;
         for (uint256 i = 0; i < n; i++) {
@@ -170,9 +170,9 @@ contract AYCGasRelayFramesTest is ForkFixture {
         return hi;
     }
 
-    /// @dev Two default venues, the most the listing bound admits at the default caps with room: a contraction through zero to three relays
+    /// @dev Two suite-cap venues, the most the listing bound admits at the suite caps with room: a contraction through zero to three relays
     /// succeeds at a transaction gas limit of exactly 2^24
-    function test_contraction_twoDefaultVenuesThroughThreeRelaysFitsTheTransactionGasCap() public {
+    function test_contraction_twoSuiteCapVenuesThroughThreeRelaysFitsTheTransactionGasCap() public {
         _listVenues(VENUES);
         _assertReachesTheVenues();
         for (uint256 k = 0; k <= RELAYS; k++) {
@@ -209,7 +209,7 @@ contract AYCGasRelayFramesTest is ForkFixture {
         }
     }
 
-    /// @dev The third default venue is refused at listing: no venue could then double its caps inside one transaction
+    /// @dev The third suite-cap venue is refused at listing: no venue could then double its caps inside one transaction
     function test_listAdapter_theThirdVenueIsRefusedForWantOfRoom() public {
         _listVenues(VENUES);
         GasScriptedVenue third = new GasScriptedVenue(address(meta), Addresses.USDC);

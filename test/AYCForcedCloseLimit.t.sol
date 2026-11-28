@@ -11,7 +11,7 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 
 /// @notice How many currencies one forced close fits in a transaction at 2^24 gas with the largest venue set the
-/// listing bound admits at the default caps, two venues: the Prime adapter and a cash venue that holds the
+/// listing bound admits at the suite caps, two venues: the Prime adapter and a cash venue that holds the
 /// deployable idle and loses all of it, past the float and every currency's equity. Every nested mark needs the
 /// whole mark floor again, so the count is set by the floor and the gas the closes use
 contract AYCForcedCloseLimitTest is ForcedTerminationFixture {

@@ -133,7 +133,7 @@ contract AYCConservationHandler is Test {
     }
 }
 
-/// @notice A stateful campaign over the real core, vault and keeper with two one-unit quote-rounding venues, the most a listing admits at the default caps.
+/// @notice A stateful campaign over the real core, vault and keeper with two one-unit quote-rounding venues, the most a listing admits at the suite caps.
 /// Deposits, redemption requests, epoch fulfilment, claims, deployments, rate wobble and marks run in any
 /// order, and the vault stays priced, its claims stay payable and no value is created.
 /// forge-config: pr.invariant.runs = 300

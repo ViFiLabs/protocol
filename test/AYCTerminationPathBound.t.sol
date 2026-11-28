@@ -11,7 +11,7 @@ import {GasVenueFixture} from "test/AYCGasBurningVenues.t.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 
 /// @notice The termination doors and the mark at the transaction's gas cap, through the three relay frames a smart
-/// account may add, with the largest venue set the bound admits at the default caps (two venues) and also with one
+/// account may add, with the largest venue set the bound admits at the suite caps (two venues) and also with one
 /// venue raised to the largest read cap it admits, every venue spending its full caps in every read. Needs no RPC
 contract AYCTerminationPathBoundTest is GasVenueFixture {
     uint256 internal constant TX_EXTRA = 21_000 + 400 * 16;

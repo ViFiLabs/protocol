@@ -88,7 +88,7 @@ contract AYCRoundingUnitTest is Test {
         core.list(address(venue), 10e6);
     }
 
-    /// @dev A listing admits two venues at the default caps, so the reserve stops at two units less the dust
+    /// @dev A listing admits two venues at the suite caps, so the reserve stops at two units less the dust
     function test_deployIdle_reserveForTwoVenuesIsTwoUnitsLessTheDust() public {
         FractionalQuoteAYCAdapter[2] memory venues;
         for (uint256 i = 0; i < venues.length; i++) {

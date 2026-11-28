@@ -406,10 +406,10 @@ contract AycLibGasCapsTest is Test {
     /*                  The bound on the venue set                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Two default venues are listed and the third is refused for want of room, with the model's figure. The
+    /// @dev Two suite-cap venues are listed and the third is refused for want of room, with the model's figure. The
     /// third fits the plain bound (15,379,721 gas), so the refusal is the room rule's. A delisting frees the place.
     /// The registry's limit of five is above what the bound ever admits, so no listing meets it
-    function test_room_twoDefaultVenuesAreListedAndTheThirdIsRefusedForRoom() public {
+    function test_room_twoSuiteCapVenuesAreListedAndTheThirdIsRefusedForRoom() public {
         for (uint256 i = 0; i < 2; i++) {
             _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         }
@@ -440,7 +440,7 @@ contract AycLibGasCapsTest is Test {
 
     /// @dev The room is checked for each venue, not only the new one: a listing that leaves the new venue room to
     /// double but takes it from a venue listed earlier is refused. One venue is raised to a read cap of 380,000
-    /// (alone it fits under the plain bound), and a second default venue would leave the first no room to double,
+    /// (alone it fits under the plain bound), and a second suite-cap venue would leave the first no room to double,
     /// although the new venue could double
     function test_room_aListingThatTakesRoomFromAnEarlierVenueIsRefused() public {
         _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
@@ -659,7 +659,7 @@ contract AycLibGasCapsTest is Test {
     }
 
     /// @dev A raise moves the mark and write-down floors, which read every venue, and the floors never use the
-    /// compiled defaults. The payout floor is the first venue's, so a raise of the second venue leaves it as it was
+    /// compiled minimums. The payout floor is the first venue's, so a raise of the second venue leaves it as it was
     function test_floors_moveWithARaise() public {
         _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
@@ -755,7 +755,7 @@ contract AycLibGasCapsTest is Test {
     /*      Every call site uses the venue's own cap              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Each test lists a venue with a raised cap and scripts the call to cost between the default cap and the
+    /// @dev Each test lists a venue with a raised cap and scripts the call to cost between the suite cap and the
     /// raised one, so it works only if the call site passes that venue's own cap
 
     function test_site_valuationReadInTheStatus() public {
@@ -840,7 +840,7 @@ contract AycLibGasCapsTest is Test {
         GasScriptedVenue w = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
         core.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
-        // The read before the deposit and the read after it both cost more than the default cap
+        // The read before the deposit and the read after it both cost more than the suite cap
         w.script(VALUATION, GasScriptedVenue.Mode.Spend, HEAVY_READ);
         core.deployIdle(address(w), HELD);
         assertEq(core.aycMarked(address(w)), HELD);

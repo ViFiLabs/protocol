@@ -14,7 +14,7 @@ import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 
-/// @notice A payout on the real core with the most venues the bound admits at the default caps, two. A full-cost
+/// @notice A payout on the real core with the most venues the bound admits at the suite caps, two. A full-cost
 /// burner (both reads at almost the read cap, the withdrawal and the fallback at almost the write cap, then a
 /// friction refusal) costs the payout about 2.07 million gas, so even with both venues burning the whole loop fits
 /// the transaction: a payout at 2^24 gas is paid or refused by name, and the floor error is reached only when the

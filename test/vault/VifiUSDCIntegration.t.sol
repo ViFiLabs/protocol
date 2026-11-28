@@ -586,7 +586,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     }
 
     /// @dev The preview reads each venue under that venue's own read cap: a venue whose valuation costs more than
-    /// the default cap but less than its raised cap still shows its gain in the quote
+    /// the suite cap but less than its raised cap still shows its gain in the quote
     function test_previews_readAVenueUnderItsOwnCap() public {
         core.delistAdapter(address(second));
         core.deployIdle(address(first), DEPLOYED);
@@ -602,7 +602,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         assertLt(vault.previewDeposit(ASSETS), quoteBefore, "the venue's gain is in the quote");
     }
 
-    /// @dev The same venue at the default cap is not read past it: its valuation costs more than that cap, so its
+    /// @dev The same venue at the suite cap is not read past it: its valuation costs more than that cap, so its
     /// gain stays out of the quote. The raised cap above is what lets the gain in, not a larger shared read limit
     function test_previews_aVenueAtTheDefaultCapIsNotReadPastIt() public {
         core.delistAdapter(address(second));
@@ -618,7 +618,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
 
         fundUSDC(address(heavy), IERC20(Addresses.USDC).balanceOf(address(heavy)) + GAIN);
         heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, 320_000);
-        assertEq(vault.previewDeposit(ASSETS), quoteBefore, "the gain is out of the quote at the default cap");
+        assertEq(vault.previewDeposit(ASSETS), quoteBefore, "the gain is out of the quote at the suite cap");
     }
 
     function test_previews_equalTheCallsWithAFundedPrimeVenue() public {

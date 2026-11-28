@@ -267,7 +267,7 @@ abstract contract AYCMarkPathBase is ForkFixture {
         assertLe(mark + TX_EXTRA, TX_GAS);
     }
 
-    /// @dev One venue raised to the largest read cap the bound allows with the other at the default: deposit and
+    /// @dev One venue raised to the largest read cap the bound allows with the other at the suite caps: deposit and
     /// fulfillEpoch still fit through three relay frames with every venue at its full caps
     function test_raiseToTheLargestAdmittedCap_thenTheVaultPathsStillFit() public {
         meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, _largestRaise(), AYC_KEEP_GAS_CAP);
