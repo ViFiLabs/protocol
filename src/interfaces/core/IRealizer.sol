@@ -7,11 +7,18 @@ interface IRealizer {
     /// @dev Emitted by realizeForLoss, and by markYield when its loss escalates
     /// @param residual The unbooked loss at the call, in USDC 6 dp
     /// @param realized The amount raised from positions and written down, in USDC 6 dp
-    /// @param unmet The part of the loss the live currencies could not raise, in USDC 6 dp
+    /// @param unmet The part of the loss not placed, in USDC 6 dp. With no close due, what the live currencies
+    /// could not raise. Once a close was due, what is past the Guarantors' rent and every holder's claim
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
+    /// @notice Emitted when a loss lowers a currency's rent book
+    /// @param ccy The currency whose rent book was written down
+    /// @param amount The rent written off, in USDC 6 dp
+    event RentWrittenDown(bytes32 indexed ccy, uint256 amount);
+
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
-    /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss. Each venue read
+    /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
+    /// unwind depth, terminate currencies and write the Guarantors' rent down. Each venue read
     /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
     /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
     /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates
@@ -21,12 +28,15 @@ interface IRealizer {
     /// @notice Pulls depth out of every live currency, pro rata, until the AYC loss is covered
     /// @dev VifiKeeper only. Raises what the pools can give up now. A currency is terminated only when the
     /// loss passes the unreserved float plus the live currencies' equity at exit value, read before the
-    /// pulls. A loss that equity covers but the pools could not raise stays pending, and the vault refuses
-    /// share operations until a later mark places it or the venue recovers. Reverts as a whole when the gas
-    /// left is below what the venue reads of its write-down can use, or what the venue reads of the mark that
-    /// each currency it terminates makes can use
+    /// pulls. A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
+    /// vault refuses share operations until a later mark places it or the venue recovers. Once a close was
+    /// due, what the positions cannot cover writes the Guarantors' rent down, in proportion to each
+    /// currency's rent. Reverts as a whole when the gas left is below what the venue reads of a write-down can
+    /// use, or what the venue reads of the mark that each currency it terminates makes can use
     /// @return realized The amount raised and written down, in USDC 6 dp
-    /// @return unmet The part of the loss the live currencies could not raise, in USDC 6 dp
+    /// @return unmet The part of the loss not placed, in USDC 6 dp. With no close due, what the live
+    /// currencies could not raise. Once a close was due, what is past the Guarantors' rent and every holder's
+    /// claim
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);
 
     /// @notice Returns what the AYC position at venue was worth at its last mark

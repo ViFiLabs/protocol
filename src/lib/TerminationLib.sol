@@ -30,44 +30,64 @@ library TerminationLib {
 
     /// @dev Returns the rent earned by holder's ssAMM position and debits it from the Guarantors' fee
     /// share; the door pays it. The hook settles what the holder is owed; the core holds the dollars
-    /// @dev Capped at the Guarantors' fee share, which is what was actually collected, so a rounding gap
-    /// never pays out another Guarantor's rent. No termination gate: termination leaves that share out
-    /// of the vault's take, so rent stays claimable afterwards
+    /// @dev Capped at the book, so rounding never pays out another Guarantor's rent. After a write-down, each
+    /// claim is paid the share of its rent the book still holds. No termination gate: the rent stays claimable
     function claimRent(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address holder)
         external
         returns (uint256 usdcOut)
     {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
 
-        usdcOut = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
-        if (usdcOut > c.bU) usdcOut = c.bU;
+        uint256 claim = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
+        uint256 owed = c.bU + c.bLossU;
+        if (claim > owed) claim = owed;
+        usdcOut = owed == 0 ? 0 : Math.mulDiv(claim, c.bU, owed);
+        c.bLossU -= claim - usdcOut;
         c.bU -= usdcOut;
 
         emit IRent.RentClaimed(id, holder, usdcOut);
     }
 
-    /// @dev Burns fiatAmount of the caller's FT and returns the USDC owed at lockedD, rounded down in the
-    /// protocol's favour. The escrow falls by the same amount. The door checks the currency is terminated,
-    /// then funds and pays the USDC
+    /// @dev Burns fiatAmount of the caller's FT and returns the claim at lockedD, rounded down, times the share
+    /// of the closed currencies' claims custody still covers. The escrow falls by the whole claim. The door
+    /// checks the currency is terminated, then funds and pays the USDC
     /// @dev Termination leaves the escrow holding the holders' claim rounded up, so floored payouts do not
     /// outrun it; ClaimExceedsEscrow refuses one that would
     /// @dev Claimed keeps its redemption-token field and emits zero, so the event signature stays stable
-    function claimFiat(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, uint256 fiatAmount)
-        external
-        returns (uint256 usdcOut)
-    {
+    function claimFiat(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        bytes32 id,
+        uint256 fiatAmount
+    ) external returns (uint256 usdcOut) {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
-        address holder = msg.sender;
 
-        usdcOut = Math.mulDiv(fiatAmount, 1e18, c.lockedD) / USDC_TO_WAD;
-        if (usdcOut > c.sU) revert MetaVifi.ClaimExceedsEscrow(usdcOut, c.sU);
+        uint256 claim = Math.mulDiv(fiatAmount, 1e18, c.lockedD) / USDC_TO_WAD;
+        if (claim > c.sU) revert MetaVifi.ClaimExceedsEscrow(claim, c.sU);
 
-        // Effect before the burn and the payout: the escrow falls by exactly what leaves.
-        c.sU -= usdcOut;
+        // Read before the escrow falls, so this claim is among the claims the loss is shared over.
+        (uint256 past, uint256 rent, uint256 fiat, bool live) =
+            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        usdcOut = claim;
+        if (past > rent) {
+            uint256 uncovered = past - rent; // what the holders' claims absorb, USDC 6 dp
+            // The raise's pulls each round down, two per currency, so a covered loss can leave this much.
+            // Without it, that dust would keep a live currency in front of the holders for good.
+            uint256 roundingTolerance = 2 * currencyIds.length;
+            // A live currency's position equity stands in front of the holders, so the raise closes it first.
+            if (live && uncovered > roundingTolerance) revert MetaVifi.ForcedRealizationRequired(past, rent);
+            usdcOut = uncovered >= fiat ? 0 : Math.mulDiv(claim, fiat - uncovered, fiat);
+        }
 
-        c.ft.burn(holder, fiatAmount);
+        // Effect before the burn and the payout. The escrow retires the whole claim.
+        c.sU -= claim;
 
-        emit ITerminator.Claimed(id, holder, fiatAmount, 0, usdcOut);
+        c.ft.burn(msg.sender, fiatAmount);
+
+        emit ITerminator.Claimed(id, msg.sender, fiatAmount, 0, usdcOut);
     }
 
     /// @dev The body of MetaVifi.theta, WAD: the ssAMM's rwaFiat reserve over the FT in circulation. Only
@@ -185,6 +205,9 @@ library TerminationLib {
     /// their equity. Returns what was raised, what was not, and the new float for the caller to write back
     /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the loss stays
     /// pending, or the forced termination below closes a currency once the loss passes the equity
+    /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down. unmet is
+    /// what is left past the rent and the holders' claims; with no close due it is what the pools could not
+    /// raise
     function raise(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -192,10 +215,12 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) external returns (uint256 realized, uint256 unmet, uint256 newAU) {
+        uint256 residual;
         bool closeDue;
         // Scoped so the coverage build, which compiles without via_ir, keeps the closing loop's call in reach.
         {
-            (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+            uint256 vaultClaim;
+            (residual, vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
             if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
             uint256 need = residual - vaultClaim;
             uint256 total = _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
@@ -212,14 +237,64 @@ library TerminationLib {
             WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
             // Lower the marks of the venues still carrying losses.
             AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
-
-            emit IRealizer.Realized(residual, realized, unmet);
         }
 
-        // Close what the equity cannot cover; a loss it covers but the pool could not raise stays pending. After
-        // the write-down, so the pulls above are not disturbed
-        if (closeDue) _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
+        // Close what the equity cannot cover; a loss it covers but the pool could not raise stays pending, and
+        // cuts nobody. After the write-down, so the pulls above are not disturbed
+        if (closeDue) {
+            _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
+            // After the closes, so the vault's take is in the float and counts in front of the rent.
+            unmet = _writeDownRent(currencies, currencyIds, ayc, aycMarked, ctx);
+        }
+        emit IRealizer.Realized(residual, realized, unmet);
         newAU = ctx.aU;
+    }
+
+    /// @dev Writes the Guarantors' rent down by the loss past the vault's books and every position, in
+    /// proportion to each currency's rent, and lowers the venue marks by the same. Returns unmet, USDC 6 dp
+    function _writeDownRent(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) private returns (uint256 unmet) {
+        (uint256 past, uint256 rent, uint256 fiat,) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        uint256 cut = Math.min(past, rent);
+        uint256 remaining = cut;
+        // Shares round up, so one pass takes the whole cut.
+        for (uint256 i = 0; i < currencyIds.length && remaining > 0; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            uint256 take = Math.min(Math.mulDiv(cut, c.bU, rent, Math.Rounding.Ceil), remaining);
+            if (take == 0) continue;
+            c.bU -= take;
+            c.bLossU += take;
+            remaining -= take;
+            emit IRealizer.RentWrittenDown(currencyIds[i], take);
+        }
+        AycLib.lowerWatermarksForRaise(ayc, aycMarked, cut);
+        unmet = past - cut > fiat ? past - cut - fiat : 0;
+    }
+
+    /// @dev The loss past the vault's books, the Guarantors' rent and the closed currencies' claims, all USDC
+    /// 6 dp, and whether any currency is still live. Reads every venue, after the gas floor of that read
+    function _lossPastVault(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) private view returns (uint256 past, uint256 rent, uint256 fiat, bool live) {
+        AycLib.requireResidualGas(ayc);
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+        if (residual <= vaultClaim) return (0, 0, 0, false);
+        past = residual - vaultClaim;
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            rent += c.bU;
+            if (c.terminated) fiat += c.sU;
+            else live = true;
+        }
     }
 
     /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate

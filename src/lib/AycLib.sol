@@ -64,8 +64,14 @@ uint256 constant AYC_NONE_DOUBLED = type(uint256).max;
 // The most capped reads one venue costs a mark: its valuation, its price time, and a principal read in each of
 // the two places that need one.
 uint256 constant AYC_MARK_READS = 4;
-// The most capped reads one venue costs the write-down of a raise: its valuation, its price time and a principal.
-uint256 constant AYC_RAISE_READS = 3;
+// The passes over every venue that the write-down of a raise makes: one to total the losses and one to assign them.
+uint256 constant AYC_RAISE_PASSES = 2;
+// The most capped reads one venue costs the write-down of a raise: each pass reads its valuation, its price time and
+// a principal.
+uint256 constant AYC_RAISE_READS = AYC_RAISE_PASSES * AYC_VALUE_READS;
+// The frames a read of the impairment residual runs below the floor check that guards it, beyond the check's own:
+// the check is one call down from the caller, and the read is WaterfallLib and then AycLib, two calls down.
+uint256 constant AYC_RESIDUAL_FRAMES = 1;
 // The most capped calls one venue costs fund on the first ask: its valuation and liquidity reads, a pull and the
 // full-pull fallback. A retry costs the same two reads and one pull.
 uint256 constant AYC_FUND_READS = 2;
@@ -84,8 +90,9 @@ uint256 constant AYC_RETRY_WRITES = 1;
 /// Each venue read and each exact withdrawal runs under that venue's own gas cap, set at listing and raised
 /// only by the Curator, so a venue that burns its gas or needs more than its cap reads as silent or refuses,
 /// and the caller finishes with its own gas. The paths
-/// that write from venue reads refuse to start with less gas than all their capped calls can use: the mark and
-/// the raise's write-down over every venue, and fund before each venue it asks, so a payout that the gas left
+/// that write from venue reads refuse to start with less gas than all their capped calls can use: the mark, the
+/// raise's write-down (two passes over every venue) and a read of the impairment residual before a holder's claim
+/// or the rent write-down, each over every venue, and fund before each venue it asks, so a payout that the gas left
 /// cannot carry through the next venue reverts as a whole. Views never refuse. deployIdle, delistAdapter and the listing checks
 /// refuse as a whole when a venue call fails, so a short call there writes nothing. A deposit and a sweep run
 /// with the caller's gas, because only the Allocator and the Curator start them and they can give more.
@@ -586,25 +593,53 @@ library AycLib {
         );
     }
 
-    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2, in
-    /// listing order and whatever caused each gap. A venue with no trusted loss keeps its mark. An amount
-    /// left after every venue below its watermark is covered stays unassigned
+    /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2,
+    /// in proportion to each venue's loss. A venue with no trusted loss keeps its mark. Any amount
+    /// caused by another asset stays unassigned: a later AYC recovery cannot restore a loss that did
+    /// not come from AYC. It reads every venue twice, once to total the losses and once to assign them, and the
+    /// gas floor covers both passes
     function lowerWatermarksForRaise(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
         uint256 realized
     ) external {
-        uint256 remaining = realized;
-        if (remaining != 0) _requireGas(_gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).raise);
+        if (realized != 0) {
+            _requireGas(_gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).raise);
+        }
+        uint256 totalLoss;
+        for (uint256 i = 0; i < registry.venues.length; i++) {
+            totalLoss += _trustedLoss(registry, marked, registry.venues[i]);
+        }
+        uint256 assigned = Math.min(realized, totalLoss);
+        uint256 remaining = assigned;
+        // Shares round up, so one pass assigns the whole amount.
         for (uint256 i = 0; i < registry.venues.length && remaining != 0; i++) {
             address venue = registry.venues[i];
-            uint256 prior = marked[venue];
-            (uint256 live, bool trusted) = read(registry, marked, venue);
-            if (!trusted || live >= prior) continue;
-            uint256 reduction = Math.min(remaining, prior - live);
-            marked[venue] = prior - reduction;
+            uint256 loss = _trustedLoss(registry, marked, venue);
+            if (loss == 0) continue;
+            uint256 reduction = Math.min(Math.mulDiv(assigned, loss, totalLoss, Math.Rounding.Ceil), remaining);
+            marked[venue] -= reduction;
             remaining -= reduction;
         }
+    }
+
+    /// @dev A trusted venue's value below its mark, USDC 6 dp; zero for an untrusted venue
+    function _trustedLoss(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) private view returns (uint256) {
+        (uint256 live, bool trusted) = read(registry, marked, venue);
+        return trusted && live < marked[venue] ? marked[venue] - live : 0;
+    }
+
+    /// @dev Reverts unless the gas left covers one read of every venue's value, which is what the impairment residual
+    /// makes, with the frames between this check and those reads. The paths that decide from the residual and then
+    /// write, a holder's claim and the rent write-down, call it before they read, since the residual itself is a
+    /// view and never refuses
+    function requireResidualGas(DataTypes.AycRegistry storage registry) external view {
+        uint256 reads = _gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).reads;
+        _requireGas(_withFrames(AYC_VALUE_READS * reads, AYC_RESIDUAL_FRAMES));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

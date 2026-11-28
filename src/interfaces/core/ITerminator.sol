@@ -64,12 +64,15 @@ interface ITerminator {
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake);
 
     /// @notice Burns fiatAmount of a terminated currency's FT and pays the caller in USDC
-    /// @dev Only after termination, at the rate locked at termination. When idle USDC does not cover the
-    /// payment, the venues pay the rest, and before each venue it asks the call reverts as a whole if
-    /// the gas left is below what that venue's capped calls can use
+    /// @dev Only after termination, at the rate locked at termination. Past the Vault's books, every position
+    /// and the Guarantors' rent, every claim is paid the same share of its value, read from the AYC venues at
+    /// the call. Reverts while such a loss stands and a currency is still live; realizeForLoss clears it.
+    /// Before it reads the venues for that share, and before each venue it pays from when idle USDC does not
+    /// cover the payment, the call reverts as a whole if the gas left is below what that read or that venue's
+    /// capped calls can use
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
-    /// @return usdcOut The amount paid, in USDC 6 dp
+    /// @return usdcOut The amount paid, in USDC 6 dp, which can be below the claim at the locked rate
     function claimFiat(bytes32 id, uint256 fiatAmount) external returns (uint256 usdcOut);
 
     /// @notice Returns when the Guardian co-signed termination of id

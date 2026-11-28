@@ -242,5 +242,6 @@ library DataTypes {
         uint256 lockedD; // the rate fixed at termination, which every claim settles at, WAD
         PoolKey varqKey; // the VARQ pool, USDC against the fiat token, where expansions and contractions run
         uint256 xR; // redemption tokens the core holds in its vpAMM position, WAD
+        uint256 bLossU; // rent a loss wrote off and its Guarantors have not yet claimed, USDC 6 dp
     }
 }
