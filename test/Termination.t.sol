@@ -1684,6 +1684,28 @@ contract TerminationTest is ForkFixture {
         );
     }
 
+    /// @dev A LOSS THE LIVE CURRENCIES' EQUITY COVERS STAYS PENDING, AND SO DOES THE REFUSAL. The raise pulls what
+    /// the pools give, closes nothing and cuts nobody, so the sibling stays live and a closed currency's claim past
+    /// the rent stays refused until a later mark places the loss or the venue recovers.
+    /// @dev Killed by: cutting the rent while the close is not due (the rent falls with the loss still pending).
+    function test_claimFiat_staysRefusedWhileALossInsideTheEquityIsPending() public {
+        (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(dead, live);
+        uint256 rent = _rent(ids);
+        assertGt(rent, 0, "not vacuous: there is rent to cut");
+        _loseVenueShares(_closeCeiling() - 1e6, ids);
+
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(live).terminated, "the loss is inside the equity: nothing closes");
+        assertEq(_rent(ids), rent, "and nobody is cut");
+
+        vm.prank(holder);
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.claimFiat(dead, fiat);
+    }
+
     /// @dev Stage 5 never fires while something senior to the holders can still absorb the loss: with
     /// the loss past the Vault claim and every position but inside the rent, a claim is paid in full
     /// even before any mark books the rent down.
