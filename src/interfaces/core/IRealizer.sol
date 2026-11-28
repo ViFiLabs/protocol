@@ -11,8 +11,7 @@ interface IRealizer {
     /// could not raise. Once a close was due, what is past the Guarantors' rent and every holder's claim
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
-    /// @notice Emitted when a loss lowers a currency's rent book, because the vault and every position could not
-    /// cover it
+    /// @notice Emitted when a loss lowers a currency's rent book
     /// @param ccy The currency whose rent book was written down
     /// @param amount The rent written off, in USDC 6 dp
     event RentWrittenDown(bytes32 indexed ccy, uint256 amount);
@@ -31,10 +30,9 @@ interface IRealizer {
     /// loss passes the unreserved float plus the live currencies' equity at exit value, read before the
     /// pulls. A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
     /// vault refuses share operations until a later mark places it or the venue recovers. Once a close was
-    /// due, what the positions cannot cover writes every currency's Guarantor rent down, in proportion to its
-    /// rent. Past the rent, holders' claims are paid at a reduced rate by claimFiat rather than written down
-    /// here. Reverts as a whole when the gas left is below what the venue reads of its write-down can use, or
-    /// what the venue reads of the mark that each currency it terminates makes can use
+    /// due, what the positions cannot cover writes the Guarantors' rent down, in proportion to each
+    /// currency's rent. Reverts as a whole when the gas left is below what the venue reads of its write-down
+    /// can use, or what the venue reads of the mark that each currency it terminates makes can use
     /// @return realized The amount raised and written down, in USDC 6 dp
     /// @return unmet The part of the loss not placed, in USDC 6 dp. With no close due, what the live
     /// currencies could not raise. Once a close was due, what is past the Guarantors' rent and every holder's

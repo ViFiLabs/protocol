@@ -64,15 +64,11 @@ interface ITerminator {
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake);
 
     /// @notice Burns fiatAmount of a terminated currency's FT and pays the caller in USDC
-    /// @dev Only after termination, at the rate locked at termination. While a loss exceeds the Vault's
-    /// books, every position and the Guarantors' rent, each claim is paid the share of the remaining
-    /// holders' claims that custody still covers, and the rest of the claim is written off. That share is
-    /// the same for every claimant whatever the order, and reads every AYC venue's value and idle USDC: a
-    /// donation raises it, and a venue that recovers or falls before a claim moves it for that claim. Reverts
-    /// while such a loss stands and any currency is still live, since its position equity stands in front of
-    /// the holders: the permissionless VifiKeeper.realizeForLoss realizes it or closes the currency, and the
-    /// claim can follow. When idle USDC does not cover the payment, the venues pay the rest, and before each
-    /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can use
+    /// @dev Only after termination, at the rate locked at termination. Past the Vault's books, every position
+    /// and the Guarantors' rent, every claim is paid the same share of its value, read from the AYC venues at
+    /// the call. Reverts while such a loss stands and a currency is still live; realizeForLoss clears it. When
+    /// idle USDC does not cover the payment, the venues pay the rest, and before each venue it asks the call
+    /// reverts as a whole if the gas left is below what that venue's capped calls can use
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
     /// @return usdcOut The amount paid, in USDC 6 dp, which can be below the claim at the locked rate
