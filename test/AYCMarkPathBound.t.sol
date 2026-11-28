@@ -306,11 +306,11 @@ contract AYCMarkPathLaunchSetTest is AYCMarkPathBase {
     }
 
     function _readCap(uint256 i) internal pure override returns (uint256) {
-        return i == 0 ? 270_000 : 90_000;
+        return i == 0 ? 300_000 : 90_000;
     }
 
     function _writeCap(uint256 i) internal pure override returns (uint256) {
-        return i == 0 ? 660_000 : 280_000;
+        return i == 0 ? 730_000 : 280_000;
     }
 
     function _largestRaise() internal pure override returns (uint256) {

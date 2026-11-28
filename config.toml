@@ -253,17 +253,17 @@ susds_max_premium_bps = 2_000
 # Gas the core forwards to each read of a venue, and to its exact withdrawal, one row for each venue:
 # [ayc.gas.<chainId>.<venue address in lowercase hex>], where the venue is the contract the adapter wraps.
 # A venue that needs more than its cap reads as silent, or refuses, until the Curator raises the cap with
-# `stepAdapterCap`, which waits the Curator delay. Each cap is twice the heaviest call measured for that venue,
-# rounded up to the next 10_000, so the venue sits at about half of it: the monitor warns at 60% and fails at
-# 75% (test/AYCGasMonitor.t.sol). Code admits 50_000 to 1_200_000 for reads and 150_000 to 3_000_000 for
-# withdrawals. A venue with no row is refused by name.
-# Measured on Base mainnet at block 63_350_733, cold, one call per transaction; read = valuationInUSDC,
-# priceUpdatedAt, withdrawableNow and principal, write = withdrawExact for a small, a near-full and a full pull:
-#   Morpho Prime: heaviest read 130_851, heaviest write 325_746.
-#   sUSDS:        heaviest read  44_978, heaviest write 139_803.
+# `stepAdapterCap`, which waits the Curator delay. Each cap is twice the heaviest call measured for that venue at
+# the pinned block and at the chain head, rounded up to the next 10_000, so the venue sits at about half of it: the
+# monitor warns at 60% and fails at 75% (test/AYCGasMonitor.t.sol). Code admits 50_000 to 1_200_000 for reads and
+# 150_000 to 3_000_000 for withdrawals. A venue with no row is refused by name.
+# Cold, one call per transaction; read = valuationInUSDC, priceUpdatedAt, withdrawableNow and principal, write =
+# withdrawExact for a part, a near-full and a full pull. The heaviest, with the block they were measured at:
+#   Morpho Prime: read 149_888 (block 50_753_601), write 364_173 (block 50_753_601, positions up to 20 million USDC).
+#   sUSDS:        read  44_978 (block 63_350_733), write 139_803 (block 63_350_733).
 [ayc.gas.8453.0xbeef0e0834849acc03f0089f01f4f1eeb06873c9]
-read_gas = 270_000
-write_gas = 660_000
+read_gas = 300_000
+write_gas = 730_000
 
 [ayc.gas.8453.0x5875eee11cf8398102fdad704c9e96607675467a]
 read_gas = 90_000
@@ -271,8 +271,8 @@ write_gas = 280_000
 
 # Base Sepolia: the test venue is a mock that costs less than Prime; it is not measured, so it takes Prime's caps.
 [ayc.gas.84532.0x8d54c28c9bc204456c54c33e7e0304e1ab0ebfc5]
-read_gas = 270_000
-write_gas = 660_000
+read_gas = 300_000
+write_gas = 730_000
 
 # AYC venues that `make deploy-ayc-adapter VENUE=<address>` may wrap, per chain id. A venue is the
 # ERC-4626 contract that earns the yield. It is not vifiUSDC, the LP share vault.

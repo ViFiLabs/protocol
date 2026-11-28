@@ -428,22 +428,22 @@ contract NetworkConfigTest is Test {
         DataTypes.AdmissionParams memory params = _admission(
             string.concat(
                 '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400\nfreeze_window = 86400',
-                _gasRow("270000", "660000")
+                _gasRow("300000", "730000")
             )
         );
         assertEq(params.exposureCap, 25_000e6);
         assertEq(params.maxGainBps, 0);
         assertEq(params.maxAge, 21 days);
         assertEq(params.freezeWindow, 1 days);
-        assertEq(params.readGas, 270_000);
-        assertEq(params.writeGas, 660_000);
+        assertEq(params.readGas, 300_000);
+        assertEq(params.writeGas, 730_000);
     }
 
     function test_resolveAdmissionParams_acceptsZeroCapAndRefusesOutOfRangeGain() public {
         DataTypes.AdmissionParams memory params = _admission(
             string.concat(
                 "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400\nfreeze_window = 0",
-                _gasRow("270000", "660000")
+                _gasRow("300000", "730000")
             )
         );
         assertEq(params.exposureCap, 0);
@@ -453,7 +453,7 @@ contract NetworkConfigTest is Test {
     }
 
     function test_resolveAdmissionParams_acceptsMaxAgeBounds() public view {
-        string memory row = _gasRow("270000", "660000");
+        string memory row = _gasRow("300000", "730000");
         DataTypes.AdmissionParams memory minimum = _admission(
             string.concat("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0", row)
         );
@@ -483,24 +483,24 @@ contract NetworkConfigTest is Test {
         assertEq(bottom.readGas, AYC_READ_GAS_MIN);
         assertEq(bottom.writeGas, AYC_WRITE_GAS_MIN);
         vm.expectRevert(bytes("read_gas"));
-        _admission(string.concat(head, _gasRow("49999", "660000")));
+        _admission(string.concat(head, _gasRow("49999", "730000")));
         vm.expectRevert(bytes("read_gas"));
-        _admission(string.concat(head, _gasRow("1200001", "660000")));
+        _admission(string.concat(head, _gasRow("1200001", "730000")));
         vm.expectRevert(bytes("write_gas"));
-        _admission(string.concat(head, _gasRow("270000", "149999")));
+        _admission(string.concat(head, _gasRow("300000", "149999")));
         vm.expectRevert(bytes("write_gas"));
-        _admission(string.concat(head, _gasRow("270000", "3000001")));
+        _admission(string.concat(head, _gasRow("300000", "3000001")));
     }
 
     /// @dev Each venue has its own row: two venues in one file resolve to their own caps, and a venue with no row,
     /// on this chain or another, is refused by name
     function test_resolveGas_eachVenueHasItsOwnRow() public {
         string memory toml = string.concat(
-            _gasRow("270000", "660000"),
+            _gasRow("300000", "730000"),
             "\n[ayc.gas.8453.0x5875eee11cf8398102fdad704c9e96607675467a]\nread_gas = 90000\nwrite_gas = 280000"
         );
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, GAS_VENUE), 270_000);
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, GAS_VENUE), 660_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, GAS_VENUE), 300_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, GAS_VENUE), 730_000);
         address susds = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
         assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 90_000);
         assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 280_000);
@@ -518,18 +518,18 @@ contract NetworkConfigTest is Test {
     }
 
     /// @dev The committed rows: each launch venue's caps are twice its heaviest measured call rounded up to the next
-    /// 10,000, measured on Base at block 63,350,733 (Prime: read 130,851, withdrawal 325,746; sUSDS: read 44,978,
-    /// withdrawal 139,803), inside the compiled range and not lower than the venue needs
+    /// 10,000 (Prime at block 50,753,601: read 149,888, withdrawal 364,173; sUSDS at block 63,350,733: read 44,978,
+    /// withdrawal 139,803), inside the compiled range
     function test_configToml_eachLaunchVenueHasTwiceItsMeasuredUse() public view {
         string memory toml = vm.readFile("config.toml");
         address prime = Addresses.MORPHO_PRIME_USDC;
         address susds = Addresses.SUSDS;
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 130_851));
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 325_746));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 149_888));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 364_173));
         assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 44_978));
         assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 139_803));
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 270_000);
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 660_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 300_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 730_000);
         assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 90_000);
         assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 280_000);
         // The Base Sepolia test venue is listed there too
