@@ -1272,6 +1272,7 @@ contract RealizationTest is ForkFixture {
         uint256 rhoB = _rho(meta, b);
         uint256 sRA = _sR(a);
         uint256 sRB = _sR(b);
+        uint256 poolRB = meta.currency(b).xR;
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
         meta.pause(true, bytes32(0), 1 days);
@@ -1280,6 +1281,7 @@ contract RealizationTest is ForkFixture {
         assertEq(realized, UNMET, "the raise ran under the pause and placed the residual");
         assertLt(_sR(a), sRA, "it burned redemption tokens of the first currency");
         assertLt(_sR(b), sRB, "and of the second");
+        assertLt(meta.currency(b).xR, poolRB, "the second currency's pool gave up depth");
         assertEq(_rho(meta, a), rhoA, "rho of the first currency did not move");
         assertEq(_rho(meta, b), rhoB, "rho of the second did not move");
         assertEq(_pR(meta, a), pRA, "P_R of the first currency did not move");
