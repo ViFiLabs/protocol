@@ -12,6 +12,8 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice `AycLib.fund` asks a venue that refused its pull once more, after the later venues have paid
 /// @dev Both venues hold 100 USDC unless a test says otherwise, and nothing is idle, so every payout comes
@@ -292,5 +294,46 @@ contract AycLibRetryTest is Test {
             2 * CAP,
             "no USDC is created or lost"
         );
+    }
+
+    /// @dev The retry is checked against the refused venue's own caps before it runs: the refused venue is asked for
+    /// 80, refuses, a heavy venue then pays 30 and spends most of the gas, and the 1,371,429 gas the retry of the 50
+    /// left needs is gone, so the payout reverts as a whole. With more gas the same payout succeeds
+    function test_fund_theRetryIsCheckedBeforeItRuns() public {
+        GasScriptedVenue heavy = new GasScriptedVenue(address(core), address(asset));
+        asset.mint(address(core), CAP);
+        core.listAdapter(
+            address(heavy), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
+        core.deployIdle(address(heavy), CAP);
+        first.setLiquidityCap(60e6);
+        first.setLiquidityReport(0);
+        second.setLiquidityCap(0);
+        second.setLiquidityReport(0);
+        heavy.setLiquidityCap(30e6);
+        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
+        heavy.script(IBaseAYCAdapter.withdrawableNow.selector, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
+        heavy.script(IBaseAYCAdapter.withdrawExact.selector, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN - 60_000);
+        bytes memory data = abi.encodeCall(core.fund, (80e6));
+
+        uint256 snap = vm.snapshotState();
+        (bool ok, bytes memory ret) = address(core).call{gas: 2_600_000}(data);
+        assertFalse(ok);
+        assertEq(bytes4(ret), Errors.AYC__GasBelowFloor.selector);
+        (uint256 available, uint256 required) = abi.decode(_tail(ret), (uint256, uint256));
+        assertEq(required, 1_371_429, "the retry of one venue: two reads and one pull, times 64/63");
+        assertLt(available, required);
+        vm.revertToState(snap);
+
+        (ok,) = address(core).call{gas: 3_500_000}(data);
+        assertTrue(ok, "with the gas the retry needs the payout is paid");
+        assertEq(asset.balanceOf(address(core)), 80e6);
+    }
+
+    function _tail(bytes memory ret) internal pure returns (bytes memory out) {
+        out = new bytes(ret.length - 4);
+        for (uint256 i = 0; i < out.length; i++) {
+            out[i] = ret[i + 4];
+        }
     }
 }

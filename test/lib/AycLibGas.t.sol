@@ -477,7 +477,7 @@ contract AycLibGasTest is Test {
         uint256 honest = _assertFloor(data, _firstAskRequired());
         venues[0].script(VALUATION, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
         venues[0].script(LIQUIDITY, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
-        venues[0].script(WITHDRAW, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN - 15_000);
+        venues[0].script(WITHDRAW, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN - 60_000);
         uint256 heavy = _assertFloor(data, _firstAskRequired());
         assertGt(heavy, honest + 1_000_000, "the second venue's floor is met after the first venue's gas is gone");
     }
@@ -518,7 +518,7 @@ contract AycLibGasTest is Test {
         _venues(2);
         venues[0].script(VALUATION, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
         venues[0].script(LIQUIDITY, GasScriptedVenue.Mode.Spend, AYC_READ_GAS_MIN - 15_000);
-        venues[0].script(WITHDRAW, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN - 15_000);
+        venues[0].script(WITHDRAW, GasScriptedVenue.Mode.Spend, AYC_WRITE_GAS_MIN - 60_000);
         bytes memory data = abi.encodeCall(core.fund, (HELD + PAY));
         // Enough for the first venue's floor and not for the second's after the first has used its gas
         uint256 gasLimit = _firstAskRequired() + 800_000;
