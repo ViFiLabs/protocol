@@ -1086,9 +1086,9 @@ contract RealizationTest is ForkFixture {
     /// `Delta^max_R` reserve ... is no longer a functioning venue and terminates" (`:429`) -- and
     /// `unrealized` is what `terminate` then has to make up.
     /// @dev AND PAST STAGE 3 THE RESIDUAL BELONGS TO CANON'S STAGE 4 (Beta) AND STAGE 5 (the fiat
-    /// write-down). The same raise writes the rent off whole, and what is left is the holders'
-    /// share, which their claims settle at a reduced rate rather than the mark booking it -- so
-    /// `unrealized`, the part past both, is zero, and the bound stays open by exactly that share.
+    /// write-down). The same raise writes the rent off whole, then the rest off the holders' claims,
+    /// which it books as a cut they are paid net of -- so `unrealized`, the part past both, is zero,
+    /// and the bound is closed once the mark has spent the Vault's take.
     /// @dev IT IS ALSO WHERE THE SHORT REGIME'S PER-VFE DEMAND IS PINNED, since
     /// `test_realizationShare_isWhatTheDriverDemandsToTheUnit` can only reach the covering one --
     /// see the comment on the assertions below for why the two regimes need different forms of
@@ -1121,11 +1121,13 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "what they could not raise took the rent whole");
         assertEq(unrealized, 0, "and the holders' claims stand behind the rest, so nothing is unmet");
 
+        assertGt(meta.currency(a).sLossU + meta.currency(b).sLossU, 0, "the rest was written off the holders' claims");
         keeper.markYield();
-        assertGt(
+        assertApproxEqAbs(
             BackingBound.mU(meta, ids),
             BackingBound.valueAum(meta),
-            "the holders' share stays open until their claims settle it"
+            2,
+            "and nothing stands unbooked once the mark has spent the Vault's take"
         );
     }
 

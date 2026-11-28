@@ -43,6 +43,12 @@ contract HolderCutPriorityTest is HolderCutFixture {
         assertEq(c.bU, 0, "the rent was cut first, whole");
         assertGt(c.bLossU, 0, "and booked as lost");
         assertApproxEqAbs(c.sLossU, HOLDERS_LOSS, CUT_ROUNDING, "the holders' cut is the loss past the rent");
+        assertApproxEqAbs(
+            meta.aycMarked(address(adapter)),
+            adapter.valuationInUSDC(),
+            CUT_ROUNDING,
+            "the venue's mark follows what the raise booked, the holders' cut too"
+        );
 
         (uint256 fiatOwed, uint256 fiatPaid) = _claimFiat(user);
         assertEq(fiatPaid, Math.mulDiv(fiatOwed, c.sU, c.sU + c.sLossU), "the holder is paid the share the cut left");
