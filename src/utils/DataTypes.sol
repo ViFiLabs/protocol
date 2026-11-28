@@ -243,5 +243,6 @@ library DataTypes {
         PoolKey varqKey; // the VARQ pool, USDC against the fiat token, where expansions and contractions run
         uint256 xR; // redemption tokens the core holds in its vpAMM position, WAD
         uint256 bLossU; // rent a loss wrote off and its Guarantors have not yet claimed, USDC 6 dp
+        uint256 sLossU; // holders' claims a loss wrote off and their holders have not yet claimed, USDC 6 dp
     }
 }
