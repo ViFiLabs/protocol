@@ -150,8 +150,9 @@ contract UnbookedGainTest is ForkFixture {
     }
 
     /// @dev A payout of 22,500 USDC reaches the second venue before the mark. It is more than the venue's
-    /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 500, and that
-    /// is all the next mark books. The other 500 arrived in the core as USDC and is never booked
+    /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 500 over that
+    /// watermark, and the other 500 left with the payout and waits in pendingGain. The next mark books both,
+    /// so the whole 1,000 is booked once and nothing stays pending
     function test_pullAboveTheWatermarkBooksTheWholeGainOnce() public {
         uint256 exit = 22_500e6 + keptIdle; // the idle USDC pays first, so the venue is asked for 22,500
         console.log("watermark before (raw)", meta.aycMarked(address(second)));
