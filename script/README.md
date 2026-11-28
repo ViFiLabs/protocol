@@ -550,8 +550,9 @@ are wired for that currency, end to end.
   plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
   rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
-  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
-  exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
+  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`, except for a direct FT sale, which settles
+  first; see the integrator notes below). `test/UniversalRouter.t.sol` has the exact encoding, including the
+  four-field `ExactInputParams` the deployed router decodes.
 
 Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
 `amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
