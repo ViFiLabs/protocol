@@ -65,8 +65,8 @@ interface ITerminator {
 
     /// @notice Burns fiatAmount of a terminated currency's FT and pays the caller in USDC
     /// @dev Only after termination, at the rate locked at termination. When idle USDC does not cover the
-    /// payment, the venues pay the rest, and the call reverts as a whole, before it pulls from any venue, if
-    /// the gas left is below what every venue call of the payment can use
+    /// payment, the venues pay the rest, and before each venue it asks the call reverts as a whole if
+    /// the gas left is below what that venue's capped calls can use
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
     /// @return usdcOut The amount paid, in USDC 6 dp

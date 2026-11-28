@@ -42,8 +42,8 @@ interface IVARQ {
     /// trade through the core in the same block can move the spot price. Set the bound from a quote read
     /// before the trade. An exact FT input redeems whole dollars of redemption token, and the FT it does
     /// not use stays in the core instead of coming back to the caller. When idle USDC does not cover the
-    /// payment, the venues pay the rest, and the call reverts as a whole, before it pulls from any venue, if
-    /// the gas left is below what every venue call of the payment can use
+    /// payment, the venues pay the rest, and before each venue it asks the call reverts as a whole if
+    /// the gas left is below what that venue's capped calls can use
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC

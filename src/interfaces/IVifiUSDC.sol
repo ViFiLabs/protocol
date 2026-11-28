@@ -163,8 +163,8 @@ interface IVifiUSDC {
     /// close with no USDC paid when its entire value is lost to tolerated residue or venue rounding.
     /// When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less
     /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh. When idle USDC does not
-    /// cover the payment, the AYC venues pay the rest, and the call reverts as a whole, before it pulls from
-    /// any venue, if the gas left is below what every venue call of the payment can use
+    /// cover the payment, the AYC venues pay the rest, and before each venue it asks the call reverts as a
+    /// whole if the gas left is below what that venue's capped calls can use
     /// @param shares The shares to claim, 18 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner
