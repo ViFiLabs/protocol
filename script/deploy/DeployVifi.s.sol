@@ -42,7 +42,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// MetaVifi uses external library calls to keep its runtime within EIP-170. Forge links
 /// AycLib, AirlockLib, WaterfallLib, TerminationLib, OtcLib, GuarantorLib, and VARQLib.
-/// WaterfallLib also links AycLib; TerminationLib links AirlockLib.
+/// WaterfallLib also links AycLib; TerminationLib links AirlockLib, WaterfallLib, and AycLib.
 ///
 /// Forge script places unpinned libraries through CREATE2 in dependency order before run().
 /// It reuses a library when code already exists at that address. No --libraries flag or
