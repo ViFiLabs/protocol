@@ -11,7 +11,8 @@ interface IRealizer {
     /// could not raise. Once a close was due, what is past the Guarantors' rent and every holder's claim
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
-    /// @notice Emitted when a loss past the Vault's books and every position writes a currency's rent down
+    /// @notice Emitted when a loss lowers a currency's rent book, because the vault and every position could not
+    /// cover it
     /// @param ccy The currency whose rent book was written down
     /// @param amount The rent written off, in USDC 6 dp
     event RentWrittenDown(bytes32 indexed ccy, uint256 amount);
