@@ -8,7 +8,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -4075,5 +4075,43 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated);
         (, address[] memory failed,) = meta.aycStatus();
         assertEq(failed.length, 0, "an empty silent venue is valued at zero");
+    }
+
+    /// @dev The last currency terminates with the float deployed, and the venue then earns a gain. No mark books
+    /// it while no currency is live: it stays out of `nav()` and a redemption is paid from the float without it. A
+    /// currency admitted later takes it at the next mark
+    function test_lastTermination_venueGainStaysOutOfNavUntilACurrencyIsAdmitted() public {
+        uint256 gainBps = 500;
+        uint256 tolerance = 10; // raw units: the venue's rounding reserve and the per-currency floor
+        (bytes32 dead,,) = _terminatedWithHolder();
+        uint256 deadEscrow = meta.currency(dead).sU;
+        uint256 valueBefore = _donateUnmarkedYield(gainBps);
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 gain = valueBefore - marked;
+        assertGt(gain, 0, "not vacuous: the venue holds a gain over its watermark");
+
+        assertEq(keeper.markYield(), 0, "with no live currency the mark books nothing");
+        assertEq(meta.aycMarked(address(adapter)), marked, "the watermark holds");
+        assertEq(meta.currency(dead).sU, deadEscrow, "the terminated currency's escrow is untouched");
+        assertEq(meta.nav(), meta.aU() * USDC_TO_WAD, "nav is the float alone, so the gain is not in it");
+
+        // A redemption is paid from the float, and the gain stays in the venue
+        uint256 draw = meta.maxDraw();
+        assertGt(draw, 0, "not vacuous: there is float to redeem");
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(draw);
+        assertApproxEqAbs(delivered, draw, tolerance, "the redemption is paid the float and no part of the gain");
+        assertEq(meta.nav(), 0, "nothing is left in nav");
+        assertApproxEqAbs(
+            aycValueOf(meta) - meta.aycMarked(address(adapter)), gain, tolerance, "the gain is still in the venue"
+        );
+
+        // A currency admitted later takes the gain at the next mark
+        bytes32 live = _openCurrency(ZETA_HALF, "GHS");
+        uint256 liveEscrow = meta.currency(live).sU;
+        uint256 booked = keeper.markYield();
+        assertApproxEqAbs(booked, gain, tolerance, "the mark books the whole gain");
+        assertEq(meta.currency(live).sU - liveEscrow, booked, "to the new currency's escrow");
+        assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
     }
 }
