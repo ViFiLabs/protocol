@@ -126,7 +126,7 @@ contract AycLibGasCapsTest is Test {
         return (x * 64 + 62) / 63;
     }
 
-    /// @dev A mark costs a venue four reads, the write-down three
+    /// @dev A mark costs a venue four reads, the write-down six: two passes of three
     function _sumReads(uint256[] memory r, uint256 perVenue) internal pure returns (uint256 sum) {
         for (uint256 i = 0; i < r.length; i++) {
             sum += perVenue * r[i];
@@ -156,8 +156,9 @@ contract AycLibGasCapsTest is Test {
         return _frames(atTheFloor > inAll ? atTheFloor : inAll, RELAY_FRAMES);
     }
 
-    /// @dev The largest budget over the venue set that a path reads every venue for: the mark, whose four reads a
-    /// venue exceed the write-down's three. A payout asks one venue at a time and is not in the bound
+    /// @dev The mark's budget over the venue set, which the bound models inside the vault's path to a mark. The
+    /// raise's write-down reads six a venue, but its path with the residual read in front of it is nine against the
+    /// vault path's sixteen, so the vault path sets the bound. A payout asks one venue at a time and is not in it
     function _worst(uint256[] memory r, uint256[] memory) internal pure returns (uint256) {
         return _sumReads(r, 4);
     }
@@ -649,7 +650,7 @@ contract AycLibGasCapsTest is Test {
         (uint256 fundFloor, uint256 markFloor, uint256 raiseFloor) = _reportedFloors();
         assertEq(fundFloor, _ceil64(2 * reads[0] + 2 * writes[0]), "fund floor, the first venue's calls");
         assertEq(markFloor, _ceil64(_sumReads(reads, 4)), "mark floor");
-        assertEq(raiseFloor, _ceil64(_sumReads(reads, 3)), "write-down floor");
+        assertEq(raiseFloor, _ceil64(_sumReads(reads, 6)), "write-down floor, two passes of three reads");
     }
 
     function test_floors_followTheCapsOfEachVenue() public {

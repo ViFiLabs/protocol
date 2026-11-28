@@ -277,7 +277,7 @@ library TerminationLib {
     }
 
     /// @dev The loss past the vault's books, the Guarantors' rent and the closed currencies' claims, all USDC
-    /// 6 dp, and whether any currency is still live. Reads every venue
+    /// 6 dp, and whether any currency is still live. Reads every venue, after the gas floor of that read
     function _lossPastVault(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -285,6 +285,7 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) private view returns (uint256 past, uint256 rent, uint256 fiat, bool live) {
+        AycLib.requireResidualGas(ayc);
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
         if (residual <= vaultClaim) return (0, 0, 0, false);
         past = residual - vaultClaim;

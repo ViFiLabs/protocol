@@ -31,8 +31,8 @@ interface IRealizer {
     /// pulls. A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
     /// vault refuses share operations until a later mark places it or the venue recovers. Once a close was
     /// due, what the positions cannot cover writes the Guarantors' rent down, in proportion to each
-    /// currency's rent. Reverts as a whole when the gas left is below what the venue reads of its write-down
-    /// can use, or what the venue reads of the mark that each currency it terminates makes can use
+    /// currency's rent. Reverts as a whole when the gas left is below what the venue reads of a write-down can
+    /// use, or what the venue reads of the mark that each currency it terminates makes can use
     /// @return realized The amount raised and written down, in USDC 6 dp
     /// @return unmet The part of the loss not placed, in USDC 6 dp. With no close due, what the live
     /// currencies could not raise. Once a close was due, what is past the Guarantors' rent and every holder's

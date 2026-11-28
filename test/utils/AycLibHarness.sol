@@ -83,6 +83,17 @@ contract AycLibHarness {
         AycLib.lowerWatermarksForRaise(registry, aycMarked, realized);
     }
 
+    function requireResidualGas() external view {
+        AycLib.requireResidualGas(registry);
+    }
+
+    /// @dev The shape of TerminationLib's read of the impairment residual: the floor check, then the read through
+    /// WaterfallLib and AycLib. aU is the float the books answer for, so a venue read as silent shows as a loss
+    function residualRead(uint256 aU) external view returns (uint256 residual, uint256 vaultClaim) {
+        AycLib.requireResidualGas(registry);
+        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU, 0, i_usdc, registry, aycMarked);
+    }
+
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return registry.params[venue];
     }

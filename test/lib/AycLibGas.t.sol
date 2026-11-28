@@ -134,8 +134,15 @@ contract AycLibGasTest is Test {
         return (n * 4 * TEST_READ_GAS * 64 + 62) / 63;
     }
 
+    /// @dev The write-down makes two passes over every venue, each its valuation, its price time and a principal
     function _raiseRequired(uint256 n) internal pure returns (uint256) {
-        return (n * 3 * TEST_READ_GAS * 64 + 62) / 63;
+        return (n * 6 * TEST_READ_GAS * 64 + 62) / 63;
+    }
+
+    /// @dev One read of every venue's value, three capped calls each, held back by one frame more than the check's own
+    function _residualRequired(uint256 n) internal pure returns (uint256) {
+        uint256 budget = n * 3 * TEST_READ_GAS;
+        return ((((budget * 64 + 62) / 63) * 64) + 62) / 63;
     }
 
     /// @dev Finds the least gas limit at which the call is not refused by the floor, and checks the refusal one
@@ -585,6 +592,118 @@ contract AycLibGasTest is Test {
         _venues(2);
         (bool ok,) = _call(address(core), abi.encodeCall(core.lowerWatermarksForRaise, (0)), 100_000);
         assertTrue(ok);
+    }
+
+    /// @dev Both passes of the write-down run under the floor. The first venue burns its price and principal reads
+    /// in each pass, and the second needs nearly its whole cap on each of its two reads in each pass. At the least
+    /// gas the floor admits the second venue is still read in the last pass, and carries the whole write-down. A floor
+    /// of one pass of reads would leave it short there
+    function test_lowerWatermarksForRaise_atTheFloorBothPassesReadAHeavyHonestVenueAfterBurners() public {
+        _venues(2);
+        venues[0].script(PRICE, GasScriptedVenue.Mode.Burn, 0);
+        venues[0].script(PRINCIPAL, GasScriptedVenue.Mode.Burn, 0);
+        venues[1].script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 40_000);
+        venues[1].script(PRICE, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 40_000);
+        venues[1].lose(30e6);
+        bytes memory data = abi.encodeCall(core.lowerWatermarksForRaise, (20e6));
+        uint256 gStar = _assertFloor(data, _raiseRequired(2));
+        (bool ok,) = _call(address(core), data, gStar);
+        assertTrue(ok, "the write-down completes at the least gas the floor admits");
+        assertEq(core.aycMarked(address(venues[1])), HELD - 20e6, "the heavy venue was read in both passes");
+        assertEq(core.aycMarked(address(venues[0])), HELD, "the burner is silent and keeps its mark");
+    }
+
+    /// @dev Five venues at the caps of the lightest launch venue. The first four burn every read, so each burns its
+    /// valuation and its principal in both passes of the write-down, and the last, which loses 30, carries the whole
+    /// write-down of 20 because the others are silent. The two passes read every venue and still fit one transaction
+    /// at 2^24 gas, and the least gas the floor admits is the floor of two passes
+    function test_lowerWatermarksForRaise_fourBurningVenuesBesideOneFitOneTransaction() public {
+        GasScriptedVenue[] memory five = _fiveLaunchVenues();
+        for (uint256 i = 0; i < 4; i++) {
+            five[i].scriptReads(GasScriptedVenue.Mode.Burn, 0);
+        }
+        five[4].lose(30e6);
+        bytes memory data = abi.encodeCall(core.lowerWatermarksForRaise, (20e6));
+        _assertFloor(data, (5 * 6 * LAUNCH_SUSDS_READ * 64 + 62) / 63);
+
+        uint256 before_ = gasleft();
+        (bool ok,) = _call(address(core), data, TX_GAS);
+        uint256 used = before_ - gasleft();
+        assertTrue(ok, "four burning venues complete at the transaction gas cap");
+        assertLt(used, TX_GAS, "inside one transaction");
+        // Each burner burns two caps in each of the two passes: its valuation, then its principal
+        assertGe(used, 4 * 2 * 2 * LAUNCH_SUSDS_READ, "both passes read every burner");
+        assertEq(core.aycMarked(address(five[4])), HELD - 20e6, "the honest venue carries the write-down");
+        for (uint256 i = 0; i < 4; i++) {
+            assertEq(core.aycMarked(address(five[i])), HELD, "a silent venue keeps its mark");
+        }
+    }
+
+    /// @dev The read of the impairment residual that a holder's claim and the rent write-down make has its own floor:
+    /// one read of every venue, with one frame more between the check and the reads than the check's own
+    function test_requireResidualGas_theFloorIsOneValueReadTimesTwoFrames() public {
+        _venues(2);
+        _assertFloor(abi.encodeCall(core.requireResidualGas, ()), _residualRequired(2));
+    }
+
+    /// @dev At the least gas the floor admits, after a venue that burns its price and principal reads, a venue that
+    /// needs nearly its whole cap on both reads is still read at its value, not at its mark
+    function test_residualRead_atTheFloorAHeavyHonestVenueAfterBurnersIsReadAtItsValue() public {
+        _venues(2);
+        venues[0].script(PRICE, GasScriptedVenue.Mode.Burn, 0);
+        venues[0].script(PRINCIPAL, GasScriptedVenue.Mode.Burn, 0);
+        venues[1].script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 40_000);
+        venues[1].script(PRICE, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 40_000);
+        // A silent read of the heavy venue would count its mark, which is one unit
+        core.setMarked(address(venues[1]), 1);
+        bytes memory data = abi.encodeCall(core.residualRead, (2 * HELD));
+        uint256 gStar = _assertFloor(data, _residualRequired(2));
+        (bool ok, bytes memory ret) = _call(address(core), data, gStar);
+        assertTrue(ok, "the read completes at the least gas the floor admits");
+        (uint256 residual,) = abi.decode(ret, (uint256, uint256));
+        assertEq(residual, 0, "the heavy venue counted at its value and the burner at its mark");
+    }
+
+    /// @dev Five burning venues at the launch caps: one read of the residual fits one transaction and uses at least
+    /// the two burnt caps of each venue
+    function test_residualRead_fiveBurningVenuesAtTheLaunchCapsFitOneTransaction() public {
+        GasScriptedVenue[] memory five = _fiveLaunchVenues();
+        for (uint256 i = 0; i < five.length; i++) {
+            five[i].scriptReads(GasScriptedVenue.Mode.Burn, 0);
+        }
+        bytes memory data = abi.encodeCall(core.residualRead, (5 * HELD));
+        uint256 before_ = gasleft();
+        (bool ok,) = _call(address(core), data, TX_GAS);
+        uint256 used = before_ - gasleft();
+        assertTrue(ok, "five burning venues complete at the transaction gas cap");
+        assertLt(used, TX_GAS);
+        assertGe(used, 5 * 2 * LAUNCH_SUSDS_READ, "one read of every venue");
+    }
+
+    /// @dev Below the floor the read is refused before it makes a venue call
+    function test_residualRead_belowTheFloorRevertsBeforeAnyVenueCall() public {
+        _venues(2);
+        (bool ok, bytes memory ret) =
+            _call(address(core), abi.encodeCall(core.residualRead, (2 * HELD)), _residualRequired(2) - 200_000);
+        assertTrue(_isFloorRevert(ok, ret));
+    }
+
+    /// @dev The compiled launch caps of the lightest launch venue, read 90,000 and withdrawal 280,000 (config.toml)
+    uint256 internal constant LAUNCH_SUSDS_READ = 90_000;
+    uint256 internal constant LAUNCH_SUSDS_WRITE = 280_000;
+
+    function _fiveLaunchVenues() internal returns (GasScriptedVenue[] memory five) {
+        five = new GasScriptedVenue[](5);
+        for (uint256 i = 0; i < five.length; i++) {
+            five[i] = new GasScriptedVenue(address(core), address(asset));
+            asset.mint(address(core), HELD);
+            core.listAdapter(
+                address(five[i]),
+                DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, LAUNCH_SUSDS_READ, LAUNCH_SUSDS_WRITE)
+            );
+            venues.push(five[i]);
+            core.deployIdle(address(five[i]), HELD);
+        }
     }
 
     /// @dev Below the floor the mark reverts before it records any silence. Above it the same call records it
