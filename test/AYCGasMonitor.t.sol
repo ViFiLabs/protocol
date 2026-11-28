@@ -67,7 +67,7 @@ contract AYCGasMonitorTest is AycFixture {
         if (bps >= WARN_BPS) {
             console.log(string.concat("  WARNING: ", venue, " ", call, " is at 60% of its cap or more"));
         }
-        if (bps > FAIL_BPS) {
+        if (used * BPS > FAIL_BPS * cap) {
             console.log(string.concat("  FAIL: ", venue, " ", call, " is above 75% of its cap"));
             overFailShare = true;
         }
