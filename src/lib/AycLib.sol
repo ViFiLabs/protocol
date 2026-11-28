@@ -43,14 +43,14 @@ uint256 constant AYC_RELAY_FRAMES = 3;
 // its principal.
 uint256 constant AYC_VALUE_READS = 3;
 // The passes over every venue that the vault makes before it asks for the mark (the frozen-sum read and the
-// loss-marked read) and after it (the float reservation, a second time when the float cannot fund the epoch).
+// loss-marked read) and after it (the float reservation and the manager fee booking, one read of every venue each).
 uint256 constant AYC_VAULT_PRE_PASSES = 2;
 uint256 constant AYC_VAULT_POST_PASSES = 2;
 // The gas a path uses beyond its capped venue calls: a fixed part and a part for each venue. Fitted to the least
 // call gas of markYield, deposit, fulfillEpoch, enforceTermination and declareTermination with honest venues on
 // two to ten venues, where the fitted overhead inside the frames was 28,000 + 7,000 a venue for the mark, 86,000
 // + 7,000 for the termination doors and 100,000 + 33,000 for the vault's deposit; these are rounded up.
-// The overhead is used twice, once before the floor check and once inside the frames, so it errs high.
+// The floor arm of the bound counts it twice, and that arm never decides at a venue set the registry admits.
 uint256 constant AYC_PATH_OVERHEAD_GAS = 150_000;
 uint256 constant AYC_VENUE_OVERHEAD_GAS = 40_000;
 // A listing leaves room to raise each venue's caps, taken alone, by this factor, each at most to its compiled

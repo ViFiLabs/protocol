@@ -279,10 +279,9 @@ contract VifiUSDC is
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
         // Queued, not booked: the fee ranks behind the redeemers it was charged on, so it is booked
-        // only after _fund, from float no epoch needs.
+        // only after the epoch is funded, from float no epoch needs. _settleFees funds the epoch first.
         pendingFees += fee;
 
-        _fund(epoch);
         _settleFees();
     }
 

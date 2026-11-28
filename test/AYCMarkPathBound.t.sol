@@ -30,9 +30,11 @@ contract MarkPathDepositor {
 /// @notice The paths users take to the mark, on the real core, keeper and vault, with the largest venue set the
 /// bound admits at the default caps (two venues) and every venue spending its full caps in every read: valuation
 /// answering after almost its cap, price time burning its cap and failing, principal spending almost its cap, which
-/// is three capped calls each time a venue is read. The vault reads every venue twice before the mark and once or
-/// twice after it, and the mark's floor check sits six frames below the vault's entry. Each path must complete at
-/// the transaction's gas cap, through the three relay frames a smart account may add. Needs no RPC
+/// is three capped calls each time a venue is read. The vault runs the launch fees (25 bps entry and exit) and the
+/// first epoch is one the float cannot fund in one call, the heaviest path: the vault reads every venue twice before
+/// the mark and twice after it (the float reservation and the fee booking), and the mark's floor check sits six
+/// frames below the vault's entry. Each path must complete at the transaction's gas cap, through the three relay
+/// frames a smart account may add. Needs no RPC
 contract AYCMarkPathBoundTest is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216;
     // The 21,000 a transaction costs and the calldata of the largest call here, at most 16 gas a byte
@@ -42,6 +44,10 @@ contract AYCMarkPathBoundTest is ForkFixture {
     uint256 internal constant PREMIUM = 66650670505745287797;
     uint256 internal constant EACH = 15_000e6;
     uint256 internal constant ASSETS = 1_000e6;
+    uint16 internal constant LAUNCH_FEE_BPS = 25;
+    uint256 internal constant REQUEST = 399_000e18;
+    // Two reads before the mark, the mark, two reads after it
+    uint64 internal constant VALUATIONS_PER_PATH = 5;
     uint256 internal constant ADMITTED = 2;
     // The largest read cap one of the two venues can be raised to, the other at the default
     uint256 internal constant LARGEST_RAISE = 685_813;
@@ -112,10 +118,22 @@ contract AYCMarkPathBoundTest is ForkFixture {
             meta.deployIdle(address(v), EACH);
             venues.push(v);
         }
+        // The launch fees, and a request of almost the whole float: the 370,000 USDC left idle after the venues
+        // took theirs cannot fund it, so the epoch is funded in two calls, and a fee is owed on it
+        vault.setFees(LAUNCH_FEE_BPS, LAUNCH_FEE_BPS, 0, 0);
         vm.prank(lp);
-        vault.requestRedeem(1_000e18, lp, lp);
+        vault.requestRedeem(REQUEST, lp, lp);
         (, uint64 eligible,,,,) = vault.epochAt(1);
         vm.warp(eligible);
+    }
+
+    /// @dev Prices the first epoch while every venue answers cheaply. Its obligation is more than the float, so it
+    /// stays partly unfunded and a fee stays queued: the state the vault's later calls run in
+    function _fulfilUnfunded() internal {
+        vault.fulfillEpoch();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertLt(paid, obligation, "fixture: the float cannot fund the epoch");
+        assertGt(vault.pendingManagerFees(), 0, "fixture: a fee is queued");
     }
 
     function _runAt(address where, bytes memory initcode) internal {
@@ -188,6 +206,7 @@ contract AYCMarkPathBoundTest is ForkFixture {
     }
 
     function test_deposit_fitsTheTransactionGasCapThroughThreeRelayFramesWithEveryVenueAtItsFullCaps() public {
+        _fulfilUnfunded();
         _fullCaps();
         assertTrue(_depositVia(3, TX_GAS - TX_EXTRA), "deposit through three frames");
         assertTrue(_depositVia(0, TX_GAS - TX_EXTRA), "deposit from an account");
@@ -204,12 +223,34 @@ contract AYCMarkPathBoundTest is ForkFixture {
         assertTrue(_viaRelays(address(keeper), abi.encodeCall(keeper.markYield, ()), 3, TX_GAS - TX_EXTRA));
     }
 
+    /// @dev Valuation calls to each venue in one transaction, with honest venues: the vault reads every venue twice
+    /// before the mark, the mark reads it once, and the vault reads it twice after. The bound counts exactly these
+    function test_fulfillEpoch_readsEachVenueFiveTimesAtTheLaunchFeesWithAnEpochTheFloatCannotFund() public {
+        for (uint256 i = 0; i < venues.length; i++) {
+            vm.expectCall(address(venues[i]), abi.encodeCall(IBaseAYCAdapter.valuationInUSDC, ()), VALUATIONS_PER_PATH);
+        }
+        _fulfilUnfunded();
+    }
+
+    /// @dev The deposit after that fulfilment: two reads before the mark, one inside it, two after (the float
+    /// reservation for the epoch still owed, and the fee booking)
+    function test_deposit_readsEachVenueFiveTimesWhileAnEpochIsOwed() public {
+        _fulfilUnfunded();
+        MarkPathDepositor account = new MarkPathDepositor();
+        fundUSDC(address(account), ASSETS);
+        for (uint256 i = 0; i < venues.length; i++) {
+            vm.expectCall(address(venues[i]), abi.encodeCall(IBaseAYCAdapter.valuationInUSDC, ()), VALUATIONS_PER_PATH);
+        }
+        account.go(vault, ASSETS);
+    }
+
     /// @dev The least gas of each vault path with every venue at its full caps, logged, and under the cap
     function test_leastGas_ofTheVaultPathsAtTheLargestAdmittedSet() public {
         _fullCaps();
-        uint256 dep = _least(_depositOk);
         uint256 ful = _least(_fulfillOk);
         uint256 mark = _least(_markOk);
+        _fulfilUnfunded();
+        uint256 dep = _least(_depositOk);
         console.log("least gas, two venues at their full caps: deposit", dep);
         console.log("  fulfillEpoch", ful);
         console.log("  markYield", mark);
@@ -223,8 +264,9 @@ contract AYCMarkPathBoundTest is ForkFixture {
     function test_raiseToTheLargestAdmittedCap_thenTheVaultPathsStillFit() public {
         meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, LARGEST_RAISE, AYC_KEEP_GAS_CAP);
         _fullCaps();
-        assertTrue(_depositVia(3, TX_GAS - TX_EXTRA), "deposit through three frames");
         assertTrue(_viaRelays(address(vault), abi.encodeCall(vault.fulfillEpoch, ()), 3, TX_GAS - TX_EXTRA));
+        _fulfilUnfunded();
+        assertTrue(_depositVia(3, TX_GAS - TX_EXTRA), "deposit through three frames");
     }
 
     function test_raisePastTheLargestAdmittedCap_isRefused() public {
