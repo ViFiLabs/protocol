@@ -16,9 +16,15 @@ interface IRealizer {
     /// @param amount The rent written off, in USDC 6 dp
     event RentWrittenDown(bytes32 indexed ccy, uint256 amount);
 
+    /// @notice Emitted when a loss lowers a closed currency's holders' claims
+    /// @dev The cut is final: a later gain or loss does not reverse it
+    /// @param ccy The currency whose claims were written down
+    /// @param amount The claims written off, in USDC 6 dp
+    event ClaimsWrittenDown(bytes32 indexed ccy, uint256 amount);
+
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
     /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
-    /// unwind depth, terminate currencies and write the Guarantors' rent down. Each venue read
+    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. Each venue read
     /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
     /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
     /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates
@@ -31,8 +37,11 @@ interface IRealizer {
     /// pulls. A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
     /// vault refuses share operations until a later mark places it or the venue recovers. Once a close was
     /// due, what the positions cannot cover writes the Guarantors' rent down, in proportion to each
-    /// currency's rent. Reverts as a whole when the gas left is below what the venue reads of a write-down can
-    /// use, or what the venue reads of the mark that each currency it terminates makes can use
+    /// currency's rent. Once no currency is live, what the rent cannot cover writes the closed currencies'
+    /// claims down, in proportion to each escrow, and a holder is paid the share that is left. A loss past
+    /// every claim stays unbooked, and the vault's redeemers and the manager purse wait for it. Reverts as a
+    /// whole when the gas left is below what the venue reads of a write-down can use, or what the venue
+    /// reads of the mark that each currency it terminates makes can use
     /// @return realized The amount raised and written down, in USDC 6 dp
     /// @return unmet The part of the loss not placed, in USDC 6 dp. With no close due, what the live
     /// currencies could not raise. Once a close was due, what is past the Guarantors' rent and every holder's

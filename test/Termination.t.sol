@@ -1043,23 +1043,22 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the raise closed what the equity could not cover");
         assertEq(meta.currency(id).bU, 0, "and the loss past the Vault and the positions cut the rent, whole");
         assertEq(
-            _mU(id) - _valueAum(),
-            GAP_AFTER_FORCED_CLOSE - rent,
-            "what stands unbooked is the loss past the pool's capacity less that rent"
+            meta.currency(id).sLossU,
+            GAP_AFTER_FORCED_CLOSE - rent - AU_AFTER_FORCED_CLOSE,
+            "and wrote the rest of the loss past the pool's capacity off the holders"
         );
         assertEq(meta.aU(), AU_AFTER_FORCED_CLOSE, "the float holds what the take left");
         assertEq(meta.navL(), NAVL_AFTER_FORCED_CLOSE, "and the spot NAV is that float");
-        assertEq(meta.maxDraw(), 0, "the custody bound refuses the float while the unbooked loss is larger");
+        assertEq(_mU(id) - _valueAum(), meta.aU(), "what stands unbooked is that float: the Vault's own take");
+        assertEq(meta.maxDraw(), 0, "the custody bound refuses the float while the take stands unbooked");
 
-        // The next mark spends the float. What stands after it is the spot gap, one unit over: the exercise's own
-        // 6-dp residue, less the rent already cut.
+        // The next mark spends the float against the take, and nothing stands unbooked: the spot gap, one unit over
+        // (the exercise's own 6-dp residue), was already written off the rent and the holders.
         assertEq(keeper.markYield(), 0, "and a follow-up mark finds no gain to recognize");
         assertEq(meta.aU(), 0, "the float paid what it could");
+        assertApproxEqAbs(_mU(id), _valueAum(), 2, "and the books are backed to within the rounding");
         assertApproxEqAbs(
-            _mU(id) - _valueAum(),
-            spotGap - rent,
-            2,
-            "and the rest is the spot gap less the rent, which the holders bear"
+            meta.currency(id).sLossU + rent, spotGap, 2, "the rent and the holders' cut together are the spot gap"
         );
     }
 
@@ -1110,13 +1109,12 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev CASE B, INVERTED BY STAGES 4 AND 5. The same impairment past the whole Vault claim that
-    /// used to stay unbooked now books through Beta in the mark itself: the escalation's raise ends by
-    /// writing every rent book down by what the float, the escrow stages and every position could not
-    /// cover. What stands after that is the holders' share, which canon's stage 5 settles as a payment
-    /// rule at claim time rather than as a bucket decrement -- so the gap the mark leaves is exactly the
-    /// old floor less the rent, and `unmet` reports zero because the holders' claims still cover it.
+    /// used to stay unbooked now books in the mark itself: the escalation's raise ends by writing every
+    /// rent book down by what the float, the escrow stages and every position could not cover, and then
+    /// the holders' claims by the rest. What stands after the raise is the Vault's own take in the float,
+    /// which the next mark spends, and `unmet` reports zero because the holders' claims cover the loss.
     /// @dev THE FIGURES ARE THE ONES THE LIMITATION PINNED. The escalation and the floor did not move;
-    /// only the rent now comes off both of them.
+    /// the rent and the holders' share now come off both of them.
     uint256 internal constant GAP_AFTER_ESCALATION = 3_947_368_422;
     uint256 internal constant GAP_PAST_THE_VAULT_CLAIM = 2_894_736_844;
 
@@ -1139,19 +1137,26 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(a).terminated, "the escalation closed what it could not cover");
         assertTrue(meta.currency(b).terminated, "on both entries");
         assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "and the rent went behind the Vault, whole");
-        assertEq(_mU(ids) - _valueAum(), GAP_AFTER_ESCALATION - rentA - rentB, "in the same mark");
+        uint256 holders = GAP_PAST_THE_VAULT_CLAIM - rentA - rentB;
+        assertEq(_sLoss(ids), holders, "and the holders' claims took the rest, in the same mark");
+        assertLt(holders, meta.currency(a).sU + meta.currency(b).sU + _sLoss(ids), "which their claims cover");
+        assertEq(
+            _mU(ids) - _valueAum(),
+            GAP_AFTER_ESCALATION - rentA - rentB - holders,
+            "what stands unbooked is the Vault's own take in the float"
+        );
+        assertEq(_mU(ids) - _valueAum(), meta.aU(), "the float");
 
         keeper.markYield();
         assertEq(meta.aU(), 0, "the float is spent to the unit");
-        uint256 holders = GAP_PAST_THE_VAULT_CLAIM - rentA - rentB;
-        assertEq(_mU(ids) - _valueAum(), holders, "what stands is the holders' share");
-        assertLt(holders, meta.currency(a).sU + meta.currency(b).sU, "which their claims cover");
+        assertApproxEqAbs(_mU(ids), _valueAum(), 2, "and nothing stands unbooked");
+        assertEq(_sLoss(ids), holders, "the second mark leaves the holders' cut where it was");
 
-        // A third mark is a no-op, and reports nothing unmet: the holders' claims absorb what is left.
+        // A third mark is a no-op, and reports nothing unmet.
         vm.recordLogs();
         keeper.markYield();
-        assertEq(_mU(ids) - _valueAum(), holders, "the mark leaves the holders' share to the claims");
-        assertEq(_realizedUnmet(), 0, "and nothing is past them");
+        assertApproxEqAbs(_mU(ids), _valueAum(), 2, "the mark leaves the books backed");
+        assertEq(_realizedUnmet(), 0, "and nothing is past the claims");
     }
 
     /// @dev THE REGRESSION, AND SINCE THE 2026-10-08 RULING A SENIORITY GUARD. `_absorbStage`'s
@@ -1578,11 +1583,11 @@ contract TerminationTest is ForkFixture {
         assertGt(meta.claimFiat(id, fiat), 0, "the claim was withheld by a pause");
     }
 
-    /// @dev STAGE 5 IS A PAYMENT RULE, AND ITS WHOLE POINT IS THAT ORDER DOES NOT MATTER. Two holders of
-    /// one closed currency, a loss past the Vault claim, every position and the rent, and the claims run
-    /// in both orders from the same state. Each holder is paid the same in both, and that payment is
-    /// canon's coverage share of their locked-rate claim: the claims still standing less the loss past
-    /// the rent, over the claims still standing.
+    /// @dev STAGE 5 IS BOOKED AT THE RAISE, AND ITS WHOLE POINT IS THAT ORDER DOES NOT MATTER. Two holders
+    /// of one closed currency, a loss past the Vault claim, every position and the rent, and the claims run
+    /// in both orders from the same state. Each holder is paid the same in both, and that payment is the
+    /// share of their locked-rate claim that the cut left: the escrow still standing over the escrow and
+    /// the cut together.
     /// @dev Killed by: paying the claim in full while escrow remains (first come, first served, the
     /// first holder takes 100%); by reading the share after the escrow falls (the second holder is
     /// paid against a smaller denominator); by decrementing the escrow by the payout instead of the
@@ -1590,10 +1595,11 @@ contract TerminationTest is ForkFixture {
     function test_claimFiat_paysEveryHolderTheSameShareWhateverTheOrder() public {
         (bytes32 a, address first, uint256 fiatFirst, address second, uint256 fiatSecond) = _twoHoldersPastTheRent();
 
-        uint256 standing = meta.currency(a).sU;
-        uint256 uncovered = _mU(_ids(a)) - _valueAum();
-        assertGt(uncovered, 0, "not vacuous: the holders carry a loss");
+        uint256 uncovered = meta.currency(a).sLossU;
+        uint256 standing = meta.currency(a).sU + uncovered;
+        assertGt(uncovered, 0, "not vacuous: the holders carry a loss, booked at the raise");
         assertLt(uncovered, standing, "and custody still covers part of their claims");
+        assertApproxEqAbs(_mU(_ids(a)), _valueAum(), 2, "and nothing stands unbooked");
 
         uint256 snap = vm.snapshotState();
         uint256 paidFirst = _claimAll(a, first, fiatFirst);
@@ -1672,14 +1678,15 @@ contract TerminationTest is ForkFixture {
         assertEq(_rent(ids), 0, "and the loss reached past the rent");
 
         // Every holder now stands in a closed currency, and each claim is paid the share of their
-        // escrow that custody still covers.
-        uint256 standing = meta.currency(dead).sU + meta.currency(live).sU;
-        uint256 uncovered = _mU(ids) - _valueAum();
-        assertGt(uncovered, 0, "not vacuous: the holders carry a loss");
-        uint256 claim = Math.mulDiv(fiat, 1e18, meta.currency(dead).lockedD) / 1e12;
+        // escrow that the cut left.
+        DataTypes.Currency memory closed = meta.currency(dead);
+        assertGt(_sLoss(ids), 0, "not vacuous: the holders carry a loss, booked at the raise");
+        assertGt(closed.sLossU, 0, "and the first closed currency bears its part");
+        assertApproxEqAbs(_mU(ids), _valueAum(), 2, "and nothing stands unbooked");
+        uint256 claim = Math.mulDiv(fiat, 1e18, closed.lockedD) / 1e12;
         assertEq(
             _claimAll(dead, holder, fiat),
-            Math.mulDiv(claim, standing - uncovered, standing),
+            Math.mulDiv(claim, closed.sU, closed.sU + closed.sLossU),
             "the closed holders' share"
         );
     }
@@ -2015,7 +2022,7 @@ contract TerminationTest is ForkFixture {
     /// @dev Everything that absorbs a loss before the rent, MEASURED rather than summed: the float, the
     /// escrow stages and the liquid capacity, plus what the closes themselves release to the float --
     /// cancelling a closed currency's parked R moves its dollars there. A throwaway loss past all of it
-    /// is marked to rest, and what it left past the front is read back off the books.
+    /// is marked to rest, and what it wrote off the holders is read back off the books.
     function _frontOfTheRent(bytes32[] memory ids) internal returns (uint256 front) {
         uint256 snap = vm.snapshotState();
         uint256 loss = _vaultClaim(ids) + _capacityTotal() + _rent(ids) + SHORTFALL;
@@ -2024,7 +2031,8 @@ contract TerminationTest is ForkFixture {
         keeper.markYield();
         keeper.markYield();
         assertEq(_rent(ids), 0, "the throwaway loss reached past the rent");
-        front = loss - rent - (_mU(ids) - _valueAum());
+        assertGt(_sLoss(ids), 0, "and wrote the rest off the holders");
+        front = loss - rent - _sLoss(ids);
         vm.revertToState(snap);
     }
 
@@ -3570,7 +3578,8 @@ contract TerminationTest is ForkFixture {
         // the escrow instead of passing it. The partition releases nothing and keeps what it has,
         // and no holder is short: the claim itself floors to zero.
         assertEq(_userClaim(wF, c.lockedD), 1, "the dust claim ceils to one raw unit");
-        assertEq(c.sU, 1, "against the one raw unit the exit left in escrow, so nothing was released");
+        assertEq(c.sU + c.sLossU, 1, "against the one raw unit the exit left in escrow, so nothing was released");
+        assertEq(c.sLossU, 1, "and the total loss of the venue wrote that unit off the holder");
         vm.prank(issuer);
         assertEq(meta.claimFiat(drained, wF), 0, "and the holder's claim is worth zero units, so it still clears");
         assertGe(meta.navL(), meta.aU(), "navL() still answers, stepping over the closed entry");
@@ -3732,9 +3741,10 @@ contract TerminationTest is ForkFixture {
         // where before it needed an operator to notice and call a separate external per VFE.
         keeper.realizeForLoss();
         assertGt(
-            _mU(ids) - _valueAum(),
-            _vaultClaim(ids),
-            "not vacuous: 3a left a residual past the Vault claim the whole registry could not carry"
+            _sLoss(ids), 0, "not vacuous: 3a left a residual past the Vault claim the whole registry could not carry"
+        );
+        assertEq(
+            _mU(ids) - _valueAum(), _vaultClaim(ids), "and what is left unbooked is the Vault's own take in the float"
         );
 
         assertTrue(meta.currency(a).terminated, "the entry 3a's own answer would have shut the door on");

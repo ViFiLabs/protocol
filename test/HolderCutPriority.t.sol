@@ -96,7 +96,8 @@ contract HolderCutPriorityTest is HolderCutFixture {
         (, uint256 paidFirst) = _claimFiat(user);
         (, uint256 paidSecond) = _claimFiat(user2);
         assertEq(paidFirst, expectFirst, "at once, the first holder is paid the ledger's share");
-        assertEq(paidSecond, expectSecond, "and the second");
+        // The claim ahead of it moved the escrow and the cut, so the second claim differs by one floor at most.
+        assertApproxEqAbs(paidSecond, expectSecond, 1, "and the second, to the rounding of one floor");
 
         vm.revertToState(snap);
         vm.warp(block.timestamp + HALF_YEAR);
@@ -105,11 +106,11 @@ contract HolderCutPriorityTest is HolderCutFixture {
         assertEq(yield_, 0, "the mark finds a gain and books none, with no live currency");
         (, uint256 laterSecond) = _claimFiat(user2);
         (, uint256 laterFirst) = _claimFiat(user);
-        assertEq(laterFirst, expectFirst, "half a year later the first holder is paid the same");
+        assertApproxEqAbs(laterFirst, expectFirst, 1, "half a year later the first holder is paid the same");
         assertEq(laterSecond, expectSecond, "and so is the second, claiming first");
         // The two claims are cut the same share: paid / claim agrees to the floor of each payout.
         assertApproxEqAbs(
-            Math.mulDiv(paidFirst, 1e18, claimFirst), Math.mulDiv(paidSecond, 1e18, claimSecond), 1e12, "one share"
+            Math.mulDiv(paidFirst, 1e18, claimFirst), Math.mulDiv(paidSecond, 1e18, claimSecond), 1e9, "one share"
         );
     }
 
