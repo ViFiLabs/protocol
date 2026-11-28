@@ -33,17 +33,16 @@ contract GasRelay {
 
 /// @notice The venue bound against the deepest real payout path. A contraction runs router -> PoolManager.unlock ->
 /// router callback -> PoolManager.swap -> VARQ hook -> core -> AycLib.fund, and a smart account adds frames in front
-/// of the router, each of which keeps 1/64 of the gas it forwards before the floor is checked. A listing leaves
-/// room to double every venue's caps, which admits two venues at the default caps, and the bound allows for three
-/// such frames, so a contraction that reaches `fund` through the largest admitted venue set and three relays still
-/// fits a transaction at the 2^24 gas cap, before and after both venues' caps are doubled.
+/// of the router, each of which keeps 1/64 of the gas it forwards before each venue's floor is checked. The registry
+/// holds ten venues, so a contraction that reaches `fund` through ten venues and three relays still fits a
+/// transaction at the 2^24 gas cap, before and after any one venue's caps are doubled.
 /// @dev Runs on a local chain and needs no RPC. The venues are honest scripted venues holding USDC.
 contract AYCGasRelayFramesTest is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216; // 2^24
     // A transaction adds 21,000 intrinsic gas and its calldata, at most 16 gas a byte over about 100 bytes
     uint256 internal constant TX_EXTRA = 21_000 + 100 * 16;
     // The largest default-cap venue set the bound admits, and the relay frames it allows for
-    uint256 internal constant VENUES = 2;
+    uint256 internal constant VENUES = 10;
     uint256 internal constant RELAYS = 3;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant PAD = PROVISION / 50;
@@ -172,9 +171,9 @@ contract AYCGasRelayFramesTest is ForkFixture {
         return hi;
     }
 
-    /// @dev Two default venues, the largest set a listing admits: a contraction through zero to three relays
+    /// @dev Ten default venues, the registry's limit: a contraction through zero to three relays
     /// succeeds at a transaction gas limit of exactly 2^24
-    function test_contraction_twoDefaultVenuesThroughThreeRelaysFitsTheTransactionGasCap() public {
+    function test_contraction_tenDefaultVenuesThroughThreeRelaysFitsTheTransactionGasCap() public {
         _listVenues(VENUES);
         _assertReachesTheVenues();
         for (uint256 k = 0; k <= RELAYS; k++) {
@@ -191,30 +190,31 @@ contract AYCGasRelayFramesTest is ForkFixture {
         assertLt(least + TX_EXTRA + 300_000, TX_GAS, "with more than one more relay frame to spare");
     }
 
-    /// @dev The room a listing keeps is used: after both venues' caps are doubled, the largest raise the room
-    /// reserves, the contraction through three relays still fits 2^24 gas
-    function test_contraction_afterBothVenuesAreDoubledItStillFitsTheTransactionGasCap() public {
+    /// @dev The room a listing keeps is used: with any one venue's caps doubled, the largest raise the room reserves
+    /// for it, the contraction through three relays still fits 2^24 gas
+    function test_contraction_afterAnyOneVenueIsDoubledItStillFitsTheTransactionGasCap() public {
         _listVenues(VENUES);
         for (uint256 i = 0; i < VENUES; i++) {
+            uint256 snap = vm.snapshotState();
             meta.stepAdapterCap(
                 address(venues[i]),
                 AYC_KEEP_EXPOSURE_CAP,
                 AYC_RAISE_ROOM_FACTOR * AYC_READ_GAS_MIN,
                 AYC_RAISE_ROOM_FACTOR * AYC_WRITE_GAS_MIN
             );
-        }
-        _assertReachesTheVenues();
-        for (uint256 k = 0; k <= RELAYS; k++) {
-            assertTrue(_contractVia(k, TX_GAS - TX_EXTRA), "the contraction fits 2^24 gas");
+            _assertReachesTheVenues();
+            for (uint256 k = 0; k <= RELAYS; k++) {
+                assertTrue(_contractVia(k, TX_GAS - TX_EXTRA), "the contraction fits 2^24 gas");
+            }
+            vm.revertToState(snap);
         }
     }
 
-    /// @dev The third default venue is refused at listing: the room to double every venue's caps is what keeps a
-    /// raised payout inside a transaction
-    function test_listAdapter_theThirdDefaultVenueIsRefused() public {
+    /// @dev The eleventh venue is refused at listing by the registry's limit
+    function test_listAdapter_theEleventhVenueIsRefused() public {
         _listVenues(VENUES);
         GasScriptedVenue third = new GasScriptedVenue(address(meta), Addresses.USDC);
-        vm.expectPartialRevert(Errors.AYC__NoRaiseRoom.selector);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, VENUES));
         meta.listAdapter(
             address(third), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
         );

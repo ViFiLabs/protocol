@@ -216,19 +216,22 @@ contract AycLibTest is Test {
     /*  delisting  */
 
     function test_delistAdapter_removesTheRowEmitsAndKeepsPaymentOrder() public {
+        FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
         _list(first, CAP);
         _list(second, CAP);
+        _list(third, CAP);
         vm.expectEmit(true, false, false, false, address(core));
-        emit IAYCRegistry.AdapterDelisted(address(first));
-        core.delistAdapter(address(first));
-        assertEq(core.adapterCount(), 1);
-        assertEq(core.adapters(0), address(second), "the later venue moves up");
-        DataTypes.AdmissionParams memory stored = core.admissionParams(address(first));
+        emit IAYCRegistry.AdapterDelisted(address(second));
+        core.delistAdapter(address(second));
+        assertEq(core.adapterCount(), 2);
+        assertEq(core.adapters(0), address(first), "earlier venue keeps its place");
+        assertEq(core.adapters(1), address(third), "later venue moves up, order kept");
+        DataTypes.AdmissionParams memory stored = core.admissionParams(address(second));
         assertEq(stored.exposureCap, 0, "the admission row is cleared");
         assertEq(stored.maxGainBps, 0);
         assertEq(stored.maxAge, 0);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(first)));
-        core.deployIdle(address(first), 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(second)));
+        core.deployIdle(address(second), 1);
     }
 
     function test_delistAdapter_removesTheOnlyAndTheLastVenue() public {

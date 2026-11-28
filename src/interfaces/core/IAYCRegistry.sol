@@ -64,10 +64,14 @@ interface IAYCRegistry {
     /// unit of valuation rounding; the Curator verifies that bound against the venue implementation.
     /// The core forwards at most readGas to each read of the venue and writeGas to its exact withdrawal. A
     /// venue that needs more gas than its cap reads as silent or refuses; raising the cap is the remedy. The
-    /// listing reverts when a cap is outside its compiled range, or when the venue set, with this venue,
-    /// could not make a payout, a mark or a write-down inside one transaction's gas. It also reverts unless that
-    /// still holds with every listed venue's caps doubled, each at most to its compiled maximum, so every venue
-    /// keeps room for a raise. Two venues at the default caps fit; a third does not
+    /// listing reverts when a cap is outside its compiled range, when ten venues are already listed, or when
+    /// one mark over the venue set, with this venue, could not run inside one transaction's gas. The mark, a
+    /// termination and the raise's write-down read every venue and cannot skip one. It also reverts unless that
+    /// still holds with the caps of any one listed venue, this venue included, doubled, each at most to its
+    /// compiled maximum, so every venue keeps room for a raise on its own. Raising two venues together is not
+    /// guaranteed to fit. A payout asks the venues one at a time and does not bound the listing: a venue that
+    /// burns its gas costs the payout the gas it burns, and a payout the transaction cannot carry through the next
+    /// venue reverts as a whole
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
     /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
@@ -85,8 +89,8 @@ interface IAYCRegistry {
     /// falls: a lower value reverts, and an equal value leaves that cap as it is. A gas raise does not touch
     /// the ramp, works on a closed or zero-cap venue, and leaves the exposure cap as it is. Use it when a venue
     /// has grown heavier and reads as silent or refuses. A gas cap reverts above its compiled maximum, or
-    /// when the venue set with the new caps could not make a payout, a mark or a write-down inside one
-    /// transaction's gas, checked when the call runs. A call that changes nothing reverts
+    /// when one mark over the venue set with the new caps could not run inside one transaction's gas, checked
+    /// when the call runs. A call that changes nothing reverts
     /// @param venue The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp, or AYC_KEEP_EXPOSURE_CAP; a value scaled to 18
     /// decimals exceeds the ceiling

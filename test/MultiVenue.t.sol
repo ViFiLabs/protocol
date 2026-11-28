@@ -16,8 +16,6 @@ contract MultiVenueTest is AycFixture {
 
     function setUp() public override {
         super.setUp();
-        // Two default-cap venues are the most the registry admits, so the fixture's Sky venue leaves
-        meta.delistAdapter(address(adapter));
         first = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         second = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         _listAboveTheRamp(
@@ -127,13 +125,6 @@ contract MultiVenueTest is AycFixture {
 
     function test_aycValue_sumsPinnedSkyAndMorphoPositions() public {
         _fillFloat(100_000e6);
-        meta.delistAdapter(address(first));
-        meta.delistAdapter(address(second));
-        _listAboveTheRamp(
-            meta,
-            address(adapter),
-            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
-        );
         ERC4626Adapter morpho = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _listAboveTheRamp(
             meta,
@@ -185,18 +176,26 @@ contract MultiVenueTest is AycFixture {
     /// their own watermarks and their own gains. The delisted venue is unfunded, so it can leave.
     function test_delistAdapter_leavesTheOtherVenuesAccountingUnaffected() public {
         bytes32 id = _createNgn();
-        meta.deployIdle(address(first), 10_000e6);
-        meta.delistAdapter(address(second));
-        assertEq(meta.adapterCount(), 1, "first remains");
-        _gain(second, 5_000e6);
-        second.setUnreadable(true);
+        FaultyAYCAdapter third = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        _listAboveTheRamp(
+            meta,
+            address(third),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+        );
+        _deployBoth();
+        meta.delistAdapter(address(third));
+        assertEq(meta.adapterCount(), 3, "the Sky venue, first and second remain");
+        _gain(third, 5_000e6);
+        third.setUnreadable(true);
         _gain(first, 1_000e6);
-        assertEq(aycValueOf(meta), 10_000e6 + 1_000e6, "no delisted venue term");
+        _gain(second, 2_000e6);
+        assertEq(aycValueOf(meta), adapter.valuationInUSDC() + 10_000e6 + 10_000e6 + 3_000e6, "no third venue term");
         (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 0, "an unreadable delisted venue is not reported");
-        assertApproxEqAbs(keeper.markYield(), 1_000e6, 4, "only the listed venue's gain books");
+        assertApproxEqAbs(keeper.markYield(), 3_000e6, 4, "only the listed venues' gains book");
         assertApproxEqAbs(meta.aycMarked(address(first)), 11_000e6, 2);
-        assertEq(meta.aycMarked(address(second)), 0);
+        assertApproxEqAbs(meta.aycMarked(address(second)), 12_000e6, 2);
+        assertEq(meta.aycMarked(address(third)), 0);
         _assertBackingCoversBuckets(_ids(id), "after delisting one venue");
     }
 }

@@ -18,8 +18,8 @@ contract AYCVenueGasForkTest is AycFixture {
     uint256 internal constant PRIME_DEPLOYED = 30_000e6;
     uint256 internal constant SUSDS_DEPLOYED = 20_000e6;
     uint256 internal constant DRAW = 95_000e6;
-    // Two venues: 2 x (2 x 300,000 + 2 x 750,000) + (2 x 300,000 + 750,000) = 5,550,000 gas of caps
-    uint256 internal constant TWO_VENUE_FLOOR = 5_638_096;
+    // The first venue's calls: 2 x 300,000 + 2 x 750,000 = 2,100,000 gas of caps, times 64/63
+    uint256 internal constant FIRST_VENUE_FLOOR = 2_133_334;
 
     ERC4626Adapter internal prime;
 
@@ -91,11 +91,11 @@ contract AYCVenueGasForkTest is AycFixture {
     function test_fork_aPayoutBelowTheFloorRevertsAndAboveItPays() public {
         vm.prank(lp);
         (bool ok, bytes memory ret) =
-            address(meta).call{gas: TWO_VENUE_FLOOR - 1_000_000}(abi.encodeCall(meta.drawFloat, (DRAW)));
+            address(meta).call{gas: FIRST_VENUE_FLOOR - 100_000}(abi.encodeCall(meta.drawFloat, (DRAW)));
         assertFalse(ok);
         assertEq(bytes4(ret), Errors.AYC__GasBelowFloor.selector);
         vm.prank(lp);
-        (ok,) = address(meta).call{gas: TWO_VENUE_FLOOR + 1_000_000}(abi.encodeCall(meta.drawFloat, (DRAW)));
+        (ok,) = address(meta).call{gas: FIRST_VENUE_FLOOR + 1_000_000}(abi.encodeCall(meta.drawFloat, (DRAW)));
         assertTrue(ok);
     }
 

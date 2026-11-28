@@ -17,7 +17,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {FractionalQuoteAYCAdapter} from "test/AYCMarkOrder.t.sol";
 import {PoolUnlocker} from "test/utils/PoolUnlocker.sol";
 
-/// @notice Drives the real core, vault and keeper with two quote-rounding venues. The venues' exact values
+/// @notice Drives the real core, vault and keeper with three quote-rounding venues. The venues' exact values
 /// only fall by well under one raw unit in total, so every residual the campaign sees is rounding.
 contract AYCConservationHandler is Test {
     // A venue holds at most 100e6, and a rate drop of 3e9 on a 1e18 scale costs it 100e6 * 3e9 / 1e18 raw units.
@@ -31,7 +31,7 @@ contract AYCConservationHandler is Test {
     MockUSDC internal usdc;
     address internal admin;
     address internal lp;
-    FractionalQuoteAYCAdapter[2] internal venues;
+    FractionalQuoteAYCAdapter[3] internal venues;
 
     uint256 public deposited;
     uint256 public withdrawn;
@@ -47,7 +47,7 @@ contract AYCConservationHandler is Test {
         MockUSDC _usdc,
         address _admin,
         address _lp,
-        FractionalQuoteAYCAdapter[2] memory _venues
+        FractionalQuoteAYCAdapter[3] memory _venues
     ) {
         core = _core;
         vault = _vault;
@@ -111,11 +111,11 @@ contract AYCConservationHandler is Test {
         uint256 room = idle - floor_;
         uint256 amount = bound(amountSeed, 1, room > 40e6 ? 40e6 : room);
         vm.prank(admin);
-        try core.deployIdle(address(venues[venueSeed % 2]), amount) {} catch {}
+        try core.deployIdle(address(venues[venueSeed % 3]), amount) {} catch {}
     }
 
     function wobble(uint256 venueSeed, uint256 dropSeed) external {
-        venues[venueSeed % 2].setRate(1e18 - bound(dropSeed, 0, MAX_RATE_DROP));
+        venues[venueSeed % 3].setRate(1e18 - bound(dropSeed, 0, MAX_RATE_DROP));
     }
 
     function mark() external {
@@ -133,7 +133,7 @@ contract AYCConservationHandler is Test {
     }
 }
 
-/// @notice A stateful campaign over the real core, vault and keeper with two one-unit quote-rounding venues, the most a listing admits at the default caps.
+/// @notice A stateful campaign over the real core, vault and keeper with three one-unit quote-rounding venues.
 /// Deposits, redemption requests, epoch fulfilment, claims, deployments, rate wobble and marks run in any
 /// order, and the vault stays priced, its claims stay payable and no value is created.
 /// forge-config: pr.invariant.runs = 300
@@ -196,7 +196,7 @@ contract AYCConservationTest is Test {
         core.setVault(address(vault));
         governance.bindVault(address(vault));
 
-        FractionalQuoteAYCAdapter[2] memory venues;
+        FractionalQuoteAYCAdapter[3] memory venues;
         for (uint256 i = 0; i < venues.length; i++) {
             venues[i] = new FractionalQuoteAYCAdapter(address(core), address(usdc));
         }
@@ -222,6 +222,7 @@ contract AYCConservationTest is Test {
     function _lossOfOneUnitOnEveryVenue() internal {
         handler.wobble(0, 1);
         handler.wobble(1, 1);
+        handler.wobble(2, 1);
     }
 
     function test_mark_withFreeFloatBooksTheUnit() public {
@@ -230,7 +231,7 @@ contract AYCConservationTest is Test {
         _lossOfOneUnitOnEveryVenue();
 
         assertGe(core.aU() - core.aResU(), 1, "an unreserved unit is left");
-        assertEq(handler.residualNow(), 1, "every venue lost a unit and the reserve covers one");
+        assertEq(handler.residualNow(), 1, "every venue lost a unit and the reserve covers two");
         handler.mark();
 
         assertEq(handler.residualNow(), 0, "the mark books the unit from the free float");
@@ -238,23 +239,33 @@ contract AYCConservationTest is Test {
         assertEq(handler.maxPostMarkResidualNoFreeFloat(), 0);
     }
 
-    /// @dev With two venues the reservation of every share leaves a unit of the float free, so the mark books the
-    /// unit a loss on each venue leaves, the vault stays priced and the claim pays in full
-    function test_claim_afterTheMarkBooksTheUnitPaysInFull() public {
+    function test_mark_withNoFreeFloatLeavesTheToleratedUnitAndTheClaimPaysItLess() public {
+        // A dust request and a deposit settle first, so the next reservation rounds up to the whole float.
+        handler.request(18_057);
+        handler.deposit(1_749_584_028);
+        handler.fulfill();
+        handler.wobble(999_999_999_999_999_999, 6_276);
+        handler.wobble(4_621, 2_503_108_016);
         handler.request(type(uint256).max - 1);
         handler.fulfill();
-        _lossOfOneUnitOnEveryVenue();
+        handler.wobble(15_233, 927_187_167);
+
+        assertEq(core.aU(), core.aResU(), "the whole float is reserved");
+        assertEq(handler.residualNow(), 1, "every venue lost a unit and the reserve covers two");
         handler.mark();
 
+        assertEq(handler.residualNow(), 1, "the mark has no free float to book the unit from");
+        assertEq(handler.maxPostMarkResidualNoFreeFloat(), 1);
+        assertEq(handler.maxPostMarkResidual(), 0);
         (uint256 reserved, uint256 backing, bool lossMarked) = core.vaultLiquidity();
-        assertTrue(lossMarked, "vault pricing stays open");
+        assertTrue(lossMarked, "the tolerated unit keeps vault pricing open");
         assertEq(backing, reserved, "the claim backing holds");
 
         uint256 claimable = vault.maxRedeem(lp);
         uint256 balanceBefore = usdc.balanceOf(lp);
         vm.prank(lp);
         vault.redeem(claimable, lp, lp);
-        assertEq(usdc.balanceOf(lp) - balanceBefore, reserved, "the claim pays in full");
+        assertEq(usdc.balanceOf(lp) - balanceBefore, reserved - 1, "the claim pays the unit less");
     }
 
     function invariant_residualNeverAboveOneUnitFromRoundingAlone() public view {

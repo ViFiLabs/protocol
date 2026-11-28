@@ -481,24 +481,33 @@ contract GovernanceDelayTest is ForkFixture {
         assertEq(meta.admissionParams(venue).writeGas, AYC_WRITE_GAS_MAX);
     }
 
-    /// @dev The one-transaction bound is checked when the raise runs. A raise that fitted when it was scheduled
-    /// reverts when a listing that landed in between leaves no room for it
-    function test_stepAdapterCapGas_theBoundIsCheckedAgainWhenItRunsAfterAListingLands() public {
+    /// @dev The one-transaction bound is checked when the raise runs. A raise of the first venue to both maxima that
+    /// fitted when it was scheduled reverts when nine more listings landed in between, which fill the registry
+    /// with default venues. At ten venues the raise would need 17,662,691 gas against 16,777,216
+    function test_stepAdapterCapGas_theBoundIsCheckedAgainWhenItRunsAfterListingsLand() public {
         address venue = _listedVenue();
         bytes memory raise = _raiseData(venue, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
         vm.prank(curator);
         governance.schedule(address(meta), raise, 0);
 
-        bytes memory listing = abi.encodeCall(
-            MetaVifi.listAdapter,
-            (_testAdapter(), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN))
-        );
-        vm.prank(curator);
-        governance.schedule(address(meta), listing, 0);
+        bytes[] memory listings = new bytes[](9);
+        for (uint256 i = 0; i < listings.length; i++) {
+            listings[i] = abi.encodeCall(
+                MetaVifi.listAdapter,
+                (
+                    _testAdapter(),
+                    DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
+                )
+            );
+            vm.prank(curator);
+            governance.schedule(address(meta), listings[i], 0);
+        }
         vm.warp(block.timestamp + CURATOR_DELAY);
-        vm.prank(curator);
-        governance.execute(address(meta), listing);
-        assertEq(meta.adapterCount(), 2);
+        for (uint256 i = 0; i < listings.length; i++) {
+            vm.prank(curator);
+            governance.execute(address(meta), listings[i]);
+        }
+        assertEq(meta.adapterCount(), 10);
 
         vm.prank(curator);
         vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);

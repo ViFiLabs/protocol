@@ -22,7 +22,8 @@ contract GasScriptedVenue {
         Spend, // spends `arg` gas and then answers honestly
         FrictionOnPart, // withdrawExact only: refuses a part pull with the friction error; a full pull needs `arg` gas
         ShortReturn, // withdrawExact only: pays, then succeeds with no return data
-        LongReturn // withdrawExact only: pays, then returns three words, the first being the answer
+        LongReturn, // withdrawExact only: pays, then returns three words, the first being the answer
+        SpendThenFriction // withdrawExact only: spends `arg` gas, then refuses with the friction error, part or full pull
     }
 
     struct Script {
@@ -100,6 +101,11 @@ contract GasScriptedVenue {
             revert Errors.AYCAdapter__WithdrawFrictionExceeded(usdcOut, usdcOut + 3);
         }
         if (s.mode == Mode.FrictionOnPart) require(entry >= s.arg, "GasScriptedVenue: needs more gas");
+        if (s.mode == Mode.SpendThenFriction) {
+            uint256 start = gasleft();
+            while (start - gasleft() < s.arg) {}
+            revert Errors.AYCAdapter__WithdrawFrictionExceeded(usdcOut, usdcOut + 3);
+        }
         (bool reported, uint256 answer) = _misbehave(IBaseAYCAdapter.withdrawExact.selector, entry);
         if (reported) return answer;
         basis = usdcOut >= basis ? 0 : basis - usdcOut;
