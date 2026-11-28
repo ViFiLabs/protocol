@@ -50,7 +50,8 @@ uint256 constant AYC_VAULT_POST_PASSES = 2;
 // call gas of markYield, deposit, fulfillEpoch, enforceTermination and declareTermination with honest venues on
 // two to ten venues, where the fitted overhead inside the frames was 28,000 + 7,000 a venue for the mark, 86,000
 // + 7,000 for the termination doors and 100,000 + 33,000 for the vault's deposit; these are rounded up.
-// The floor arm of the bound counts it twice, and that arm never decides at a venue set the registry admits.
+// Both arms of the bound count it: raising it raises every figure, and lowering it admits a venue set whose paths
+// then run out of gas.
 uint256 constant AYC_PATH_OVERHEAD_GAS = 150_000;
 uint256 constant AYC_VENUE_OVERHEAD_GAS = 40_000;
 // A listing leaves room to raise each venue's caps, taken alone, by this factor, each at most to its compiled

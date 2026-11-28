@@ -76,8 +76,7 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
     /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
-    /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas); each is set to about twice the
-    /// gas the venue's heaviest call costs
+    /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
     /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp, and raises its gas caps

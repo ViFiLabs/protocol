@@ -293,8 +293,8 @@ always passes, but a step to zero closes the venue for good: it reopens only aft
 listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
 withdrawal gas caps are set at listing from that venue's own row, `[ayc.gas.<chainId>.<venue>]` in `config.toml` (the
 venue address in lowercase hex, the contract the adapter wraps); a venue with no row is refused by name. Each cap is
-about twice the heaviest call measured for that venue, rounded up to the next 10,000: Morpho Prime 270,000 gas for
-reads and 660,000 for withdrawals, sUSDS 90,000 and 280,000. A venue that needs more gas than its cap reads as silent
+about twice the heaviest call measured for that venue at the pinned block and at the chain head, rounded up to the next
+10,000: Morpho Prime 300,000 gas for reads and 730,000 for withdrawals, sUSDS 90,000 and 280,000. A venue that needs more gas than its cap reads as silent
 or refuses until the cap is raised. At twice its measured use a venue sits at about half of its cap. The gas monitor
 (`test/AYCGasMonitor.t.sol`, run at the chain head with `VIFI_FORK_LATEST=true`) warns at 60% of a cap and fails at 75%,
 so a venue's cost can grow by about a fifth before the warning, by half before the failure and to double before the
@@ -304,7 +304,7 @@ lands the venue stays silent or refuses. A gas cap never falls, stays inside the
 room for that: `listAdapter` refuses a sixth venue, and refuses a venue set whose vault path to a mark does not fit
 one transaction with every venue at its full caps, or in which some venue could not have its gas caps doubled inside
 one. At the launch caps the pair is listed with that room and three more venues at the sUSDS caps fit behind it, five
-in all; one more venue at Prime's caps fits and a second does not. A gas
+in all; a second venue at Prime's caps is refused for room. A gas
 raise does not touch the ramp and works on a closed venue:
 
 ```
