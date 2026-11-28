@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
@@ -93,7 +94,10 @@ contract Otc420SingleDoorTest is ForkFixture {
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         ERC4626Adapter adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

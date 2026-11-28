@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -102,7 +103,9 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
 
     function _list(MockERC4626 venueVault, uint256 cap) internal returns (ERC4626Adapter adapter) {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, address(venueVault));
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     /// @dev Stands up what ForkFixture would have read from the Base fork, at the same addresses

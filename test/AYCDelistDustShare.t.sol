@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {ZeroAssetsRefusingVault} from "test/utils/AdversarialVaults.sol";
@@ -35,7 +36,9 @@ contract AYCDelistDustShareTest is ForkFixture {
 
     /// @dev Lists the venue, deploys the float above the buffer floor and draws the whole counted value back
     function _deployAndEmpty(address adapter) internal {
-        meta.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 0, 21 days, 7 days));
+        meta.listAdapter(
+            adapter, DataTypes.AdmissionParams(type(uint256).max, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         meta.deployIdle(adapter, deployableIdleOf(meta));
         uint256 live = IBaseAYCAdapter(adapter).valuationInUSDC();
         meta.drawFloat(live + USDC_TOKEN.balanceOf(address(meta)));
