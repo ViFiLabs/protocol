@@ -35,7 +35,8 @@ uint256 constant AYC_TX_GAS_CAP = 1 << 24;
 uint256 constant AYC_MAX_VENUES = 5;
 // The frames between the vault's entry and the floor check of the mark, each of which keeps 1/64 of the gas it
 // forwards: vault, keeper, PoolManager.unlock, keeper callback, core, WaterfallLib, AycLib. The keeper's own
-// entries are one frame fewer.
+// entries are one frame fewer. A termination's final mark and the raise's write-down run one frame deeper, through
+// TerminationLib after the core.
 uint256 constant AYC_MARK_FRAMES = 6;
 // The frames a caller may add in front of the path, as a smart account does. Each keeps 1/64 of the gas it forwards.
 uint256 constant AYC_RELAY_FRAMES = 3;

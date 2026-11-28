@@ -73,8 +73,9 @@ library AirlockLib {
 
         // Published in one store, after the mint, so nothing reached during the mint sees a
         // half-built entry. The ledger fields are overwritten so they stay the core's to write.
-        // Open: a re-entrant registerCurrency at the same id passes CurrencyExists; only the
-        // factory reaches it.
+        // Open: a re-entrant registerCurrency at the same id passes CurrencyExists. The caller
+        // writes the float after this function returns, so it would also size its ceiling from the
+        // undebited float, and the outer write would overwrite its debit; only the factory reaches it.
         c.sU = draw;
         c.hU = hub;
         // Genesis charges no fee, so both fee books start at zero. Zeroed rather than trusted: a
