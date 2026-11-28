@@ -30,13 +30,29 @@ uint256 constant AYC_GAS_FORWARD_DEN = 64;
 // The most gas one transaction can use.
 uint256 constant AYC_TX_GAS_CAP = 1 << 24;
 // The most venues the registry holds. The mark, a termination and the raise's write-down read every venue and
-// cannot skip one, so the count is bounded by what one mark costs in one transaction.
-uint256 constant AYC_MAX_VENUES = 10;
-// The gas a mark or a termination uses on top of its venue calls. enforceTermination with ten venues used 743,444
-// gas on top of them; this is rounded up.
-uint256 constant AYC_PATH_OVERHEAD_GAS = 1_000_000;
+// cannot skip one, and the vault reads every venue around its own mark, so the venue set must also fit the gas
+// bound below; at the default caps the bound admits fewer venues than this.
+uint256 constant AYC_MAX_VENUES = 5;
+// The frames between the vault's entry and the floor check of the mark, each of which keeps 1/64 of the gas it
+// forwards: vault, keeper, PoolManager.unlock, keeper callback, core, WaterfallLib, AycLib. The keeper's own
+// entries are one frame fewer.
+uint256 constant AYC_MARK_FRAMES = 6;
 // The frames a caller may add in front of the path, as a smart account does. Each keeps 1/64 of the gas it forwards.
 uint256 constant AYC_RELAY_FRAMES = 3;
+// The capped calls one read of a venue's value can make: its valuation, its price time and, when either fails,
+// its principal.
+uint256 constant AYC_VALUE_READS = 3;
+// The passes over every venue that the vault makes before it asks for the mark (the frozen-sum read and the
+// loss-marked read) and after it (the float reservation, a second time when the float cannot fund the epoch).
+uint256 constant AYC_VAULT_PRE_PASSES = 2;
+uint256 constant AYC_VAULT_POST_PASSES = 2;
+// The gas a path uses beyond its capped venue calls: a fixed part and a part for each venue. Fitted to the least
+// call gas of markYield, deposit, fulfillEpoch, enforceTermination and declareTermination with honest venues on
+// two to ten venues, where the fitted overhead inside the frames was 28,000 + 7,000 a venue for the mark, 86,000
+// + 7,000 for the termination doors and 100,000 + 33,000 for the vault's deposit; these are rounded up.
+// The overhead is used twice, once before the floor check and once inside the frames, so it errs high.
+uint256 constant AYC_PATH_OVERHEAD_GAS = 150_000;
+uint256 constant AYC_VENUE_OVERHEAD_GAS = 40_000;
 // A listing leaves room to raise each venue's caps, taken alone, by this factor, each at most to its compiled
 // maximum. A venue's cost can about double before its cap needs a raise, and the raise must still fit one
 // transaction.
@@ -75,10 +91,13 @@ uint256 constant AYC_RETRY_WRITES = 1;
 library AycLib {
     using SafeERC20 for IERC20;
 
-    /// @dev The most capped gas of each path that reads every venue
+    /// @dev The most capped gas of each path that reads every venue, the sum of the read caps they are made of, and
+    /// the venue count
     struct GasTotals {
         uint256 mark;
         uint256 raise;
+        uint256 reads;
+        uint256 venues;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -505,6 +524,7 @@ library AycLib {
             _addVenue(totals, changedReadGas, changedWriteGas, n == doubled);
             n++;
         }
+        totals.venues = n;
     }
 
     function _addVenue(GasTotals memory totals, uint256 readGas, uint256 writeGas, bool doubled) private pure {
@@ -514,14 +534,28 @@ library AycLib {
         }
         totals.mark += AYC_MARK_READS * readGas;
         totals.raise += AYC_RAISE_READS * readGas;
+        totals.reads += readGas;
     }
 
-    /// @dev The gas the heaviest path over the venue set needs, held with the 1/64 of each call, the overhead and
-    /// the relay frames. It uses the same totals as the floors, so no floor can exceed it
-    function _neededGas(GasTotals memory totals) private pure returns (uint256 needed) {
-        needed = _withReserve(Math.max(totals.mark, totals.raise));
-        needed += AYC_PATH_OVERHEAD_GAS;
-        for (uint256 k = 0; k < AYC_RELAY_FRAMES; k++) {
+    /// @dev The gas the deepest path to a mark needs at the transaction's entry with every venue spending its full
+    /// caps: the vault's fulfillEpoch. It reads every venue before the mark, makes the mark's venue calls at the
+    /// bottom of the protocol's frames, and reads every venue again after it. Two things must hold. The gas left
+    /// at the mark's floor check, after the reads before it, must cover the mark's capped calls through the
+    /// protocol's frames; and the whole of what the path uses must fit. The caller's relay frames then wrap both.
+    /// The mark's four reads of a venue stand for its capped calls, and a venue read is three capped calls
+    function _neededGas(GasTotals memory totals) private pure returns (uint256) {
+        uint256 overhead = AYC_PATH_OVERHEAD_GAS + AYC_VENUE_OVERHEAD_GAS * totals.venues;
+        uint256 pre = AYC_VAULT_PRE_PASSES * AYC_VALUE_READS * totals.reads;
+        uint256 post = AYC_VAULT_POST_PASSES * AYC_VALUE_READS * totals.reads;
+        uint256 atTheFloor = pre + overhead + _withFrames(_withReserve(totals.mark) + overhead, AYC_MARK_FRAMES);
+        uint256 inAll = pre + totals.mark + post + overhead;
+        return _withFrames(Math.max(atTheFloor, inAll), AYC_RELAY_FRAMES);
+    }
+
+    /// @dev The gas needed to forward budget through frames nested calls
+    function _withFrames(uint256 budget, uint256 frames) private pure returns (uint256 needed) {
+        needed = budget;
+        for (uint256 k = 0; k < frames; k++) {
             needed = _withReserve(needed);
         }
     }

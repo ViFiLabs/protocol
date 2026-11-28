@@ -8,7 +8,6 @@ import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.s
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {AYC_PATH_OVERHEAD_GAS} from "src/lib/AycLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -66,7 +65,7 @@ contract GasBurningAdapter is BaseAYCAdapter {
     }
 }
 
-/// @notice The real core, keeper, factory, governance, gate and hooks on a local chain with three venues, and a
+/// @notice The real core, keeper, factory, governance, gate and hooks on a local chain with two venues, and a
 /// currency that is due for termination. Needs no RPC. ForkFixture supplies the deployment helpers and its fork
 /// is replaced in setUp. The PoolManager is Uniswap's creation code from the deployment record vendored under
 /// lib/v4-periphery/broadcast
@@ -79,7 +78,7 @@ abstract contract GasVenueFixture is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
     TestSwapper internal router;
-    address[3] internal venues;
+    address[2] internal venues;
     bytes32 internal id;
 
     /// @dev A venue that behaves, listed at the position `index`
@@ -128,8 +127,8 @@ abstract contract GasVenueFixture is ForkFixture {
         fundUSDC(address(router), 10_000e6);
         router.expansion(id, 10_000e6, holder);
 
-        // Three venues, listed and funded while they behave.
-        for (uint256 i = 0; i < 3; i++) {
+        // Two venues, the most the bound admits at the default caps with room, listed and funded while they behave.
+        for (uint256 i = 0; i < 2; i++) {
             venues[i] = _newVenue();
             uint256 cap = i == 0 ? type(uint256).max : 4_000e6;
             meta.listAdapter(
@@ -213,18 +212,9 @@ contract AYCCyfrinGasBurningVenuesTest is GasVenueFixture {
         assertTrue(_enforce(300_000_000), "closes at 300M gas");
     }
 
-    /// @dev Three such venues. The door closes the currency at every gas limit tried
-    function test_PoC_threeGasBurningVenuesNoLongerBlockTermination() public {
-        _burn(IBaseAYCAdapter.valuationInUSDC.selector, 3);
-        uint256[3] memory limits = [TX_GAS, 60_000_000, 300_000_000];
-        for (uint256 i = 0; i < limits.length; i++) {
-            assertTrue(_enforce(limits[i]), "the due currency closes");
-        }
-    }
-
-    /// @dev The same three venues no longer stop the permissionless mark or the Curator's own termination door
+    /// @dev The same two venues no longer stop the permissionless mark or the Curator's own termination door
     function test_PoC_theMarkAndTheCuratorDoorSucceedToo() public {
-        _burn(IBaseAYCAdapter.valuationInUSDC.selector, 3);
+        _burn(IBaseAYCAdapter.valuationInUSDC.selector, 2);
 
         (bool marked,) = address(keeper).call{gas: TX_GAS}(abi.encodeCall(keeper.markYield, ()));
         assertTrue(marked, "markYield completes");
@@ -270,12 +260,12 @@ contract AYCScriptedGasBurningVenuesTest is GasVenueFixture {
         return [VALUATION, PRICE, LIQUIDITY, PRINCIPAL, WITHDRAW];
     }
 
-    /// @dev One, two and three burners in each call the core makes: the termination door closes the due currency
+    /// @dev One and two burners in each call the core makes: the termination door closes the due currency
     /// under the transaction gas cap
     function test_enforceTermination_closesWithBurnersInEveryCall() public {
         bytes4[5] memory selectors = _selectors();
         for (uint256 s = 0; s < selectors.length; s++) {
-            for (uint256 count = 1; count <= 3; count++) {
+            for (uint256 count = 1; count <= 2; count++) {
                 uint256 snapshot = vm.snapshotState();
                 _burn(selectors[s], count);
                 assertTrue(_enforce(TX_GAS), string.concat("closes: ", vm.toString(selectors[s])));
@@ -287,7 +277,7 @@ contract AYCScriptedGasBurningVenuesTest is GasVenueFixture {
     function test_markYield_completesWithBurnersInEveryCall() public {
         bytes4[5] memory selectors = _selectors();
         for (uint256 s = 0; s < selectors.length; s++) {
-            for (uint256 count = 1; count <= 3; count++) {
+            for (uint256 count = 1; count <= 2; count++) {
                 uint256 snapshot = vm.snapshotState();
                 _burn(selectors[s], count);
                 (bool ok,) = address(keeper).call{gas: TX_GAS}(abi.encodeCall(keeper.markYield, ()));
@@ -302,17 +292,17 @@ contract AYCScriptedGasBurningVenuesTest is GasVenueFixture {
         bytes4[5] memory selectors = _selectors();
         for (uint256 s = 0; s < selectors.length; s++) {
             uint256 snapshot = vm.snapshotState();
-            _burn(selectors[s], 3);
+            _burn(selectors[s], 2);
             (bool ok, bytes memory ret) = address(meta).call{gas: TX_GAS}(abi.encodeCall(meta.aycStatus, ()));
             assertTrue(ok, string.concat("aycStatus completes: ", vm.toString(selectors[s])));
             (, address[] memory unreadable,) = abi.decode(ret, (uint256, address[], uint256));
-            assertEq(unreadable.length, selectors[s] == VALUATION || selectors[s] == PRICE ? 3 : 0);
+            assertEq(unreadable.length, selectors[s] == VALUATION || selectors[s] == PRICE ? 2 : 0);
             vm.revertToState(snapshot);
         }
     }
 
-    function test_declareTermination_completesWithThreeBurners() public {
-        _burn(VALUATION, 3);
+    function test_declareTermination_completesWithTwoBurners() public {
+        _burn(VALUATION, 2);
         meta.cosignTermination(id);
         (bool declared,) = address(keeper).call{gas: TX_GAS}(abi.encodeCall(keeper.declareTermination, (id)));
         assertTrue(declared);
@@ -321,30 +311,20 @@ contract AYCScriptedGasBurningVenuesTest is GasVenueFixture {
 
     /// @dev The mark below its floor reverts as a whole through the keeper. Above it, the same mark completes
     function test_markYield_belowTheFloorRevertsAsAWhole() public {
-        // 3 venues: 3 x 4 x 300,000 = 3,600,000 gas of capped calls, times 64/63
-        (bool ok, bytes memory ret) = address(keeper).call{gas: 3_000_000}(abi.encodeCall(keeper.markYield, ()));
+        // 2 venues: 2 x 4 x 300,000 = 2,400,000 gas of capped calls, times 64/63
+        (bool ok, bytes memory ret) = address(keeper).call{gas: 2_000_000}(abi.encodeCall(keeper.markYield, ()));
         assertFalse(ok);
         assertEq(bytes4(ret), Errors.AYC__GasBelowFloor.selector);
         (ok,) = address(keeper).call{gas: 4_500_000}(abi.encodeCall(keeper.markYield, ()));
         assertTrue(ok);
     }
-
-    /// @dev The venue bound's overhead stands for the gas a transaction uses outside its venue calls. A termination
-    /// with three honest venues, the heaviest path, uses under half of it
-    function test_overhead_aTerminationUsesUnderHalfOfIt() public {
-        uint256 before_ = gasleft();
-        (bool ok,) = address(keeper).call{gas: TX_GAS}(abi.encodeCall(keeper.enforceTermination, (id)));
-        uint256 used = before_ - gasleft();
-        assertTrue(ok);
-        assertLt(used, AYC_PATH_OVERHEAD_GAS / 2, "the overhead is more than twice a termination");
-    }
 }
 
-/// @notice A payout on the real core: the vault draws more than idle USDC holds, so three scripted venues pay
+/// @notice A payout on the real core: the vault draws more than idle USDC holds, so two scripted venues pay
 contract AYCScriptedGasBurningFundTest is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216;
     uint256 internal constant FLOAT = 100_000e6;
-    uint256 internal constant EACH = 30_000e6;
+    uint256 internal constant EACH = 45_000e6;
     uint256 internal constant DRAW = 95_000e6;
 
     bytes4 internal constant VALUATION = IBaseAYCAdapter.valuationInUSDC.selector;
@@ -352,7 +332,7 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
     bytes4 internal constant WITHDRAW = IBaseAYCAdapter.withdrawExact.selector;
 
     MetaVifi internal meta;
-    GasScriptedVenue[3] internal venues;
+    GasScriptedVenue[2] internal venues;
 
     function setUp() public override {
         vm.chainId(Addresses.BASE);
@@ -370,7 +350,7 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(meta), FLOAT);
         meta.putFloat(FLOAT);
         vm.stopPrank();
-        for (uint256 i = 0; i < 3; i++) {
+        for (uint256 i = 0; i < 2; i++) {
             venues[i] = new GasScriptedVenue(address(meta), Addresses.USDC);
             _listAboveTheRamp(
                 meta,
@@ -399,12 +379,12 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), DRAW);
     }
 
-    /// @dev A burner in each read or in the withdrawal, one to three of them: the draw is paid by the venues that
+    /// @dev A burner in each read or in the withdrawal, one or two of them: the draw is paid by the venues that
     /// answer, or refused by name when none can, and never runs out of gas
     function test_drawFloat_isPaidOrRefusedByNameWithBurners() public {
         bytes4[3] memory selectors = [VALUATION, LIQUIDITY, WITHDRAW];
         for (uint256 s = 0; s < selectors.length; s++) {
-            for (uint256 count = 1; count <= 3; count++) {
+            for (uint256 count = 1; count <= 2; count++) {
                 uint256 snapshot = vm.snapshotState();
                 for (uint256 i = 0; i < count; i++) {
                     venues[i].script(selectors[s], GasScriptedVenue.Mode.Burn, 0);
@@ -421,9 +401,9 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
         }
     }
 
-    /// @dev Three venues that cannot pay at all: refused by name with an empty reason, not out of gas
-    function test_drawFloat_threeBurningWithdrawalsAreRefusedByName() public {
-        for (uint256 i = 0; i < 3; i++) {
+    /// @dev Two venues that cannot pay at all: refused by name with an empty reason, not out of gas
+    function test_drawFloat_twoBurningWithdrawalsAreRefusedByName() public {
+        for (uint256 i = 0; i < 2; i++) {
             venues[i].script(WITHDRAW, GasScriptedVenue.Mode.Burn, 0);
         }
         (bool ok, bytes memory ret) = _draw(TX_GAS);

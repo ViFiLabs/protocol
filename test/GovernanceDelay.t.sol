@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {
-    AYC_READ_GAS_MAX,
-    AYC_READ_GAS_MIN,
-    AYC_WRITE_GAS_MAX,
-    AYC_WRITE_GAS_MIN
-} from "src/interfaces/IBaseAYCAdapter.sol";
+import {AYC_READ_GAS_MIN, AYC_WRITE_GAS_MAX, AYC_WRITE_GAS_MIN} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -469,48 +464,40 @@ contract GovernanceDelayTest is ForkFixture {
     }
 
     /// @dev A raise of one venue to both maxima fits alone, so it passes when nothing else is listed
-    function test_stepAdapterCapGas_aMaximumRaiseOfTheOnlyVenueFits() public {
+    function test_stepAdapterCapGas_aLargeReadRaiseOfTheOnlyVenueFits() public {
         address venue = _listedVenue();
-        bytes memory data = _raiseData(venue, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        bytes memory data = _raiseData(venue, 900_000, AYC_WRITE_GAS_MAX);
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
         vm.warp(block.timestamp + CURATOR_DELAY);
         vm.prank(curator);
         governance.execute(address(meta), data);
-        assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MAX);
+        assertEq(meta.admissionParams(venue).readGas, 900_000);
         assertEq(meta.admissionParams(venue).writeGas, AYC_WRITE_GAS_MAX);
     }
 
-    /// @dev The one-transaction bound is checked when the raise runs. A raise of the first venue to both maxima that
-    /// fitted when it was scheduled reverts when nine more listings landed in between, which fill the registry
-    /// with default venues. At ten venues the raise would need 17,662,691 gas against 16,777,216
-    function test_stepAdapterCapGas_theBoundIsCheckedAgainWhenItRunsAfterListingsLand() public {
+    /// @dev The one-transaction bound is checked when the raise runs. A raise of the first venue to a read cap of
+    /// 900,000 that fitted alone when it was scheduled reverts when a listing that landed in between leaves two
+    /// venues, which need 20,370,004 gas against 16,777,216
+    function test_stepAdapterCapGas_theBoundIsCheckedAgainWhenItRunsAfterAListingLands() public {
         address venue = _listedVenue();
-        bytes memory raise = _raiseData(venue, AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        bytes memory raise = _raiseData(venue, 900_000, AYC_WRITE_GAS_MAX);
         vm.prank(curator);
         governance.schedule(address(meta), raise, 0);
 
-        bytes[] memory listings = new bytes[](9);
-        for (uint256 i = 0; i < listings.length; i++) {
-            listings[i] = abi.encodeCall(
-                MetaVifi.listAdapter,
-                (
-                    _testAdapter(),
-                    DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN)
-                )
-            );
-            vm.prank(curator);
-            governance.schedule(address(meta), listings[i], 0);
-        }
+        bytes memory listing = abi.encodeCall(
+            MetaVifi.listAdapter,
+            (_testAdapter(), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN))
+        );
+        vm.prank(curator);
+        governance.schedule(address(meta), listing, 0);
         vm.warp(block.timestamp + CURATOR_DELAY);
-        for (uint256 i = 0; i < listings.length; i++) {
-            vm.prank(curator);
-            governance.execute(address(meta), listings[i]);
-        }
-        assertEq(meta.adapterCount(), 10);
+        vm.prank(curator);
+        governance.execute(address(meta), listing);
+        assertEq(meta.adapterCount(), 2);
 
         vm.prank(curator);
-        vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, 20_370_004, 16_777_216));
         governance.execute(address(meta), raise);
         assertEq(meta.admissionParams(venue).readGas, AYC_READ_GAS_MIN, "nothing moved");
     }
