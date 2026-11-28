@@ -292,9 +292,10 @@ always passes, but a step to zero closes the venue for good: it reopens only aft
 listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
 withdrawal gas caps are set at listing from `[ayc].read_gas` and `[ayc].write_gas`. A venue that needs more gas than
 its cap reads as silent or refuses until the cap is raised. A gas cap never falls, stays inside the compiled maximum,
-and the venue set must still fit one transaction. A listing leaves room for that: `listAdapter` refuses an
-eleventh venue, and refuses a venue set whose mark does not fit one transaction, or in which some venue could not
-have its gas caps doubled inside one: ten venues at the default caps fit, and with one venue doubled they still do. A gas
+and the venue set must still fit one transaction. A listing leaves room for that: `listAdapter` refuses a
+sixth venue, and refuses a venue set whose vault path to a mark does not fit one transaction with every venue at its
+full caps, or in which some venue could not have its gas caps doubled inside one: at the default caps three venues
+fit and two have that room. A gas
 raise does not touch the ramp and works on a closed venue:
 
 ```
