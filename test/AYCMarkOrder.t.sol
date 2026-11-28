@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -15,6 +16,7 @@ import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract FractionalQuoteAYCAdapter is BaseAYCAdapter {
     uint256 public rate = 1e18;
@@ -93,11 +95,23 @@ contract AycMarkOrderHarness {
     }
 
     function list(address venue, uint256 cap) external {
-        AycLib.listAdapter(registry, marked, venue, DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days), 7 days);
+        AycLib.listAdapter(
+            registry,
+            marked,
+            venue,
+            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
+            7 days
+        );
     }
 
     function listWithGainBps(address venue, uint256 cap, uint256 gainBps) external {
-        AycLib.listAdapter(registry, marked, venue, DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days), 7 days);
+        AycLib.listAdapter(
+            registry,
+            marked,
+            venue,
+            DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
+            7 days
+        );
     }
 
     function deploy(address venue, uint256 amount) external {
@@ -106,7 +120,7 @@ contract AycMarkOrderHarness {
     }
 
     function closeVenue(address venue) external {
-        AycLib.stepAdapterCap(registry, marked, venue, 0);
+        AycLib.stepAdapterCap(registry, marked, venue, 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     function delist(address venue) external {
@@ -236,54 +250,43 @@ contract AYCMultiVenueMarkTest is Test {
     AycMarkOrderHarness internal core;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
-    FaultyAYCAdapter internal third;
 
     function setUp() public {
         asset = new AdapterAssetMock();
         core = new AycMarkOrderHarness(IERC20(address(asset)));
         first = new FaultyAYCAdapter(address(core), address(asset));
         second = new FaultyAYCAdapter(address(core), address(asset));
-        third = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 100e6);
         core.splitEscrow(30e6, 20e6);
         core.listWithGainBps(address(first), 40e6, 2_000);
         core.listWithGainBps(address(second), 30e6, 100);
-        core.listWithGainBps(address(third), 30e6, 5_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
-        core.deploy(address(third), 30e6);
     }
 
-    function test_fuzz_threeVenuesThreeCurrenciesSettleAffordableLoss(
+    function test_fuzz_twoVenuesThreeCurrenciesSettleAffordableLoss(
         uint64 firstGainSeed,
         uint64 secondGainSeed,
-        uint64 thirdGainSeed,
         uint64 firstLossSeed,
         uint64 secondLossSeed,
-        uint64 thirdLossSeed,
         uint64 paymentSeed,
         bool payFirst,
         bool skipFirst,
-        bool skipSecond,
-        bool silentThird
+        bool silentSecond
     ) public {
         uint256 firstGain = bound(firstGainSeed, 0, 3e6);
         uint256 secondGain = bound(secondGainSeed, 0, 3e6);
-        uint256 thirdGain = bound(thirdGainSeed, 0, 3e6);
         if (firstGain != 0) asset.mint(address(first), firstGain);
         if (secondGain != 0) asset.mint(address(second), secondGain);
-        if (thirdGain != 0) asset.mint(address(third), thirdGain);
         first.lose(bound(firstLossSeed, 0, 3e6));
         second.lose(bound(secondLossSeed, 0, 3e6));
-        third.lose(bound(thirdLossSeed, 0, 3e6));
         first.setCannotPay(skipFirst);
-        second.setCannotPay(skipSecond);
 
         uint256 payment = bound(paymentSeed, 1, 25e6);
         if (payFirst) core.pay(payment);
-        if (silentThird) third.setUnreadable(true);
+        if (silentSecond) second.setUnreadable(true);
         core.mark();
-        if (silentThird) third.setUnreadable(false);
+        if (silentSecond) second.setUnreadable(false);
         if (!payFirst) core.pay(payment);
         core.mark();
 
@@ -298,7 +301,6 @@ contract AYCMixedAdapterMarkTest is Test {
     MockERC4626 internal secondVault;
     ERC4626Adapter internal first;
     ERC4626Adapter internal second;
-    FaultyAYCAdapter internal third;
 
     function setUp() public {
         asset = new MockUSDC();
@@ -315,38 +317,33 @@ contract AYCMixedAdapterMarkTest is Test {
 
         first = new ERC4626Adapter(address(core), address(asset), address(firstVault));
         second = new ERC4626Adapter(address(core), address(asset), address(secondVault));
-        third = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 100e6);
         core.splitEscrow(30e6, 20e6);
         core.listWithGainBps(address(first), 40e6, 2_000);
         core.listWithGainBps(address(second), 30e6, 100);
-        core.listWithGainBps(address(third), 30e6, 5_000);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
-        core.deploy(address(third), 30e6);
     }
 
-    function test_fuzz_twoERC4626VenuesAndACashVenueSettleAcrossThreeCurrencies(
+    function test_fuzz_twoERC4626VenuesSettleAcrossThreeCurrencies(
         uint64 firstGainSeed,
         uint64 secondGainSeed,
-        uint64 thirdGainSeed,
         uint64 firstLossSeed,
         uint64 secondLossSeed,
         uint64 paymentSeed,
         bool payFirst,
         bool skipFirst,
         bool skipSecond,
-        bool closedThird
+        bool closedSecond
     ) public {
         asset.mint(address(firstVault), bound(firstGainSeed, 0, 1e6));
         asset.mint(address(secondVault), bound(secondGainSeed, 0, 1e6));
-        asset.mint(address(third), bound(thirdGainSeed, 0, 1e6));
 
         vm.prank(address(firstVault));
         asset.transfer(address(0xdead), bound(firstLossSeed, 0, 1e6));
         vm.prank(address(secondVault));
         asset.transfer(address(0xdead), bound(secondLossSeed, 0, 1e6));
-        if (closedThird) core.closeVenue(address(third));
+        if (closedSecond) core.closeVenue(address(second));
 
         if (skipFirst) {
             vm.mockCallRevert(
@@ -372,16 +369,14 @@ contract AYCMixedAdapterMarkTest is Test {
     function test_fuzz_roundingOnlyPaymentsAcrossMixedVenuesLeaveAtMostOneUnit(
         uint64 firstGainSeed,
         uint64 secondGainSeed,
-        uint64 thirdGainSeed,
         uint64 paymentSeed,
         bool skipFirst,
         bool skipSecond,
-        bool closedThird
+        bool closedSecond
     ) public {
         asset.mint(address(firstVault), bound(firstGainSeed, 0, 1e6));
         asset.mint(address(secondVault), bound(secondGainSeed, 0, 1e6));
-        asset.mint(address(third), bound(thirdGainSeed, 0, 1e6));
-        if (closedThird) core.closeVenue(address(third));
+        if (closedSecond) core.closeVenue(address(second));
         if (skipFirst) {
             vm.mockCallRevert(
                 address(firstVault), abi.encodeWithSelector(IERC4626.withdraw.selector), "first unavailable"
@@ -407,31 +402,26 @@ contract AYCFractionalQuoteBoundTest is Test {
         core.list(address(venue), 40e6);
     }
 
-    function test_threeIndependentFractionalQuotesStayWithinOneRawUnitBeforeAMark() public {
+    function test_twoIndependentFractionalQuotesStayWithinOneRawUnitBeforeAMark() public {
         MockUSDC asset = new MockUSDC();
         AycMarkOrderHarness core = new AycMarkOrderHarness(IERC20(address(asset)));
         FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(core), address(asset));
         FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        FractionalQuoteAYCAdapter third = new FractionalQuoteAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 100e6);
         core.splitEscrow(30e6, 20e6);
         core.list(address(first), 40e6);
         core.list(address(second), 30e6);
-        core.list(address(third), 30e6);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
-        core.deploy(address(third), 30e6);
         assertEq(core.residual(), 0);
-        assertEq(core.aU(), 10e6 - 2, "the float prefunds two units of quote rounding");
-        assertEq(core.roundingReserve(), 2);
+        assertEq(core.aU(), 10e6 - 1, "the float prefunds one unit of quote rounding");
+        assertEq(core.roundingReserve(), 1);
 
         first.setRate(1e18 - 1);
         second.setRate(1e18 - 1);
-        third.setRate(1e18 - 1);
         assertEq(first.valuationInUSDC(), 40e6 - 1);
         assertEq(second.valuationInUSDC(), 30e6 - 1);
-        assertEq(third.valuationInUSDC(), 30e6 - 1);
-        // The exact aggregate value fell by only 100e6 / 1e18 raw units. Each
+        // The exact aggregate value fell by only 70e6 / 1e18 raw units. Each
         // independently floored quote fell by one whole raw unit.
         assertEq(core.residual(), 1);
         core.mark();
@@ -441,23 +431,20 @@ contract AYCFractionalQuoteBoundTest is Test {
     function test_pendingGainCannotSpendTheRoundingBuffer() public {
         MockUSDC asset = new MockUSDC();
         AycMarkOrderHarness core = new AycMarkOrderHarness(IERC20(address(asset)));
-        FaultyAYCAdapter cash = new FaultyAYCAdapter(address(core), address(asset));
         FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(core), address(asset));
         FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.list(address(cash), 30e6);
+        asset.mint(address(core), 70e6);
         core.list(address(first), 40e6);
         core.list(address(second), 30e6);
-        core.deploy(address(cash), 30e6);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
         assertEq(core.aU(), 10e6 - 1);
 
-        asset.mint(address(cash), 1e6);
-        core.pay(30_500_000);
+        asset.mint(address(first), 1e6);
+        core.pay(40_500_000);
         assertEq(core.pendingGain(), 500_000);
 
-        vm.prank(address(first));
+        vm.prank(address(second));
         asset.transfer(address(0xdead), 1e6);
         assertEq(core.mark(), 0);
         assertEq(core.pendingGain(), 500_000, "the buffer cannot fund a pending gain");
@@ -492,37 +479,27 @@ contract AYCFractionalQuoteFuzzTest is Test {
     AycMarkOrderHarness internal core;
     FractionalQuoteAYCAdapter internal first;
     FractionalQuoteAYCAdapter internal second;
-    FractionalQuoteAYCAdapter internal third;
 
     function setUp() public {
         MockUSDC asset = new MockUSDC();
         core = new AycMarkOrderHarness(IERC20(address(asset)));
         first = new FractionalQuoteAYCAdapter(address(core), address(asset));
         second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        third = new FractionalQuoteAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 100e6);
         core.splitEscrow(30e6, 20e6);
         core.list(address(first), 40e6);
         core.list(address(second), 30e6);
-        core.list(address(third), 30e6);
         core.deploy(address(first), 40e6);
         core.deploy(address(second), 30e6);
-        core.deploy(address(third), 30e6);
     }
 
-    function test_fuzz_threeIndependentSubunitQuotesLeaveAtMostOneRawUnit(
-        uint64 firstSeed,
-        uint64 secondSeed,
-        uint64 thirdSeed
-    ) public {
+    function test_fuzz_twoIndependentSubunitQuotesLeaveAtMostOneRawUnit(uint64 firstSeed, uint64 secondSeed) public {
         uint256 firstDrop = bound(firstSeed, 0, 1e9);
         uint256 secondDrop = bound(secondSeed, 0, 1e9);
-        uint256 thirdDrop = bound(thirdSeed, 0, 1e9);
         first.setRate(1e18 - firstDrop);
         second.setRate(1e18 - secondDrop);
-        third.setRate(1e18 - thirdDrop);
 
-        assertLt(40e6 * firstDrop + 30e6 * secondDrop + 30e6 * thirdDrop, 1e18);
+        assertLt(40e6 * firstDrop + 30e6 * secondDrop, 1e18);
         assertLe(core.residual(), 1, "aggregate subunit quote rounding exceeded one raw unit");
     }
 }

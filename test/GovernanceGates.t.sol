@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
@@ -326,12 +327,17 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.listAdapter.selector));
-        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        metaVifi.listAdapter(
+            makeAddr("adapter"),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
 
         address listed = _testAdapter();
         vm.startPrank(owner);
         governance.grantRole(governance.CURATOR_ROLE(), owner, 0);
-        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        metaVifi.listAdapter(
+            listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         vm.stopPrank();
 
         assertEq(metaVifi.adapters(0), listed, "the Owner appointed itself, then acted");
@@ -446,7 +452,9 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_admitsTheCuratorAtTheAdapterDoor() public {
         address adapter = _testAdapter();
         vm.prank(curator);
-        metaVifi.listAdapter(adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        metaVifi.listAdapter(
+            adapter, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         assertEq(metaVifi.adapters(0), adapter, "the Curator listed the adapter");
     }
 
@@ -640,11 +648,16 @@ contract GovernanceGatesTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
-        metaVifi.listAdapter(makeAddr("adapter"), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        metaVifi.listAdapter(
+            makeAddr("adapter"),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
 
         address listed = _testAdapter();
         vm.prank(newCurator);
-        metaVifi.listAdapter(listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        metaVifi.listAdapter(
+            listed, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         assertEq(metaVifi.adapters(0), listed, "the new Curator holds the door");
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -10,6 +11,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract AycLibTest is Test {
     AdapterAssetMock internal asset;
@@ -28,7 +30,9 @@ contract AycLibTest is Test {
     }
 
     function _list(FaultyAYCAdapter venue, uint256 cap) internal {
-        core.listAdapter(address(venue), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(venue), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     function _fundBoth() internal {
@@ -62,7 +66,8 @@ contract AycLibTest is Test {
     }
 
     function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {
-        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days);
+        DataTypes.AdmissionParams memory params =
+            DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS);
         vm.expectEmit(true, false, false, true, address(core));
         emit IAYCRegistry.AdapterListed(address(first), params);
         core.listAdapter(address(first), params);
@@ -78,10 +83,10 @@ contract AycLibTest is Test {
 
     function test_listAdapter_refusesZeroDuplicateAndCodelessAddresses() public {
         vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
-        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0, 21 days, 7 days));
+        core.listAdapter(address(0), DataTypes.AdmissionParams(CAP, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS));
         address noCode = makeAddr("no code");
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AdapterHasNoCode.selector, noCode));
-        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0, 21 days, 7 days));
+        core.listAdapter(noCode, DataTypes.AdmissionParams(CAP, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS));
         _list(first, CAP);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AlreadyListed.selector, address(first)));
         _list(first, CAP);
@@ -103,23 +108,31 @@ contract AycLibTest is Test {
 
     function test_listAdapter_refusesGainCeilingAboveRange() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GainCeilingOutOfRange.selector, 10_001));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 10_001, 21 days, 7 days));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 10_001, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     function test_listAdapter_acceptsMaxAgeBounds() public {
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days, 0));
-        core.listAdapter(address(second), DataTypes.AdmissionParams(CAP, 500, 30 days, 7 days));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days, 0, TEST_READ_GAS, TEST_WRITE_GAS));
+        core.listAdapter(
+            address(second), DataTypes.AdmissionParams(CAP, 500, 30 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         assertEq(core.admissionParams(address(first)).maxAge, 1 days);
         assertEq(core.admissionParams(address(second)).maxAge, 30 days);
     }
 
     function test_listAdapter_refusesMaxAgeOutsideRange() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 0));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0, 0));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0, 0, TEST_READ_GAS, TEST_WRITE_GAS));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 1 days - 1));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1, 0));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1, 0, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 30 days + 1));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1, 0));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1, 0, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     function test_read_treatsTheAgeBoundaryAsFreshAndFutureTimestampAsStale() public {
@@ -197,22 +210,19 @@ contract AycLibTest is Test {
     /*  delisting  */
 
     function test_delistAdapter_removesTheRowEmitsAndKeepsPaymentOrder() public {
-        FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
         _list(first, CAP);
         _list(second, CAP);
-        _list(third, CAP);
         vm.expectEmit(true, false, false, false, address(core));
-        emit IAYCRegistry.AdapterDelisted(address(second));
-        core.delistAdapter(address(second));
-        assertEq(core.adapterCount(), 2);
-        assertEq(core.adapters(0), address(first), "earlier venue keeps its place");
-        assertEq(core.adapters(1), address(third), "later venue moves up, order kept");
-        DataTypes.AdmissionParams memory stored = core.admissionParams(address(second));
+        emit IAYCRegistry.AdapterDelisted(address(first));
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 1);
+        assertEq(core.adapters(0), address(second), "the later venue moves up");
+        DataTypes.AdmissionParams memory stored = core.admissionParams(address(first));
         assertEq(stored.exposureCap, 0, "the admission row is cleared");
         assertEq(stored.maxGainBps, 0);
         assertEq(stored.maxAge, 0);
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(second)));
-        core.deployIdle(address(second), 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(first)));
+        core.deployIdle(address(first), 1);
     }
 
     function test_delistAdapter_removesTheOnlyAndTheLastVenue() public {
@@ -320,7 +330,9 @@ contract AycLibTest is Test {
         core.deployIdle(address(first), CAP);
         core.fund(2 * CAP);
         core.delistAdapter(address(first));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(40e6, 500, 21 days, 7 days));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(40e6, 500, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         assertEq(core.aycMarked(address(first)), 0);
         assertEq(core.admissionParams(address(first)).exposureCap, 40e6, "new row, not the old one");
         assertEq(core.adapters(0), address(first));
@@ -529,7 +541,7 @@ contract AycLibTest is Test {
         _list(first, CAP);
         core.deployIdle(address(first), CAP);
         asset.mint(address(first), 10e6);
-        core.stepAdapterCap(address(first), 0);
+        core.stepAdapterCap(address(first), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         core.fund(asset.balanceOf(address(core)) + 105e6);
         assertEq(core.pendingGain(), 0);
@@ -683,7 +695,7 @@ contract AycLibTest is Test {
                 MetaVifi.VenueCannotPay.selector,
                 CAP,
                 150e6,
-                abi.encodeWithSignature("Error(string)", "FaultyAYCAdapter: cannot pay")
+                hex"08c379a0" // the Error(string) selector, the first four bytes of the venue's revert
             )
         );
         core.fund(150e6);

@@ -38,7 +38,9 @@ interface ITerminator {
     function cosignTermination(bytes32 id) external;
 
     /// @notice Terminates a co-signed currency on the Curator's behalf
-    /// @dev VifiKeeper only. Reverts unless the Guardian's latest co-sign is still valid
+    /// @dev VifiKeeper only. Reverts unless the Guardian's latest co-sign is still valid. It marks the AYC
+    /// venues first, and reverts as a whole if the gas left is below what every venue read of the mark can
+    /// use
     /// @param id The currency to terminate
     /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     function declareTermination(bytes32 id) external returns (uint256 vaultTake);
@@ -54,14 +56,17 @@ interface ITerminator {
     /// clears one that has run out, or terminates. Time below the floor counts net of paused time, and a
     /// stretch below saves at most one grace window. Each second above the floor takes half a second off
     /// the saved total, rounded up once per stretch above. Reverts while the protocol or id is paused, and
-    /// once id is terminated
+    /// once id is terminated. A close marks the AYC venues first and reverts as a whole when the gas left
+    /// is below what every venue read of the mark can use
     /// @param id The currency to check
     /// @return outcome What the call did
     /// @return vaultTake The amount the Vault's share was paid to the float when it terminates, else zero
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake);
 
     /// @notice Burns fiatAmount of a terminated currency's FT and pays the caller in USDC
-    /// @dev Only after termination, at the rate locked at termination
+    /// @dev Only after termination, at the rate locked at termination. When idle USDC does not cover the
+    /// payment, the venues pay the rest, and before each venue it asks the call reverts as a whole if
+    /// the gas left is below what that venue's capped calls can use
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
     /// @return usdcOut The amount paid, in USDC 6 dp

@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {TEST_READ_GAS} from "test/utils/AycCaps.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice `MetaVifi`, as `vifiUSDC` sees it: the float interface and a float.
 /// @dev It implements the complete float interface, including live backing and reservation
@@ -87,14 +89,22 @@ contract MockMetaVifi {
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
+    /// @dev What a payout comes up short by, as the rounding the venues withhold: it is kept in the mock
+    uint256 public drawShortfall;
+
+    function setDrawShortfall(uint256 shortfall) external {
+        drawShortfall = shortfall;
+    }
+
     function drawFloat(uint256 amount) external returns (uint256) {
         require(amount <= maxDraw(), "MockMetaVifi: draw exceeds float");
         aU -= amount;
         // The one consumer that may reach into the reserve, because the reserve is for it.
         uint256 release = amount < aResU ? amount : aResU;
         aResU -= release;
-        usdc.safeTransfer(msg.sender, amount);
-        return amount;
+        uint256 paid = amount - drawShortfall;
+        usdc.safeTransfer(msg.sender, paid);
+        return paid;
     }
 
     /// @dev An `A_U -> psi_U` reclassification, which is what canon's R-2 makes the fees. It is a
@@ -179,6 +189,11 @@ contract MockMetaVifi {
 
     function adapters(uint256) external view returns (address) {
         return address(venue);
+    }
+
+    /// @dev Only the read gas cap is read by the vault; it is the compiled floor.
+    function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory params) {
+        params.readGas = TEST_READ_GAS;
     }
 
     function aycMarked(address venueAddress) external view returns (uint256) {

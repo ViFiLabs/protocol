@@ -243,7 +243,8 @@ goes out straight after genesis.
 ## Step 3, enroll each AYC venue
 
 Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
-`[ayc].freeze_window` in seconds for this venue before the run. The default cap is zero and
+`[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
+`[ayc.gas.<chainId>.<venue>]` (`read_gas`, `write_gas`). The default cap is zero and
 disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
 maximum age accepts 1..30 days. The freeze window accepts 0..`pause_max`; zero means a silent venue
 closes no door. Listing fixes the gain ceiling, the maximum age and the freeze window for that
@@ -287,18 +288,51 @@ refuses a venue that still holds principal, a watermark or value, or whose valua
 It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
-The Curator moves a listed venue's exposure cap with `stepAdapterCap` (issue #113). A cut always
-passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied,
-delisted and listed again, and the proposal prints a warning for it. A raise must fit the
-`[ayc.ramp]` bounds:
+The Curator moves a listed venue's exposure cap and raises its gas caps with `stepAdapterCap` (issue #113). A cut
+always passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied, delisted and
+listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
+withdrawal gas caps are set at listing from that venue's own row, `[ayc.gas.<chainId>.<venue>]` in `config.toml` (the
+venue address in lowercase hex, the contract the adapter wraps); a venue with no row is refused by name. Each cap is
+about twice the heaviest call measured for that venue at the pinned block and at the chain head, rounded up to the next
+10,000: Morpho Prime 300,000 gas for reads and 730,000 for withdrawals, sUSDS 90,000 and 280,000. A venue that needs more gas than its cap reads as silent
+or refuses until the cap is raised. At twice its measured use a venue sits at about half of its cap. The gas monitor
+(`test/AYCGasMonitor.t.sol`, run at the chain head with `VIFI_FORK_LATEST=true`) warns at 60% of a cap and fails at 75%,
+so a venue's cost can grow by about a fifth before the warning, by half before the failure and to double before the
+cap bites. Raise the cap with `stepAdapterCap` when the warning shows; the raise waits the Curator delay, and until it
+lands the venue stays silent or refuses. A gas cap never falls, stays inside the compiled range (reads 50,000 to
+1,200,000 gas, withdrawals 150,000 to 3,000,000), and the venue set must still fit one transaction. A listing leaves
+room for that: `listAdapter` refuses a sixth venue, and refuses a venue set whose vault path to a mark does not fit
+one transaction with every venue at its full caps, or in which some venue could not have its gas caps doubled inside
+one. At the launch caps the pair is listed with that room and three more venues at the sUSDS caps fit behind it, five
+in all; a second venue at Prime's caps is refused for room. A gas
+raise does not touch the ramp and works on a closed venue:
 
 ```
 make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> CAP=<usdc6>
+make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> READ_GAS=<gas> WRITE_GAS=<gas>
 ```
 
-`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the
-ramp forbids. It writes `step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json`
-and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+An unset `CAP` leaves the exposure cap, and an unset `READ_GAS` or `WRITE_GAS` leaves that gas cap. Set at least one. A
+call that changes nothing fails.
+
+`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the ramp forbids, a lower
+or out-of-range gas cap, or a venue set that would not fit one transaction. It writes
+`step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json` pair for a
+delayed Curator, and sends no transaction. The gas bound is checked again when the call runs, so a listing that lands
+between scheduling and execution can make a scheduled raise revert.
+
+The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
+the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
+cap, and of `withdrawExact` at a small, a near-full and a full pull against the withdrawal cap. The post-build step of
+`buildspecs/nightly.yml` runs it every night against the latest Base block, and it can be run by hand:
+
+```
+VIFI_FORK_LATEST=true RPC_BASE=<base rpc> forge test --isolate --match-path test/AYCGasMonitor.t.sol -vv
+```
+
+It logs every ratio, prints a warning at 60% of a cap and fails above 75%. Raise the cap with `stepAdapterCap` at the
+warning, because the raise waits the Curator delay. An `AdapterUnreadable` event for an honest venue and a
+`VenueCannotPay` revert are alerts too.
 
 Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.
@@ -612,7 +646,7 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |

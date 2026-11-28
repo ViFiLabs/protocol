@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -165,7 +166,10 @@ contract VARQTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         core.setVault(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        core.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -438,8 +442,8 @@ contract VARQTest is ForkFixture {
         _assertVenueDraw(b, usdcOut);
     }
 
-    /// @dev A venue that cannot pay the shortfall reverts the exit by name, carrying the venue's
-    /// own reason. The Morpho vault is made to refuse `withdraw` the way a lent-out vault does.
+    /// @dev A venue that cannot pay the shortfall reverts the exit by name, carrying the first four bytes
+    /// of the venue's own reason. The Morpho vault is made to refuse `withdraw` the way a lent-out vault does.
     function test_contraction_revertsWhenTheVenueCannotPay() public {
         uint256 ftIn = _expandFor(VENUE_DRAW_EXPANSION);
         uint256 snap = vm.snapshotState();
@@ -451,7 +455,9 @@ contract VARQTest is ForkFixture {
         );
         vm.mockCallRevert(Addresses.MORPHO_PRIME_USDC, abi.encodeWithSelector(IERC4626.withdraw.selector), illiquid);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, keep, owed, illiquid));
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, keep, owed, abi.encodePacked(bytes4(illiquid)))
+        );
         caller.contract_(id, -int256(ftIn), alice);
     }
 

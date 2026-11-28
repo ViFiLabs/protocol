@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
@@ -52,7 +53,9 @@ contract AYCDrawFloatTest is Test {
         governance.bindMetaVifi(address(core));
         core.setVault(address(this));
         venue = new LossyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(address(venue), DataTypes.AdmissionParams(10e6, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(venue), DataTypes.AdmissionParams(10e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         usdc.mint(address(this), 10e6);
         IERC20(address(usdc)).approve(address(core), type(uint256).max);
         core.putFloat(10e6);

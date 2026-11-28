@@ -585,6 +585,38 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
     }
 }
 
+/// @notice The vault's tolerance for the rounding the venues withhold from a claim. The venue cap is five and an
+/// adapter's part pull loses at most two raw units, so five coarse venues lose exactly the vault's cap of ten
+contract VifiUSDCClaimFrictionTest is VifiUSDCFixture {
+    uint256 internal constant MAX_FRICTION = 10;
+
+    function _fulfilledClaim() internal returns (uint256 claimable) {
+        _deposit(alice, 1_000 * ONE_USDC);
+        _request(alice, vault.balanceOf(alice) / 2);
+        _fulfilNext();
+        claimable = vault.maxRedeem(alice);
+    }
+
+    /// @dev A claim short by exactly the cap is paid, and the claimant receives the assets less the cap
+    function test_redeem_aClaimShortByExactlyTheCapIsPaidAndOneMoreReverts() public {
+        uint256 claimable = _fulfilledClaim();
+        uint256 snap = vm.snapshotState();
+        metaVifi.setDrawShortfall(MAX_FRICTION);
+        uint256 before_ = usdc.balanceOf(alice);
+        vm.prank(alice);
+        vault.redeem(claimable, alice, alice);
+        uint256 got = usdc.balanceOf(alice) - before_;
+        vm.revertToState(snap);
+
+        uint256 expected = got + MAX_FRICTION;
+        assertGt(expected, MAX_FRICTION, "fixture: the claim is larger than the cap");
+        metaVifi.setDrawShortfall(MAX_FRICTION + 1);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, MAX_FRICTION + 1));
+        vault.redeem(claimable, alice, alice);
+    }
+}
+
 contract VifiUSDCViewTest is VifiUSDCFixture {
     function test_asyncPreviews_revert() public {
         vm.expectRevert(VifiUSDC.AsyncFlowHasNoPreview.selector);

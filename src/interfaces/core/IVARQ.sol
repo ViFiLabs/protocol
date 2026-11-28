@@ -44,7 +44,9 @@ interface IVARQ {
     /// not use stays in the core instead of coming back to the caller. An exact FT input pays up to 10 raw
     /// USDC units (0.00001 USDC) under what the same exit would pay if the vpAMM's rounding left the exercise
     /// enough fiat, instead of reverting, so the caller's own minimum output is the protection against it; a
-    /// larger gap reverts
+    /// larger gap reverts. When idle USDC does not cover the payment, the venues pay the rest, and before each
+    /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can
+    /// use
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC

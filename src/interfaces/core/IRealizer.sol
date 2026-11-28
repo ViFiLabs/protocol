@@ -11,7 +11,10 @@ interface IRealizer {
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
-    /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss
+    /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss. Each venue read
+    /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
+    /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
+    /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates
     /// @return y The gain recognized, in USDC 6 dp
     function markYield() external returns (uint256 y);
 
@@ -19,7 +22,9 @@ interface IRealizer {
     /// @dev VifiKeeper only. Raises what the pools can give up now. A currency is terminated only when the
     /// loss passes the unreserved float plus the live currencies' equity at exit value, read before the
     /// pulls. A loss that equity covers but the pools could not raise stays pending, and the vault refuses
-    /// share operations until a later mark places it or the venue recovers
+    /// share operations until a later mark places it or the venue recovers. Reverts as a whole when the gas
+    /// left is below what the venue reads of its write-down can use, or what the venue reads of the mark that
+    /// each currency it terminates makes can use
     /// @return realized The amount raised and written down, in USDC 6 dp
     /// @return unmet The part of the loss the live currencies could not raise, in USDC 6 dp
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);

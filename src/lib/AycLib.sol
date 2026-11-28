@@ -7,8 +7,14 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {
+    AYC_READ_GAS_MAX,
+    AYC_READ_GAS_MIN,
+    AYC_ROUNDING_UNIT,
+    AYC_WRITE_GAS_MAX,
+    AYC_WRITE_GAS_MIN
+} from "src/interfaces/IBaseAYCAdapter.sol";
+import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
@@ -17,6 +23,53 @@ uint256 constant AYC_AGE_WARN_BPS = 7_000;
 // A venue that refused its pull in fund is asked again at most this many times, and only for the
 // first refusal. One retry bounds the extra calls a payout can make to one venue's reads and one pull.
 uint256 constant AYC_FUND_RETRIES = 1;
+// A call forwards at most 63/64 of the gas left, so a path must hold 64/63 of its capped calls' sum to give
+// each call its whole cap.
+uint256 constant AYC_GAS_FORWARD_NUM = 63;
+uint256 constant AYC_GAS_FORWARD_DEN = 64;
+// The most gas one transaction can use.
+uint256 constant AYC_TX_GAS_CAP = 1 << 24;
+// The most venues the registry holds. The mark, a termination and the raise's write-down read every venue and
+// cannot skip one, and the vault reads every venue around its own mark, so the venue set must also fit the gas
+// bound below, which admits fewer venues than this when their caps are high.
+uint256 constant AYC_MAX_VENUES = 5;
+// The frames between the vault's entry and the floor check of the mark, each of which keeps 1/64 of the gas it
+// forwards: vault, keeper, PoolManager.unlock, keeper callback, core, WaterfallLib, AycLib. The keeper's own
+// entries are one frame fewer.
+uint256 constant AYC_MARK_FRAMES = 6;
+// The frames a caller may add in front of the path, as a smart account does. Each keeps 1/64 of the gas it forwards.
+uint256 constant AYC_RELAY_FRAMES = 3;
+// The capped calls one read of a venue's value can make: its valuation, its price time and, when either fails,
+// its principal.
+uint256 constant AYC_VALUE_READS = 3;
+// The passes over every venue that the vault makes before it asks for the mark (the frozen-sum read and the
+// loss-marked read) and after it (the float reservation and the manager fee booking, one read of every venue each).
+uint256 constant AYC_VAULT_PRE_PASSES = 2;
+uint256 constant AYC_VAULT_POST_PASSES = 2;
+// The gas a path uses beyond its capped venue calls: a fixed part and a part for each venue. Fitted to the least
+// call gas of markYield, deposit, fulfillEpoch, enforceTermination and declareTermination with honest venues on
+// two to ten venues, where the fitted overhead inside the frames was 28,000 + 7,000 a venue for the mark, 86,000
+// + 7,000 for the termination doors and 100,000 + 33,000 for the vault's deposit; these are rounded up.
+// Both arms of the bound count it: raising it raises every figure, and lowering it admits a venue set whose paths
+// then run out of gas.
+uint256 constant AYC_PATH_OVERHEAD_GAS = 150_000;
+uint256 constant AYC_VENUE_OVERHEAD_GAS = 40_000;
+// A listing leaves room to raise each venue's caps, taken alone, by this factor, each at most to its compiled
+// maximum. A venue's cost can about double before its cap needs a raise, and the raise must still fit one
+// transaction.
+uint256 constant AYC_RAISE_ROOM_FACTOR = 2;
+// The venue index that counts every cap as it is listed.
+uint256 constant AYC_NONE_DOUBLED = type(uint256).max;
+// The most capped reads one venue costs a mark: its valuation, its price time, and a principal read in each of
+// the two places that need one.
+uint256 constant AYC_MARK_READS = 4;
+// The most capped reads one venue costs the write-down of a raise: its valuation, its price time and a principal.
+uint256 constant AYC_RAISE_READS = 3;
+// The most capped calls one venue costs fund on the first ask: its valuation and liquidity reads, a pull and the
+// full-pull fallback. A retry costs the same two reads and one pull.
+uint256 constant AYC_FUND_READS = 2;
+uint256 constant AYC_FUND_WRITES = 2;
+uint256 constant AYC_RETRY_WRITES = 1;
 
 /// @notice The core's AYC registry, asset movements, and isolated valuation reads
 /// @dev External library bodies execute by delegatecall. The core supplies storage pointers
@@ -26,18 +79,36 @@ uint256 constant AYC_FUND_RETRIES = 1;
 /// maxAge. It stays at its watermark, books no gain or loss, and appears in aycStatus. An empty
 /// venue with zero principal instead counts at zero, even if its price source stops answering. A door
 /// may use a venue's quote to remove exposure, and only a trusted quote to add exposure. So fund
-/// and delistAdapter still use a stale venue that answers, and deployIdle refuses one. A venue
-/// that burns its own gas is not handled here.
+/// and delistAdapter still use a stale venue that answers, and deployIdle refuses one.
+/// Each venue read and each exact withdrawal runs under that venue's own gas cap, set at listing and raised
+/// only by the Curator, so a venue that burns its gas or needs more than its cap reads as silent or refuses,
+/// and the caller finishes with its own gas. The paths
+/// that write from venue reads refuse to start with less gas than all their capped calls can use: the mark and
+/// the raise's write-down over every venue, and fund before each venue it asks, so a payout that the gas left
+/// cannot carry through the next venue reverts as a whole. Views never refuse. deployIdle, delistAdapter and the listing checks
+/// refuse as a whole when a venue call fails, so a short call there writes nothing. A deposit and a sweep run
+/// with the caller's gas, because only the Allocator and the Curator start them and they can give more.
 /// warnAging reports trusted venues approaching the boundary during every mark
 library AycLib {
     using SafeERC20 for IERC20;
+
+    /// @dev The most capped gas of each path that reads every venue, the sum of the read caps they are made of, and
+    /// the venue count
+    struct GasTotals {
+        uint256 mark;
+        uint256 raise;
+        uint256 reads;
+        uint256 venues;
+    }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The first listing in the core's life skips the initial bound, once, and a relisting
-    /// does not restore that exemption
+    /// does not restore that exemption. The venue's gas caps must lie in the compiled range, the registry holds at
+    /// most AYC_MAX_VENUES venues, and one mark over the venue set with this venue must fit one transaction, also
+    /// with the caps of any one venue doubled
     function listAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -48,6 +119,7 @@ library AycLib {
         IERC20 usdc = _usdc();
         require(venue != address(0), Errors.AYC__ZeroAdapter());
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
+        require(registry.venues.length < AYC_MAX_VENUES, Errors.AYC__VenueLimitReached(AYC_MAX_VENUES));
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
         require(params.maxGainBps <= 10_000, Errors.AYC__GainCeilingOutOfRange(params.maxGainBps));
         require(
@@ -55,14 +127,17 @@ library AycLib {
             Errors.AYC__MaxAgeOutOfRange(params.maxAge)
         );
         require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
+        _requireGasCaps(params.readGas, params.writeGas);
         BaseAYCAdapter candidate = BaseAYCAdapter(venue);
-        address core = candidate.metaVifi();
+        address core = candidate.metaVifi{gas: params.readGas}();
         require(core == address(this), Errors.AYC__WrongCore(address(this), core));
-        address asset = address(candidate.usdc());
+        address asset = address(candidate.usdc{gas: params.readGas}());
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
-        require(candidate.isSynchronous(), Errors.AYC__AsynchronousAdapter(venue));
-        uint256 roundingBound = candidate.valuationRoundingBound();
+        require(candidate.isSynchronous{gas: params.readGas}(), Errors.AYC__AsynchronousAdapter(venue));
+        uint256 roundingBound = candidate.valuationRoundingBound{gas: params.readGas}();
         require(roundingBound <= AYC_ROUNDING_UNIT, Errors.AYC__RoundingBoundTooHigh(venue, roundingBound));
+        _requireFits(_gasTotals(registry, venue, params.readGas, params.writeGas, AYC_NONE_DOUBLED));
+        _requireRoom(registry, venue, params.readGas, params.writeGas);
         if (registry.exemptionSpent) {
             uint256 bound = Math.mulDiv(_aum(registry, marked), registry.ramp.initialBps, 10_000);
             require(params.exposureCap <= bound, Errors.AYC__CapAboveInitial(venue, params.exposureCap, bound));
@@ -78,15 +153,50 @@ library AycLib {
         emit IAYCRegistry.AdapterListed(venue, params);
     }
 
-    /// @dev A cut always passes and keeps the raise clock. A step to zero from a nonzero cap closes the
-    /// venue: its cap is never raised again until it is delisted
+    /// @dev The exposure cap moves only when newCap is not the keep value, and the ramp runs only then: a cut
+    /// always passes and keeps the raise clock, and a step to zero from a nonzero cap closes the venue, whose
+    /// cap is never raised again until it is delisted. A gas cap moves only when it is nonzero and above the
+    /// venue's own, and that path never reads the ramp, the closed flag or the raise clock, so the remedy for
+    /// a heavier venue works on a closed or zero-cap venue. A call that moves neither reverts
     function stepAdapterCap(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
         address venue,
-        uint256 newCap
+        uint256 newCap,
+        uint256 readGas,
+        uint256 writeGas
     ) external {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        DataTypes.AdmissionParams storage params = registry.params[venue];
+        uint256 oldReadGas = params.readGas;
+        uint256 oldWriteGas = params.writeGas;
+        uint256 newReadGas = readGas == AYC_KEEP_GAS_CAP ? oldReadGas : readGas;
+        uint256 newWriteGas = writeGas == AYC_KEEP_GAS_CAP ? oldWriteGas : writeGas;
+        require(
+            newReadGas >= oldReadGas && newWriteGas >= oldWriteGas,
+            Errors.AYC__GasCapLowered(venue, oldReadGas, oldWriteGas, newReadGas, newWriteGas)
+        );
+        bool gasRaised = newReadGas > oldReadGas || newWriteGas > oldWriteGas;
+        bool exposureMoves = newCap != AYC_KEEP_EXPOSURE_CAP;
+        require(exposureMoves || gasRaised, Errors.AYC__NothingToStep(venue));
+        if (gasRaised) {
+            _requireGasCaps(newReadGas, newWriteGas);
+            _requireFits(_gasTotals(registry, venue, newReadGas, newWriteGas, AYC_NONE_DOUBLED));
+        }
+        if (exposureMoves) _stepExposure(registry, marked, venue, newCap);
+        if (gasRaised) {
+            params.readGas = newReadGas;
+            params.writeGas = newWriteGas;
+            emit IAYCRegistry.AdapterGasCapsRaised(venue, oldReadGas, newReadGas, oldWriteGas, newWriteGas);
+        }
+    }
+
+    function _stepExposure(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 newCap
+    ) private {
         uint256 oldCap = registry.params[venue].exposureCap;
         if (newCap > oldCap) {
             // Reopening would book every gain the venue reported while closed, so it never reopens.
@@ -116,9 +226,9 @@ library AycLib {
     ) external {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
         // Delisting follows the answering rule stated in the library header.
-        (uint256 live, bool answered) = _answer(venue);
+        (uint256 live, bool answered) = _answer(venue, registry.params[venue].readGas);
         require(answered, Errors.AYC__UnreadableVenue(venue));
-        uint256 principal = BaseAYCAdapter(venue).principal();
+        uint256 principal = BaseAYCAdapter(venue).principal{gas: registry.params[venue].readGas}();
         uint256 watermark = marked[venue];
         require(
             principal == 0 && watermark == 0 && live == 0, Errors.AYC__VenueNotEmpty(venue, principal, watermark, live)
@@ -178,7 +288,7 @@ library AycLib {
             if (registry.silentSince[venue] != 0) delete registry.silentSince[venue];
         }
         BaseAYCAdapter adapter = BaseAYCAdapter(venue);
-        uint256 principal = adapter.principal();
+        uint256 principal = adapter.principal{gas: registry.params[venue].readGas}();
         uint256 cap = registry.params[venue].exposureCap;
         require(
             cap != 0 && amount <= cap && principal <= cap - amount,
@@ -190,7 +300,7 @@ library AycLib {
         require(idle >= amount && idle - amount >= floor, Errors.AYC__BufferFloorBreached(idle, amount, floor));
         usdc.forceApprove(venue, amount);
         adapter.deposit(amount);
-        uint256 afterValue = adapter.valuationInUSDC();
+        uint256 afterValue = adapter.valuationInUSDC{gas: registry.params[venue].readGas}();
         if (afterValue >= beforeValue) {
             uint256 realized = Math.min(afterValue - beforeValue, amount);
             marked[venue] += realized;
@@ -215,9 +325,13 @@ library AycLib {
     /// @dev Withdraws from venues in payment order until the core holds amount of idle USDC. A venue that
     /// refused its pull is asked once more, after the later venues have paid, for the shortfall that is
     /// left. Returns the friction: what the venues consumed above what they paid. Reverts with
-    /// VenueCannotPay if they cannot cover it. That can still happen while the venues together hold
+    /// VenueCannotPay if they cannot cover it, carrying the first four bytes of the last refusal's revert
+    /// data. That can still happen while the venues together hold
     /// enough: when two partly liquid venues both report zero, or report more than they can pay, a
-    /// venue that refused the first ask is not asked in smaller parts
+    /// venue that refused the first ask is not asked in smaller parts. Before each venue it asks, and before the
+    /// retry, it reverts with AYC__GasBelowFloor when the gas left is below what that venue's own capped calls
+    /// may use, so no venue call is cut short and the whole payout undoes. Venues that burn their gas ahead of
+    /// the paying venue use up the transaction's gas, and only as many fit as the transaction affords
     function fund(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -233,6 +347,7 @@ library AycLib {
         uint256 refusedAt = n;
         bool paidAfterRefusal;
         for (uint256 i = 0; i < n; i++) {
+            _requireAsk(registry, registry.venues[i], true);
             (uint256 pullFriction, bool tried, bool paid, bytes memory reason) =
                 _tryVenue(registry, marked, registry.venues[i], amount - idle, true);
             if (!tried) continue;
@@ -249,6 +364,7 @@ library AycLib {
         if (paidAfterRefusal) {
             address refused = registry.venues[refusedAt];
             for (uint256 r = 0; r < AYC_FUND_RETRIES; r++) {
+                _requireAsk(registry, refused, false);
                 (uint256 pullFriction, bool tried, bool paid, bytes memory reason) =
                     _tryVenue(registry, marked, refused, amount - idle, false);
                 if (!tried) break;
@@ -264,6 +380,14 @@ library AycLib {
         revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
     }
 
+    /// @dev Reverts unless the gas left covers the capped calls fund can make on this venue: on the first ask its
+    /// two reads, a pull and the full-pull fallback, on the retry the two reads and one pull
+    function _requireAsk(DataTypes.AycRegistry storage registry, address venue, bool firstAsk) private view {
+        DataTypes.AdmissionParams storage params = registry.params[venue];
+        uint256 writes = firstAsk ? AYC_FUND_WRITES : AYC_RETRY_WRITES;
+        _requireGas(AYC_FUND_READS * params.readGas + writes * params.writeGas);
+    }
+
     /// @dev One venue's attempt inside fund. tried is false when the venue is silent or has nothing to
     /// pull, and paid is false when it refused. The retry passes fullPullFallback as false, because the
     /// first ask has already tried the full pull of a venue that refuses on friction
@@ -275,7 +399,7 @@ library AycLib {
         bool fullPullFallback
     ) private returns (uint256 friction, bool tried, bool paid, bytes memory reason) {
         // Funding follows the answering rule stated in the library header.
-        (uint256 live, bool answered) = _answer(venue);
+        (uint256 live, bool answered) = _answer(venue, registry.params[venue].readGas);
         if (!answered) {
             emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
             return (0, false, false, reason);
@@ -284,28 +408,54 @@ library AycLib {
         // Cap by what the venue reports it can pay now, so a partly liquid position pays what
         // it can instead of the whole pull reverting. A reported zero or a failed read is
         // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
-        uint256 withdrawable = _withdrawableNow(venue);
+        uint256 withdrawable = _withdrawableNow(venue, registry.params[venue].readGas);
         if (withdrawable != 0) pull = Math.min(pull, withdrawable);
         if (pull == 0) return (0, false, false, reason);
-        try BaseAYCAdapter(venue).withdrawExact(pull, address(this)) returns (uint256 consumed) {
+        (bool ok, uint256 consumed, bytes memory failure) = _pull(venue, pull, registry.params[venue].writeGas);
+        if (ok) {
             _settlePull(registry, marked, venue, consumed, pull);
             if (consumed > pull) friction = consumed - pull;
             return (friction, true, true, reason);
-        } catch (bytes memory failure) {
-            if (
-                !fullPullFallback || failure.length < 4
-                    || bytes4(failure) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector
-            ) {
-                return (0, true, false, failure);
+        }
+        if (
+            !fullPullFallback || failure.length < 4
+                || bytes4(failure) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector
+        ) {
+            return (0, true, false, failure);
+        }
+        // A coarse venue cannot pay a part within the bound. Asking for its whole counted
+        // value empties the position and consumes exactly that value, so the pull pays no
+        // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
+        (ok, consumed, failure) = _pull(venue, live, registry.params[venue].writeGas);
+        if (!ok) return (0, true, false, failure);
+        _settlePull(registry, marked, venue, consumed, live);
+        return (0, true, true, reason);
+    }
+
+    /// @dev withdrawExact under the venue's write cap. A failed call returns the first four bytes of its revert, no
+    /// more, so a venue cannot make the core copy a large payload. A success with less than one word of
+    /// return data reverts the caller, as decoding it would
+    function _pull(address venue, uint256 amount, uint256 cap)
+        private
+        returns (bool ok, uint256 consumed, bytes memory failure)
+    {
+        bytes memory callData = abi.encodeCall(BaseAYCAdapter.withdrawExact, (amount, address(this)));
+        assembly ("memory-safe") {
+            ok := call(cap, venue, 0, add(callData, 0x20), mload(callData), 0, 0)
+            let size := returndatasize()
+            switch ok
+            case 0 {
+                failure := mload(0x40)
+                if gt(size, 4) { size := 4 }
+                mstore(failure, size)
+                mstore(add(failure, 0x20), 0)
+                returndatacopy(add(failure, 0x20), 0, size)
+                mstore(0x40, add(failure, 0x40))
             }
-            // A coarse venue cannot pay a part within the bound. Asking for its whole counted
-            // value empties the position and consumes exactly that value, so the pull pays no
-            // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
-            try BaseAYCAdapter(venue).withdrawExact(live, address(this)) returns (uint256 consumed) {
-                _settlePull(registry, marked, venue, consumed, live);
-                return (0, true, true, reason);
-            } catch (bytes memory fullReason) {
-                return (0, true, false, fullReason);
+            default {
+                if lt(size, 0x20) { revert(0, 0) }
+                returndatacopy(0, 0, 0x20)
+                consumed := mload(0)
             }
         }
     }
@@ -334,6 +484,107 @@ library AycLib {
         if (age * 10_000 >= maxAge * AYC_AGE_WARN_BPS) emit IAYCRegistry.AdapterPriceAging(venue, age, maxAge);
     }
 
+    /// @dev Reverts unless the gas left covers budget, the sum of the caps of every venue call a path can
+    /// make, with the 1/64 that each call keeps back. Below it a venue call could be cut short and read
+    /// as silent, and the path would write from that read. It runs once, where a path starts its venue loop
+    function _requireGas(uint256 budget) private view {
+        uint256 required = _withReserve(budget);
+        uint256 available = gasleft();
+        if (available < required) revert Errors.AYC__GasBelowFloor(available, required);
+    }
+
+    /// @dev The gas a path must hold to forward budget, rounded up: each call keeps 1/64 back
+    function _withReserve(uint256 budget) private pure returns (uint256) {
+        return Math.mulDiv(budget, AYC_GAS_FORWARD_DEN, AYC_GAS_FORWARD_NUM, Math.Rounding.Ceil);
+    }
+
+    /// @dev The capped gas of the mark and of the write-down over the listed venues. A venue named in changed counts
+    /// with the caps given, in place of its listed caps, or as a last venue when it is not listed; address zero
+    /// changes nothing. The venue at the index doubled, counted in listing order with an unlisted changed venue
+    /// last, has each cap multiplied by the room factor and held at its compiled maximum
+    function _gasTotals(
+        DataTypes.AycRegistry storage registry,
+        address changed,
+        uint256 changedReadGas,
+        uint256 changedWriteGas,
+        uint256 doubled
+    ) private view returns (GasTotals memory totals) {
+        uint256 n = registry.venues.length;
+        bool listed;
+        for (uint256 i = 0; i < n; i++) {
+            address venue = registry.venues[i];
+            if (venue == changed) {
+                listed = true;
+                _addVenue(totals, changedReadGas, changedWriteGas, i == doubled);
+            } else {
+                DataTypes.AdmissionParams storage params = registry.params[venue];
+                _addVenue(totals, params.readGas, params.writeGas, i == doubled);
+            }
+        }
+        if (changed != address(0) && !listed) {
+            _addVenue(totals, changedReadGas, changedWriteGas, n == doubled);
+            n++;
+        }
+        totals.venues = n;
+    }
+
+    function _addVenue(GasTotals memory totals, uint256 readGas, uint256 writeGas, bool doubled) private pure {
+        if (doubled) {
+            readGas = Math.min(readGas * AYC_RAISE_ROOM_FACTOR, AYC_READ_GAS_MAX);
+            writeGas = Math.min(writeGas * AYC_RAISE_ROOM_FACTOR, AYC_WRITE_GAS_MAX);
+        }
+        totals.mark += AYC_MARK_READS * readGas;
+        totals.raise += AYC_RAISE_READS * readGas;
+        totals.reads += readGas;
+    }
+
+    /// @dev The gas the deepest path to a mark needs at the transaction's entry with every venue spending its full
+    /// caps: the vault's fulfillEpoch. It reads every venue before the mark, makes the mark's venue calls at the
+    /// bottom of the protocol's frames, and reads every venue again after it. Two things must hold. The gas left
+    /// at the mark's floor check, after the reads before it, must cover the mark's capped calls through the
+    /// protocol's frames; and the whole of what the path uses must fit. The caller's relay frames then wrap both.
+    /// The mark's four reads of a venue stand for its capped calls, and a venue read is three capped calls
+    function _neededGas(GasTotals memory totals) private pure returns (uint256) {
+        uint256 overhead = AYC_PATH_OVERHEAD_GAS + AYC_VENUE_OVERHEAD_GAS * totals.venues;
+        uint256 pre = AYC_VAULT_PRE_PASSES * AYC_VALUE_READS * totals.reads;
+        uint256 post = AYC_VAULT_POST_PASSES * AYC_VALUE_READS * totals.reads;
+        uint256 atTheFloor = pre + overhead + _withFrames(_withReserve(totals.mark) + overhead, AYC_MARK_FRAMES);
+        uint256 inAll = pre + totals.mark + post + overhead;
+        return _withFrames(Math.max(atTheFloor, inAll), AYC_RELAY_FRAMES);
+    }
+
+    /// @dev The gas needed to forward budget through frames nested calls
+    function _withFrames(uint256 budget, uint256 frames) private pure returns (uint256 needed) {
+        needed = budget;
+        for (uint256 k = 0; k < frames; k++) {
+            needed = _withReserve(needed);
+        }
+    }
+
+    function _requireFits(GasTotals memory totals) private pure {
+        uint256 needed = _neededGas(totals);
+        require(needed <= AYC_TX_GAS_CAP, Errors.AYC__GasBudgetTooLarge(needed, AYC_TX_GAS_CAP));
+    }
+
+    /// @dev Reverts unless the bound holds with each venue of the set, the new one included, doubled on its own
+    function _requireRoom(DataTypes.AycRegistry storage registry, address venue, uint256 readGas, uint256 writeGas)
+        private
+        view
+    {
+        uint256 count = registry.venues.length + 1;
+        for (uint256 k = 0; k < count; k++) {
+            uint256 needed = _neededGas(_gasTotals(registry, venue, readGas, writeGas, k));
+            require(needed <= AYC_TX_GAS_CAP, Errors.AYC__NoRaiseRoom(needed, AYC_TX_GAS_CAP));
+        }
+    }
+
+    function _requireGasCaps(uint256 readGas, uint256 writeGas) private pure {
+        require(readGas >= AYC_READ_GAS_MIN && readGas <= AYC_READ_GAS_MAX, Errors.AYC__ReadGasOutOfRange(readGas));
+        require(
+            writeGas >= AYC_WRITE_GAS_MIN && writeGas <= AYC_WRITE_GAS_MAX, Errors.AYC__WriteGasOutOfRange(writeGas)
+        );
+    }
+
     /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2, in
     /// listing order and whatever caused each gap. A venue with no trusted loss keeps its mark. An amount
     /// left after every venue below its watermark is covered stays unassigned
@@ -343,6 +594,7 @@ library AycLib {
         uint256 realized
     ) external {
         uint256 remaining = realized;
+        if (remaining != 0) _requireGas(_gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).raise);
         for (uint256 i = 0; i < registry.venues.length && remaining != 0; i++) {
             address venue = registry.venues[i];
             uint256 prior = marked[venue];
@@ -359,13 +611,15 @@ library AycLib {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev One read of every venue: the total, and each venue's value, whether it is trusted, and its
-    /// price time. An empty silent venue contributes a trusted zero
+    /// price time. An empty silent venue contributes a trusted zero. Only the mark calls it, and the mark
+    /// writes from these reads, so it refuses to start with less gas than every venue call of the mark can use
     function snapshot(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
         returns (uint256 total, uint256[] memory values, bool[] memory readable, uint256[] memory updatedAt)
     {
         uint256 n = registry.venues.length;
+        _requireGas(_gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).mark);
         values = new uint256[](n);
         readable = new bool[](n);
         updatedAt = new uint256[](n);
@@ -431,7 +685,7 @@ library AycLib {
     ) private view returns (uint256 venueValue, DataTypes.VenueState state, uint256 updatedAt) {
         (venueValue, state, updatedAt) = readState(registry, marked, venue);
         if (state == DataTypes.VenueState.Trusted) return (venueValue, state, updatedAt);
-        try BaseAYCAdapter(venue).principal() returns (uint256 principal) {
+        try BaseAYCAdapter(venue).principal{gas: registry.params[venue].readGas}() returns (uint256 principal) {
             if (principal == 0) return (0, DataTypes.VenueState.Trusted, block.timestamp);
         } catch {}
     }
@@ -443,10 +697,10 @@ library AycLib {
         mapping(address => uint256) storage marked,
         address venue
     ) internal view returns (uint256 venueValue, DataTypes.VenueState state, uint256 updatedAt) {
-        (uint256 live, bool answered) = _answer(venue);
+        (uint256 live, bool answered) = _answer(venue, registry.params[venue].readGas);
         if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
 
-        try BaseAYCAdapter(venue).priceUpdatedAt() returns (uint256 time) {
+        try BaseAYCAdapter(venue).priceUpdatedAt{gas: registry.params[venue].readGas}() returns (uint256 time) {
             if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
                 // A zero-cap venue books losses and no gain. Governance closed it because its value
                 // is in doubt, so a donation of mispriced shares into it must not lift the price.
@@ -494,8 +748,8 @@ library AycLib {
         return since == 0 || block.timestamp < since + window;
     }
 
-    function _answer(address venue) private view returns (uint256 live, bool answered) {
-        try BaseAYCAdapter(venue).valuationInUSDC() returns (uint256 value) {
+    function _answer(address venue, uint256 readGas) private view returns (uint256 live, bool answered) {
+        try BaseAYCAdapter(venue).valuationInUSDC{gas: readGas}() returns (uint256 value) {
             return (value, true);
         } catch {
             return (0, false);
@@ -505,8 +759,8 @@ library AycLib {
     /// @dev A failed read is "unknown", the same as a reported zero; fund does not cap a pull on
     /// either. It returns type(uint256).max, so the caller's own cap at the venue's value is the
     /// only bound left
-    function _withdrawableNow(address venue) private view returns (uint256 amount) {
-        try BaseAYCAdapter(venue).withdrawableNow() returns (uint256 reported) {
+    function _withdrawableNow(address venue, uint256 readGas) private view returns (uint256 amount) {
+        try BaseAYCAdapter(venue).withdrawableNow{gas: readGas}() returns (uint256 reported) {
             return reported;
         } catch {
             return type(uint256).max;

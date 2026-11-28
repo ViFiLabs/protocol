@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -46,7 +47,10 @@ contract AYCDepositFrictionForkTest is ForkFixture {
     /// @dev The Curator's listing of a venue (a delayed, scheduled call in production)
     function _list(address venue) internal returns (ERC4626Adapter adapter) {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, venue);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     /// @dev Lists Morpho Steakhouse Prime first, as at launch, then venue at the ramp's initial cap, 5% of AUM
@@ -54,7 +58,10 @@ contract AYCDepositFrictionForkTest is ForkFixture {
         _list(Addresses.MORPHO_PRIME_USDC);
         cap = IERC20(Addresses.USDC).balanceOf(address(meta)) * INITIAL_BPS / 10_000;
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, venue);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(cap, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(cap, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     /// @dev The attacker deposits seed raw units (0 for none) and donates donation USDC to the venue

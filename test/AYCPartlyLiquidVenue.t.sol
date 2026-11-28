@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
@@ -121,8 +122,14 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
         secondVault = new PartlyLiquidVault(usdc);
         first = new ERC4626Adapter(address(meta), Addresses.USDC, address(firstVault));
         second = new ERC4626Adapter(address(meta), Addresses.USDC, address(secondVault));
-        meta.listAdapter(address(first), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
-        meta.listAdapter(address(second), DataTypes.AdmissionParams(SECOND_VENUE, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            address(first),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        meta.listAdapter(
+            address(second),
+            DataTypes.AdmissionParams(SECOND_VENUE, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         meta.deployIdle(address(second), SECOND_VENUE);
         meta.deployIdle(address(first), deployableIdleOf(meta));
         // The buffer floor stays idle after the deployment. A first exit pays it out, so each exit below

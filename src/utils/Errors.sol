@@ -44,6 +44,14 @@ library Errors {
     error AYC__CapStepTooLarge(address venue, uint256 raise, uint256 bound);
     error AYC__CapStepTooSoon(address venue, uint256 nextAt);
     error AYC__VenueClosed(address venue);
+    error AYC__GasBelowFloor(uint256 available, uint256 required);
+    error AYC__ReadGasOutOfRange(uint256 readGas);
+    error AYC__WriteGasOutOfRange(uint256 writeGas);
+    error AYC__GasCapLowered(address venue, uint256 readGas, uint256 writeGas, uint256 newReadGas, uint256 newWriteGas);
+    error AYC__GasBudgetTooLarge(uint256 required, uint256 limit);
+    error AYC__NothingToStep(address venue);
+    error AYC__NoRaiseRoom(uint256 required, uint256 limit);
+    error AYC__VenueLimitReached(uint256 limit);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

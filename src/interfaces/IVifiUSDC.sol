@@ -78,7 +78,8 @@ interface IVifiUSDC {
     /// @notice Prices the settlement epoch, burns its escrowed shares and reserves what float it can toward
     /// the payout
     /// @dev Permissionless once the epoch is eligible. Marks AYC yield through VifiKeeper first, so the price
-    /// includes it. The price uses the circulating fiat's gross exit value, and the caller chooses the moment; it
+    /// includes it, and reverts as a whole if the gas left is below what every venue read of the mark can
+    /// use. The price uses the circulating fiat's gross exit value, and the caller chooses the moment; it
     /// is fixed once struck, and a later shortfall only delays claims. Reverts while termination is pending,
     /// while paused, while a silent AYC
     /// venue is frozen, while a loss awaits marking, before the eligible time, if the epoch is already priced
@@ -102,7 +103,8 @@ interface IVifiUSDC {
     function setEpochTiming(uint64 cooldown, uint64 epochLength) external;
 
     /// @notice Sets the four vault fees
-    /// @dev Owner only. With shares outstanding, marks venue yield before accruing fees at the old rates.
+    /// @dev Owner only. With shares outstanding, marks venue yield before accruing fees at the old rates, and
+    /// reverts as a whole if the gas left is below what every venue read of the mark can use.
     /// If a venue loss awaits marking, the Owner must have the keeper mark the loss first.
     /// Turning the performance fee on starts it from the higher of the high-water mark and the marked share
     /// price. The high-water mark never falls, and a first deposit into an empty vault at a higher price raises it.
@@ -133,7 +135,8 @@ interface IVifiUSDC {
 
     /// @notice Deposits assets USDC and mints shares at the live NAV, after the entry fee
     /// @dev Marks AYC yield through VifiKeeper and accrues time fees first, so existing holders keep what they
-    /// earned; the mark opens a v4 lock, so this cannot run inside another. NAV uses circulating fiat's gross
+    /// earned; the mark opens a v4 lock, so this cannot run inside another. The call reverts as a whole if the
+    /// gas left is below what every venue read of the mark can use. NAV uses circulating fiat's gross
     /// exit value. The Deposit event records the gross assets. Reverts while termination is pending, while
     /// paused, while a silent AYC venue
     /// is frozen, while a loss awaits marking, when the price is undefined (see maxDeposit), on a first deposit
@@ -144,7 +147,8 @@ interface IVifiUSDC {
     function deposit(uint256 assets, address receiver) external returns (uint256 shares);
 
     /// @notice Mints exactly shares and charges their gross USDC cost
-    /// @dev Marks and accrues first, with the same reverts as deposit. The cost includes the entry fee and
+    /// @dev Marks and accrues first, with the same reverts as deposit, including the gas rule of the mark.
+    /// The cost includes the entry fee and
     /// rounds up. NAV uses circulating fiat's gross exit value; termination pending also blocks mint
     /// @param shares The shares to mint, 18 dp
     /// @param receiver The account that receives the shares
@@ -158,7 +162,9 @@ interface IVifiUSDC {
     /// claimable amount, or when a claim above one raw USDC unit would pay zero. A one-unit claim can
     /// close with no USDC paid when its entire value is lost to tolerated residue or venue rounding.
     /// When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less
-    /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh
+    /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh. When idle USDC does not
+    /// cover the payment, the AYC venues pay the rest, and before each venue it asks the call reverts as a
+    /// whole if the gas left is below what that venue's capped calls can use
     /// @param shares The shares to claim, 18 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner
@@ -167,7 +173,7 @@ interface IVifiUSDC {
 
     /// @notice Claims exactly assets USDC from the controller's earliest payable request
     /// @dev As redeem, except the shares discharged are rounded up at the epoch's fixed rate. The same 10 raw
-    /// unit friction bound and ClaimFrictionTooHigh revert apply
+    /// unit friction bound, ClaimFrictionTooHigh revert and gas rule apply
     /// @param assets The USDC to pay, 6 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner

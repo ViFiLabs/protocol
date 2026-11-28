@@ -20,6 +20,12 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AycLib, AYC_MAX_AGE_MIN, AYC_MAX_AGE_MAX} from "src/lib/AycLib.sol";
+import {
+    AYC_READ_GAS_MAX,
+    AYC_READ_GAS_MIN,
+    AYC_WRITE_GAS_MAX,
+    AYC_WRITE_GAS_MIN
+} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -190,15 +196,63 @@ library Deploy {
         require(maxAge >= AYC_MAX_AGE_MIN && maxAge <= AYC_MAX_AGE_MAX, "max_age");
     }
 
+    /// @dev The read gas cap the core forwards to each read of `venue`, gas, from that venue's row
+    /// `[ayc.gas.<chainId>.<venue>]` (the venue address in lowercase hex), inside the compiled range. The row
+    /// sets each venue's own cap at about twice the heaviest read the venue was measured to make. A venue that
+    /// outgrows it reads as silent until the Curator raises it with `stepAdapterCap`. A venue with no row is
+    /// refused by name: nothing downstream knows what cap it should have.
+    function resolveReadGas(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (uint256 readGas)
+    {
+        string memory key = _gasKey(chainId, venue, "read_gas");
+        require(StdConstants.VM.keyExistsToml(toml, key), "read_gas: no row for this venue");
+        readGas = _tolerantUint(toml, key);
+        require(readGas >= AYC_READ_GAS_MIN && readGas <= AYC_READ_GAS_MAX, "read_gas");
+    }
+
+    /// @dev The gas cap the core forwards to `venue`'s exact withdrawal, gas, from the same row, inside the
+    /// compiled range. About twice the heaviest withdrawal measured for the venue, small, near-full and full
+    /// pulls all counted.
+    function resolveWriteGas(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (uint256 writeGas)
+    {
+        string memory key = _gasKey(chainId, venue, "write_gas");
+        require(StdConstants.VM.keyExistsToml(toml, key), "write_gas: no row for this venue");
+        writeGas = _tolerantUint(toml, key);
+        require(writeGas >= AYC_WRITE_GAS_MIN && writeGas <= AYC_WRITE_GAS_MAX, "write_gas");
+    }
+
+    function _gasKey(uint256 chainId, address venue, string memory name) private pure returns (string memory) {
+        return string.concat(
+            ".ayc.gas.",
+            StdConstants.VM.toString(chainId),
+            ".",
+            StdConstants.VM.toLowercase(StdConstants.VM.toString(venue)),
+            ".",
+            name
+        );
+    }
+
     /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
     /// freeze window is seconds, and zero means no silent-venue freeze. The core refuses a window
     /// above `pause_max` at listing, by name (`AYC__FreezeWindowOutOfRange`), so it is not guarded here.
-    function resolveAdmissionParams(string memory toml) internal pure returns (DataTypes.AdmissionParams memory) {
+    /// The gas caps are the venue's own row, see `resolveReadGas`.
+    function resolveAdmissionParams(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (DataTypes.AdmissionParams memory)
+    {
         return DataTypes.AdmissionParams(
             _tolerantUint(toml, ".ayc.exposure_cap"),
             resolveMaxGainBps(toml),
             resolveMaxAge(toml),
-            _tolerantUint(toml, ".ayc.freeze_window")
+            _tolerantUint(toml, ".ayc.freeze_window"),
+            resolveReadGas(toml, chainId, venue),
+            resolveWriteGas(toml, chainId, venue)
         );
     }
 
@@ -1104,16 +1158,21 @@ library Deploy {
             SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.delistAdapter, (venue))});
     }
 
-    /// @notice The Curator's move of one listed AYC venue's exposure cap, as one call for one Safe transaction.
-    /// @dev A cut always passes. A raise must fit the ramp, so the proposal simulates it first.
-    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap)
+    /// @notice The Curator's move of one listed AYC venue's exposure cap and gas caps, as one call for one Safe
+    /// transaction.
+    /// @dev Pass `AYC_KEEP_EXPOSURE_CAP` as `newCap` to leave the exposure cap, and zero as a gas cap to leave
+    /// that gas cap. A cut always passes. A raise must fit the ramp, a gas cap never falls, and the venue set must
+    /// still fit one transaction, so the proposal simulates it first.
+    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap, uint256 readGas, uint256 writeGas)
         internal
         pure
         returns (SafeBatch.Call[] memory calls)
     {
         calls = new SafeBatch.Call[](1);
         calls[0] = SafeBatch.Call({
-            to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap))
+            to: address(meta),
+            value: 0,
+            data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap, readGas, writeGas))
         });
     }
 

@@ -279,10 +279,9 @@ contract VifiUSDC is
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
         // Queued, not booked: the fee ranks behind the redeemers it was charged on, so it is booked
-        // only after _fund, from float no epoch needs.
+        // only after the epoch is funded, from float no epoch needs. _settleFees funds the epoch first.
         pendingFees += fee;
 
-        _fund(epoch);
         _settleFees();
     }
 
@@ -477,7 +476,8 @@ contract VifiUSDC is
         uint256 count = IAYCRegistry(i_metaVifi).adapterCount();
         for (uint256 i = 0; i < count; i++) {
             address venue = IAYCRegistry(i_metaVifi).adapters(i);
-            try IBaseAYCAdapter(venue).valuationInUSDC() returns (uint256 live) {
+            uint256 readGas = IAYCRegistry(i_metaVifi).admissionParams(venue).readGas;
+            try IBaseAYCAdapter(venue).valuationInUSDC{gas: readGas}() returns (uint256 live) {
                 uint256 marked = IRealizer(i_metaVifi).aycMarked(venue);
                 if (live > marked) unmarked += live - marked;
             } catch {}

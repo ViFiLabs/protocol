@@ -39,6 +39,14 @@ phases:
     commands:
       - bash tooling/ci/nightly_fuzz.sh
 
+  # Runs after the fuzz step even when it fails, and on a night the fuzz step skips: the venues move with
+  # the chain, not with main. It forks the chain head and fails when a venue call uses more than 75% of
+  # its gas cap, so the Curator can raise the cap before the venue reads as silent.
+  post_build:
+    commands:
+      - export PATH="$HOME/.foundry/bin:$PATH"
+      - VIFI_FORK_LATEST=true forge test --isolate --match-path test/AYCGasMonitor.t.sol -vv
+
 # Same cache scope as the gates; see pr.yml.
 cache:
   paths:

@@ -190,7 +190,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, ownerSelectors, OWNER_ROLE);
 
         // listAdapter is the delayed Curator admission. delistAdapter is its inverse for a fully
-        // unwound venue, and stepAdapterCap moves a listed venue's cap; both take the same delay.
+        // unwound venue, and stepAdapterCap moves a listed venue's cap and raises its gas caps; both take the
+        // same delay.
         bytes4[] memory curatorSelectors = new bytes4[](4);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
         curatorSelectors[1] = MetaVifi.delistAdapter.selector;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -391,7 +392,10 @@ contract TerminationTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -4069,7 +4073,9 @@ contract TerminationTest is ForkFixture {
     function test_terminate_emptyUnreadableSiblingCountsAtZero() public {
         bytes32 id = _atTheDoor();
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        meta.listAdapter(address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         sibling.setUnreadable(true);
         _close(id);
         assertTrue(meta.currency(id).terminated);

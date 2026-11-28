@@ -28,6 +28,7 @@ library WaterfallLib {
         uint256 tU;
         uint256 backing;
         uint256 gainBacking;
+        uint256 readGas;
     }
 
     /// @dev One read of every venue: the total backing, and each venue's value, readability and last update
@@ -71,6 +72,7 @@ library WaterfallLib {
         (MarkContext memory ctx, MarkSnapshot memory snapshot) = _markContext(aycMarked, aU, tU, usdc, registry);
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
+            ctx.readGas = registry.params[ctx.venue].readGas;
             if (!snapshot.readable[i]) {
                 // The freeze window counts from the first mark that sees the silence.
                 if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
@@ -153,7 +155,7 @@ library WaterfallLib {
         // watermark because no future valuation can carry the remainder.
         bool empty;
         if (ctx.live == 0) {
-            try BaseAYCAdapter(ctx.venue).principal() returns (uint256 principal) {
+            try BaseAYCAdapter(ctx.venue).principal{gas: ctx.readGas}() returns (uint256 principal) {
                 empty = principal == 0;
             } catch {}
         }

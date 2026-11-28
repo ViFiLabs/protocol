@@ -88,8 +88,9 @@ contract AYCRoundingUnitTest is Test {
         core.list(address(venue), 10e6);
     }
 
-    function test_deployIdle_reserveForThreeVenuesIsThreeUnitsLessTheDust() public {
-        FractionalQuoteAYCAdapter[3] memory venues;
+    /// @dev A listing admits two venues at the suite caps, so the reserve stops at two units less the dust
+    function test_deployIdle_reserveForTwoVenuesIsTwoUnitsLessTheDust() public {
+        FractionalQuoteAYCAdapter[2] memory venues;
         for (uint256 i = 0; i < venues.length; i++) {
             venues[i] = new FractionalQuoteAYCAdapter(address(core), address(asset));
             core.list(address(venues[i]), 20e6);
@@ -99,12 +100,10 @@ contract AYCRoundingUnitTest is Test {
         core.deploy(address(venues[0]), 10e6);
         assertEq(core.roundingReserve(), 0, "one venue stays inside the dust");
         core.deploy(address(venues[1]), 10e6);
-        assertEq(core.roundingReserve(), 2 * AYC_ROUNDING_UNIT - AYC_ROUNDING_DUST, "two venues");
-        core.deploy(address(venues[2]), 10e6);
 
-        uint256 expected = 3 * AYC_ROUNDING_UNIT - AYC_ROUNDING_DUST;
-        assertEq(core.roundingReserve(), expected, "three venues");
-        assertEq(core.roundingReserve(), 2, "three one-unit venues reserve two units");
+        uint256 expected = 2 * AYC_ROUNDING_UNIT - AYC_ROUNDING_DUST;
+        assertEq(core.roundingReserve(), expected, "two venues");
+        assertEq(core.roundingReserve(), 1, "two one-unit venues reserve one unit");
         assertEq(floatBefore - core.aU(), expected, "the float pays the reserve once");
     }
 

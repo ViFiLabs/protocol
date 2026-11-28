@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -11,6 +12,8 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice `AycLib.fund` asks a venue that refused its pull once more, after the later venues have paid
 /// @dev Both venues hold 100 USDC unless a test says otherwise, and nothing is idle, so every payout comes
@@ -23,8 +26,8 @@ contract AycLibRetryTest is Test {
     FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
 
-    bytes internal constant EXCEEDS_LIQUIDITY =
-        abi.encodeWithSignature("Error(string)", "FaultyAYCAdapter: exceeds liquidity cap");
+    // The reason a refusal carries is the first four bytes of the venue's revert, here the Error(string) selector
+    bytes internal constant EXCEEDS_LIQUIDITY = hex"08c379a0";
 
     function setUp() public {
         asset = new AdapterAssetMock();
@@ -32,8 +35,12 @@ contract AycLibRetryTest is Test {
         first = new FaultyAYCAdapter(address(core), address(asset));
         second = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 2 * CAP);
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days));
-        core.listAdapter(address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        core.listAdapter(
+            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         core.deployIdle(address(first), CAP);
         core.deployIdle(address(second), CAP);
         assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
@@ -125,28 +132,20 @@ contract AycLibRetryTest is Test {
         core.fund(90e6);
     }
 
-    /// @dev With three venues the retry goes to the first venue that refused, not to the last. The first
-    /// can pay 60, the second pays nothing, and the third pays its 30: the 50 left fits the first only.
-    function test_fund_retriesTheFirstRefusedVenueNotTheLastOne() public {
-        FaultyAYCAdapter third = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), CAP);
-        core.listAdapter(address(third), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days));
-        core.deployIdle(address(third), CAP);
+    /// @dev The retry goes to the venue that refused, after a later venue has paid its part. The first can pay 60
+    /// and reports zero, so the 80 asked of it is refused, and the second pays its 30: the 50 left fits the first
+    function test_fund_retriesTheRefusedVenueAfterALaterVenuePaidItsPart() public {
         first.setLiquidityCap(60e6);
         first.setLiquidityReport(0);
-        second.setLiquidityCap(0);
-        second.setLiquidityReport(0);
-        third.setLiquidityCap(30e6);
+        second.setLiquidityCap(30e6);
 
         _expectWithdrawals(first, 2);
         _expectWithdrawals(second, 1);
-        _expectWithdrawals(third, 1);
         core.fund(80e6);
 
         assertEq(asset.balanceOf(address(core)), 80e6);
         assertEq(first.principal(), CAP - 50e6, "the first venue paid the 50 left");
-        assertEq(second.principal(), CAP, "the second venue paid nothing");
-        assertEq(third.principal(), CAP - 30e6);
+        assertEq(second.principal(), CAP - 30e6);
     }
 
     /// @dev A retry that is still above the refused venue's liquidity reverts, and the venue is asked
@@ -170,9 +169,7 @@ contract AycLibRetryTest is Test {
 
         // The first ask: the part pull and then the full pull. The retry: the part pull only.
         _expectWithdrawals(first, 3);
-        _expectCannotPay(
-            30e6, CAP, abi.encodeWithSelector(Errors.AYCAdapter__WithdrawFrictionExceeded.selector, 70e6, 70e6 + 3)
-        );
+        _expectCannotPay(30e6, CAP, abi.encodePacked(Errors.AYCAdapter__WithdrawFrictionExceeded.selector));
         core.fund(CAP);
     }
 
@@ -287,5 +284,51 @@ contract AycLibRetryTest is Test {
             2 * CAP,
             "no USDC is created or lost"
         );
+    }
+
+    /// @dev The retry is checked against the refused venue's own caps before it runs: the refused venue is asked for
+    /// 80, refuses, a heavy venue then pays 30 and spends most of the gas, and the 1,371,429 gas the retry of the 50
+    /// left needs is gone, so the payout reverts as a whole. With more gas the same payout succeeds
+    function test_fund_theRetryIsCheckedBeforeItRuns() public {
+        // A registry of its own: the refused venue and a heavy payer, the most the bound admits with room
+        AycLibHarness own = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        FaultyAYCAdapter refused = new FaultyAYCAdapter(address(own), address(asset));
+        GasScriptedVenue heavy = new GasScriptedVenue(address(own), address(asset));
+        asset.mint(address(own), 2 * CAP);
+        own.listAdapter(
+            address(refused), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        own.listAdapter(
+            address(heavy), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        own.deployIdle(address(refused), CAP);
+        own.deployIdle(address(heavy), CAP);
+        refused.setLiquidityCap(60e6);
+        refused.setLiquidityReport(0);
+        heavy.setLiquidityCap(30e6);
+        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 15_000);
+        heavy.script(IBaseAYCAdapter.withdrawableNow.selector, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 15_000);
+        heavy.script(IBaseAYCAdapter.withdrawExact.selector, GasScriptedVenue.Mode.Spend, TEST_WRITE_GAS - 60_000);
+        bytes memory data = abi.encodeCall(own.fund, (80e6));
+
+        uint256 snap = vm.snapshotState();
+        (bool ok, bytes memory ret) = address(own).call{gas: 2_600_000}(data);
+        assertFalse(ok);
+        assertEq(bytes4(ret), Errors.AYC__GasBelowFloor.selector);
+        (uint256 available, uint256 required) = abi.decode(_tail(ret), (uint256, uint256));
+        assertEq(required, 1_371_429, "the retry of one venue: two reads and one pull, times 64/63");
+        assertLt(available, required);
+        vm.revertToState(snap);
+
+        (ok,) = address(own).call{gas: 3_500_000}(data);
+        assertTrue(ok, "with the gas the retry needs the payout is paid");
+        assertEq(asset.balanceOf(address(own)), 80e6);
+    }
+
+    function _tail(bytes memory ret) internal pure returns (bytes memory out) {
+        out = new bytes(ret.length - 4);
+        for (uint256 i = 0; i < out.length; i++) {
+            out[i] = ret[i + 4];
+        }
     }
 }

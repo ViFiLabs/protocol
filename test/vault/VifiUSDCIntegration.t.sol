@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -12,6 +13,8 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -19,6 +22,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract VifiUSDCIntegrationTest is ForkFixture {
     MetaVifi internal core;
@@ -30,7 +34,10 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         lens = new ViFiLens(core);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        core.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -211,7 +218,11 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// rounding, and the books stay square. 5,000e6 is a measured 1-unit PSM3 rounding on this fixture.
     function test_redeem_theLastClaimPaysLessTheVenueFrictionInsteadOfReverting() public {
         SusdsAdapter susds = new SusdsAdapter(address(core), 2_000);
-        _listAboveTheRamp(core, address(susds), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        _listAboveTheRamp(
+            core,
+            address(susds),
+            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
         fundUSDC(lp, 5_000e6);
@@ -267,7 +278,11 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// paid in full and the venue's rounding never reaches the claim.
     function test_redeem_aVenueLossPastTheAdapterBoundIsRefusedAndTheVenueEmptiedInFull() public {
         FaultyAYCAdapter lossy = new FaultyAYCAdapter(address(core), Addresses.USDC);
-        _listAboveTheRamp(core, address(lossy), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        _listAboveTheRamp(
+            core,
+            address(lossy),
+            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 5_000e6);
         core.deployIdle(address(lossy), core.deployableFloat());
@@ -300,7 +315,11 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// reason instead of charging the claimant.
     function test_redeem_aVenueThatAlsoLosesOnTheFullPullCannotPay() public {
         FaultyAYCAdapter lossy = new FaultyAYCAdapter(address(core), Addresses.USDC);
-        _listAboveTheRamp(core, address(lossy), DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days));
+        _listAboveTheRamp(
+            core,
+            address(lossy),
+            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 5_000e6);
         core.deployIdle(address(lossy), core.deployableFloat());
@@ -314,26 +333,33 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertGt(lossy.principal(), 0, "the refused claim left the position untouched");
     }
 
-    /// @dev The adapter lets each part pull lose two units, so a claim spread over several coarse venues
-    /// can lose more than the vault allows. Six part pulls lose 12, and the claim reverts; five lose
-    /// 10, the cap, and that is withheld from the claimant.
-    function test_redeem_refusesAClaimWhoseVenuesLoseMoreThanTheFrictionCap() public {
-        uint256 venueCount = 6;
+    /// @dev The adapter lets each part pull lose two units, and a venue pays a claim at most once per payout (a
+    /// venue that refused is asked again only in the retry, a venue that paid is not asked again, and the
+    /// full-pull fallback loses none), so a claim loses at most two units a venue. The listing bound admits two
+    /// venues, so at most four raw units are withheld, under the vault's cap of ten: ClaimFrictionTooHigh cannot be
+    /// reached through the number of venues
+    function test_redeem_aLossOnEachPartPullIsWithheld() public {
+        uint256 venueCount = 2;
         uint256 lossPerPull = 2; // the adapter's withdrawal tolerance
-        uint256 frictionCap = 10;
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 6_000e6);
+        // The fixture's empty Prime venue leaves, so two venues fit the bound with room to double
+        core.delistAdapter(address(adapter));
         FaultyAYCAdapter[] memory venues = new FaultyAYCAdapter[](venueCount);
         uint256 perVenue = core.deployableFloat() / venueCount;
         for (uint256 i = 0; i < venueCount; i++) {
             venues[i] = new FaultyAYCAdapter(address(core), Addresses.USDC);
-            _listAboveTheRamp(core, address(venues[i]), DataTypes.AdmissionParams(perVenue, 2_000, 21 days, 7 days));
+            _listAboveTheRamp(
+                core,
+                address(venues[i]),
+                DataTypes.AdmissionParams(perVenue, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            );
             core.deployIdle(address(venues[i]), perVenue);
         }
         _queueAndFulfill(vault, shares);
 
-        // Each of the first five venues can pay 900e6 now, and the donation leaves the sixth a part pull too.
-        uint256 liquidity = 900e6;
+        // The first venue can pay 2,500e6 now, and the donation leaves the second a part pull too.
+        uint256 liquidity = 2_500e6;
         deal(Addresses.USDC, address(core), IERC20(Addresses.USDC).balanceOf(address(core)) + 500e6);
         uint256 owed = vault.maxWithdraw(lp);
         uint256 lastPull = owed - IERC20(Addresses.USDC).balanceOf(address(core)) - (venueCount - 1) * liquidity;
@@ -343,15 +369,14 @@ contract VifiUSDCIntegrationTest is ForkFixture {
             venues[i].setWithdrawalLoss(lossPerPull);
         }
 
-        vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, venueCount * lossPerPull));
-        vault.redeem(shares, lp, lp);
-
-        venues[venueCount - 1].setWithdrawalLoss(0);
         uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
         vm.prank(lp);
         vault.redeem(shares, lp, lp);
-        assertEq(owed - (IERC20(Addresses.USDC).balanceOf(lp) - before), frictionCap, "a loss at the cap is withheld");
+        assertEq(
+            owed - (IERC20(Addresses.USDC).balanceOf(lp) - before),
+            venueCount * lossPerPull,
+            "the loss of each pull is withheld"
+        );
     }
 
     /// @dev A whole lifecycle at the COMMITTED `[vault_fees]` row, on the real
@@ -480,7 +505,11 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     /// draining it
     function _listFaulty(uint256 freezeWindow) internal returns (FaultyAYCAdapter venue) {
         venue = new FaultyAYCAdapter(address(core), Addresses.USDC);
-        _listAboveTheRamp(core, address(venue), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, freezeWindow));
+        _listAboveTheRamp(
+            core,
+            address(venue),
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, freezeWindow, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     function _gain(FaultyAYCAdapter venue, uint256 amount) internal {
@@ -534,9 +563,72 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _assertEqualToTheCalls("with a funded venue");
     }
 
+    /// @dev Venues that burn all their gas no longer stop the previews: each valuation read costs the read cap,
+    /// the burners add nothing to the quote, and the call finishes under the transaction gas cap
+    function test_previews_surviveVenuesThatBurnAllTheirGas() public {
+        core.delistAdapter(address(second));
+        core.deployIdle(address(first), DEPLOYED);
+        uint256 before_ = vault.previewDeposit(ASSETS);
+        for (uint256 i = 0; i < 1; i++) {
+            GasScriptedVenue burner = new GasScriptedVenue(address(core), Addresses.USDC);
+            _listAboveTheRamp(
+                core,
+                address(burner),
+                DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            );
+            core.deployIdle(address(burner), DEPLOYED / 4);
+            burner.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Burn, 0);
+        }
+        (bool ok, bytes memory ret) =
+            address(vault).call{gas: 16_777_216}(abi.encodeCall(vault.previewDeposit, (ASSETS)));
+        assertTrue(ok, "previewDeposit finishes with a burner listed");
+        assertEq(abi.decode(ret, (uint256)), before_, "the burner adds nothing to the quote");
+    }
+
+    /// @dev The preview reads each venue under that venue's own read cap: a venue whose valuation costs more than
+    /// the suite cap but less than its raised cap still shows its gain in the quote
+    function test_previews_readAVenueUnderItsOwnCap() public {
+        core.delistAdapter(address(second));
+        core.deployIdle(address(first), DEPLOYED);
+        GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
+        _listAboveTheRamp(
+            core, address(heavy), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, 340_000, TEST_WRITE_GAS)
+        );
+        core.deployIdle(address(heavy), DEPLOYED / 4);
+        uint256 quoteBefore = vault.previewDeposit(ASSETS);
+
+        fundUSDC(address(heavy), IERC20(Addresses.USDC).balanceOf(address(heavy)) + GAIN);
+        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, 320_000);
+        assertLt(vault.previewDeposit(ASSETS), quoteBefore, "the venue's gain is in the quote");
+    }
+
+    /// @dev The same venue at the suite cap is not read past it: its valuation costs more than that cap, so its
+    /// gain stays out of the quote. The raised cap above is what lets the gain in, not a larger shared read limit
+    function test_previews_aVenueAtTheDefaultCapIsNotReadPastIt() public {
+        core.delistAdapter(address(second));
+        core.deployIdle(address(first), DEPLOYED);
+        GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
+        _listAboveTheRamp(
+            core,
+            address(heavy),
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        core.deployIdle(address(heavy), DEPLOYED / 4);
+        uint256 quoteBefore = vault.previewDeposit(ASSETS);
+
+        fundUSDC(address(heavy), IERC20(Addresses.USDC).balanceOf(address(heavy)) + GAIN);
+        heavy.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, 320_000);
+        assertEq(vault.previewDeposit(ASSETS), quoteBefore, "the gain is out of the quote at the suite cap");
+    }
+
     function test_previews_equalTheCallsWithAFundedPrimeVenue() public {
+        core.delistAdapter(address(second));
         ERC4626Adapter prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        _listAboveTheRamp(core, address(prime), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days));
+        _listAboveTheRamp(
+            core,
+            address(prime),
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         core.deployIdle(address(prime), DEPLOYED);
         assertGt(prime.valuationInUSDC(), 0, "fixture: the venue holds a position");
         _assertEqualToTheCalls("with a funded Prime venue");
@@ -604,6 +696,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
 
     /// @dev An unreadable venue adds nothing, and the mark defers the other venue's gain while it is silent
     function test_previews_stayOnTheSafeSideWithAnUnreadableVenue() public {
+        core.delistAdapter(address(second));
         FaultyAYCAdapter silent = _listFaulty(0);
         core.deployIdle(address(first), DEPLOYED);
         core.deployIdle(address(silent), DEPLOYED / 2);
@@ -616,7 +709,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     function test_previews_stayOnTheSafeSideWithAClosedVenueThatGained() public {
         core.deployIdle(address(first), DEPLOYED);
         _gain(first, GAIN);
-        core.stepAdapterCap(address(first), 0);
+        core.stepAdapterCap(address(first), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         _assertOnTheSafeSide("with a closed venue");
     }
 
