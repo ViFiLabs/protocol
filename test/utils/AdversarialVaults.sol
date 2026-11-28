@@ -60,6 +60,23 @@ contract ZeroAssetsRefusingVault is ERC4626 {
     }
 }
 
+/// @notice A USDC ERC-4626 whose redemptions can be switched off, standing in for a venue that has paused them or
+/// cannot pay them. Its previews keep answering, and one share is worth one raw USDC unit.
+contract PausableRedeemVault is ERC4626 {
+    bool public paused;
+
+    constructor(IERC20 asset_) ERC20("Venue", "VEN") ERC4626(asset_) {}
+
+    function setPaused(bool paused_) external {
+        paused = paused_;
+    }
+
+    function redeem(uint256 shares, address receiver, address owner) public override returns (uint256) {
+        require(!paused, "PAUSED");
+        return super.redeem(shares, receiver, owner);
+    }
+}
+
 /// @notice An ERC-4626 over USDC with 18-decimal shares, the granularity of the launch venue.
 contract WideShareVault is ERC4626 {
     constructor(IERC20 asset_) ERC20("wide", "wide") ERC4626(asset_) {}
