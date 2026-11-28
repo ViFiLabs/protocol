@@ -1085,16 +1085,17 @@ contract RealizationTest is ForkFixture {
     /// which is canon's own trigger -- a VFE that "must dip past its liquid capacity into the
     /// `Delta^max_R` reserve ... is no longer a functioning venue and terminates" (`:429`) -- and
     /// `unrealized` is what `terminate` then has to make up.
-    /// @dev AND THE MARK STILL CANNOT BOOK IT AFTERWARDS, which is the operational form of the same
-    /// claim -- but it says so by leaving the bound violated rather than by reverting. Past
-    /// stage 3 the residual belongs to canon's stage 4 (Beta) and stage 5 (the fiat write-down),
-    /// neither of which exists here.
+    /// @dev AND PAST STAGE 3 THE RESIDUAL BELONGS TO CANON'S STAGE 4 (Beta) AND STAGE 5 (the fiat
+    /// write-down). The same raise writes the rent off whole, and what is left is the holders'
+    /// share, which their claims settle at a reduced rate rather than the mark booking it -- so
+    /// `unrealized`, the part past both, is zero, and the bound stays open by exactly that share.
     /// @dev IT IS ALSO WHERE THE SHORT REGIME'S PER-VFE DEMAND IS PINNED, since
     /// `test_realizationShare_isWhatTheDriverDemandsToTheUnit` can only reach the covering one --
     /// see the comment on the assertions below for why the two regimes need different forms of
     /// the same claim.
-    /// @dev Killed by: reporting `unrealized` as zero; by capping `need` at `unmet` without the
-    /// `total` arm, which would make the driver claim it raised 96,852 dollars.
+    /// @dev Killed by: capping `need` at `unmet` without the `total` arm, which would make the
+    /// driver claim it raised 96,852 dollars; by reporting what the positions could not raise as
+    /// `unrealized` while the rent and the holders' claims still stand behind it.
     function test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
         uint256 total = meta.liquidCapacityTotal();
@@ -1117,13 +1118,14 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.liquidCapacity(b), 0, "and so was GHS");
         assertLe(realized, total, "and never more than the registry could raise");
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
-        assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
+        assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "what they could not raise took the rent whole");
+        assertEq(unrealized, 0, "and the holders' claims stand behind the rest, so nothing is unmet");
 
         keeper.markYield();
         assertGt(
             BackingBound.mU(meta, ids),
             BackingBound.valueAum(meta),
-            "the mark cannot close a gap past the whole Vault claim, and reports it by leaving it open"
+            "the holders' share stays open until their claims settle it"
         );
     }
 
@@ -1163,8 +1165,8 @@ contract RealizationTest is ForkFixture {
     /// must hear so rather than read a zero -- but `realizeForLoss` skips the passes instead of
     /// forwarding it, because the collateral door it fires is the only way to close a VFE now
     /// (D93). Forwarding would leave an impairment that deepens after stage 3a exhausted every
-    /// gauge with no door at all. So the raise raises nothing, reports the whole demand as
-    /// unrealized, and closes what canon says is no longer a functioning venue.
+    /// gauge with no door at all. So the raise raises nothing, closes what canon says is no longer
+    /// a functioning venue, and hands the demand to the rent and then the holders' claims.
     function test_realizeForLoss_skipsTheSweepWhenTheWholeLiveRegistryIsAtItsFloor() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
         meta.exposed_forcedRemoveDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
@@ -1181,7 +1183,8 @@ contract RealizationTest is ForkFixture {
 
         (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
         assertEq(realized, 0, "there was nothing to raise");
-        assertEq(unrealized, SHORTFALL, "and the whole demand is reported as unmet");
+        assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "the rent took the demand first");
+        assertEq(unrealized, 0, "and the holders' claims stand behind the rest");
         assertTrue(meta.currency(a).terminated, "but the door still opened on NGN");
         assertTrue(meta.currency(b).terminated, "and on GHS");
     }

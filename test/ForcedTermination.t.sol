@@ -681,7 +681,8 @@ contract ForcedTerminationTwoCurrenciesTest is ForcedTerminationFixture {
 
 /// @notice The float a forced close of every currency leaves behind while part of it is reserved for a
 /// redemption already priced. The raise runs in a library that takes the float by value and returns it, so the
-/// reservation and the order of the events are read off the core after one mark
+/// reservation and the order of the events are read off the core after one mark. The raise reports after the
+/// closes and the rent write-down, since what it reports as unmet is known only then
 contract ForcedTerminationReservedFloatTest is ForcedTerminationFixture {
     function setUp() public override {
         super.setUp();
@@ -729,7 +730,7 @@ contract ForcedTerminationReservedFloatTest is ForcedTerminationFixture {
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         uint256 realizedAt = type(uint256).max;
-        uint256 firstTerminatedAt = type(uint256).max;
+        uint256 lastTerminatedAt;
         uint256 terminatedLogs;
         uint256 lastTake;
         for (uint256 i = 0; i < logs.length; i++) {
@@ -740,7 +741,7 @@ contract ForcedTerminationReservedFloatTest is ForcedTerminationFixture {
             } else if (logs[i].topics[0] == ITerminator.Terminated.selector) {
                 (,, lastTake) = abi.decode(logs[i].data, (uint256, uint256, uint256));
                 terminatedLogs++;
-                if (firstTerminatedAt == type(uint256).max) firstTerminatedAt = i;
+                lastTerminatedAt = i;
             }
         }
 
@@ -748,7 +749,7 @@ contract ForcedTerminationReservedFloatTest is ForcedTerminationFixture {
             assertTrue(meta.currency(ids[i]).terminated, "every currency is closed");
         }
         assertEq(terminatedLogs, ids.length, "one Terminated per currency");
-        assertLt(realizedAt, firstTerminatedAt, "the raise reports before any close");
+        assertGt(realizedAt, lastTerminatedAt, "the raise reports after every close, once its unmet is known");
 
         assertEq(meta.aResU(), reserved, "the reservation is not written down");
         assertGe(meta.aU(), meta.aResU(), "the float still covers the reservation");
