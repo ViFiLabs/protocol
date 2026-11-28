@@ -192,33 +192,33 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) external returns (uint256 realized, uint256 unmet, uint256 newAU) {
-        (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
-        if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
-        uint256 need = residual - vaultClaim;
-        uint256 total = _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
-        // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
-        // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
-        // currencies' exit-value equity. While the oracle rate equals the protocol rate, a VARQ trade moves that
-        // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more
-        bool closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager);
+        bool closeDue;
+        // Scoped so the coverage build, which compiles without via_ir, keeps the closing loop's call in reach.
+        {
+            (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+            if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
+            uint256 need = residual - vaultClaim;
+            uint256 total = _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
+            // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
+            // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
+            // currencies' exit-value equity. While the oracle rate equals the protocol rate, a VARQ trade moves that
+            // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more
+            closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager);
 
-        unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
-        realized = need - unmet;
-        // Write the hubs down by what was raised, spread over the live currencies in proportion to
-        // their escrow. The pulls above only moved dollars into the hubs.
-        WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
-        // Lower the marks of the venues still carrying losses.
-        AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
+            unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
+            realized = need - unmet;
+            // Write the hubs down by what was raised, spread over the live currencies in proportion to
+            // their escrow. The pulls above only moved dollars into the hubs.
+            WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
+            // Lower the marks of the venues still carrying losses.
+            AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
 
-        emit IRealizer.Realized(residual, realized, unmet);
+            emit IRealizer.Realized(residual, realized, unmet);
+        }
 
         // Close what the equity cannot cover; a loss it covers but the pool could not raise stays pending. After
         // the write-down, so the pulls above are not disturbed
-        if (closeDue) {
-            for (uint256 i = 0; i < currencyIds.length; i++) {
-                _forceTermination(currencies, currencyIds, ayc, aycMarked, ctx, currencyIds[i]);
-            }
-        }
+        if (closeDue) _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
         newAU = ctx.aU;
     }
 
@@ -274,8 +274,21 @@ library TerminationLib {
         }
     }
 
-    /// @dev Terminates id while a loss past the vault's books is still open, and writes the new float into ctx.
-    /// raise calls it for every currency, in registry order, only when the loss passed the equity
+    /// @dev Runs _forceTermination over every registered currency, in registration order. raise calls it only
+    /// when the loss passed the equity
+    function _forceTerminations(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) private {
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            _forceTermination(currencies, currencyIds, ayc, aycMarked, ctx, currencyIds[i]);
+        }
+    }
+
+    /// @dev Terminates id while a loss past the vault's books is still open, and writes the new float into ctx
     /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
     /// the impairment residual, not MetaVifi._realizationNeed, whose reverts fire in exactly the states this
     /// runs in
