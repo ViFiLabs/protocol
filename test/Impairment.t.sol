@@ -250,7 +250,7 @@ contract ImpairmentTest is ForkFixture {
     /// on top -- the state every absorption test below starts from. There is no warp: the venue
     /// does not accrue on this fork, so every dollar of slack here is the donation.
     /// @dev THE `pushToHub` LEG IS WHAT GIVES THE `H_U` ASSERTIONS TEETH, and without it they
-    /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/MetaVifi.sol:1820`),
+    /// assert nothing. `registerCurrency` ends on `CoreLib.deployToHeadroom` (run by `AirlockLib.registerCurrency`),
     /// so canon's published genesis state is `S_U = E_U = Delta^gen_U` with **`H_U = 0`** (`:566`)
     /// -- and "H_U unmoved" against a hub that was empty to begin with is 0 == 0. Canon's `H_U`
     /// stage is the SECOND stage of the Vault claim, so a suite that could not tell an untouched

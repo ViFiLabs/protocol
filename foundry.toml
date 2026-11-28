@@ -59,7 +59,9 @@ dynamic_test_linking = false
 #   forge create src/lib/WaterfallLib.sol:WaterfallLib --libraries src/lib/AycLib.sol:AycLib:<addr> ...
 #   forge create src/lib/AirlockLib.sol:AirlockLib ...
 #   forge create src/lib/TerminationLib.sol:TerminationLib \
-#     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> ...
+#     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> \
+#     --libraries src/lib/WaterfallLib.sol:WaterfallLib:<addr> \
+#     --libraries src/lib/AycLib.sol:AycLib:<addr> ...
 #   forge create src/lib/OtcLib.sol:OtcLib ...
 #   forge create src/lib/GuarantorLib.sol:GuarantorLib ...
 #   forge create src/lib/VARQLib.sol:VARQLib --libraries src/lib/OtcLib.sol:OtcLib:<addr> ...
@@ -73,8 +75,9 @@ dynamic_test_linking = false
 #     --libraries src/lib/VARQLib.sol:VARQLib:<addr> ...
 #
 # THE ORDER ABOVE IS A CONSTRAINT, NOT A PREFERENCE. `TerminationLib` reaches
-# `AirlockLib.pullVpamm`, so the LIBRARY itself must be linked against
-# `AirlockLib` before `MetaVifi` can be linked against it. `VARQLib` calls
+# `AirlockLib`, and since the loss raise moved into it, `WaterfallLib` and `AycLib`
+# too, so the LIBRARY itself must be linked against all three before `MetaVifi`
+# can be linked against it. `VARQLib` calls
 # `OtcLib` and is linked against it the same way. `src/lib/CoreLib.sol`
 # is the exception that needs nothing: it is `internal` throughout, so `solc`
 # inlines it into each caller and it deploys as a 57-byte stub nobody links.
@@ -82,7 +85,9 @@ dynamic_test_linking = false
 # A GREEN SUITE DOES NOT PROVE THAT PATH -- the auto-linking is precisely what
 # would hide a broken one. The sequence for the first four libraries was run against
 # anvil when they landed: both addresses appear in the deployed runtime and it
-# measures the size `forge build --sizes` reports. `OtcLib`, `GuarantorLib` and
+# measures the size `forge build --sizes` reports. The order for the two links that
+# `TerminationLib` gained later, `WaterfallLib` and `AycLib`, follows the link graph
+# and was not run against anvil. `OtcLib`, `GuarantorLib` and
 # `VARQLib` came later, and only their link dependencies were checked: `forge inspect
 # <lib> bytecode` shows one placeholder for `VARQLib` and none for the other two.
 

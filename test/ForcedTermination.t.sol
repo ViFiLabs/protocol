@@ -3,6 +3,9 @@ pragma solidity 0.8.30;
 
 import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
+import {Vm} from "@forge-std/Vm.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
@@ -673,5 +676,85 @@ contract ForcedTerminationTwoCurrenciesTest is ForcedTerminationFixture {
         _impair(ceiling + 1_000e6);
         keeper.markYield();
         assertTrue(meta.currency(second).terminated, "a loss past the live currency's equity closes it");
+    }
+}
+
+/// @notice The float a forced close of every currency leaves behind while part of it is reserved for a
+/// redemption already priced. The raise runs in a library that takes the float by value and returns it, so the
+/// reservation and the order of the events are read off the core after one mark
+contract ForcedTerminationReservedFloatTest is ForcedTerminationFixture {
+    function setUp() public override {
+        super.setUp();
+        fundUSDC(lp, 3 * PROVISION);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), 3 * PROVISION);
+        vault.deposit(3 * PROVISION, lp);
+        vm.stopPrank();
+        _open("NGN");
+        _open("NGN2");
+        _open("NGN3");
+        id = ids[0];
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+    }
+
+    // A redemption priced and funded: its dollars stay in the float as the reservation
+    function _reserve() internal {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+    }
+
+    // A loss that takes every unreserved dollar and passes the equity closes all three currencies, each through
+    // its own final mark. A loss is still unbooked at the end, so each later mark wrote the float an earlier
+    // close paid in down to nothing, and the float that ends the call is the reservation plus the take of the
+    // last close. The loss is cut by two reservations, which leaves less than one reservation unbooked: a final
+    // mark that left the reservation out of the claims would see no loss for the later closes and keep their floats
+    function test_markYield_aForcedCloseOfEveryCurrencyKeepsTheReservationAndTheEventOrder() public {
+        _reserve();
+        uint256 reserved = meta.aResU();
+        assertGt(reserved, 0, "a priced redemption holds float in reserve");
+
+        // All but one USDC of the venue's value, less two reservations
+        uint256 loss = BackingBound.mU(meta, ids) - _idle() - 1e6 - 2 * reserved;
+        assertGt(loss, _lossCeiling(), "past the equity");
+        assertGt(loss, meta.aU() - reserved, "past the whole unreserved float");
+        _impair(loss);
+
+        vm.recordLogs();
+        keeper.markYield();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256 realizedAt = type(uint256).max;
+        uint256 firstTerminatedAt = type(uint256).max;
+        uint256 terminatedLogs;
+        uint256 lastTake;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == IRealizer.Realized.selector) {
+                assertEq(realizedAt, type(uint256).max, "one raise, one Realized");
+                realizedAt = i;
+            } else if (logs[i].topics[0] == ITerminator.Terminated.selector) {
+                (,, lastTake) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+                terminatedLogs++;
+                if (firstTerminatedAt == type(uint256).max) firstTerminatedAt = i;
+            }
+        }
+
+        for (uint256 i = 0; i < ids.length; i++) {
+            assertTrue(meta.currency(ids[i]).terminated, "every currency is closed");
+        }
+        assertEq(terminatedLogs, ids.length, "one Terminated per currency");
+        assertLt(realizedAt, firstTerminatedAt, "the raise reports before any close");
+
+        assertEq(meta.aResU(), reserved, "the reservation is not written down");
+        assertGe(meta.aU(), meta.aResU(), "the float still covers the reservation");
+        assertGt(lastTake, 0, "the last close pays the float");
+        assertGt(_unbooked(), 0, "a loss is still unbooked");
+        assertLt(_unbooked(), reserved, "and it is smaller than the reservation");
+        assertEq(meta.aU(), reserved + lastTake, "the float is the reservation plus the last take");
     }
 }
