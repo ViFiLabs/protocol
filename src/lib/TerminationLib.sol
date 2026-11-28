@@ -70,9 +70,15 @@ library TerminationLib {
         if (claim > c.sU) revert MetaVifi.ClaimExceedsEscrow(claim, c.sU);
 
         // Read before the escrow falls, so this claim is among the claims the loss is shared over.
-        (uint256 past, uint256 rent, uint256 fiat) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        (uint256 past, uint256 capacity, uint256 rent, uint256 fiat) =
+            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
         usdcOut = claim;
-        if (past > rent) usdcOut = past - rent >= fiat ? 0 : Math.mulDiv(claim, fiat - (past - rent), fiat);
+        if (past > rent) {
+            // Depth still to realize stands in front of the holders, and its size reads the vpAMM spot price,
+            // which a swap in the same transaction moves. So it may never size a payout: the raise runs first.
+            if (capacity != 0) revert MetaVifi.ForcedRealizationRequired(past, capacity);
+            usdcOut = past - rent >= fiat ? 0 : Math.mulDiv(claim, fiat - (past - rent), fiat);
+        }
 
         // Effect before the burn and the payout: the escrow retires the whole claim, and what it does not
         // pay leaves the loss with it.
@@ -253,7 +259,9 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) private returns (uint256 unmet) {
-        (uint256 past, uint256 rent, uint256 fiat) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        (uint256 past, uint256 capacity, uint256 rent, uint256 fiat) =
+            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        past = past > capacity ? past - capacity : 0;
         uint256 cut = Math.min(past, rent);
         uint256 remaining = cut;
         // Shares round up, so one pass takes the whole cut: no share can exceed its own rent while the cut
@@ -270,23 +278,22 @@ library TerminationLib {
         unmet = past - cut > fiat ? past - cut - fiat : 0;
     }
 
-    /// @dev The loss past the vault's books and every live position's liquid capacity, then the Guarantors'
-    /// rent and the holders' claims that stand behind it, all USDC 6 dp. A holders' claim is a terminated
+    /// @dev The loss past the vault's books, then what stands behind it in order: the live positions' liquid
+    /// capacity, the Guarantors' rent and the holders' claims, all USDC 6 dp. A holders' claim is a terminated
     /// currency's escrow, or a live one's escrow less the headroom the vault's books already count. Reads
-    /// every venue and walks the registry twice
+    /// every venue, and the live vpAMM reserves and price for the capacity
     function _lossPastVault(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         DataTypes.AycRegistry storage ayc,
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
-    ) private view returns (uint256 past, uint256 rent, uint256 fiat) {
+    ) private view returns (uint256 past, uint256 capacity, uint256 rent, uint256 fiat) {
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
         // The capacity reads every live pool, so a loss the vault's books cover skips it.
-        if (residual <= vaultClaim) return (0, 0, 0);
-        uint256 covered = vaultClaim + _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
-        if (residual <= covered) return (0, 0, 0);
-        past = residual - covered;
+        if (residual <= vaultClaim) return (0, 0, 0, 0);
+        past = residual - vaultClaim;
+        capacity = _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
         for (uint256 i = 0; i < currencyIds.length; i++) {
             DataTypes.Currency storage c = currencies[currencyIds[i]];
             rent += c.bU;

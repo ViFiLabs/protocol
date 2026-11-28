@@ -1560,6 +1560,33 @@ contract TerminationTest is ForkFixture {
         );
     }
 
+    /// @dev A LIVE POSITION'S DEPTH NEVER SIZES A HOLDER'S PAYOUT. Between a loss and the raise, a live
+    /// sibling's liquid capacity still stands in front of the holders, and that capacity reads the
+    /// vpAMM spot price -- which a claimant can swap in the same transaction, since `claimFiat` is not
+    /// the keeper's fresh lock. So a claim that the capacity would decide is refused, and the
+    /// permissionless raise unblocks it: after `realizeForLoss` the capacity is zero and the claim pays.
+    /// @dev Killed by: subtracting the capacity from the loss inside `claimFiat`, which pays this claim
+    /// in full off a figure a swap can move.
+    function test_claimFiat_refusesWhileALivePositionStandsInFront() public {
+        (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(dead, live);
+        assertGt(_capacityTotal(), 0, "not vacuous: the live sibling has depth to realize");
+        _loseVenueShares(_vaultClaim(ids) + _rent(ids) + SHORTFALL, ids);
+
+        vm.prank(holder);
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.claimFiat(dead, fiat);
+
+        // The raise realizes only what the loss needs, so the sibling keeps depth -- and the claim must
+        // not stay refused on that: once the positions have covered the loss, it is paid in full.
+        keeper.realizeForLoss();
+        assertGt(_capacityTotal(), 0, "not vacuous: the sibling still has depth after the raise");
+        uint256 claim = Math.mulDiv(fiat, 1e18, meta.currency(dead).lockedD) / 1e12;
+        assertEq(_claimAll(dead, holder, fiat), claim, "and the claim goes through, in full");
+    }
+
     /// @dev Stage 5 never fires while something senior to the holders can still absorb the loss: with
     /// the loss past the Vault claim and every position but inside the rent, a claim is paid in full
     /// even before any mark books the rent down.
