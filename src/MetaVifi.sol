@@ -725,6 +725,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
         if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
+        // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable venue
+        // reads at its mark, so the gas floor holds before the read that decides.
+        uint256 reserved = aResU;
+        if (reserved != 0) {
+            AycLib.requireResidualGas(ayc);
+            uint256 drawable = maxDraw();
+            if (drawable < reserved) revert Errors.Core__ManagerFeeWaitsForReservation(drawable, reserved);
+        }
         tU -= amount;
         uint256 friction = _makeDeliverable(amount);
         _bookFriction(friction);
