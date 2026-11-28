@@ -94,6 +94,9 @@ abstract contract LowRateExitFixture is ExactInProbe {
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant ORDER_TRIES = 12;
 
+    /// @dev The fee rate every currency this fixture admits takes, WAD; a test sets it before admitting
+    uint256 internal exitGamma = GAMMA;
+
     /// @dev The shipped TTD genesis: oracle rate 6.8, premium 1.5, both in WAD.
     uint256 internal constant TTD_RATE = 6.8e18;
     uint256 internal constant TTD_PREMIUM = 1.5e18;
@@ -137,7 +140,7 @@ abstract contract LowRateExitFixture is ExactInProbe {
                 provision: PROVISION,
                 premium: premium,
                 buffer: BUFFER,
-                gamma: GAMMA,
+                gamma: exitGamma,
                 thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
