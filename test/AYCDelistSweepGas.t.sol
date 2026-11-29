@@ -8,7 +8,12 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
-import {EmptyRevertRedeemVault, GasBurningRedeemVault, HeavyRedeemVault} from "test/utils/AdversarialVaults.sol";
+import {
+    EmptyRevertRedeemVault,
+    GasBurningRedeemVault,
+    HeavyRedeemVault,
+    ReasonedHeavyRedeemVault
+} from "test/utils/AdversarialVaults.sol";
 import {DelistVenueFixture} from "test/utils/DelistVenueFixture.sol";
 
 /// @notice A delisting whose caller gives it too little gas must never read as a venue that refused the sweep. The
@@ -90,6 +95,22 @@ contract AYCDelistSweepGasTest is DelistVenueFixture {
         assertGt(t.reverted, 0, "and the steps with too little revert");
         assertEq(t.reverted + t.swept, t.steps);
         assertGt(t.lowestDelisting, _floor(), "the gas given must cover the floor and what the delisting spends first");
+    }
+
+    /// @dev A venue that can pay and answers a cut-short step with a reason. Without the floor, the steps that cut
+    /// the heavy step short return revert data, which reads as a refusal, so the delisting would go through without
+    /// its sweep
+    function test_delistAdapter_aVenueThatAnswersAStarvedStepWithAReasonIsNeverDelistedWithoutItsSweep() public {
+        ReasonedHeavyRedeemVault vault = new ReasonedHeavyRedeemVault(USDC_TOKEN, HEAVY_BURN);
+        ERC4626Adapter adapter = _venue(IERC4626(address(vault)));
+
+        Tally memory t = _scan(vault, adapter, 1_000);
+        _log("venue that can pay, answers a starved step with a reason", t);
+
+        assertEq(t.delistedWithoutSweeping, 0, "no step delists without sweeping");
+        assertGt(t.swept, 0, "the steps with plenty of gas sweep");
+        assertGt(t.reverted, 0, "and the steps with too little revert");
+        assertEq(t.reverted + t.swept, t.steps);
     }
 
     /// @dev A venue that burns all the gas it is given in redeem: no step delists, whatever gas the caller gives
