@@ -331,6 +331,17 @@ library AirlockLib {
         return _removeDepth(currencies, poolManager, id, rOut);
     }
 
+    /// @dev The redemption tokens one full exit of id would exercise, WAD, at the pool's live price. Reached
+    /// from here so the core carries no inlined copy of the exit solver: MetaVifi.removeDepth reads it before
+    /// and after the removal to bound how far a depth call may cut the exit
+    function fullExitR(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+        external
+        view
+        returns (uint256)
+    {
+        return CoreLib.fullExitR(currencies, poolManager, id);
+    }
+
     /// @dev The body of MetaVifi.residualDepth, reached from here so the core carries no inlined copy
     function residualDepth(
         mapping(bytes32 => DataTypes.Currency) storage currencies,

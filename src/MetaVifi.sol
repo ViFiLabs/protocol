@@ -806,11 +806,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         _checkDepthWindow();
         uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
-        uint256 fullExitRBeforeDepth = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 fullExitRBeforeDepth = AirlockLib.fullExitR(currencies, poolManager, id);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
         (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
         _checkDepthNav(navBeforeDepth);
-        uint256 fullExitRAfterDepth = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 fullExitRAfterDepth = AirlockLib.fullExitR(currencies, poolManager, id);
         uint256 minFullExitRAfterDepth =
             Math.mulDiv(fullExitRBeforeDepth, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
         if (fullExitRAfterDepth < minFullExitRAfterDepth) {
