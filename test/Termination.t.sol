@@ -1812,6 +1812,39 @@ contract TerminationTest is ForkFixture {
         assertApproxEqAbs(_mU(ids), _valueAum(), 2, "and nothing is left unbooked");
     }
 
+    /// @dev A second loss after a cut is cut over the closed currencies in proportion to what each still holds, `sU`,
+    /// and not to `sU + sLossU`. The weights are over the sum of the standing escrows, so a weight that counts the cut
+    /// as well asks the first currency for more than its share and leaves the second less.
+    /// @dev Killed by: weighting the second cut by `sU + sLossU` (the first currency takes about 2,500 of a second cut
+    /// of 4,280 and the second 1,780, against 2,140 each).
+    function test_markYield_aSecondCutFollowsTheStandingEscrowOfEachClosedCurrency() public {
+        bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(a, b);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+        keeper.markYield();
+        keeper.markYield();
+        DataTypes.Currency memory a1 = meta.currency(a);
+        DataTypes.Currency memory b1 = meta.currency(b);
+        assertTrue(a1.terminated && b1.terminated, "not vacuous: both are closed");
+        assertGt(a1.sLossU, 0, "and the first cut reached the first");
+        assertGt(b1.sLossU, 0, "and the second");
+
+        uint256 second = (a1.sU + b1.sU) / 4;
+        _repriceVenue(aycValueOf(meta) - second);
+        keeper.markYield();
+
+        DataTypes.Currency memory a2 = meta.currency(a);
+        DataTypes.Currency memory b2 = meta.currency(b);
+        uint256 cutA = a2.sLossU - a1.sLossU;
+        uint256 cutB = b2.sLossU - b1.sLossU;
+        assertApproxEqAbs(cutA + cutB, second, 3, "the second cut is the second loss");
+        assertApproxEqAbs(
+            cutA * b1.sU, cutB * a1.sU, a1.sU + b1.sU, "each currency bears its share of the standing escrow"
+        );
+    }
+
     /// @dev A loss the live currencies' equity covers is pending: no rent and no holder is cut. When it deepens
     /// until the close is due, the raise closes the sibling and cuts the rent and then the holders, and the
     /// closed holder's claim is paid the share the cut left.
