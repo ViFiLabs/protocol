@@ -161,7 +161,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
     /// @notice The loss passes what the vault's books can absorb, and no live currency has depth left to realize
     error NoLiquidCapacity(uint256 unmet);
-    /// @notice A holder's claim would be cut while a currency is still live; the raise has to close it first
+    /// @notice A holder's claim would be paid ahead of a loss that is past the rent and not written off yet; the
+    /// raise has to close the live currencies and write it off first
     error ForcedRealizationRequired(uint256 pastVaultClaim, uint256 rent);
     /// @notice declareTermination was called on a currency the Guardian has not co-signed
     error NotCosigned(bytes32 id);
@@ -724,6 +725,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
         if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
+        // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable venue
+        // reads at its mark, so the gas floor holds before the read that decides.
+        uint256 reserved = aResU;
+        if (reserved != 0) {
+            AycLib.requireResidualGas(ayc);
+            uint256 drawable = maxDraw();
+            if (drawable < reserved) revert Errors.Core__ManagerFeeWaitsForReservation(drawable, reserved);
+        }
         tU -= amount;
         uint256 friction = _makeDeliverable(amount);
         _bookFriction(friction);

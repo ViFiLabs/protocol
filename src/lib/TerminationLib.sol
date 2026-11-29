@@ -49,10 +49,12 @@ library TerminationLib {
     }
 
     /// @dev Burns fiatAmount of the caller's FT and returns the claim at lockedD, rounded down, times the share
-    /// of the closed currencies' claims custody still covers. The escrow falls by the whole claim. The door
+    /// of the escrow that no loss has cut. The escrow and the cut together fall by the whole claim. The door
     /// checks the currency is terminated, then funds and pays the USDC
     /// @dev Termination leaves the escrow holding the holders' claim rounded up, so floored payouts do not
     /// outrun it; ClaimExceedsEscrow refuses one that would
+    /// @dev The cut is booked by the raise, so a claim reads the venues only to refuse while a loss past the rent
+    /// is still to be booked: a claim paid in full ahead of it would leave the later claims to bear it
     /// @dev Claimed keeps its redemption-token field and emits zero, so the event signature stays stable
     function claimFiat(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -66,24 +68,26 @@ library TerminationLib {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
 
         uint256 claim = Math.mulDiv(fiatAmount, 1e18, c.lockedD) / USDC_TO_WAD;
-        if (claim > c.sU) revert MetaVifi.ClaimExceedsEscrow(claim, c.sU);
+        uint256 owed = c.sU + c.sLossU;
+        if (claim > owed) revert MetaVifi.ClaimExceedsEscrow(claim, owed);
 
-        // Read before the escrow falls, so this claim is among the claims the loss is shared over.
         (uint256 past, uint256 rent, uint256 fiat, bool live) =
             _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
-        usdcOut = claim;
-        if (past > rent) {
-            uint256 uncovered = past - rent; // what the holders' claims absorb, USDC 6 dp
+        if (past > rent && (live || fiat != 0)) {
             // The raise's pulls each round down, two per currency, so a covered loss can leave this much.
-            // Without it, that dust would keep a live currency in front of the holders for good.
+            // Without it, that dust would keep a claim refused for good.
             uint256 roundingTolerance = 2 * currencyIds.length;
-            // A live currency's position equity stands in front of the holders, so the raise closes it first.
-            if (live && uncovered > roundingTolerance) revert MetaVifi.ForcedRealizationRequired(past, rent);
-            usdcOut = uncovered >= fiat ? 0 : Math.mulDiv(claim, fiat - uncovered, fiat);
+            // A live currency's position equity stands in front of the holders, so the raise closes it first. With
+            // every currency closed, a loss past the rent that still leaves claims standing is one the raise has
+            // not booked yet. What is left once the claims are all cut is the loss past every claim: the claims
+            // pay nothing and nobody is refused.
+            if (past - rent > roundingTolerance) revert MetaVifi.ForcedRealizationRequired(past, rent);
         }
+        usdcOut = owed == 0 ? 0 : Math.mulDiv(claim, c.sU, owed);
 
-        // Effect before the burn and the payout. The escrow retires the whole claim.
-        c.sU -= claim;
+        // Effect before the burn and the payout. The claim leaves the escrow and the cut together.
+        c.sU -= usdcOut;
+        c.sLossU -= claim - usdcOut;
 
         c.ft.burn(msg.sender, fiatAmount);
 
@@ -205,9 +209,9 @@ library TerminationLib {
     /// their equity. Returns what was raised, what was not, and the new float for the caller to write back
     /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the loss stays
     /// pending, or the forced termination below closes a currency once the loss passes the equity
-    /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down. unmet is
-    /// what is left past the rent and the holders' claims; with no close due it is what the pools could not
-    /// raise
+    /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down, then the
+    /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
+    /// with no close due it is what the pools could not raise
     function raise(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -244,25 +248,45 @@ library TerminationLib {
         if (closeDue) {
             _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
             // After the closes, so the vault's take is in the float and counts in front of the rent.
-            unmet = _writeDownRent(currencies, currencyIds, ayc, aycMarked, ctx);
+            unmet = _writeDownLoss(currencies, currencyIds, ayc, aycMarked, ctx);
         }
         emit IRealizer.Realized(residual, realized, unmet);
         newAU = ctx.aU;
     }
 
-    /// @dev Writes the Guarantors' rent down by the loss past the vault's books and every position, in
-    /// proportion to each currency's rent, and lowers the venue marks by the same. Returns unmet, USDC 6 dp
-    function _writeDownRent(
+    /// @dev Books the loss past the vault's books and every position: the Guarantors' rent first, then, once no
+    /// currency is live, the closed currencies' claims. Each is cut in proportion to its own book, and the venue
+    /// marks fall by the sum of both cuts. The cut of the claims is final: nothing writes it back. Returns unmet,
+    /// USDC 6 dp
+    function _writeDownLoss(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         DataTypes.AycRegistry storage ayc,
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
     ) private returns (uint256 unmet) {
-        (uint256 past, uint256 rent, uint256 fiat,) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
-        uint256 cut = Math.min(past, rent);
+        (uint256 past, uint256 rent, uint256 fiat, bool live) =
+            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        uint256 rentCut = Math.min(past, rent);
+        uint256 pastRent = past - rentCut;
+        // A live currency's position equity stands in front of the holders, so they are cut only with every
+        // currency closed.
+        uint256 claimsCut = live ? 0 : Math.min(pastRent, fiat);
+        _cutRent(currencies, currencyIds, rentCut, rent);
+        _cutClaims(currencies, currencyIds, claimsCut, fiat);
+        AycLib.lowerWatermarksForRaise(ayc, aycMarked, rentCut + claimsCut);
+        unmet = pastRent > fiat ? pastRent - fiat : 0;
+    }
+
+    /// @dev Moves cut of the rent books to the lost side, in proportion to each currency's rent, which sums to
+    /// rent. Shares round up, so one pass takes the whole cut
+    function _cutRent(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 cut,
+        uint256 rent
+    ) private {
         uint256 remaining = cut;
-        // Shares round up, so one pass takes the whole cut.
         for (uint256 i = 0; i < currencyIds.length && remaining > 0; i++) {
             DataTypes.Currency storage c = currencies[currencyIds[i]];
             uint256 take = Math.min(Math.mulDiv(cut, c.bU, rent, Math.Rounding.Ceil), remaining);
@@ -272,8 +296,26 @@ library TerminationLib {
             remaining -= take;
             emit IRealizer.RentWrittenDown(currencyIds[i], take);
         }
-        AycLib.lowerWatermarksForRaise(ayc, aycMarked, cut);
-        unmet = past - cut > fiat ? past - cut - fiat : 0;
+    }
+
+    /// @dev Moves cut of the closed currencies' claims to the lost side, in proportion to each currency's
+    /// escrow, which sums to fiat. Shares round up, so one pass takes the whole cut
+    function _cutClaims(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 cut,
+        uint256 fiat
+    ) private {
+        uint256 remaining = cut;
+        for (uint256 i = 0; i < currencyIds.length && remaining > 0; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            uint256 take = Math.min(Math.mulDiv(cut, c.sU, fiat, Math.Rounding.Ceil), remaining);
+            if (take == 0) continue;
+            c.sU -= take;
+            c.sLossU += take;
+            remaining -= take;
+            emit IRealizer.ClaimsWrittenDown(currencyIds[i], take);
+        }
     }
 
     /// @dev The loss past the vault's books, the Guarantors' rent and the closed currencies' claims, all USDC

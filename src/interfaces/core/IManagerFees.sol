@@ -15,7 +15,10 @@ interface IManagerFees {
     /// the caller because a call relayed through VifiGovernance.execute arrives from the governance contract
     /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the float bears the
     /// friction. In that case, before each venue it asks, the call
-    /// reverts as a whole if the gas left is below what that venue's capped calls can use
+    /// reverts as a whole if the gas left is below what that venue's capped calls can use. The fees rank behind
+    /// the float reserved for redeemers: while a reservation stands, the call reverts when an unbooked loss
+    /// leaves the float unable to cover it. Before the venue reads that decide this, it reverts as a whole if
+    /// the gas left is below what one read of every venue can use
     /// @param to The recipient, normally the Owner itself. Never zero
     /// @param amount The fees to collect, in USDC 6 dp, at most the booked fees
     function collectManagerFee(address to, uint256 amount) external;
