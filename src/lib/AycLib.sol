@@ -94,8 +94,11 @@ uint256 constant AYC_RETRY_WRITES = 1;
 /// raise's write-down (two passes over every venue) and a read of the impairment residual before a holder's claim
 /// or the rent write-down, each over every venue, and fund before each venue it asks, so a payout that the gas left
 /// cannot carry through the next venue reverts as a whole. Views never refuse. deployIdle, delistAdapter and the listing checks
-/// refuse as a whole when a venue call fails, so a short call there writes nothing. A deposit and a sweep run
-/// with the caller's gas, because only the Allocator and the Curator start them and they can give more.
+/// refuse as a whole when a venue call fails, so a short call there writes nothing, except that a delisting
+/// completes when the sweep reverts with data. A deposit and a sweep run with the caller's gas, because only the
+/// Allocator and the Curator start them and they can give more; a delisting refuses to ask for the sweep with less
+/// than the venue's write cap and a sweep that fails with no data reverts it, so a short call is never read as a
+/// venue that refused.
 /// warnAging reports trusted venues approaching the boundary during every mark
 library AycLib {
     using SafeERC20 for IERC20;
@@ -226,7 +229,8 @@ library AycLib {
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
     /// order. The venue's watermark is zero here, so a later relisting starts with none. Whatever the
-    /// venue still holds is swept to the core after the removal
+    /// venue still holds is swept to the core after the removal. A sweep that fails with revert data does not stop
+    /// the delisting, and the sweep is asked only when the gas left covers the venue's write cap
     function delistAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -241,6 +245,8 @@ library AycLib {
         require(
             principal == 0 && watermark == 0 && live == 0, Errors.AYC__VenueNotEmpty(venue, principal, watermark, live)
         );
+        // The row is deleted below, so the cap the sweep is held to is read first.
+        uint256 sweepGas = registry.params[venue].writeGas;
 
         if (registry.roundingCovered[venue]) {
             registry.roundingLiability -= registry.roundingBound[venue];
@@ -262,11 +268,19 @@ library AycLib {
         emit IAYCRegistry.AdapterDelisted(venue);
 
         // The sweep lands as idle USDC with no basis and no watermark, so it renews no gain allowance.
-        // A venue that cannot redeem reverts the whole delisting.
         IERC20 usdc = _usdc();
         uint256 idleBefore = usdc.balanceOf(address(this));
-        BaseAYCAdapter(venue).sweep(address(this));
-        emit IAYCRegistry.AdapterSwept(venue, usdc.balanceOf(address(this)) - idleBefore);
+        // The sweep runs under this call's gas. Checked here, after the effects, because the gas the sweep
+        // receives is what is left now. Below the cap, a sweep cut short could look like a refusal.
+        _requireGas(sweepGas);
+        try BaseAYCAdapter(venue).sweep(address(this)) {
+            emit IAYCRegistry.AdapterSwept(venue, usdc.balanceOf(address(this)) - idleBefore);
+        } catch (bytes memory reason) {
+            // A call that ran out of gas and a bare revert() both return no data, which says nothing about
+            // the venue. Revert data, even short, is a refusal and the delisting stands.
+            require(reason.length != 0, Errors.AYC__SweepFailedSilently(venue));
+            emit IAYCRegistry.AdapterSweepFailed(venue, bytes4(reason));
+        }
     }
 
     /// @dev Deposits amount into a trusted venue within its cap, leaving at least floor of idle USDC in

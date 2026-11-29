@@ -26,6 +26,13 @@ interface IAYCRegistry {
     /// @param paid The USDC the core received, in USDC 6 dp
     event AdapterSwept(address indexed adapter, uint256 paid);
 
+    /// @notice Emitted when the sweep of a delisted venue reverted and the delisting went through anyway
+    /// @dev Follows AdapterDelisted in the same call, in place of AdapterSwept. What the adapter still holds stays
+    /// in it, and nothing counts it. Monitors should read this event, since the delisting no longer reverts
+    /// @param adapter The venue's adapter
+    /// @param reason The first four bytes of the sweep's revert data, zero-padded when the data is shorter
+    event AdapterSweepFailed(address indexed adapter, bytes4 reason);
+
     /// @notice Emitted when a venue's principal cap is stepped
     /// @param adapter The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp
@@ -103,7 +110,11 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Curator. Reverts unless the venue's principal and watermark are
     /// zero and its valuation reads zero. Value left above the gain ceiling by a full pull, or sent to the
     /// adapter since, is redeemed to the core as idle USDC, with no basis and no watermark, so it renews no
-    /// gain allowance. Reverts, and the venue stays listed, when the venue cannot redeem it
+    /// gain allowance. A venue that cannot redeem it, and reverts with data, does not stop the delisting: the venue
+    /// is delisted, AdapterSweepFailed is emitted and the value stays in the adapter, where nothing counts it.
+    /// Listing the adapter again and delisting it once the venue pays recovers the value. Reverts, with the venue
+    /// still listed, when the gas left before the sweep is below the venue's withdrawal gas cap plus the 1/64 a
+    /// call keeps back, or when the sweep fails with no revert data, as an out-of-gas call does
     /// @param venue The venue's adapter
     function delistAdapter(address venue) external;
 

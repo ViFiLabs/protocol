@@ -81,9 +81,10 @@ contract AYCDelistDustShareTest is ForkFixture {
         assertEq(vault.balanceOf(address(adapter)), 1, "the share unit stays in the vault");
     }
 
-    /// @dev The residual the ruling keeps: shares worth a raw unit are redeemed, so a vault that cannot pay that
-    /// redeem keeps the delisting from going through and the venue stays listed until it can pay again
-    function test_delistAdapter_revertsAndKeepsTheVenueWhenTheVaultRefusesTheRedeem() public {
+    /// @dev Shares worth a raw unit are redeemed, so a vault that cannot pay that redeem fails the sweep. The
+    /// delisting still goes through and the shares stay in the adapter, until a relisting and a second delisting
+    /// redeem them once the vault can pay
+    function test_delistAdapter_delistsAndLeavesTheSharesWhenTheVaultRefusesTheRedeem() public {
         ZeroAssetsRefusingVault vault = new ZeroAssetsRefusingVault(USDC_TOKEN);
         ERC4626Adapter adapter = new ERC4626Adapter(address(meta), Addresses.USDC, address(vault));
         _deployAndEmpty(address(adapter));
@@ -97,15 +98,17 @@ contract AYCDelistDustShareTest is ForkFixture {
             abi.encodeWithSignature("Error(string)", "illiquid")
         );
 
-        vm.expectRevert(bytes("illiquid"));
         meta.delistAdapter(address(adapter));
-        assertEq(meta.adapterCount(), 1, "the venue stays listed");
-        assertEq(vault.balanceOf(address(adapter)), oneRawUnitOfShares, "and keeps its shares");
+        assertEq(meta.adapterCount(), 0, "the venue is delisted");
+        assertEq(vault.balanceOf(address(adapter)), oneRawUnitOfShares, "and the adapter keeps its shares");
 
         vm.clearMockedCalls();
+        meta.listAdapter(
+            address(adapter), DataTypes.AdmissionParams(0, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         meta.delistAdapter(address(adapter));
-        assertEq(meta.adapterCount(), 0, "the delisting goes through once the vault can pay");
-        assertEq(vault.balanceOf(address(adapter)), 0, "and redeems the shares");
+        assertEq(meta.adapterCount(), 0, "the second delisting goes through");
+        assertEq(vault.balanceOf(address(adapter)), 0, "and redeems the shares once the vault can pay");
     }
 
     /// @dev Control on the launch ERC-4626 venue: Morpho Steakhouse Prime delists with the same dust. Its balance is

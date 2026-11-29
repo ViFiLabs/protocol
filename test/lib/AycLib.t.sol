@@ -383,9 +383,10 @@ contract AycLibTest is Test {
         assertEq(asset.balanceOf(address(core)), 207e6);
     }
 
-    /// @dev A venue that cannot redeem keeps the delisting from going through: the row, the order and the
-    /// value are all as they were, and the delisting completes once the venue can pay.
-    function test_delistAdapter_revertsAndKeepsTheVenueWhenTheSweepReverts() public {
+    /// @dev A venue that cannot redeem no longer keeps the delisting from going through: the venue leaves the
+    /// registry and the other venue keeps its place, the value stays in the adapter, and listing the adapter
+    /// again and delisting it once the venue can pay moves the value to the core.
+    function test_delistAdapter_completesAndLeavesTheValueWhenTheSweepReverts() public {
         _list(first, CAP);
         _list(second, CAP);
         core.deployIdle(address(first), CAP);
@@ -393,18 +394,21 @@ contract AycLibTest is Test {
         core.fund(220e6);
         first.setSweepFails(true);
 
-        vm.expectRevert(bytes("FaultyAYCAdapter: cannot sweep"));
         core.delistAdapter(address(first));
 
-        assertEq(core.adapterCount(), 2, "the venue is still listed");
-        assertEq(core.adapters(0), address(first));
-        assertEq(core.admissionParams(address(first)).exposureCap, CAP);
-        assertEq(asset.balanceOf(address(first)), 30e6);
+        assertEq(core.adapterCount(), 1, "the venue is delisted");
+        assertEq(core.adapters(0), address(second), "the other venue keeps its place");
+        assertEq(core.admissionParams(address(first)).exposureCap, 0, "the row is gone");
+        assertEq(asset.balanceOf(address(first)), 30e6, "the value stays in the adapter");
 
         first.setSweepFails(false);
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         core.delistAdapter(address(first));
         assertEq(core.adapterCount(), 1);
-        assertEq(asset.balanceOf(address(first)), 0);
+        assertEq(asset.balanceOf(address(first)), 0, "the second delisting sweeps it");
+        assertEq(asset.balanceOf(address(core)), 250e6, "to the core");
     }
 
     /// @dev The core takes what a short venue pays: the delisting does not revert and no ledger is told

@@ -1,138 +1,201 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
-import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Vm} from "@forge-std/Vm.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
-import {MockFiat} from "src/mocks/MockFiat.sol";
-import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {ForkFixture} from "test/ForkFixture.sol";
 import {PausableRedeemVault} from "test/utils/AdversarialVaults.sol";
-import {aycValueOf, deployableIdleOf} from "test/utils/AycViews.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
+import {DelistVenueFixture} from "test/utils/DelistVenueFixture.sol";
 
-/// @notice The accepted state in which a venue the core has emptied cannot be delisted: its vault refuses
-/// redemptions while the adapter holds shares worth real USDC. Runs on a local chain and needs no RPC. The real
-/// core and the real `ERC4626Adapter` are used, and the venue is emptied through the core's own payout path, so its
-/// basis, watermark and valuation are all zero. Any address can then send the adapter shares. The sweep redeems
-/// them, so while redemptions are off the delisting reverts and the venue stays listed at zero value. The gift
-/// goes to the core at the next delisting that works
-contract AYCDelistBlockedVenueTest is ForkFixture {
-    uint256 internal constant PRINCIPAL = 50_000e6;
-    uint256 internal constant GIFT = 1e6;
-    IERC20 internal constant USDC_TOKEN = IERC20(Addresses.USDC);
+/// @notice A venue the core has emptied whose vault refuses redemptions while the adapter holds shares worth real
+/// USDC. Runs on a local chain and needs no RPC. The real core and the real `ERC4626Adapter` are used, and the venue
+/// is emptied through the core's own payout path, so its basis, watermark and valuation are all zero. Any address can
+/// then send the adapter shares. The sweep cannot redeem them, and a failed sweep no longer stops the delisting: the
+/// venue leaves the registry, `AdapterSweepFailed` names the reason, and the shares stay in the adapter until a
+/// relisting and a second delisting redeem them to the core
+contract AYCDelistBlockedVenueTest is DelistVenueFixture {
+    // The first four bytes of the revert data of `require(cond, "text")`
+    bytes4 internal constant ERROR_STRING = bytes4(keccak256("Error(string)"));
 
-    MetaVifi internal meta;
     PausableRedeemVault internal vault;
     ERC4626Adapter internal adapter;
-    address internal stranger = makeAddr("stranger");
 
     function setUp() public override {
-        _startLocalChain();
-        meta = _deployGovernedCore(RR_MAX);
-        // One address holds every role in the fixture; the core's vault is this contract
-        meta.setVault(address(this));
-        fundUSDC(address(this), PRINCIPAL);
-        USDC_TOKEN.approve(address(meta), type(uint256).max);
-        meta.putFloat(PRINCIPAL);
-
+        _setUpCore();
         vault = new PausableRedeemVault(USDC_TOKEN);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, address(vault));
-
-        // List the venue, deploy the float above the buffer floor and draw the whole counted value back
-        meta.listAdapter(
-            address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
-        );
-        meta.deployIdle(address(adapter), deployableIdleOf(meta));
-        uint256 live = IBaseAYCAdapter(address(adapter)).valuationInUSDC();
-        meta.drawFloat(live + USDC_TOKEN.balanceOf(address(meta)));
-        assertEq(IBaseAYCAdapter(address(adapter)).principal(), 0, "the basis is zero");
-        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark is zero");
-        assertEq(vault.balanceOf(address(adapter)), 0, "the full pull left no share behind");
+        adapter = _emptyVenue(IERC4626(address(vault)));
     }
 
-    /// @dev Stands up what ForkFixture would have read from the Base fork, at the same addresses
-    function _startLocalChain() internal {
-        vm.chainId(Addresses.BASE);
-        vm.warp(1_760_000_000);
-        string[] memory cat = new string[](2);
-        cat[0] = "cat";
-        cat[1] = "lib/v4-periphery/broadcast/01_PoolManager.s.sol/84532/run-latest.json";
-        bytes memory poolManagerInitcode = vm.parseJsonBytes(string(vm.ffi(cat)), ".transactions[0].transaction.input");
-        _runAt(Addresses.POOL_MANAGER, poolManagerInitcode);
-        new DeployPermit2().run();
-        _runAt(Addresses.USDC, type(MockUSDC).creationCode);
-        _runAt(Addresses.CNGN, abi.encodePacked(type(MockFiat).creationCode, abi.encode("cNGN", "cNGN", uint8(6))));
-    }
-
-    /// @dev Runs a constructor at a chosen address
-    function _runAt(address where, bytes memory initcode) internal {
-        vm.etch(where, initcode);
-        (bool ok, bytes memory runtime) = where.call("");
-        require(ok && runtime.length != 0, "constructor reverted");
-        vm.etch(where, runtime);
-    }
-
-    /// @dev Any address deposits `usdc` into the venue and sends the shares to the adapter
-    function _gift(uint256 usdc) internal returns (uint256 shares) {
-        fundUSDC(stranger, usdc);
-        vm.startPrank(stranger);
-        USDC_TOKEN.approve(address(vault), usdc);
-        shares = vault.deposit(usdc, stranger);
-        vault.transfer(address(adapter), shares);
-        vm.stopPrank();
-    }
-
-    function test_delistAdapter_revertsAndKeepsTheVenueWhileItsRedemptionsAreOff() public {
-        _gift(GIFT);
+    /// @dev Cyfrin's case, inverted: the gift to the adapter of an emptied venue no longer stops the delisting
+    /// while the venue's redemptions are off
+    function test_delistAdapter_delistsAPausedVenueAndLeavesTheGiftInTheAdapter() public {
+        _gift(vault, address(adapter), GIFT);
         assertEq(IBaseAYCAdapter(address(adapter)).valuationInUSDC(), 0, "the valuation still reads zero");
         assertGt(vault.previewRedeem(vault.balanceOf(address(adapter))), 0, "the balance is worth USDC");
         vault.setPaused(true);
-
-        vm.expectRevert(bytes("PAUSED"));
-        meta.delistAdapter(address(adapter));
-        assertEq(meta.adapterCount(), 1, "the venue stays listed while it cannot redeem");
-        assertEq(aycValueOf(meta), 0, "and reads zero value");
-        assertEq(vault.balanceOf(address(adapter)), GIFT, "the gift stays in the adapter");
-
-        // The remedy: delist once the venue pays again. The gift goes to the core as idle USDC
-        vault.setPaused(false);
         uint256 idleBefore = USDC_TOKEN.balanceOf(address(meta));
-        meta.delistAdapter(address(adapter));
-        assertEq(meta.adapterCount(), 0, "the delisting goes through once the venue pays");
+
+        vm.recordLogs();
+        _delist(address(adapter));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(meta.adapterCount(), 0, "the venue is delisted although it cannot redeem");
+        assertEq(aycValueOf(meta), 0, "and the registry reads zero");
+        assertEq(vault.balanceOf(address(adapter)), GIFT, "the gift stays in the adapter");
+        assertEq(USDC_TOKEN.balanceOf(address(meta)), idleBefore, "and the core received nothing");
+        (address failed, bytes4 reason) = _sweepFailed(logs);
+        assertEq(failed, address(adapter), "the event names the adapter");
+        assertEq(reason, ERROR_STRING, "and carries the first four bytes of the vault's revert");
+        bytes32[] memory topics = _coreTopics(logs);
+        assertEq(topics.length, 2, "the core emits the delisting and the failed sweep");
+        assertEq(topics[0], DELISTED_TOPIC);
+        assertEq(topics[1], SWEEP_FAILED_TOPIC);
+        assertEq(_count(topics, SWEPT_TOPIC), 0, "a failed sweep does not report a payment");
+    }
+
+    /// @dev The remedy: once the venue pays again, the Curator lists the same adapter at a zero cap and delists it,
+    /// and the sweep redeems the gift to the core as idle USDC
+    function test_delistAdapter_aRelistingAndASecondDelistingRecoverTheGift() public {
+        _gift(vault, address(adapter), GIFT);
+        vault.setPaused(true);
+        _delist(address(adapter));
+        assertEq(vault.balanceOf(address(adapter)), GIFT, "the gift waits in the adapter");
+
+        vault.setPaused(false);
+        _list(address(adapter), _params(0));
+        assertEq(meta.adapterCount(), 1, "the adapter is listed again at a zero cap");
+        assertEq(IBaseAYCAdapter(address(adapter)).valuationInUSDC(), 0, "and counts nothing");
+        uint256 idleBefore = USDC_TOKEN.balanceOf(address(meta));
+        vm.recordLogs();
+        _delist(address(adapter));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(meta.adapterCount(), 0, "the second delisting goes through");
         assertEq(USDC_TOKEN.balanceOf(address(meta)) - idleBefore, GIFT, "and the sweep returns the gift to the core");
+        assertEq(vault.balanceOf(address(adapter)), 0, "no share is left");
+        assertEq(meta.aycMarked(address(adapter)), 0, "no watermark is set");
+        assertEq(IBaseAYCAdapter(address(adapter)).principal(), 0, "and no basis");
+        bytes32[] memory topics = _coreTopics(logs);
+        assertEq(_count(topics, SWEPT_TOPIC), 1, "the payment is reported");
+        assertEq(_count(topics, SWEEP_FAILED_TOPIC), 0, "and nothing failed");
     }
 
     /// @dev Control: the same state with redemptions open delists and sweeps the gift to the core
     function test_delistAdapter_delistsAndSweepsTheGiftWhileTheVenueCanRedeem() public {
-        _gift(GIFT);
+        _gift(vault, address(adapter), GIFT);
         uint256 idleBefore = USDC_TOKEN.balanceOf(address(meta));
-        meta.delistAdapter(address(adapter));
+        vm.recordLogs();
+        _delist(address(adapter));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
         assertEq(meta.adapterCount(), 0, "the delisting went through");
         assertEq(USDC_TOKEN.balanceOf(address(meta)) - idleBefore, GIFT, "and the sweep returned the gift");
+        bytes32[] memory topics = _coreTopics(logs);
+        assertEq(_count(topics, SWEPT_TOPIC), 1, "the payment is reported");
+        assertEq(_count(topics, SWEEP_FAILED_TOPIC), 0, "and nothing failed");
     }
 
     /// @dev A venue with redemptions off and no gift delists, since the sweep has nothing to redeem
     function test_delistAdapter_delistsAPausedVenueThatHoldsNoShares() public {
         vault.setPaused(true);
-        meta.delistAdapter(address(adapter));
+        vm.recordLogs();
+        _delist(address(adapter));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
         assertEq(meta.adapterCount(), 0, "the paused venue delists");
+        bytes32[] memory topics = _coreTopics(logs);
+        assertEq(_count(topics, SWEPT_TOPIC), 1, "the sweep paid nothing");
+        assertEq(_count(topics, SWEEP_FAILED_TOPIC), 0, "and did not fail");
     }
 
-    /// @dev One share unit worth one raw USDC unit is enough to block, so the block costs the sender gas only
-    function test_delistAdapter_aGiftOfOneRawUnitBlocksAPausedVenue() public {
-        uint256 shares = _gift(1);
+    /// @dev One share unit worth one raw USDC unit used to be enough to block, so the grief cost the sender gas
+    /// only. It now delists, and the unit stays in the adapter
+    function test_delistAdapter_aGiftOfOneRawUnitDoesNotBlockAPausedVenue() public {
+        uint256 shares = _gift(vault, address(adapter), 1);
         assertEq(shares, 1, "one share unit");
         assertEq(vault.previewRedeem(shares), 1, "worth one raw USDC unit");
         vault.setPaused(true);
 
-        vm.expectRevert(bytes("PAUSED"));
-        meta.delistAdapter(address(adapter));
-        assertEq(meta.adapterCount(), 1, "the venue stays listed");
+        _delist(address(adapter));
+        assertEq(meta.adapterCount(), 0, "the venue is delisted");
+        assertEq(vault.balanceOf(address(adapter)), 1, "and the unit stays in the adapter");
+    }
+}
+
+/// @notice The same state through the Curator's real delay. Every test above runs again with each Curator door
+/// scheduled and executed after the delay, and one more counts what the recovery of a gift costs the Curator
+contract AYCDelistBlockedVenueDelayedTest is AYCDelistBlockedVenueTest {
+    uint32 internal constant CURATOR_DELAY = 2 days;
+
+    address internal curator = makeAddr("curator");
+    uint256 internal delayedOperations;
+
+    function _deployCore() internal override returns (MetaVifi core) {
+        governance = new VifiGovernance(
+            VifiGovernance.Appointment({
+                admin: address(this),
+                owner: address(this),
+                curator: curator,
+                allocator: address(this),
+                guardian: address(this)
+            }),
+            VifiGovernance.Delays({curator: CURATOR_DELAY, grant: CURATOR_DELAY}),
+            1 days
+        );
+        core = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
+        );
+        governance.bindMetaVifi(address(core));
+    }
+
+    function _list(address venue, DataTypes.AdmissionParams memory params) internal override {
+        _asCurator(abi.encodeCall(MetaVifi.listAdapter, (venue, params)));
+    }
+
+    function _delist(address venue) internal override {
+        _asCurator(abi.encodeCall(MetaVifi.delistAdapter, (venue)));
+    }
+
+    function _asCurator(bytes memory data) internal {
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+        vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+        delayedOperations++;
+    }
+
+    /// @dev After the delisting that left the gift behind, the recovery is two Curator operations, a listing and a
+    /// delisting, each after the delay
+    function test_delistAdapter_recoveringAGiftTakesTwoDelayedCuratorOperations() public {
+        _gift(vault, address(adapter), GIFT);
+        vault.setPaused(true);
+        _delist(address(adapter));
+        vault.setPaused(false);
+        uint256 operationsBefore = delayedOperations;
+        uint256 startedAt = vm.getBlockTimestamp();
+        uint256 idleBefore = USDC_TOKEN.balanceOf(address(meta));
+
+        _list(address(adapter), _params(0));
+        _delist(address(adapter));
+
+        assertEq(delayedOperations - operationsBefore, 2, "a listing and a delisting");
+        assertEq(vm.getBlockTimestamp() - startedAt, 2 * CURATOR_DELAY, "each after the delay");
+        assertEq(USDC_TOKEN.balanceOf(address(meta)) - idleBefore, GIFT, "and the core holds the gift");
+        assertEq(meta.adapterCount(), 0);
     }
 }
