@@ -65,11 +65,12 @@ interface ITerminator {
 
     /// @notice Burns fiatAmount of a terminated currency's FT and pays the caller in USDC
     /// @dev Only after termination, at the rate locked at termination. A loss past the Vault's books, every
-    /// position and the Guarantors' rent is written off the holders' claims when the raise runs, so every claim
-    /// is paid the same share of its value, whenever it is made. Reverts while such a loss stands that the
-    /// raise has not written off yet; realizeForLoss does it. Before it reads the venues for that check, and
-    /// before each venue it pays from when idle USDC does not cover the payment, the call reverts as a whole
-    /// if the gas left is below what that read or that venue's capped calls can use
+    /// position and the Guarantors' rent is written off the holders' claims when the raise runs. Claims made
+    /// between two such write-offs are paid the same share of their value. Reverts while such a loss stands
+    /// that the raise has not written off yet: realizeForLoss writes it off once a close is due, and until then
+    /// the claim waits for a later mark to place the loss or for the venue to recover. Before it reads the
+    /// venues for that check, and before each venue it pays from when idle USDC does not cover the payment,
+    /// the call reverts as a whole if the gas left is below what that read or that venue's capped calls can use
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
     /// @return usdcOut The amount paid, in USDC 6 dp, which can be below the claim at the locked rate
