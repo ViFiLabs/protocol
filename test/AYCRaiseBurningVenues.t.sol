@@ -7,6 +7,8 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
@@ -27,6 +29,8 @@ contract AYCRaiseBurningVenuesTest is ForcedTerminationFixture {
     uint256 internal constant BURNERS = 3;
     // The calls of one read of a venue's value, and the frames below the floor check of the residual read
     uint256 internal constant VALUE_READS = 3;
+    // The vault's share of a fee, so that the Guarantors keep the rest
+    uint256 internal constant GUARANTOR_SHARE_ALPHA_BPS = 6_000;
 
     GasScriptedVenue internal big;
     GasScriptedVenue[] internal burners;
@@ -133,6 +137,65 @@ contract AYCRaiseBurningVenuesTest is ForcedTerminationFixture {
         (ok,) = address(meta).call{gas: TX_GAS}(abi.encodeCall(meta.claimFiat, (id, holderFiat)));
         assertTrue(ok, "the same claim is paid with the gas to read every burner");
         assertEq(meta.currency(id).ft.balanceOf(holder), 0, "and burns the holder's FT");
+    }
+
+    /// @dev A Guarantor's rent claim reads every venue to see whether a loss is waiting for the raise, so it has the
+    /// same floor as a holder's claim, and the reads come before the hook settles the rent. Below it the claim
+    /// reverts as a whole and settles nothing; above it the same claim is paid
+    function test_claimRent_belowTheResidualFloorRevertsAsAWhole() public {
+        bytes32 rentId = _openWithRent();
+        _burn();
+        uint256 budget = VALUE_READS * (ADAPTER_READ + (BURNERS + 1) * LIGHT_READ);
+        uint256 required = _ceil64(_ceil64(budget));
+        ssAMMHook hook = ssAMMHook(address(meta.currency(rentId).ssammKey.hooks));
+        uint256 owed = hook.claimableRent(issuer);
+        assertGt(owed, 0, "not vacuous: the Guarantor is owed rent");
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(issuer);
+
+        (bool ok, bytes memory ret) =
+            address(meta).call{gas: required - 400_000}(abi.encodeCall(meta.claimRent, (rentId, issuer)));
+        assertFalse(ok, "a claim below the floor reverts");
+        assertEq(bytes4(ret), Errors.AYC__GasBelowFloor.selector, "with the floor's error");
+        (, uint256 reported) = abi.decode(_args(ret), (uint256, uint256));
+        assertEq(reported, required, "which reports the floor of one read of every venue and one more frame");
+        assertEq(hook.claimableRent(issuer), owed, "and settles nothing");
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer), usdcBefore, "nor pays");
+
+        (ok,) = address(meta).call{gas: TX_GAS}(abi.encodeCall(meta.claimRent, (rentId, issuer)));
+        assertTrue(ok, "the same claim is paid with the gas to read every burner");
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer) - usdcBefore, owed, "and pays the rent");
+    }
+
+    /// @dev A fourth currency whose fee is not all the vault's, with one expansion in it: the fixture's currencies
+    /// give the Guarantors no share, so none of them has rent to claim
+    function _openWithRent() internal returns (bytes32 rentId) {
+        fundUSDC(lp, PROVISION + PAD);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), PROVISION + PAD);
+        vault.deposit(PROVISION + PAD, lp);
+        vm.stopPrank();
+        rentId = _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: "RNT",
+                rwaFiat: Addresses.CNGN,
+                rateSource: _gateFor("RNT"),
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                gamma: FEE_20_BPS,
+                thetaMin: THETA_MIN,
+                alphaBps: GUARANTOR_SHARE_ALPHA_BPS,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+        fundUSDC(address(router), HOLDER_MINT);
+        router.expansion(rentId, HOLDER_MINT, holder);
     }
 
     function _ceil64(uint256 x) internal pure returns (uint256) {

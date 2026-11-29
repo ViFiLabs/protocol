@@ -18,6 +18,7 @@ library Errors {
     error Core__OtcNeedsFee();
     error Core__DeprecatedSelector();
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
+    error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
 
     error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
 

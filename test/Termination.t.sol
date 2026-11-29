@@ -1427,6 +1427,411 @@ contract TerminationTest is ForkFixture {
         assertGt(meta.claimRent(id, issuer), 0, "residual rent unreachable");
     }
 
+    /*  the rent claim waits for the raise that books a loss  */
+
+    bytes4 internal constant RENT_WAITS = bytes4(keccak256("Core__RentWaitsForWriteDown(uint256)"));
+    // The rounding the gate allows: two raw units for each registered currency, and one is registered here.
+    uint256 internal constant ONE_CURRENCY_TOLERANCE = 2;
+
+    /// @dev The issuer claims the rent of `id` and the rent gate refuses it. `expected` is the whole revert, or empty
+    /// to check the gate's selector alone. Nothing is left armed when the claim is paid instead
+    function _rentClaimWaits(bytes32 id, bytes memory expected) internal {
+        (bool ok, bytes memory ret) = address(meta).call(abi.encodeCall(meta.claimRent, (id, issuer)));
+        assertFalse(ok, "the rent claim waits");
+        if (expected.length == 0) assertEq(bytes4(ret), RENT_WAITS, "with the rent gate's error");
+        else assertEq(ret, expected, "with the rent gate's error and the loss it waits for");
+    }
+
+    /// @dev THE GATE'S EDGE, ON BOTH SIDES. A loss exactly at the Vault claim, and one up to the rounding tolerance
+    /// past it, leave the rent claim open. One unit more refuses it, and the refusal names the loss past the Vault
+    /// claim. The residual is set exactly, so the argument of the refusal is the loss itself.
+    /// @dev Killed by: gating on any loss past the Vault claim (the tolerance case is refused); dropping the
+    /// tolerance (the same); gating on a loss past the rent (the unit past the tolerance is paid).
+    function test_claimRent_waitsExactlyOneUnitPastTheRoundingToleranceBeyondTheVaultClaim() public {
+        (bytes32 id,,) = _terminatedWithHolder();
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(id);
+        uint256 front = _vaultClaim(ids);
+        uint256 claimable = ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(claimable, ONE_CURRENCY_TOLERANCE + 1, "not vacuous: the Guarantor is owed rent");
+        assertGt(_rent(ids), 0, "and rent stands");
+
+        uint256 snap = vm.snapshotState();
+        _impairTo(front, ids);
+        assertEq(meta.claimRent(id, issuer), claimable, "a loss exactly at the Vault claim leaves the claim open");
+
+        vm.revertToState(snap);
+        _impairTo(front + ONE_CURRENCY_TOLERANCE, ids);
+        assertEq(meta.claimRent(id, issuer), claimable, "so does a loss at the rounding tolerance past it");
+
+        vm.revertToState(snap);
+        _impairTo(front + ONE_CURRENCY_TOLERANCE + 1, ids);
+        _rentClaimWaits(id, abi.encodeWithSelector(RENT_WAITS, ONE_CURRENCY_TOLERANCE + 1));
+    }
+
+    /// @dev A LOSS INSIDE THE RENT WAITS FOR THE RAISE, AND THE CLAIM IS THEN PAID THE SHARE THE CUT LEFT. The loss is
+    /// half the rent book, past the Vault claim, with every currency closed: a claim paid now would leave the other
+    /// Guarantors to bear the cut. The raise cuts that half off the book, and the claim is paid its rent times the
+    /// share the book kept.
+    /// @dev Killed by: a rent claim that reads no loss (paid in full, the cut then moves to the others); gating on
+    /// a loss past the whole rent (the claim is paid ahead of the cut).
+    function test_claimRent_aLossInsideTheRentWaitsForTheRaiseAndIsThenPaidTheShareTheCutLeft() public {
+        (bytes32 id,,) = _terminatedWithHolder();
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(id);
+        uint256 loss = _rent(ids) / 2;
+        assertGt(loss, ONE_CURRENCY_TOLERANCE, "not vacuous: the loss is past the rounding tolerance");
+        _impairTo(_vaultClaim(ids) + loss, ids);
+
+        _rentClaimWaits(id, abi.encodeWithSelector(RENT_WAITS, loss));
+
+        keeper.realizeForLoss();
+        DataTypes.Currency memory c = meta.currency(id);
+        assertEq(c.bLossU, loss, "the raise cut the loss off the rent book");
+        assertEq(c.sLossU, 0, "and nothing off the holders");
+        uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
+        assertGt(owed, 0, "not vacuous: the Guarantor is owed rent");
+        uint256 paid = meta.claimRent(id, issuer);
+        assertEq(paid, Math.mulDiv(owed, c.bU, c.bU + c.bLossU), "the claim is paid the share the book kept");
+        assertLt(paid, owed, "which is less than the Guarantor earned");
+        assertGt(paid, 0, "and more than nothing");
+    }
+
+    /// @dev NO RENT, NO REFUSAL. After a cut that took the whole rent a second loss stands unbooked, and a holder's
+    /// claim is refused for it, but there is no rent for a raise to cut, so the rent claim is paid its share, which
+    /// is nothing, and retires what is owed from the cut.
+    /// @dev Killed by: gating on the loss alone (the rent claim is refused with no rent to protect).
+    function test_claimRent_isNotRefusedWithNoRentLeftToCut() public {
+        (bytes32 id,,, address second, uint256 fiatSecond) = _twoHoldersPastTheRent();
+        bytes32[] memory ids = _ids(id);
+        DataTypes.Currency memory c = meta.currency(id);
+        assertEq(c.bU, 0, "not vacuous: the rent book is empty");
+        assertGt(c.bLossU, 0, "and the cut stands");
+
+        _loseVenueShares(5e6, ids);
+        vm.prank(second);
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.claimFiat(id, fiatSecond);
+
+        uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
+        assertGt(owed, 0, "not vacuous: the Guarantor is owed rent");
+        assertEq(meta.claimRent(id, issuer), 0, "a loss stands unbooked, and the rent claim is paid the share, nothing");
+        assertEq(meta.currency(id).bLossU, c.bLossU - Math.min(owed, c.bLossU), "and retires what it was owed");
+    }
+
+    /// @dev A LOSS THE LIVE POSITIONS CAN RAISE WAITS FOR THE RAISE, AND THE RAISE CUTS NO RENT. A loss past the Vault
+    /// claim that a live sibling's pools raise at once leaves the rent whole, so after the raise the refusal is gone and
+    /// the claim is paid in full.
+    /// @dev Killed by: cutting the rent while a live position still stands in front of it (the claim is paid less);
+    /// lifting the refusal only when the rent is cut (the claim stays refused after the raise).
+    function test_claimRent_aLossTheLivePositionsCanRaiseWaitsForTheRaiseAndCutsNoRent() public {
+        (bytes32 dead,,) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(dead, live);
+        uint256 rent = _rent(ids);
+        uint256 claimable = ssAMMHook(address(meta.currency(dead).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(claimable, 0, "not vacuous: the Guarantor is owed rent");
+        assertGt(_capacityTotal(), 0, "and the live sibling has depth to realize");
+        _loseVenueShares(_vaultClaim(ids) + rent + SHORTFALL, ids);
+
+        _rentClaimWaits(dead, "");
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(live).terminated, "the positions covered the loss: nothing closes");
+        assertEq(_rent(ids), rent, "and no rent is cut");
+        assertEq(meta.claimRent(dead, issuer), claimable, "the claim is paid in full");
+    }
+
+    /// @dev A LOSS THE LIVE CURRENCIES' EQUITY COVERS IS PENDING: the raise closes nothing and cuts nothing, so the
+    /// rent claim stays refused. A deeper loss that makes the close due is booked by the next marks, and the claim
+    /// then goes through. So does a venue recovery, with the rent paid in full since nothing was cut.
+    /// @dev Killed by: cutting the rent while the close is not due (the refusal clears with the loss unbooked);
+    /// lifting the refusal on the raise alone (the claim is paid with the loss pending).
+    function test_claimRent_staysRefusedWhileALossInsideTheEquityIsPendingUntilADeeperLossOrARecovery() public {
+        (bytes32 dead,,) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(dead, live);
+        uint256 claimable = ssAMMHook(address(meta.currency(dead).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(claimable, 0, "not vacuous: the Guarantor is owed rent");
+        _loseVenueShares(_closeCeiling() - 1e6, ids);
+
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(live).terminated, "the loss is inside the equity: nothing closes");
+        assertGt(_rent(ids), 0, "and rent stands");
+        _rentClaimWaits(dead, "");
+
+        uint256 snap = vm.snapshotState();
+        _loseVenueShares(_vaultClaim(ids) + _rent(ids) + SHORTFALL, ids);
+        keeper.markYield();
+        keeper.markYield();
+        assertTrue(meta.currency(live).terminated, "the deeper loss closed the sibling");
+        assertEq(_rent(ids), 0, "and cut the rent whole");
+        assertEq(meta.claimRent(dead, issuer), 0, "the claim goes through, and the cut left it no share");
+
+        vm.revertToState(snap);
+        _loseVenueShares(0, ids);
+        assertEq(meta.claimRent(dead, issuer), claimable, "after a recovery the claim is paid in full");
+    }
+
+    /*  the tolerance edge of both claim gates  */
+
+    /// @dev THE RENT GATE'S TOLERANCE GROWS WITH THE REGISTRY: two raw units for each registered currency, so with a
+    /// live sibling beside the closed currency a loss of exactly four raw units past the Vault claim leaves the claim
+    /// open, and five refuses it with the loss in the error.
+    /// @dev Killed by: a flat tolerance of two (the loss of four is refused).
+    function test_claimRent_theToleranceIsTwoRawUnitsForEachRegisteredCurrency() public {
+        (bytes32 dead,,) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(dead, live);
+        uint256 tolerance = ONE_CURRENCY_TOLERANCE * ids.length;
+        uint256 front = _vaultClaim(ids);
+        uint256 claimable = ssAMMHook(address(meta.currency(dead).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(claimable, 0, "not vacuous: the Guarantor is owed rent");
+
+        uint256 snap = vm.snapshotState();
+        _impairTo(front + tolerance, ids);
+        assertEq(
+            meta.claimRent(dead, issuer), claimable, "a loss at the tolerance of two currencies leaves the claim open"
+        );
+
+        vm.revertToState(snap);
+        _impairTo(front + tolerance + 1, ids);
+        _rentClaimWaits(dead, abi.encodeWithSelector(RENT_WAITS, tolerance + 1));
+    }
+
+    /// @dev THE HOLDERS' GATE HAS THE SAME EDGE ON THE LOSS PAST THE RENT: with every currency closed, a loss that
+    /// passes the rent by exactly two raw units is paid in full, and by three is refused with the loss and the rent in
+    /// the error.
+    /// @dev Killed by: a tolerance of one more than the gate allows (the loss that passes the rent by three is paid);
+    /// one of one less (the loss that passes it by two is refused).
+    function test_claimFiat_theToleranceEdgeIsTwoRawUnitsPastTheRent() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(id);
+        uint256 rent = _rent(ids);
+        uint256 front = _vaultClaim(ids);
+        uint256 claim = Math.mulDiv(fiat, 1e18, meta.currency(id).lockedD) / USDC_TO_WAD;
+        assertGt(rent, 0, "not vacuous: rent stands in front of the holders");
+
+        uint256 snap = vm.snapshotState();
+        _impairTo(front + rent + ONE_CURRENCY_TOLERANCE, ids);
+        vm.prank(holder);
+        assertEq(meta.claimFiat(id, fiat), claim, "a loss two units past the rent leaves the claim open");
+
+        vm.revertToState(snap);
+        _impairTo(front + rent + ONE_CURRENCY_TOLERANCE + 1, ids);
+        vm.prank(holder);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, rent + ONE_CURRENCY_TOLERANCE + 1, rent)
+        );
+        meta.claimFiat(id, fiat);
+    }
+
+    /*  the levers that end a pending loss  */
+
+    struct Pending {
+        bytes32 dead;
+        bytes32 live;
+        address holder;
+        uint256 fiat;
+        bytes32[] ids;
+    }
+
+    /// @dev A closed currency with a holder and a live sibling, with every idle dollar at the venue
+    function _pendingFixture() internal returns (Pending memory p) {
+        (p.dead, p.holder, p.fiat) = _terminatedWithHolder();
+        p.live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        p.ids = _ids(p.dead, p.live);
+    }
+
+    /// @dev The venue loses until `residual` stands unbooked, and the raise runs: the sibling's equity covers the loss
+    /// and its pools cannot raise it, so nothing closes and nobody is cut
+    function _makePending(Pending memory p, uint256 residual) internal {
+        _loseVenueShares(residual, p.ids);
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(p.live).terminated, "the loss is inside the equity: nothing closes");
+        assertEq(_rent(p.ids), meta.currency(p.dead).bU + meta.currency(p.live).bU, "the rent book is whole");
+        assertEq(_sLoss(p.ids), 0, "and so are the holders' claims");
+    }
+
+    /// @dev The smallest pending loss the fixture reaches that still passes the rent: one USDC past the capacity and the
+    /// rent. Both claims wait, with the loss past the Vault claim returned
+    function _smallPendingLoss() internal returns (Pending memory p, uint256 past) {
+        p = _pendingFixture();
+        _makePending(p, _vaultClaim(p.ids) + _capacityTotal() + _rent(p.ids) + 1e6);
+        past = _pastTheVaultClaim(p.ids);
+        assertGt(past, _rent(p.ids) + ONE_CURRENCY_TOLERANCE * p.ids.length, "not vacuous: the loss is past the rent");
+        vm.prank(p.holder);
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.claimFiat(p.dead, p.fiat);
+        _rentClaimWaits(p.dead, "");
+    }
+
+    /// @dev What the unbooked loss stands at past the Vault claim, from the books and the venue
+    function _pastTheVaultClaim(bytes32[] memory ids) internal view returns (uint256) {
+        uint256 unbooked = _mU(ids) > _valueAum() ? _mU(ids) - _valueAum() : 0;
+        uint256 front = _vaultClaim(ids);
+        return unbooked > front ? unbooked - front : 0;
+    }
+
+    /// @dev Every book a transfer of USDC must leave alone
+    function _books(Pending memory p) internal view returns (bytes32) {
+        DataTypes.Currency memory d = meta.currency(p.dead);
+        DataTypes.Currency memory l = meta.currency(p.live);
+        return keccak256(
+            abi.encode(
+                meta.aU(),
+                meta.aResU(),
+                meta.tU(),
+                [d.bU, d.bLossU, d.sU, d.sLossU, d.hU, d.qU],
+                [l.bU, l.bLossU, l.sU, l.sLossU, l.hU, l.qU],
+                d.terminated,
+                l.terminated
+            )
+        );
+    }
+
+    function _topUp(uint256 amount) internal {
+        fundUSDC(address(this), amount);
+        IERC20(Addresses.USDC).transfer(address(meta), amount);
+    }
+
+    /// @dev Both claims of the closed currency are paid in full: the holder's claim at the locked rate, and the rent the
+    /// Guarantor is owed
+    function _bothClaimsPayInFull(Pending memory p) internal {
+        uint256 claim = Math.mulDiv(p.fiat, 1e18, meta.currency(p.dead).lockedD) / USDC_TO_WAD;
+        uint256 owed = ssAMMHook(address(meta.currency(p.dead).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(owed, 0, "not vacuous: the Guarantor is owed rent");
+        assertEq(_claimAll(p.dead, p.holder, p.fiat), claim, "the holder is paid the whole claim");
+        assertEq(meta.claimRent(p.dead, issuer), owed, "and the Guarantor the whole rent");
+    }
+
+    /// @dev LEVER ONE, A TOP-UP. Plain USDC sent to the core counts as backing, with no call and no book written. A
+    /// transfer of the loss past the Vault claim ends the wait, and so does one that leaves the rent gate's tolerance.
+    /// One unit more leaves the rent claim waiting. The next mark books no yield: the Vault's float and the live
+    /// currency's hub, fee book and headroom absorb the rest of the loss, nobody is cut, and the books end tight, so the
+    /// top-up backs the claims the cut would have taken. The sender is not paid back.
+    /// @dev Killed by: the gate off (the claims are paid while the loss is pending); a flat tolerance (the top-up that
+    /// leaves four units is refused).
+    function test_topUp_plainUsdcEndsAPendingLossAndBooksNoYield() public {
+        (Pending memory p, uint256 past) = _smallPendingLoss();
+        bytes32 books = _books(p);
+        uint256 deadEscrow = meta.currency(p.dead).sU;
+        uint256 tolerance = ONE_CURRENCY_TOLERANCE * p.ids.length;
+        uint256 snap = vm.snapshotState();
+
+        // The whole loss past the Vault claim: both claims are paid, before and after a mark.
+        _topUp(past);
+        assertEq(_books(p), books, "the transfer wrote no book");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)), 0, "and the sender holds nothing of it");
+        assertEq(_pastTheVaultClaim(p.ids), 0, "nothing is past the Vault claim now");
+        uint256 snapPaid = vm.snapshotState();
+        _bothClaimsPayInFull(p);
+
+        vm.revertToState(snapPaid);
+        uint256 yield_ = keeper.markYield();
+        assertEq(yield_, 0, "the mark books no yield");
+        assertFalse(meta.currency(p.live).terminated, "and closes nothing");
+        assertEq(meta.aU(), 0, "the Vault's float took its part of the loss");
+        assertEq(meta.currency(p.live).hU + meta.currency(p.live).qU, 0, "and so did the live hub and fee book");
+        assertEq(_sLoss(p.ids), 0, "nobody is cut");
+        assertEq(meta.currency(p.dead).sU, deadEscrow, "the closed currency's escrow is untouched");
+        assertLe(
+            _valueAum() > _mU(p.ids) ? _valueAum() - _mU(p.ids) : 0,
+            ONE_CURRENCY_TOLERANCE,
+            "no slack is left: the top-up backs the claims"
+        );
+        assertLe(
+            _mU(p.ids) > _valueAum() ? _mU(p.ids) - _valueAum() : 0, ONE_CURRENCY_TOLERANCE, "and nothing is unbooked"
+        );
+        _bothClaimsPayInFull(p);
+
+        // Leaving exactly the tolerance: both claims are paid.
+        vm.revertToState(snap);
+        _topUp(past - tolerance);
+        assertEq(_pastTheVaultClaim(p.ids), tolerance, "the loss left is the tolerance");
+        _bothClaimsPayInFull(p);
+
+        // One unit more: the rent claim waits with that loss in the error, and the holder's claim is paid, since the
+        // loss is within the rent.
+        vm.revertToState(snap);
+        _topUp(past - tolerance - 1);
+        _rentClaimWaits(p.dead, abi.encodeWithSelector(RENT_WAITS, tolerance + 1));
+        uint256 claim = Math.mulDiv(p.fiat, 1e18, meta.currency(p.dead).lockedD) / USDC_TO_WAD;
+        assertEq(_claimAll(p.dead, p.holder, p.fiat), claim, "the holder is paid: the loss is inside the rent");
+    }
+
+    /// @dev LEVER TWO, A GOVERNANCE CLOSE, FOR A LOSS THE REALIZED EQUITY COVERS. The Guardian co-signs and a Curator
+    /// declares the live currency closed. The close marks the ledger, takes the Vault's share of the live currency and
+    /// leaves nothing past the Vault claim. Both claims then pay in full at once, with no raise run, and a later mark
+    /// cuts nobody: the loss is spent from the float.
+    /// @dev Killed by: the gate off (the claims are paid while the loss is pending).
+    function test_governanceClose_aLossTheTakeCoversCutsNobodyAndBothClaimsPayAtOnce() public {
+        (Pending memory p, uint256 past) = _smallPendingLoss();
+        _declare(p.live);
+        assertTrue(meta.currency(p.live).terminated, "the close closed the live currency");
+        assertLe(
+            _pastTheVaultClaim(p.ids), ONE_CURRENCY_TOLERANCE * p.ids.length, "nothing is left past the Vault claim"
+        );
+        assertEq(_sLoss(p.ids), 0, "nobody is cut");
+        uint256 snap = vm.snapshotState();
+
+        _bothClaimsPayInFull(p);
+
+        vm.revertToState(snap);
+        uint256 floatBefore = meta.aU();
+        keeper.markYield();
+        assertEq(_sLoss(p.ids), 0, "a later mark cuts no holder");
+        assertEq(meta.currency(p.dead).bLossU + meta.currency(p.live).bLossU, 0, "and no Guarantor");
+        assertApproxEqAbs(floatBefore - meta.aU(), past, CLAIM_DUST, "the float spent the loss");
+        _bothClaimsPayInFull(p);
+    }
+
+    /// @dev LEVER TWO, FOR A LOSS THE REALIZED EQUITY DOES NOT COVER. The close leaves a loss past the rent, and both
+    /// claims still wait. The next `markYield` or `realizeForLoss` cuts the rent whole and then the holders, and after
+    /// it the holder is paid `claim * sU / (sU + sLossU)` and the Guarantor its rent times the share the book kept.
+    /// @dev Killed by: the gate off (the claims are paid before the raise).
+    function test_governanceClose_aLossTheTakeDoesNotCoverKeepsTheClaimsWaitingUntilTheNextRaiseCutsThem() public {
+        Pending memory p = _pendingFixture();
+        _makePending(p, _closeCeiling() - 1e6);
+        _declare(p.live);
+        assertTrue(meta.currency(p.live).terminated, "the close closed the live currency");
+        uint256 left = _pastTheVaultClaim(p.ids);
+        uint256 rent = _rent(p.ids);
+        assertGt(
+            left, rent + ONE_CURRENCY_TOLERANCE * p.ids.length, "not vacuous: the close leaves a loss past the rent"
+        );
+        assertEq(_sLoss(p.ids), 0, "and cuts nobody");
+
+        vm.prank(p.holder);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, left, rent));
+        meta.claimFiat(p.dead, p.fiat);
+        _rentClaimWaits(p.dead, abi.encodeWithSelector(RENT_WAITS, left));
+        uint256 snap = vm.snapshotState();
+
+        keeper.markYield();
+        uint256 cut = _sLoss(p.ids);
+        _afterTheRaiseTheClaimsPayTheShareTheCutLeft(p, left, rent);
+
+        vm.revertToState(snap);
+        keeper.realizeForLoss();
+        assertEq(_sLoss(p.ids), cut, "realizeForLoss books the same cut");
+        _afterTheRaiseTheClaimsPayTheShareTheCutLeft(p, left, rent);
+    }
+
+    function _afterTheRaiseTheClaimsPayTheShareTheCutLeft(Pending memory p, uint256 left, uint256 rent) internal {
+        assertEq(_rent(p.ids), 0, "the rent is cut whole");
+        assertApproxEqAbs(_sLoss(p.ids), left - rent, CLAIM_DUST, "and the holders are cut what is left past it");
+        DataTypes.Currency memory c = meta.currency(p.dead);
+        uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
+        uint256 expected = _expectedPay(p.dead, p.fiat);
+        assertEq(_claimAndCheckTheEscrow(p.dead, p.holder, p.fiat), expected, "the holder's share");
+        assertEq(meta.claimRent(p.dead, issuer), Math.mulDiv(owed, c.bU, c.bU + c.bLossU), "and the rent share");
+    }
+
     /// @dev THE RENT CHECKPOINT'S COST ON THE LIQUIDITY PATH, MEASURED RATHER THAN ESTIMATED. Every
     /// share change now staticcalls the core for `a_B` and writes the holder's debt, which is the
     /// one write no correct accumulator can avoid -- the cheaper shapes are the ones that

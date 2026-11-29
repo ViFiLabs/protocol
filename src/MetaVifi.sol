@@ -978,7 +978,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IRent
     function claimRent(bytes32 id, address holder) external nonReentrant whenNotPaused(id) returns (uint256 usdcOut) {
-        usdcOut = TerminationLib.claimRent(currencies, id, holder);
+        usdcOut = TerminationLib.claimRent(currencies, currencyIds, ayc, aycMarked, _coreContext(), id, holder);
         _bookFriction(_makeDeliverable(usdcOut));
         usdc.safeTransfer(holder, usdcOut);
     }

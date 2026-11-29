@@ -37,6 +37,7 @@ abstract contract HolderCutFixture is ForkFixture {
     uint256 internal constant CUT_ROUNDING = 3;
     uint256 internal constant HALF_YEAR = 180 days;
     bytes4 internal constant PURSE_WAITS = bytes4(keccak256("Core__ManagerFeeWaitsForReservation(uint256,uint256)"));
+    bytes4 internal constant RENT_WAITS = bytes4(keccak256("Core__RentWaitsForWriteDown(uint256)"));
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
@@ -229,6 +230,20 @@ abstract contract HolderCutFixture is ForkFixture {
     function _claimRent() internal returns (uint256 owed, uint256 paid) {
         owed = ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer);
         paid = meta.claimRent(id, issuer);
+    }
+
+    /// @dev The issuer claims its rent and the rent gate refuses. Returns the loss past the Vault claim that the
+    /// refusal names. Fails on any other outcome, a payout included
+    function _rentClaimWaits() internal returns (uint256 pastVaultClaim) {
+        (bool ok, bytes memory ret) = address(meta).call(abi.encodeCall(meta.claimRent, (id, issuer)));
+        assertFalse(ok, "the rent claim waits");
+        assertEq(ret.length, 4 + 32, "with the gate's error and its one argument");
+        assertEq(bytes4(ret), RENT_WAITS, "which is the rent gate's");
+        bytes memory args = new bytes(32);
+        for (uint256 i = 0; i < args.length; i++) {
+            args[i] = ret[i + 4];
+        }
+        pastVaultClaim = abi.decode(args, (uint256));
     }
 
     function _collect() internal returns (uint256 owed, uint256 paid) {

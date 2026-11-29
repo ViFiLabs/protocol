@@ -25,6 +25,11 @@ contract HolderCutHandler is Test {
     uint256 internal constant MAX_GAIN = 60_000e6;
     uint256 internal constant MAX_WARP = 45 days;
     bytes4 internal constant PURSE_WAITS = bytes4(keccak256("Core__ManagerFeeWaitsForReservation(uint256,uint256)"));
+    bytes4 internal constant RENT_WAITS = bytes4(keccak256("Core__RentWaitsForWriteDown(uint256)"));
+    // The loss the rent gate lets through: two raw units for each registered currency, and one is registered here.
+    uint256 internal constant RENT_GATE_TOLERANCE = 2;
+    // How far the handler's own estimate of the loss past the Vault claim can sit from the core's, in raw units.
+    uint256 internal constant RENT_GATE_MARGIN = 10;
     bytes4 internal constant ZERO_ASSETS = bytes4(keccak256("ZeroAssets()"));
     bytes4 internal constant FRICTION_TOO_HIGH = bytes4(keccak256("ClaimFrictionTooHigh(uint256)"));
 
@@ -53,6 +58,8 @@ contract HolderCutHandler is Test {
     bool public claimMismatch;
     bool public purseGateMismatch;
     bool public refusedWithoutALoss;
+    bool public rentPaidAheadOfACut;
+    bool public rentRefusedWithoutAGate;
     uint256 public handlerReverts;
     uint256 public refusedByFriction;
     uint256 public refusedByVenue;
@@ -61,6 +68,8 @@ contract HolderCutHandler is Test {
     uint256 public collects;
     uint256 public refusedPurse;
     uint256 public rentClaims;
+    uint256 public rentPaidOut;
+    uint256 public refusedRent;
     uint256 public redeems;
     uint256 public refusedRedeems;
     uint256 public cutsBooked;
@@ -111,6 +120,16 @@ contract HolderCutHandler is Test {
         p.cut = meta.currency(id).sLossU;
         p.reserved = meta.aResU();
         p.purse = meta.tU();
+    }
+
+    /// @dev The loss past the Vault claim, from the handler's own reads of the books and the venue: the unbooked loss
+    /// less the unreserved float, and less a live currency's hub, fee book and headroom
+    function _pastVaultClaimEstimate() internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 vaultClaim = meta.aU() - meta.aResU();
+        if (!c.terminated) vaultClaim += c.hU + c.qU + c.sU - c.rt.totalSupply() / USDC_TO_WAD;
+        uint256 residual = unbooked();
+        return residual > vaultClaim ? residual - vaultClaim : 0;
     }
 
     function _post(Pre memory p, bool reserveMayMove, bool purseMayMove, bool cutMayFall) internal {
@@ -187,6 +206,12 @@ contract HolderCutHandler is Test {
         dirty = true;
     }
 
+    /// @dev A loss of an exact size with no mark after it
+    function loseOnlyExact(uint256 loss) external {
+        _venueLoss(loss);
+        dirty = true;
+    }
+
     function loseAndMarkExact(uint256 loss) external {
         _venueLoss(loss);
         _mark();
@@ -236,12 +261,25 @@ contract HolderCutHandler is Test {
         _post(p, false, false, true);
     }
 
+    /// @dev The gate refuses a rent claim while rent stands and a loss past the Vault claim is unbooked. The handler
+    /// reads both itself: a claim paid while the estimate is past the tolerance and its margin is a claim paid ahead
+    /// of a cut, and a refusal with no rent or no loss standing is a refusal with nothing to protect
     function claimRent() external {
         Pre memory p = _pre();
-        try meta.claimRent(id, issuer) {
+        bool gateStands =
+            meta.currency(id).bU != 0 && _pastVaultClaimEstimate() > RENT_GATE_TOLERANCE + RENT_GATE_MARGIN;
+        bool nothingToProtect = meta.currency(id).bU == 0 || unbooked() == 0;
+        try meta.claimRent(id, issuer) returns (uint256 paid) {
             rentClaims++;
+            if (paid != 0) rentPaidOut++;
+            if (gateStands) rentPaidAheadOfACut = true;
         } catch (bytes memory reason) {
-            if (!_payoutLimit(_selector(reason))) handlerReverts++;
+            if (_selector(reason) == RENT_WAITS) {
+                refusedRent++;
+                if (nothingToProtect) rentRefusedWithoutAGate = true;
+            } else if (!_payoutLimit(_selector(reason))) {
+                handlerReverts++;
+            }
         }
         _post(p, false, false, false);
     }
@@ -292,13 +330,16 @@ contract HolderCutHandler is Test {
         _post(p, true, false, false);
     }
 
-    /// @dev The opening script, run once at setUp so every path is driven whatever the campaign draws: a cut, claims,
-    /// a refusal on an unbooked loss, a deep tail with the purse waiting, and a recovery
+    /// @dev The opening script, run once at setUp so every path is driven whatever the campaign draws: a rent claim
+    /// paid, a loss that the rent claim waits for, a cut, claims, a refusal on an unbooked loss, a deep tail with the
+    /// purse waiting, and a recovery
     function prelude(uint256 lossIntoTheClaims) external {
         this.claimRent();
         this.collect(1);
         this.redeem(0);
-        this.loseAndMarkExact(lossIntoTheClaims);
+        this.loseOnlyExact(lossIntoTheClaims);
+        this.claimRent();
+        this.mark();
         this.claimFiat(0);
         this.claimFiat(1);
         this.claimRent();
@@ -363,6 +404,8 @@ contract HolderCutInvariantTest is HolderCutFixture {
         assertGt(handler.collects(), 0, "the purse was paid");
         assertGt(handler.refusedPurse(), 0, "the purse waited");
         assertGt(handler.rentClaims(), 0, "rent was claimed");
+        assertGt(handler.rentPaidOut(), 0, "and paid, with no loss waiting");
+        assertGt(handler.refusedRent(), 0, "a rent claim waited for the raise");
         assertGt(handler.redeems(), 0, "a redeemer was paid");
         assertGt(handler.deepTails(), 0, "a loss passed every claim");
         assertGt(handler.gains(), 0, "the venue gained");
@@ -407,6 +450,16 @@ contract HolderCutInvariantTest is HolderCutFixture {
     /// @dev A claim is refused only while some loss stands
     function invariant_aClaimIsRefusedOnlyWhileALossStands() public view {
         assertFalse(handler.refusedWithoutALoss(), "a claim was refused with nothing unbooked");
+    }
+
+    /// @dev No rent is paid while a loss past the Vault claim is unbooked and rent stands for the raise to cut
+    function invariant_noRentIsPaidWhileALossPastTheVaultClaimIsUnbooked() public view {
+        assertFalse(handler.rentPaidAheadOfACut(), "a rent claim was paid ahead of the cut it escapes");
+    }
+
+    /// @dev A rent claim is refused only while rent stands and some loss stands
+    function invariant_aRentClaimIsRefusedOnlyWhileRentAndALossStand() public view {
+        assertFalse(handler.rentRefusedWithoutAGate(), "a rent claim was refused with nothing to protect");
     }
 
     /// @dev After a mark, a closed currency leaves nothing unbooked unless the loss passed every claim and all of the
