@@ -14,6 +14,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
@@ -28,15 +29,30 @@ library TerminationLib {
     using SafeERC20 for IERC20;
     using ThetaClockLib for DataTypes.ThetaClock;
 
+    // Each currency's pulls in the raise round down twice, so a loss they cover can leave this many raw units per
+    // currency.
+    uint256 private constant PULL_ROUNDINGS_PER_CURRENCY = 2;
+
     /// @dev Returns the rent earned by holder's ssAMM position and debits it from the Guarantors' fee
     /// share; the door pays it. The hook settles what the holder is owed; the core holds the dollars
     /// @dev Capped at the book, so rounding never pays out another Guarantor's rent. After a write-down, each
     /// claim is paid the share of its rent the book still holds. No termination gate: the rent stays claimable
-    function claimRent(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address holder)
-        external
-        returns (uint256 usdcOut)
-    {
+    /// @dev Reads the venues before the hook settles anything, to refuse while rent stands and a loss past the
+    /// vault's books is still to be booked: the raise cuts the rent first, so a claim paid ahead of it would move
+    /// the cut onto the other Guarantors or the holders. With no rent, or with the loss booked, nobody is refused
+    function claimRent(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        bytes32 id,
+        address holder
+    ) external returns (uint256 usdcOut) {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
+
+        (uint256 past, uint256 rent,,) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        if (rent != 0 && past > _roundingTolerance(currencyIds)) revert Errors.Core__RentWaitsForWriteDown(past);
 
         uint256 claim = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
         uint256 owed = c.bU + c.bLossU;
@@ -74,14 +90,11 @@ library TerminationLib {
         (uint256 past, uint256 rent, uint256 fiat, bool live) =
             _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
         if (past > rent && (live || fiat != 0)) {
-            // The raise's pulls each round down, two per currency, so a covered loss can leave this much.
-            // Without it, that dust would keep a claim refused for good.
-            uint256 roundingTolerance = 2 * currencyIds.length;
             // A live currency's position equity stands in front of the holders, so the raise closes it first. With
             // every currency closed, a loss past the rent that still leaves claims standing is one the raise has
             // not booked yet. What is left once the claims are all cut is the loss past every claim: the claims
             // pay nothing and nobody is refused.
-            if (past - rent > roundingTolerance) revert MetaVifi.ForcedRealizationRequired(past, rent);
+            if (past - rent > _roundingTolerance(currencyIds)) revert MetaVifi.ForcedRealizationRequired(past, rent);
         }
         usdcOut = owed == 0 ? 0 : Math.mulDiv(claim, c.sU, owed);
 
@@ -337,6 +350,12 @@ library TerminationLib {
             if (c.terminated) fiat += c.sU;
             else live = true;
         }
+    }
+
+    /// @dev The loss, in raw USDC units, that a claim gate lets through for rounding. Without it, the dust the
+    /// raise's pulls leave on a covered loss would keep a claim refused for good
+    function _roundingTolerance(bytes32[] storage currencyIds) private view returns (uint256) {
+        return PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length;
     }
 
     /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate
