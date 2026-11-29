@@ -13,6 +13,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// the raise. The priced redeemers' reservation and the manager purse are not cut, and they wait only when the
 /// loss passes every claim
 contract HolderCutPriorityTest is HolderCutFixture {
+    // The most the fuzzed loss reaches into the holders' claims, USDC 6 dp.
+    uint256 internal constant MAX_REACH = 5_000e6;
+
     /*  Cyfrin's proof of concept, with the assertions turned round  */
 
     /// @dev The loss passes the Vault's capital, the raise and the Guarantors' rent and reaches 20,000 USDC into the
@@ -276,5 +279,71 @@ contract HolderCutPriorityTest is HolderCutFixture {
         vm.expectRevert(abi.encodeWithSelector(PURSE_WAITS, meta.maxDraw(), meta.aResU()));
         meta.collectManagerFee(feeTo, purse);
         assertEq(meta.tU(), purse, "and the purse is untouched");
+    }
+
+    /*  the rent claimed ahead of the raise  */
+
+    /// @dev `claimRent` pays from the booked rent and reads no loss, so a Guarantor that claims after a venue loss
+    /// and before the raise is paid in full, and the raise then finds less rent to cut. The holders' cut grows by what
+    /// the Guarantor took and by no more. The bound is the rent book before the loss.
+    /// @dev Killed by: a claim that also draws on the holders' escrow (the cut grows by more than the rent paid).
+    function test_claimRent_aClaimAheadOfTheRaiseMovesTheRentOntoTheHoldersAndNoMore() public {
+        _stage(EXPAND, 0, false);
+        uint256 rentBook = meta.currency(id).bU;
+        assertGt(rentBook, 0, "not vacuous: the Guarantors have rent");
+        (uint256 paid, uint256 withoutClaim, uint256 withClaim) =
+            _rentClaimedAheadOfTheRaise(_lossIntoTheClaims(HOLDERS_LOSS));
+
+        assertApproxEqAbs(paid, rentBook, 1, "the Guarantor is paid the whole rent book");
+        assertApproxEqAbs(
+            withoutClaim, HOLDERS_LOSS, CUT_ROUNDING, "without the claim the cut is the loss past the rent"
+        );
+        assertApproxEqAbs(
+            withClaim - withoutClaim, paid, CUT_ROUNDING, "with it the cut grows by what the Guarantor took"
+        );
+    }
+
+    /// @dev The same over the size of the rent and the size of the loss: from a loss that leaves part of the rent
+    /// standing to one that reaches deep into the claims. The cut never grows by more than the rent paid, and the rent
+    /// paid is never more than the rent book before the loss.
+    /// @dev Run count capped per profile: each run stages a vault, a currency and a venue on the fork and plays the
+    /// loss twice.
+    /// forge-config: default.fuzz.runs = 20
+    /// forge-config: pr.fuzz.runs = 40
+    /// forge-config: ci.fuzz.runs = 80
+    /// forge-config: nightly.fuzz.runs = 200
+    function test_fuzz_claimRent_aClaimAheadOfTheRaiseMovesAtMostTheRentBookOntoTheHolders(
+        uint256 expandSeed,
+        uint256 reachSeed,
+        uint256 shortSeed
+    ) public {
+        _stage(bound(expandSeed, 10_000e6, 40_000e6), 0, false);
+        uint256 rentBook = meta.currency(id).bU;
+        // From a loss that spares part of the rent to one that cuts up to the size below into the holders' claims.
+        uint256 loss = _lossIntoTheClaims(0) + bound(reachSeed, 0, MAX_REACH) - bound(shortSeed, 0, rentBook);
+
+        (uint256 paid, uint256 withoutClaim, uint256 withClaim) = _rentClaimedAheadOfTheRaise(loss);
+
+        assertLe(paid, rentBook, "the Guarantor is never paid more than the rent book before the loss");
+        assertLe(withClaim, withoutClaim + paid + CUT_ROUNDING, "the cut grows by at most the rent paid");
+        assertGe(withClaim + CUT_ROUNDING, withoutClaim, "and never falls");
+    }
+
+    /// @dev Plays `loss` twice from the same state: raised with nobody claiming, and raised after the Guarantor claims
+    /// its rent. Returns the rent paid and the holders' cut in each.
+    function _rentClaimedAheadOfTheRaise(uint256 loss)
+        internal
+        returns (uint256 paid, uint256 withoutClaim, uint256 withClaim)
+    {
+        uint256 snap = vm.snapshotState();
+        _venueLoss(loss);
+        _markTwice();
+        withoutClaim = meta.currency(id).sLossU;
+        vm.revertToState(snap);
+
+        _venueLoss(loss);
+        (, paid) = _claimRent();
+        _markTwice();
+        withClaim = meta.currency(id).sLossU;
     }
 }
