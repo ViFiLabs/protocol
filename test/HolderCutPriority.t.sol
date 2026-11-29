@@ -325,34 +325,11 @@ contract HolderCutPriorityTest is HolderCutFixture {
         assertEq(meta.currency(id).bLossU, lostBefore - Math.min(owed, lostBefore), "the claim retires from the cut");
     }
 
-    /// @dev A loss that spares half the rent: the early claim waits, and after the raise the Guarantor is paid the
-    /// share of its rent that the rent book kept, and no more.
-    /// @dev Killed by: paying the claim from the book alone after a cut (the whole rent is paid, not its share).
-    function test_claimRent_afterTheRaiseIsPaidTheShareTheCutLeft() public {
-        _stage(EXPAND, 0, false);
-        uint256 rentBook = meta.currency(id).bU;
-        uint256 loss = _lossIntoTheClaims(0) - rentBook / 2;
-        _venueLoss(loss);
-        assertGt(_rentClaimWaits(), 0, "the claim waits for the raise");
-
-        _markTwice();
-        DataTypes.Currency memory c = meta.currency(id);
-        assertApproxEqAbs(c.bU, rentBook / 2, CUT_ROUNDING, "the cut took half the rent");
-        assertEq(c.sLossU, 0, "and nothing off the holders");
-        uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
-        assertGt(owed, 0, "not vacuous: the Guarantor is owed rent");
-        (, uint256 paid) = _claimRent();
-        assertEq(paid, Math.mulDiv(owed, c.bU, c.bU + c.bLossU), "the Guarantor is paid the share the book kept");
-        assertGt(paid, 0, "which is some of it");
-        assertLt(paid, owed, "and not all of it");
-        assertEq(meta.currency(id).bU, c.bU - paid, "the book falls by the payout");
-        assertEq(meta.currency(id).bLossU, c.bLossU - (owed - paid), "and the cut by the rest of the claim");
-    }
-
     /// @dev The same over the size of the rent and the size of the loss: from a loss that spares all of the rent to
-    /// one that reaches deep into the claims. The early claim always waits and changes nothing; after the raise the
-    /// holders' cut is the cut with no early claim, and the Guarantor is paid at most its rent times the share the
-    /// book kept, and never more than the rent book before the loss.
+    /// one that reaches deep into the claims. The early claim always waits and changes nothing. After the raise the
+    /// holders' cut is the cut with no early claim. A loss the raise leaves pending keeps the claim waiting; once the
+    /// close is due the Guarantor is paid its rent times the share the book kept, never more than the rent book
+    /// before the loss.
     /// @dev Run count capped per profile: each run stages a vault, a currency and a venue on the fork and plays the
     /// loss twice.
     /// forge-config: default.fuzz.runs = 20
@@ -382,6 +359,11 @@ contract HolderCutPriorityTest is HolderCutFixture {
         assertEq(meta.currency(id).sLossU, withoutClaim, "the holders' cut is the cut with no early claim");
 
         DataTypes.Currency memory c = meta.currency(id);
+        if (!c.terminated) {
+            _rentClaimWaits();
+            assertEq(c.bU, rentBook, "a pending loss cuts no rent");
+            return;
+        }
         uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
         (, uint256 paid) = _claimRent();
         assertEq(
