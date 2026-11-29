@@ -18,7 +18,9 @@ GENESIS = "DeployVifi.s.sol"
 # from the build, so the policy does not depend on what the record says.
 CURATED_GATE_DOORS = ("registerCurrency", "bindProofRequest", "setGuard", "setBandBps", "setMoveBudgetBps",
                       "setTauO", "setTauM", "setTauStale", "resetAnchor")
-LIBRARIES = ("AycLib", "AirlockLib", "WaterfallLib", "TerminationLib", "OtcLib", "GuarantorLib", "VARQLib")
+LIBRARIES = (
+    "AycLib", "AirlockLib", "WaterfallLib", "TerminationLib", "OtcLib", "GuarantorLib", "VARQLib", "MintLib"
+)
 CONTRACTS = ("VifiGovernance", "MetaVifi", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
 # Role name on VifiGovernance -> key in [governance.<chainId>].
 ROLES = {

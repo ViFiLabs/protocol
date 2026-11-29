@@ -355,7 +355,7 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the seven
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the eight
 # delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
 # (setKeeper), the VifiUSDC share vault (setVault) and the chain's OracleGate (Curator doors
 # mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
@@ -364,9 +364,10 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 # USDC is required where the network maps none (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
-# link-time placeholders for all seven delegatecalled libraries, TerminationLib
-# carries its own for AirlockLib, WaterfallLib and AycLib, and WaterfallLib
-# carries its own for AycLib. `forge script` resolves that graph in dependency order and
+# link-time placeholders for all eight delegatecalled libraries, TerminationLib
+# carries its own for AirlockLib, WaterfallLib and AycLib, WaterfallLib
+# carries its own for AycLib, and MintLib carries its own for OtcLib, VARQLib and
+# AirlockLib. `forge script` resolves that graph in dependency order and
 # prepends the library deployments to the broadcast by itself, via CREATE2 -- so
 # their addresses are a pure function of their bytecode and a REDEPLOY reuses them
 # with no flag either (measured: 8 transactions on the first run, 5 on the second).

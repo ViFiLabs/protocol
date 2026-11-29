@@ -29,6 +29,7 @@ import {
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {MintLib} from "src/lib/MintLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
@@ -717,7 +718,7 @@ library Deploy {
         require(network.poolManager.code.length > 0, "poolmanager");
     }
 
-    /// @notice The seven delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The eight delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -743,6 +744,7 @@ library Deploy {
         require(address(OtcLib).code.length > 0, "otclib");
         require(address(GuarantorLib).code.length > 0, "guarantorlib");
         require(address(VARQLib).code.length > 0, "varqlib");
+        require(address(MintLib).code.length > 0, "mintlib");
     }
 
     /// @notice The link-time address of each delegatecalled library, read back off the
@@ -750,7 +752,7 @@ library Deploy {
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
     /// the caller's own creation code at link time, so taking the address here makes the
     /// consuming script carry a link reference of its own — which is exactly what forces
-    /// forge to place all seven even on a run that only prints them. Wrapped as functions so
+    /// forge to place all eight even on a run that only prints them. Wrapped as functions so
     /// a script never has to import the libraries it does not otherwise touch.
     function aycLib() internal pure returns (address) {
         return address(AycLib);
@@ -778,6 +780,10 @@ library Deploy {
 
     function varqLib() internal pure returns (address) {
         return address(VARQLib);
+    }
+
+    function mintLib() internal pure returns (address) {
+        return address(MintLib);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

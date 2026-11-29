@@ -8,7 +8,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment, in one broadcast: the seven delegatecalled libraries,
+/// @notice Genesis of a ViFi deployment, in one broadcast: the eight delegatecalled libraries,
 /// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
 /// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, and the `VifiUSDC`
 /// share vault bound by `setVault`, and the chain's `OracleGate` with its Curator doors mapped.
@@ -41,8 +41,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # Linked libraries
 ///
 /// MetaVifi uses external library calls to keep its runtime within EIP-170. Forge links
-/// AycLib, AirlockLib, WaterfallLib, TerminationLib, OtcLib, GuarantorLib, and VARQLib.
-/// WaterfallLib also links AycLib; TerminationLib links AirlockLib, WaterfallLib, and AycLib.
+/// AycLib, AirlockLib, WaterfallLib, TerminationLib, OtcLib, GuarantorLib, VARQLib, and MintLib.
+/// WaterfallLib also links AycLib; TerminationLib links AirlockLib, WaterfallLib, and AycLib;
+/// MintLib links OtcLib, VARQLib, and AirlockLib.
 ///
 /// Forge script places unpinned libraries through CREATE2 in dependency order before run().
 /// It reuses a library when code already exists at that address. No --libraries flag or
@@ -158,6 +159,7 @@ contract DeployVifi is Script {
         console.log("OtcLib:           %s", Deploy.otcLib());
         console.log("GuarantorLib:     %s", Deploy.guarantorLib());
         console.log("VARQLib:          %s", Deploy.varqLib());
+        console.log("MintLib:          %s", Deploy.mintLib());
         console.log("CoreLib:          (not deployed - internal, inlined into its callers)");
     }
 
@@ -216,6 +218,7 @@ contract DeployVifi is Script {
         vm.serializeAddress("report", "otc_lib", Deploy.otcLib());
         vm.serializeAddress("report", "guarantor_lib", Deploy.guarantorLib());
         vm.serializeAddress("report", "varq_lib", Deploy.varqLib());
+        vm.serializeAddress("report", "mint_lib", Deploy.mintLib());
         vm.writeJson(vm.serializeAddress("report", "vifi_usdc", address(g.vault)), path);
         console.log("report:           %s", path);
     }
