@@ -5,6 +5,7 @@ import {HolderCutFixture} from "test/utils/HolderCutFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
@@ -283,67 +284,109 @@ contract HolderCutPriorityTest is HolderCutFixture {
 
     /*  the rent claimed ahead of the raise  */
 
-    /// @dev `claimRent` pays from the booked rent and reads no loss, so a Guarantor that claims after a venue loss
-    /// and before the raise is paid in full, and the raise then finds less rent to cut. The holders' cut grows by what
-    /// the Guarantor took and by no more. The bound is the rent book before the loss.
-    /// @dev Killed by: a claim that also draws on the holders' escrow (the cut grows by more than the rent paid).
-    function test_claimRent_aClaimAheadOfTheRaiseMovesTheRentOntoTheHoldersAndNoMore() public {
+    /// @dev A venue loss past the Vault claim is cut from the rent by the raise, so a Guarantor that claims between
+    /// the loss and the raise is refused: its rent stays in the book for the raise to cut, and the holders' cut is
+    /// what it is with no claim. The refusal changes nothing, and once the raise has booked the cut the claim goes
+    /// through; here the cut took the whole rent, so it pays nothing.
+    /// @dev Killed by: a rent claim that reads no loss (the Guarantor is paid the rent book and the holders' cut
+    /// grows by it); a gate that runs after the hook has settled the rent.
+    function test_claimRent_aClaimAheadOfTheRaiseWaitsAndTheHoldersCutIsUnchanged() public {
         _stage(EXPAND, 0, false);
         uint256 rentBook = meta.currency(id).bU;
         assertGt(rentBook, 0, "not vacuous: the Guarantors have rent");
-        (uint256 paid, uint256 withoutClaim, uint256 withClaim) =
-            _rentClaimedAheadOfTheRaise(_lossIntoTheClaims(HOLDERS_LOSS));
+        uint256 loss = _lossIntoTheClaims(HOLDERS_LOSS);
 
-        assertApproxEqAbs(paid, rentBook, 1, "the Guarantor is paid the whole rent book");
-        assertApproxEqAbs(
-            withoutClaim, HOLDERS_LOSS, CUT_ROUNDING, "without the claim the cut is the loss past the rent"
+        uint256 snap = vm.snapshotState();
+        _venueLoss(loss);
+        _markTwice();
+        uint256 withoutClaim = meta.currency(id).sLossU;
+        assertApproxEqAbs(withoutClaim, HOLDERS_LOSS, CUT_ROUNDING, "with no claim the cut is the loss past the rent");
+        vm.revertToState(snap);
+
+        _venueLoss(loss);
+        uint256 issuerBefore = usdc.balanceOf(issuer);
+        uint256 pending = ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(_rentClaimWaits(), rentBook, "the loss that waits is past the whole rent book");
+        assertEq(meta.currency(id).bU, rentBook, "the refused claim left the rent book");
+        assertEq(usdc.balanceOf(issuer), issuerBefore, "and paid nothing");
+        assertEq(
+            ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer),
+            pending,
+            "nor settled what the Guarantor is owed"
         );
-        assertApproxEqAbs(
-            withClaim - withoutClaim, paid, CUT_ROUNDING, "with it the cut grows by what the Guarantor took"
-        );
+
+        _markTwice();
+        assertEq(meta.currency(id).sLossU, withoutClaim, "the holders' cut is the cut with no early claim");
+        assertEq(meta.currency(id).bU, 0, "the raise cut the whole rent");
+        uint256 lostBefore = meta.currency(id).bLossU;
+        (uint256 owed, uint256 paid) = _claimRent();
+        assertEq(owed, pending, "the Guarantor is owed what it was owed");
+        assertEq(paid, 0, "and the cut left it no share");
+        assertEq(meta.currency(id).bLossU, lostBefore - Math.min(owed, lostBefore), "the claim retires from the cut");
     }
 
-    /// @dev The same over the size of the rent and the size of the loss: from a loss that leaves part of the rent
-    /// standing to one that reaches deep into the claims. The cut never grows by more than the rent paid, and the rent
-    /// paid is never more than the rent book before the loss.
+    /// @dev A loss that spares half the rent: the early claim waits, and after the raise the Guarantor is paid the
+    /// share of its rent that the rent book kept, and no more.
+    /// @dev Killed by: paying the claim from the book alone after a cut (the whole rent is paid, not its share).
+    function test_claimRent_afterTheRaiseIsPaidTheShareTheCutLeft() public {
+        _stage(EXPAND, 0, false);
+        uint256 rentBook = meta.currency(id).bU;
+        uint256 loss = _lossIntoTheClaims(0) - rentBook / 2;
+        _venueLoss(loss);
+        assertGt(_rentClaimWaits(), 0, "the claim waits for the raise");
+
+        _markTwice();
+        DataTypes.Currency memory c = meta.currency(id);
+        assertApproxEqAbs(c.bU, rentBook / 2, CUT_ROUNDING, "the cut took half the rent");
+        assertEq(c.sLossU, 0, "and nothing off the holders");
+        uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
+        assertGt(owed, 0, "not vacuous: the Guarantor is owed rent");
+        (, uint256 paid) = _claimRent();
+        assertEq(paid, Math.mulDiv(owed, c.bU, c.bU + c.bLossU), "the Guarantor is paid the share the book kept");
+        assertGt(paid, 0, "which is some of it");
+        assertLt(paid, owed, "and not all of it");
+        assertEq(meta.currency(id).bU, c.bU - paid, "the book falls by the payout");
+        assertEq(meta.currency(id).bLossU, c.bLossU - (owed - paid), "and the cut by the rest of the claim");
+    }
+
+    /// @dev The same over the size of the rent and the size of the loss: from a loss that spares all of the rent to
+    /// one that reaches deep into the claims. The early claim always waits and changes nothing; after the raise the
+    /// holders' cut is the cut with no early claim, and the Guarantor is paid at most its rent times the share the
+    /// book kept, and never more than the rent book before the loss.
     /// @dev Run count capped per profile: each run stages a vault, a currency and a venue on the fork and plays the
     /// loss twice.
     /// forge-config: default.fuzz.runs = 20
     /// forge-config: pr.fuzz.runs = 40
     /// forge-config: ci.fuzz.runs = 80
     /// forge-config: nightly.fuzz.runs = 200
-    function test_fuzz_claimRent_aClaimAheadOfTheRaiseMovesAtMostTheRentBookOntoTheHolders(
+    function test_fuzz_claimRent_aClaimAheadOfTheRaiseWaitsAndMovesNothingOntoTheHolders(
         uint256 expandSeed,
         uint256 reachSeed,
         uint256 shortSeed
     ) public {
         _stage(bound(expandSeed, 10_000e6, 40_000e6), 0, false);
         uint256 rentBook = meta.currency(id).bU;
-        // From a loss that spares part of the rent to one that cuts up to the size below into the holders' claims.
+        // From a loss that spares the whole rent to one that cuts up to the size below into the holders' claims.
         uint256 loss = _lossIntoTheClaims(0) + bound(reachSeed, 0, MAX_REACH) - bound(shortSeed, 0, rentBook);
 
-        (uint256 paid, uint256 withoutClaim, uint256 withClaim) = _rentClaimedAheadOfTheRaise(loss);
-
-        assertLe(paid, rentBook, "the Guarantor is never paid more than the rent book before the loss");
-        assertLe(withClaim, withoutClaim + paid + CUT_ROUNDING, "the cut grows by at most the rent paid");
-        assertGe(withClaim + CUT_ROUNDING, withoutClaim, "and never falls");
-    }
-
-    /// @dev Plays `loss` twice from the same state: raised with nobody claiming, and raised after the Guarantor claims
-    /// its rent. Returns the rent paid and the holders' cut in each.
-    function _rentClaimedAheadOfTheRaise(uint256 loss)
-        internal
-        returns (uint256 paid, uint256 withoutClaim, uint256 withClaim)
-    {
         uint256 snap = vm.snapshotState();
         _venueLoss(loss);
         _markTwice();
-        withoutClaim = meta.currency(id).sLossU;
+        uint256 withoutClaim = meta.currency(id).sLossU;
         vm.revertToState(snap);
 
         _venueLoss(loss);
-        (, paid) = _claimRent();
+        _rentClaimWaits();
+        assertEq(meta.currency(id).bU, rentBook, "the refused claim left the rent book");
         _markTwice();
-        withClaim = meta.currency(id).sLossU;
+        assertEq(meta.currency(id).sLossU, withoutClaim, "the holders' cut is the cut with no early claim");
+
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
+        (, uint256 paid) = _claimRent();
+        assertEq(
+            paid, c.bU + c.bLossU == 0 ? 0 : Math.mulDiv(owed, c.bU, c.bU + c.bLossU), "paid the share the book kept"
+        );
+        assertLe(paid, rentBook, "never more than the rent book before the loss");
     }
 }
