@@ -1519,6 +1519,29 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.currency(id).bLossU, c.bLossU - Math.min(owed, c.bLossU), "and retires what it was owed");
     }
 
+    /// @dev A LOSS THE LIVE POSITIONS CAN RAISE WAITS FOR THE RAISE, AND THE RAISE CUTS NO RENT. A loss past the Vault
+    /// claim that a live sibling's pools raise at once leaves the rent whole, so after the raise the refusal is gone and
+    /// the claim is paid in full.
+    /// @dev Killed by: cutting the rent while a live position still stands in front of it (the claim is paid less);
+    /// lifting the refusal only when the rent is cut (the claim stays refused after the raise).
+    function test_claimRent_aLossTheLivePositionsCanRaiseWaitsForTheRaiseAndCutsNoRent() public {
+        (bytes32 dead,,) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(dead, live);
+        uint256 rent = _rent(ids);
+        uint256 claimable = ssAMMHook(address(meta.currency(dead).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(claimable, 0, "not vacuous: the Guarantor is owed rent");
+        assertGt(_capacityTotal(), 0, "and the live sibling has depth to realize");
+        _loseVenueShares(_vaultClaim(ids) + rent + SHORTFALL, ids);
+
+        _rentClaimWaits(dead, "");
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(live).terminated, "the positions covered the loss: nothing closes");
+        assertEq(_rent(ids), rent, "and no rent is cut");
+        assertEq(meta.claimRent(dead, issuer), claimable, "the claim is paid in full");
+    }
+
     /// @dev A LOSS THE LIVE CURRENCIES' EQUITY COVERS IS PENDING: the raise closes nothing and cuts nothing, so the
     /// rent claim stays refused. A deeper loss that makes the close due is booked by the next marks, and the claim
     /// then goes through. So does a venue recovery, with the rent paid in full since nothing was cut.
