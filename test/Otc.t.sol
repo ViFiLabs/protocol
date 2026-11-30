@@ -122,10 +122,13 @@ contract OtcTest is OtcDeskFixture {
         // The cap, mirrored from the PRE-fill book so the assertion is independent of the return
         // value: `(zF - floor)/((1-gamma)p)`, less the fee-floor slack.
         uint256 p = _forwardClearing(id);
-        uint256 backed = meta.currency(id).zF - floorLevel;
-        uint256 slack = p / 1e6;
-        backed = backed > slack ? backed - slack : 0;
-        uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - meta.currency(id).gamma) / USDC_TO_WAD;
+        uint256 cap;
+        {
+            uint256 backed = meta.currency(id).zF - floorLevel;
+            uint256 slack = p / 1e6;
+            backed = backed > slack ? backed - slack : 0;
+            cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - meta.currency(id).gamma) / USDC_TO_WAD;
+        }
         assertGt(cap, 0, "the book above the floor can pay");
 
         uint256 request = cap + 1_000e6; // past the book, so the cap decides the OTC leg
