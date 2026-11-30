@@ -46,6 +46,16 @@ contract OtcDeskHandler is Test {
         bytes32 id;
     }
 
+    /// @dev buy's readings on one core before the purchase, grouped in memory to stay under the stack limit
+    struct BuyReads {
+        uint256 sPre;
+        uint256 mpPre;
+        uint256 supply;
+        uint256 fiatBefore;
+        uint256 usdBefore;
+        uint256 parkedBefore;
+    }
+
     World[2] internal w; // 0 desk on, 1 desk off
     address internal immutable i_rateSource;
     uint256 internal immutable i_s0;
@@ -245,9 +255,31 @@ contract OtcDeskHandler is Test {
         uint256[2] memory usdSpent;
         bool onFilled;
         for (uint256 i = 0; i < 2; i++) {
-            bool filled;
-            (filled, fiatGot[i], usdSpent[i]) = _buyOn(i, exactOut, usd, target);
-            if (i == 0) onFilled = filled;
+            BuyReads memory pre;
+            pre.sPre = _street(i);
+            pre.mpPre = _mintPrice(i);
+            pre.supply = w[i].core.currency(w[i].id).ft.totalSupply();
+            pre.fiatBefore = _fiat(i);
+            pre.usdBefore = _usdc(i);
+            pre.parkedBefore = _parked(i);
+            bool ok;
+            vm.recordLogs();
+            if (exactOut) {
+                try w[i].router.expand(w[i].id, int256(target), address(w[i].router)) {
+                    ok = true;
+                } catch {}
+            } else {
+                try w[i].router.expansion(w[i].id, usd, address(w[i].router)) {
+                    ok = true;
+                } catch {}
+            }
+            bool filled = _check(i, pre.sPre, pre.mpPre, pre.supply, ok);
+            if (i == 0) {
+                onFilled = filled;
+                _checkFloor(pre.parkedBefore);
+            }
+            fiatGot[i] = _fiat(i) - pre.fiatBefore;
+            usdSpent[i] = pre.usdBefore - _usdc(i);
         }
         bought += usd;
         uint256 measured;
@@ -257,39 +289,6 @@ contract OtcDeskHandler is Test {
             measured = fiatGot[0] > fiatGot[1] ? Math.mulDiv(fiatGot[0] - fiatGot[1], 1e6, i_s0) : 0;
         }
         _allow(onFilled, measured, usd, gapBefore);
-    }
-
-    /// @dev One core's purchase for buy, split out for the stack limit: runs it, checks what it did, and returns
-    /// whether the desk filled it with the fiat received and the USDC spent
-    function _buyOn(uint256 i, bool exactOut, uint256 usd, uint256 target)
-        internal
-        returns (bool filled, uint256 fiatGot, uint256 usdSpent)
-    {
-        uint256 sPre = _street(i);
-        uint256 mpPre = _mintPrice(i);
-        uint256 supply = w[i].core.currency(w[i].id).ft.totalSupply();
-        uint256 fiatBefore = _fiat(i);
-        uint256 usdBefore = _usdc(i);
-        uint256 parkedBefore = _parked(i);
-        vm.recordLogs();
-        bool ok = _expandOn(i, exactOut, usd, target);
-        filled = _check(i, sPre, mpPre, supply, ok);
-        if (i == 0) _checkFloor(parkedBefore);
-        fiatGot = _fiat(i) - fiatBefore;
-        usdSpent = usdBefore - _usdc(i);
-    }
-
-    /// @dev The purchase call itself, exact-out or exact-in. Returns whether it did not revert
-    function _expandOn(uint256 i, bool exactOut, uint256 usd, uint256 target) internal returns (bool ok) {
-        if (exactOut) {
-            try w[i].router.expand(w[i].id, int256(target), address(w[i].router)) {
-                ok = true;
-            } catch {}
-        } else {
-            try w[i].router.expansion(w[i].id, usd, address(w[i].router)) {
-                ok = true;
-            } catch {}
-        }
     }
 
     /// @dev Sells a share of the fiat the actor holds on both cores, the same amount on each, exact-in or
