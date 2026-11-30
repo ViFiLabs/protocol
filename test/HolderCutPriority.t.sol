@@ -35,13 +35,15 @@ contract HolderCutPriorityTest is HolderCutFixture {
         _crashInto(HOLDERS_LOSS);
 
         assertEq(vault.maxWithdraw(lp), owed, "the redeemer can claim all it was owed");
-        Snap memory s = _snap();
-        (uint256 reserved, uint256 backing, bool lossMarked) = meta.vaultLiquidity();
-        assertTrue(lossMarked, "the vault prices again");
-        assertEq(backing, reserved, "and its reservation is backed");
-        assertLe(s.unbooked, AYC_ROUNDING_DUST, "nothing is left unbooked");
-        assertEq(s.aResU, reservedBefore, "the reservation is not cut");
-        assertEq(s.tU, purseBefore, "nor is the purse");
+        {
+            Snap memory s = _snap();
+            (uint256 reserved, uint256 backing, bool lossMarked) = meta.vaultLiquidity();
+            assertTrue(lossMarked, "the vault prices again");
+            assertEq(backing, reserved, "and its reservation is backed");
+            assertLe(s.unbooked, AYC_ROUNDING_DUST, "nothing is left unbooked");
+            assertEq(s.aResU, reservedBefore, "the reservation is not cut");
+            assertEq(s.tU, purseBefore, "nor is the purse");
+        }
         DataTypes.Currency memory c = meta.currency(id);
         assertTrue(c.terminated, "the loss closed the currency");
         assertEq(c.bU, 0, "the rent was cut first, whole");
@@ -54,14 +56,18 @@ contract HolderCutPriorityTest is HolderCutFixture {
             "the venue's mark follows what the raise booked, the holders' cut too"
         );
 
-        (uint256 fiatOwed, uint256 fiatPaid) = _claimFiat(user);
-        assertEq(fiatPaid, Math.mulDiv(fiatOwed, c.sU, c.sU + c.sLossU), "the holder is paid the share the cut left");
-        assertLt(fiatPaid, fiatOwed, "and bears the loss");
-        (uint256 rentOwed, uint256 rentPaid) = _claimRent();
-        assertGt(rentOwed, 0, "the Guarantor earned rent");
-        assertEq(rentPaid, 0, "and the loss took all of it");
-        (uint256 feeOwed, uint256 feePaid) = _collect();
-        assertEq(feePaid, feeOwed, "the manager is paid in full");
+        {
+            (uint256 fiatOwed, uint256 fiatPaid) = _claimFiat(user);
+            assertEq(
+                fiatPaid, Math.mulDiv(fiatOwed, c.sU, c.sU + c.sLossU), "the holder is paid the share the cut left"
+            );
+            assertLt(fiatPaid, fiatOwed, "and bears the loss");
+            (uint256 rentOwed, uint256 rentPaid) = _claimRent();
+            assertGt(rentOwed, 0, "the Guarantor earned rent");
+            assertEq(rentPaid, 0, "and the loss took all of it");
+            (uint256 feeOwed, uint256 feePaid) = _collect();
+            assertEq(feePaid, feeOwed, "the manager is paid in full");
+        }
 
         uint256 lpPaid = _redeemerClaims(lp);
         assertApproxEqAbs(lpPaid, owed, MAX_CLAIM_FRICTION, "and the redeemer is paid what it was owed");

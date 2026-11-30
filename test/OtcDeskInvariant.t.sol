@@ -46,6 +46,16 @@ contract OtcDeskHandler is Test {
         bytes32 id;
     }
 
+    /// @dev buy's readings on one core before the purchase, grouped in memory to stay under the stack limit
+    struct BuyReads {
+        uint256 sPre;
+        uint256 mpPre;
+        uint256 supply;
+        uint256 fiatBefore;
+        uint256 usdBefore;
+        uint256 parkedBefore;
+    }
+
     World[2] internal w; // 0 desk on, 1 desk off
     address internal immutable i_rateSource;
     uint256 internal immutable i_s0;
@@ -171,13 +181,12 @@ contract OtcDeskHandler is Test {
             if (logs[k].emitter != address(w[i].core) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
                 continue;
             }
-            bool forward = uint256(logs[k].topics[2]) != 0;
             (uint256 fmr, uint256 amountIn, uint256 filled,,) =
                 abi.decode(logs[k].data, (uint256, uint256, uint256, uint256, uint256));
             fills++;
             deskFilled = true;
-            uint256 low = mpPre < sPre ? mpPre : sPre;
-            if (forward) {
+            if (uint256(logs[k].topics[2]) != 0) {
+                uint256 low = mpPre < sPre ? mpPre : sPre;
                 forwardFills++;
                 // at or below the mint price, and within a band of the lower of the two prices
                 if (fmr > mpPre || fmr * (10_000 + TAU_BPS) < low * 10_000) fillOffTheVaultsSide = true;
@@ -246,12 +255,13 @@ contract OtcDeskHandler is Test {
         uint256[2] memory usdSpent;
         bool onFilled;
         for (uint256 i = 0; i < 2; i++) {
-            uint256 sPre = _street(i);
-            uint256 mpPre = _mintPrice(i);
-            uint256 supply = w[i].core.currency(w[i].id).ft.totalSupply();
-            uint256 fiatBefore = _fiat(i);
-            uint256 usdBefore = _usdc(i);
-            uint256 parkedBefore = _parked(i);
+            BuyReads memory pre;
+            pre.sPre = _street(i);
+            pre.mpPre = _mintPrice(i);
+            pre.supply = w[i].core.currency(w[i].id).ft.totalSupply();
+            pre.fiatBefore = _fiat(i);
+            pre.usdBefore = _usdc(i);
+            pre.parkedBefore = _parked(i);
             bool ok;
             vm.recordLogs();
             if (exactOut) {
@@ -263,13 +273,13 @@ contract OtcDeskHandler is Test {
                     ok = true;
                 } catch {}
             }
-            bool filled = _check(i, sPre, mpPre, supply, ok);
+            bool filled = _check(i, pre.sPre, pre.mpPre, pre.supply, ok);
             if (i == 0) {
                 onFilled = filled;
-                _checkFloor(parkedBefore);
+                _checkFloor(pre.parkedBefore);
             }
-            fiatGot[i] = _fiat(i) - fiatBefore;
-            usdSpent[i] = usdBefore - _usdc(i);
+            fiatGot[i] = _fiat(i) - pre.fiatBefore;
+            usdSpent[i] = pre.usdBefore - _usdc(i);
         }
         bought += usd;
         uint256 measured;
