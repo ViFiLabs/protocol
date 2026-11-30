@@ -289,25 +289,28 @@ contract Otc420SingleDoorTest is ForkFixture {
         Snap memory s0 = _snap();
         fundUSDC(address(router), x);
         uint256 ft = _tryBuy(x);
-        Snap memory s1 = _leg("  leg 1: actor buys X from the desk", s0);
+        // One snapshot variable carries the three legs, so the test stays under the stack limit.
+        Snap memory sLeg = _leg("  leg 1: actor buys X from the desk", s0);
         if (wait != 0) _roll(wait);
         if (dSell != dBuy) _setDoors(dSell);
         vault.fulfillEpoch();
-        Snap memory s2 = _leg("  leg 2: epoch strike", s1);
+        sLeg = _leg("  leg 2: epoch strike", sLeg);
         (,, uint256 batch,, uint256 obl,) = vault.epochAt(1);
         uint256 back = _trySell(ft);
-        Snap memory s3 = _leg("  leg 3: actor sells the fiat back", s2);
+        sLeg = _leg("  leg 3: actor sells the fiat back", sLeg);
 
         uint256 gross0 = Math.mulDiv(batch, price0, SHARE_PRICE_TO_USDC);
-        uint256 obl0 = gross0 - Math.ceilDiv(gross0 * FEE_BPS, BPS);
-        o.gain = int256(obl) - int256(obl0);
+        {
+            uint256 obl0 = gross0 - Math.ceilDiv(gross0 * FEE_BPS, BPS);
+            o.gain = int256(obl) - int256(obl0);
+        }
         o.actorNet = o.gain - (ft == 0 ? int256(0) : int256(x)) + int256(back);
         o.payerLoss = int256(lpBefore) - int256(_lpValue(vault.sharePrice()));
         o.notional = gross0;
         emit log_named_uint("  fiat bought, 18d", ft);
         emit log_named_uint("  USDC back from the sell leg", back);
         emit log_named_int("  strike gain vs the price before the buy, USDC 6dp", o.gain);
-        return _result(o, s0, s3);
+        return _result(o, s0, sLeg);
     }
 
     /// @dev F from a desk that starts at the bottom of its band: a holder's reverse sale one block earlier took the
@@ -335,23 +338,26 @@ contract Otc420SingleDoorTest is ForkFixture {
         Snap memory s0 = _snap();
         fundUSDC(address(router), x);
         uint256 ft = _tryBuy(x);
-        Snap memory s1 = _leg("  leg 1: actor buys X from the desk", s0);
-        o.deskIn = s1.hubU > s0.hubU ? s1.hubU - s0.hubU : 0;
+        // One snapshot variable carries the three legs, so the test stays under the stack limit.
+        Snap memory sLeg = _leg("  leg 1: actor buys X from the desk", s0);
+        o.deskIn = sLeg.hubU > s0.hubU ? sLeg.hubU - s0.hubU : 0;
         vault.fulfillEpoch();
-        Snap memory s2 = _leg("  leg 2: epoch strike", s1);
+        sLeg = _leg("  leg 2: epoch strike", sLeg);
         (,, uint256 batch,, uint256 obl,) = vault.epochAt(1);
         uint256 back = _trySell(ft);
-        Snap memory s3 = _leg("  leg 3: actor sells the fiat back", s2);
+        sLeg = _leg("  leg 3: actor sells the fiat back", sLeg);
 
         uint256 gross0 = Math.mulDiv(batch, price0, SHARE_PRICE_TO_USDC);
-        uint256 obl0 = gross0 - Math.ceilDiv(gross0 * FEE_BPS, BPS);
-        o.gain = int256(obl) - int256(obl0);
+        {
+            uint256 obl0 = gross0 - Math.ceilDiv(gross0 * FEE_BPS, BPS);
+            o.gain = int256(obl) - int256(obl0);
+        }
         o.actorNet = o.gain - (ft == 0 ? int256(0) : int256(x)) + int256(back);
         o.payerLoss = int256(lpBefore) - int256(_lpValue(vault.sharePrice()));
         o.notional = gross0;
         emit log_named_uint("  desk's net USDC into the hub at leg 1", o.deskIn);
         emit log_named_int("  strike gain vs the price before the buy, USDC 6dp", o.gain);
-        return _result(o, s0, s3);
+        return _result(o, s0, sLeg);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -376,17 +382,18 @@ contract Otc420SingleDoorTest is ForkFixture {
         Snap memory s0 = _snap();
         fundUSDC(address(router), x);
         uint256 ft = _tryBuy(x);
-        Snap memory s1 = _leg("  leg 1: attacker pumps with a forward buy", s0);
+        // One snapshot variable carries the three legs, so the test stays under the stack limit.
+        Snap memory sLeg = _leg("  leg 1: attacker pumps with a forward buy", s0);
         fundUSDC(victim, dep);
         vm.startPrank(victim);
         IERC20(Addresses.USDC).approve(address(vault), dep);
         uint256 shares = vault.deposit(dep, victim);
         vm.stopPrank();
-        Snap memory s2 = _leg("  leg 2: the honest deposit lands", s1);
+        sLeg = _leg("  leg 2: the honest deposit lands", sLeg);
         if (wait != 0) _roll(wait);
         if (dSell != dBuy) _setDoors(dSell);
         uint256 back = _trySell(ft);
-        Snap memory s3 = _leg("  leg 3: attacker sells the fiat back", s2);
+        sLeg = _leg("  leg 3: attacker sells the fiat back", sLeg);
 
         uint256 priceAfter = vault.sharePrice();
         uint256 valueAfter = Math.mulDiv(shares, priceAfter, SHARE_PRICE_TO_USDC);
@@ -400,7 +407,7 @@ contract Otc420SingleDoorTest is ForkFixture {
         emit log_named_uint("  fiat bought, 18d", ft);
         emit log_named_uint("  USDC back from the sell leg", back);
         emit log_named_int("  LP value change, USDC 6dp", lpGain);
-        return _result(o, s0, s3);
+        return _result(o, s0, sLeg);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -443,13 +450,14 @@ contract Otc420SingleDoorTest is ForkFixture {
         }
         Snap memory s0 = _snap();
         uint256 back = _trySell(ft);
-        Snap memory s1 = _leg("  leg 1: holder sells X of fiat", s0);
+        // One snapshot variable carries the three legs, so the test stays under the stack limit.
+        Snap memory sLeg = _leg("  leg 1: holder sells X of fiat", s0);
         vault.fulfillEpoch();
-        Snap memory s2 = _leg("  leg 2: the queue's epoch strikes", s1);
+        sLeg = _leg("  leg 2: the queue's epoch strikes", sLeg);
         if (wait != 0) _roll(wait);
         if (dBack != dSale) _setDoors(dBack);
         uint256 ftBack = _tryBuy(back);
-        Snap memory s3 = _leg("  leg 3: holder buys the fiat back", s2);
+        sLeg = _leg("  leg 3: holder buys the fiat back", sLeg);
 
         (,,,, uint256 obl,) = vault.epochAt(1);
         o.payerLoss = int256(honestObl) - int256(obl);
@@ -463,7 +471,7 @@ contract Otc420SingleDoorTest is ForkFixture {
         emit log_named_uint("  struck obligation, USDC 6dp", obl);
         emit log_named_int("  LP value change (the LP as the attacker would net this minus its cost)", lpGain);
         emit log_named_int("  LP-as-attacker net, USDC 6dp", lpGain - costUsd);
-        return _result(o, s0, s3);
+        return _result(o, s0, sLeg);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -489,31 +497,35 @@ contract Otc420SingleDoorTest is ForkFixture {
         uint256 price0 = vault.sharePrice();
         Snap memory s0 = _snap();
         uint256 usdc = _trySell(ft);
-        Snap memory s1 = _leg("  leg 1: holder sells X of fiat", s0);
+        // One snapshot variable carries the four legs, so the test stays under the stack limit.
+        Snap memory sLeg = _leg("  leg 1: holder sells X of fiat", s0);
 
         fundUSDC(address(this), dep);
         IERC20(Addresses.USDC).approve(address(vault), dep);
         uint256 shares = vault.deposit(dep, address(this));
-        Snap memory s2 = _leg("  leg 2: holder deposits into the dip", s1);
+        sLeg = _leg("  leg 2: holder deposits into the dip", sLeg);
         uint256 ftBack = _tryBuy(usdc);
-        Snap memory s3 = _leg("  leg 3: holder buys the fiat back", s2);
+        sLeg = _leg("  leg 3: holder buys the fiat back", sLeg);
 
-        vault.requestRedeem(shares, address(this), address(this));
-        uint64 epoch = vault.openEpochIndex();
-        (, uint64 eligible,,,,) = vault.epochAt(epoch);
-        vm.warp(eligible);
-        _nextBlock();
-        while (vault.settlementEpochIndex() <= epoch) vault.fulfillEpoch();
-        Snap memory s4 = _leg("  leg 4: the redemption strikes", s3);
+        uint256 obl;
+        {
+            vault.requestRedeem(shares, address(this), address(this));
+            uint64 epoch = vault.openEpochIndex();
+            (, uint64 eligible,,,,) = vault.epochAt(epoch);
+            vm.warp(eligible);
+            _nextBlock();
+            while (vault.settlementEpochIndex() <= epoch) vault.fulfillEpoch();
+            sLeg = _leg("  leg 4: the redemption strikes", sLeg);
 
-        (,,,, uint256 obl,) = vault.epochAt(epoch);
+            (,,,, obl,) = vault.epochAt(epoch);
+        }
         int256 costUsd = (int256(ft) - int256(ftBack)) * 1e18 / int256(s) / int256(WAD_TO_USDC);
         o.actorNet = int256(obl) - int256(dep) - costUsd;
         o.payerLoss = int256(_lpValue(price0)) - int256(_lpValue(vault.sharePrice()));
         emit log_named_uint("  deposit, USDC 6dp", dep);
         emit log_named_uint("  obligation received, USDC 6dp", obl);
         emit log_named_int("  round trip cost on the fiat, USDC 6dp", costUsd);
-        return _result(o, s0, s4);
+        return _result(o, s0, sLeg);
     }
 
     /// @dev The most a flow may move value from the payer, USDC 6 decimals: the notional times the signed band's width
