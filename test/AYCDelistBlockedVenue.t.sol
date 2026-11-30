@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -16,12 +18,16 @@ import {DelistVenueFixture} from "test/utils/DelistVenueFixture.sol";
 /// @notice A venue the core has emptied whose vault refuses redemptions while the adapter holds shares worth real
 /// USDC. Runs on a local chain and needs no RPC. The real core and the real `ERC4626Adapter` are used, and the venue
 /// is emptied through the core's own payout path, so its basis, watermark and valuation are all zero. Any address can
-/// then send the adapter shares. The sweep cannot redeem them, and a failed sweep no longer stops the delisting: the
+/// then send the adapter shares. The sweep cannot redeem them, and a failed sweep does not stop the delisting: the
 /// venue leaves the registry, `AdapterSweepFailed` names the reason, and the shares stay in the adapter until a
 /// relisting and a second delisting redeem them to the core
 contract AYCDelistBlockedVenueTest is DelistVenueFixture {
     // The first four bytes of the revert data of `require(cond, "text")`
     bytes4 internal constant ERROR_STRING = bytes4(keccak256("Error(string)"));
+    // A deposit under the listing bound of the core's USDC, a gain ceiling above the gift, and the vault's rounding
+    uint256 internal constant DEPOSIT = 100e6;
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
+    uint256 internal constant ROUNDING = 2;
 
     PausableRedeemVault internal vault;
     ERC4626Adapter internal adapter;
@@ -32,8 +38,8 @@ contract AYCDelistBlockedVenueTest is DelistVenueFixture {
         adapter = _emptyVenue(IERC4626(address(vault)));
     }
 
-    /// @dev Cyfrin's case, inverted: the gift to the adapter of an emptied venue no longer stops the delisting
-    /// while the venue's redemptions are off
+    /// @dev A gift to the adapter of an emptied venue does not stop the delisting while the venue's redemptions
+    /// are off
     function test_delistAdapter_delistsAPausedVenueAndLeavesTheGiftInTheAdapter() public {
         _gift(vault, address(adapter), GIFT);
         assertEq(IBaseAYCAdapter(address(adapter)).valuationInUSDC(), 0, "the valuation still reads zero");
@@ -86,6 +92,45 @@ contract AYCDelistBlockedVenueTest is DelistVenueFixture {
         assertEq(_count(topics, SWEEP_FAILED_TOPIC), 0, "and nothing failed");
     }
 
+    /// @dev The relisting that recovers a gift keeps a zero cap, and at a zero cap the Allocator cannot deposit
+    function test_delistAdapter_aRelistingAtAZeroCapTakesNoDeposit() public {
+        _gift(vault, address(adapter), GIFT);
+        vault.setPaused(true);
+        _delist(address(adapter));
+        vault.setPaused(false);
+        _list(address(adapter), _params(0));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__ExposureCapExceeded.selector, address(adapter), 0, 1, 0));
+        meta.deployIdle(address(adapter), 1);
+    }
+
+    /// @dev Why the relisting takes no deposit: a deposit gives the adapter a basis, and the stranded gift then
+    /// reads as venue value above that basis, up to the gain ceiling, where it read zero before
+    function test_delistAdapter_aDepositIntoTheRelistedVenueMakesTheGiftReadAsGain() public {
+        _gift(vault, address(adapter), GIFT);
+        vault.setPaused(true);
+        _delist(address(adapter));
+        vault.setPaused(false);
+        // The listing bound is a share of the core's USDC, which the emptied venue left at zero
+        fundUSDC(address(this), PRINCIPAL);
+        meta.putFloat(PRINCIPAL);
+        _list(
+            address(adapter),
+            DataTypes.AdmissionParams(DEPOSIT, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        assertEq(IBaseAYCAdapter(address(adapter)).valuationInUSDC(), 0, "before a deposit the gift reads zero");
+
+        meta.deployIdle(address(adapter), DEPOSIT);
+
+        assertEq(IBaseAYCAdapter(address(adapter)).principal(), DEPOSIT, "the deposit is the basis");
+        assertApproxEqAbs(
+            IBaseAYCAdapter(address(adapter)).valuationInUSDC(),
+            DEPOSIT + GIFT,
+            ROUNDING,
+            "and the gift reads as value above it"
+        );
+    }
+
     /// @dev Control: the same state with redemptions open delists and sweeps the gift to the core
     function test_delistAdapter_delistsAndSweepsTheGiftWhileTheVenueCanRedeem() public {
         _gift(vault, address(adapter), GIFT);
@@ -114,8 +159,8 @@ contract AYCDelistBlockedVenueTest is DelistVenueFixture {
         assertEq(_count(topics, SWEEP_FAILED_TOPIC), 0, "and did not fail");
     }
 
-    /// @dev One share unit worth one raw USDC unit used to be enough to block, so the grief cost the sender gas
-    /// only. It now delists, and the unit stays in the adapter
+    /// @dev One share unit worth one raw USDC unit does not block the delisting, so the gift costs a sender its
+    /// unit for nothing. The venue delists and the unit stays in the adapter
     function test_delistAdapter_aGiftOfOneRawUnitDoesNotBlockAPausedVenue() public {
         uint256 shares = _gift(vault, address(adapter), 1);
         assertEq(shares, 1, "one share unit");
