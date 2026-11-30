@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {console} from "@forge-std/console.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -90,8 +92,9 @@ contract AYCSweepForkTest is ForkFixture {
         meta.deployIdle(venue, 1);
     }
 
-    function test_delistAdapter_sweepsTheExcessOfTheSusdsVenue() public {
-        SusdsAdapter adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+    /// @dev An sUSDS venue with the excess left in it after the full pull
+    function _strandSusds() internal returns (SusdsAdapter adapter) {
+        adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
         _list(address(adapter));
         fundUSDC(address(this), EXCESS);
         USDC_TOKEN.approve(Addresses.PSM3, EXCESS);
@@ -102,13 +105,11 @@ contract AYCSweepForkTest is ForkFixture {
         uint256 stranded = IPSM3(Addresses.PSM3)
             .previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, IERC20(Addresses.SUSDS).balanceOf(address(adapter)));
         assertApproxEqAbs(stranded, EXCESS, ROUNDING, "the excess stayed in the venue");
-
-        _delistAndCheck(address(adapter));
-        assertEq(IERC20(Addresses.SUSDS).balanceOf(address(adapter)), 0, "the venue holds no sUSDS");
     }
 
-    function test_delistAdapter_sweepsTheExcessOfTheMorphoPrimeVenue() public {
-        ERC4626Adapter adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+    /// @dev A Morpho Prime venue with the excess left in it after the full pull
+    function _strandPrime() internal returns (ERC4626Adapter adapter) {
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _list(address(adapter));
         address donor = makeAddr("donor");
         fundUSDC(donor, EXCESS);
@@ -120,8 +121,44 @@ contract AYCSweepForkTest is ForkFixture {
 
         _pullTheCountedValue(address(adapter));
         assertGt(IERC20(Addresses.MORPHO_PRIME_USDC).balanceOf(address(adapter)), 0, "the excess stayed in the venue");
+    }
+
+    function test_delistAdapter_sweepsTheExcessOfTheSusdsVenue() public {
+        SusdsAdapter adapter = _strandSusds();
+
+        _delistAndCheck(address(adapter));
+        assertEq(IERC20(Addresses.SUSDS).balanceOf(address(adapter)), 0, "the venue holds no sUSDS");
+    }
+
+    function test_delistAdapter_sweepsTheExcessOfTheMorphoPrimeVenue() public {
+        ERC4626Adapter adapter = _strandPrime();
 
         _delistAndCheck(address(adapter));
         assertEq(IERC20(Addresses.MORPHO_PRIME_USDC).balanceOf(address(adapter)), 0, "the venue holds no shares");
+    }
+
+    /// @dev The gas the core's call to `sweep` uses in the adapter's own frame, cold, as a delisting makes it, and the
+    /// launch write cap the floor of a delisting is built from
+    function _sweepUse(address venue, address underlying) internal returns (uint256 used, uint256 cap) {
+        vm.prank(address(meta));
+        IBaseAYCAdapter(venue).sweep(address(meta));
+        used = vm.lastFrameGas().gasTotalUsed;
+        cap = Deploy.resolveWriteGas(vm.readFile("config.toml"), Addresses.BASE, underlying);
+        console.log("sweep gas used / launch write cap / margin:", used, cap, cap - used);
+    }
+
+    /// @dev A delisting's floor protects the sweep only while the venue's write cap covers its whole sweep. At the
+    /// pinned block the Morpho Prime sweep of an excess of 5,000 USDC uses less than its launch write cap
+    function test_sweep_theMorphoPrimeSweepFitsItsLaunchWriteCap() public {
+        ERC4626Adapter adapter = _strandPrime();
+        (uint256 used, uint256 cap) = _sweepUse(address(adapter), Addresses.MORPHO_PRIME_USDC);
+        assertLt(used, cap, "the Prime sweep fits its launch write cap");
+    }
+
+    /// @dev The same for the sUSDS sweep through PSM3
+    function test_sweep_theSusdsSweepFitsItsLaunchWriteCap() public {
+        SusdsAdapter adapter = _strandSusds();
+        (uint256 used, uint256 cap) = _sweepUse(address(adapter), Addresses.SUSDS);
+        assertLt(used, cap, "the sUSDS sweep fits its launch write cap");
     }
 }
