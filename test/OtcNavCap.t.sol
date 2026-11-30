@@ -378,10 +378,18 @@ contract OtcNavCapTest is OtcDeskFixture {
 
     /// @dev The test-side effect after a reverse fill of `fiat` at the price the desk will use
     function _afterReverse(bytes32 ccy, uint256 fiat) internal view returns (int256) {
-        DataTypes.Currency memory c = meta.currency(ccy);
-        (int256 fiatNet, int256 usdcNet) = _net(ccy);
-        (uint256 xR, uint256 yF, uint256 pooledF) = _curve(c);
-        uint256 circ = c.ft.totalSupply() - pooledF - c.zF;
+        int256 fiatNet;
+        int256 usdcNet;
+        uint256 xR;
+        uint256 yF;
+        uint256 circ;
+        {
+            DataTypes.Currency memory c = meta.currency(ccy);
+            (fiatNet, usdcNet) = _net(ccy);
+            uint256 pooledF;
+            (xR, yF, pooledF) = _curve(c);
+            circ = c.ft.totalSupply() - pooledF - c.zF;
+        }
         uint256 pr = _pR(meta, ccy);
         uint256 gross = Math.mulDiv(fiat, 1e18, _street(ccy)) / WAD_TO_USDC;
         // forge-lint: disable-next-line(unsafe-typecast) , the figures are far inside int256
