@@ -291,17 +291,29 @@ library VARQLib {
             exercised = exercisable(optR, available, required, rate);
             required = Math.mulDiv(exercised, rate, 1e18);
         }
-        uint256 redeemed = exercised / USDC_TO_WAD; // one redemption token redeems one dollar, floored to 6 dp
-        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // the fee, rounded up
-        usdcOut = redeemed - fee; // net of the fee
-        _book(rentPerShare, c, id, redeemed, fee);
-        emit IVARQ.Contraction(id, msg.sender, exitF, usdcOut);
+        usdcOut = _bookExit(rentPerShare, c, id, exercised, exitF);
 
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         if (optR > 0) _settleR(poolManager, c, fIn, optR);
         CoreLib.burn(c, required, exercised); // only the exercised pair leaves supply
         c.zR += optR - exercised; // the redemption tokens bought but not exercised are parked
         c.zF += available - required; // the fiat left over is parked
+    }
+
+    /// @dev Books the ordinary exit for the exercised redemption tokens and emits the contraction. Returns the
+    /// USDC paid out, net of the fee. Split out for the stack limit
+    function _bookExit(
+        mapping(bytes32 => uint256) storage rentPerShare,
+        DataTypes.Currency storage c,
+        bytes32 id,
+        uint256 exercised,
+        uint256 exitF
+    ) private returns (uint256 usdcOut) {
+        uint256 redeemed = exercised / USDC_TO_WAD; // one redemption token redeems one dollar, floored to 6 dp
+        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // the fee, rounded up
+        usdcOut = redeemed - fee; // net of the fee
+        _book(rentPerShare, c, id, redeemed, fee);
+        emit IVARQ.Contraction(id, msg.sender, exitF, usdcOut);
     }
 
     /// @dev The exit that pays exactly usdcOut: grosses the target up by the fee, buys that many
