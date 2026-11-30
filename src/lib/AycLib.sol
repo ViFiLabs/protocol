@@ -114,6 +114,15 @@ library AycLib {
         uint256 venues;
     }
 
+    /// @dev What one venue's attempt inside fund returns: the friction it paid, whether the venue was tried,
+    /// whether it paid, and the first four bytes of its refusal
+    struct AttemptState {
+        uint256 friction;
+        bool tried;
+        bool paid;
+        bytes reason;
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -372,15 +381,14 @@ library AycLib {
         bool paidAfterRefusal;
         for (uint256 i = 0; i < n; i++) {
             _requireAsk(registry, registry.venues[i], true);
-            (uint256 pullFriction, bool tried, bool paid, bytes memory reason) =
-                _tryVenue(registry, marked, registry.venues[i], amount - idle, true);
-            if (!tried) continue;
-            if (!paid) {
-                lastReason = reason;
+            AttemptState memory attempt = _tryVenue(registry, marked, registry.venues[i], amount - idle, true);
+            if (!attempt.tried) continue;
+            if (!attempt.paid) {
+                lastReason = attempt.reason;
                 if (refusedAt == n) refusedAt = i;
                 continue;
             }
-            friction += pullFriction;
+            friction += attempt.friction;
             if (refusedAt != n) paidAfterRefusal = true;
             idle = usdc.balanceOf(address(this));
             if (idle >= amount) return friction;
@@ -389,14 +397,13 @@ library AycLib {
             address refused = registry.venues[refusedAt];
             for (uint256 r = 0; r < AYC_FUND_RETRIES; r++) {
                 _requireAsk(registry, refused, false);
-                (uint256 pullFriction, bool tried, bool paid, bytes memory reason) =
-                    _tryVenue(registry, marked, refused, amount - idle, false);
-                if (!tried) break;
-                if (!paid) {
-                    lastReason = reason;
+                AttemptState memory attempt = _tryVenue(registry, marked, refused, amount - idle, false);
+                if (!attempt.tried) break;
+                if (!attempt.paid) {
+                    lastReason = attempt.reason;
                     continue;
                 }
-                friction += pullFriction;
+                friction += attempt.friction;
                 idle = usdc.balanceOf(address(this));
                 if (idle >= amount) return friction;
             }
@@ -421,12 +428,12 @@ library AycLib {
         address venue,
         uint256 need,
         bool fullPullFallback
-    ) private returns (uint256 friction, bool tried, bool paid, bytes memory reason) {
+    ) private returns (AttemptState memory) {
         // Funding follows the answering rule stated in the library header.
         (uint256 live, bool answered) = _answer(venue, registry.params[venue].readGas);
         if (!answered) {
             emit IAYCRegistry.AdapterUnreadable(venue, marked[venue]);
-            return (0, false, false, reason);
+            return AttemptState(0, false, false, "");
         }
         uint256 pull = Math.min(need, live);
         // Cap by what the venue reports it can pay now, so a partly liquid position pays what
@@ -434,26 +441,27 @@ library AycLib {
         // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
         uint256 withdrawable = _withdrawableNow(venue, registry.params[venue].readGas);
         if (withdrawable != 0) pull = Math.min(pull, withdrawable);
-        if (pull == 0) return (0, false, false, reason);
+        if (pull == 0) return AttemptState(0, false, false, "");
         (bool ok, uint256 consumed, bytes memory failure) = _pull(venue, pull, registry.params[venue].writeGas);
         if (ok) {
             _settlePull(registry, marked, venue, consumed, pull);
+            uint256 friction;
             if (consumed > pull) friction = consumed - pull;
-            return (friction, true, true, reason);
+            return AttemptState(friction, true, true, "");
         }
         if (
             !fullPullFallback || failure.length < 4
                 || bytes4(failure) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector
         ) {
-            return (0, true, false, failure);
+            return AttemptState(0, true, false, failure);
         }
         // A coarse venue cannot pay a part within the bound. Asking for its whole counted
         // value empties the position and consumes exactly that value, so the pull pays no
         // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
         (ok, consumed, failure) = _pull(venue, live, registry.params[venue].writeGas);
-        if (!ok) return (0, true, false, failure);
+        if (!ok) return AttemptState(0, true, false, failure);
         _settlePull(registry, marked, venue, consumed, live);
-        return (0, true, true, reason);
+        return AttemptState(0, true, true, "");
     }
 
     /// @dev withdrawExact under the venue's write cap. A failed call returns the first four bytes of its revert, no
