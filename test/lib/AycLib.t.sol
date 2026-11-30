@@ -383,7 +383,7 @@ contract AycLibTest is Test {
         assertEq(asset.balanceOf(address(core)), 207e6);
     }
 
-    /// @dev A venue that cannot redeem no longer keeps the delisting from going through: the venue leaves the
+    /// @dev A venue that cannot redeem does not keep the delisting from going through: the venue leaves the
     /// registry and the other venue keeps its place, the value stays in the adapter, and listing the adapter
     /// again and delisting it once the venue can pay moves the value to the core.
     function test_delistAdapter_completesAndLeavesTheValueWhenTheSweepReverts() public {
