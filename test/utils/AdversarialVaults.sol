@@ -85,3 +85,64 @@ contract WideShareVault is ERC4626 {
         return 12;
     }
 }
+
+/// @notice A USDC ERC-4626 whose redeem first burns `burn` gas and then pays, like a lending vault that walks many
+/// markets before it pays. A venue that can pay, at a chosen cost.
+contract HeavyRedeemVault is ERC4626 {
+    uint256 public immutable burn;
+
+    constructor(IERC20 asset_, uint256 burn_) ERC20("Venue", "VEN") ERC4626(asset_) {
+        burn = burn_;
+    }
+
+    function redeem(uint256 shares, address receiver, address owner) public override returns (uint256) {
+        uint256 start = gasleft();
+        while (start - gasleft() < burn) {}
+        return super.redeem(shares, receiver, owner);
+    }
+}
+
+/// @notice A USDC ERC-4626 whose redeem consumes all the gas it is given and fails with no revert data, as an
+/// invalid opcode does
+contract GasBurningRedeemVault is ERC4626 {
+    constructor(IERC20 asset_) ERC20("Venue", "VEN") ERC4626(asset_) {}
+
+    function redeem(uint256, address, address) public pure override returns (uint256) {
+        assembly {
+            invalid()
+        }
+    }
+}
+
+/// @notice A venue that can pay whose heavy step runs in a call of its own, and that reverts with a reason when that
+/// call fails. A caller that gives it too little gas cuts the step short, and the vault answers with revert data
+/// instead of the empty data of an out-of-gas call
+contract ReasonedHeavyRedeemVault is ERC4626 {
+    uint256 public immutable burn;
+
+    constructor(IERC20 asset_, uint256 burn_) ERC20("Venue", "VEN") ERC4626(asset_) {
+        burn = burn_;
+    }
+
+    function redeem(uint256 shares, address receiver, address owner) public override returns (uint256) {
+        (bool ok,) = address(this).call(abi.encodeCall(this.heavyStep, ()));
+        require(ok, "REDEEM_STEP_FAILED");
+        return super.redeem(shares, receiver, owner);
+    }
+
+    function heavyStep() external view {
+        uint256 start = gasleft();
+        while (start - gasleft() < burn) {}
+    }
+}
+
+/// @notice A USDC ERC-4626 whose redeem reverts with no revert data
+contract EmptyRevertRedeemVault is ERC4626 {
+    constructor(IERC20 asset_) ERC20("Venue", "VEN") ERC4626(asset_) {}
+
+    function redeem(uint256, address, address) public pure override returns (uint256) {
+        assembly {
+            revert(0, 0)
+        }
+    }
+}

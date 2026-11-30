@@ -23,6 +23,10 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     bool public priceUpdatedAtUnreadable;
     bool public sweepFails;
     uint256 public sweepShortBy;
+    bytes internal sweepRevertData;
+    bool public sweepRevertsRaw;
+    uint256 public sweepBurn;
+    uint256 public sweepGasAtEntry;
     uint256 public liquidityCap = type(uint256).max;
     uint256 internal priceUpdatedAtValue;
     bool internal priceUpdatedAtSet;
@@ -104,6 +108,18 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         sweepShortBy = value;
     }
 
+    /// @dev Makes the whole-position redemption revert with exactly these bytes, none included
+    function setSweepRevertData(bytes memory data) external {
+        sweepRevertData = data;
+        sweepRevertsRaw = true;
+    }
+
+    /// @dev Makes the whole-position redemption burn this much gas before it pays, as a vault that walks many
+    /// markets does
+    function setSweepBurn(uint256 gas) external {
+        sweepBurn = gas;
+    }
+
     function setFailAfterPull(bool value) external {
         failAfterPull = value;
     }
@@ -131,6 +147,15 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     }
 
     function _withdrawAll(address to) internal override {
+        sweepGasAtEntry = gasleft();
+        uint256 start = gasleft();
+        while (start - gasleft() < sweepBurn) {}
+        if (sweepRevertsRaw) {
+            bytes memory data = sweepRevertData;
+            assembly ("memory-safe") {
+                revert(add(data, 0x20), mload(data))
+            }
+        }
         require(!sweepFails, "FaultyAYCAdapter: cannot sweep");
         if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
         uint256 balance = i_usdc.balanceOf(address(this));
