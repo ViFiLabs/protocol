@@ -171,13 +171,12 @@ contract OtcDeskHandler is Test {
             if (logs[k].emitter != address(w[i].core) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
                 continue;
             }
-            bool forward = uint256(logs[k].topics[2]) != 0;
             (uint256 fmr, uint256 amountIn, uint256 filled,,) =
                 abi.decode(logs[k].data, (uint256, uint256, uint256, uint256, uint256));
             fills++;
             deskFilled = true;
-            uint256 low = mpPre < sPre ? mpPre : sPre;
-            if (forward) {
+            if (uint256(logs[k].topics[2]) != 0) {
+                uint256 low = mpPre < sPre ? mpPre : sPre;
                 forwardFills++;
                 // at or below the mint price, and within a band of the lower of the two prices
                 if (fmr > mpPre || fmr * (10_000 + TAU_BPS) < low * 10_000) fillOffTheVaultsSide = true;
@@ -246,30 +245,9 @@ contract OtcDeskHandler is Test {
         uint256[2] memory usdSpent;
         bool onFilled;
         for (uint256 i = 0; i < 2; i++) {
-            uint256 sPre = _street(i);
-            uint256 mpPre = _mintPrice(i);
-            uint256 supply = w[i].core.currency(w[i].id).ft.totalSupply();
-            uint256 fiatBefore = _fiat(i);
-            uint256 usdBefore = _usdc(i);
-            uint256 parkedBefore = _parked(i);
-            bool ok;
-            vm.recordLogs();
-            if (exactOut) {
-                try w[i].router.expand(w[i].id, int256(target), address(w[i].router)) {
-                    ok = true;
-                } catch {}
-            } else {
-                try w[i].router.expansion(w[i].id, usd, address(w[i].router)) {
-                    ok = true;
-                } catch {}
-            }
-            bool filled = _check(i, sPre, mpPre, supply, ok);
-            if (i == 0) {
-                onFilled = filled;
-                _checkFloor(parkedBefore);
-            }
-            fiatGot[i] = _fiat(i) - fiatBefore;
-            usdSpent[i] = usdBefore - _usdc(i);
+            bool filled;
+            (filled, fiatGot[i], usdSpent[i]) = _buyOn(i, exactOut, usd, target);
+            if (i == 0) onFilled = filled;
         }
         bought += usd;
         uint256 measured;
@@ -279,6 +257,39 @@ contract OtcDeskHandler is Test {
             measured = fiatGot[0] > fiatGot[1] ? Math.mulDiv(fiatGot[0] - fiatGot[1], 1e6, i_s0) : 0;
         }
         _allow(onFilled, measured, usd, gapBefore);
+    }
+
+    /// @dev One core's purchase for buy, split out for the stack limit: runs it, checks what it did, and returns
+    /// whether the desk filled it with the fiat received and the USDC spent
+    function _buyOn(uint256 i, bool exactOut, uint256 usd, uint256 target)
+        internal
+        returns (bool filled, uint256 fiatGot, uint256 usdSpent)
+    {
+        uint256 sPre = _street(i);
+        uint256 mpPre = _mintPrice(i);
+        uint256 supply = w[i].core.currency(w[i].id).ft.totalSupply();
+        uint256 fiatBefore = _fiat(i);
+        uint256 usdBefore = _usdc(i);
+        uint256 parkedBefore = _parked(i);
+        vm.recordLogs();
+        bool ok = _expandOn(i, exactOut, usd, target);
+        filled = _check(i, sPre, mpPre, supply, ok);
+        if (i == 0) _checkFloor(parkedBefore);
+        fiatGot = _fiat(i) - fiatBefore;
+        usdSpent = usdBefore - _usdc(i);
+    }
+
+    /// @dev The purchase call itself, exact-out or exact-in. Returns whether it did not revert
+    function _expandOn(uint256 i, bool exactOut, uint256 usd, uint256 target) internal returns (bool ok) {
+        if (exactOut) {
+            try w[i].router.expand(w[i].id, int256(target), address(w[i].router)) {
+                ok = true;
+            } catch {}
+        } else {
+            try w[i].router.expansion(w[i].id, usd, address(w[i].router)) {
+                ok = true;
+            } catch {}
+        }
     }
 
     /// @dev Sells a share of the fiat the actor holds on both cores, the same amount on each, exact-in or
