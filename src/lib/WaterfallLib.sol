@@ -93,16 +93,24 @@ library WaterfallLib {
                 y += bookedGain;
             }
         }
-        if (registry.pendingGain != 0) {
-            uint256 booked =
-                ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
-            uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
-            uint256 fromPending = Math.min(registry.pendingGain, slack);
-            uint256 bookedPending = _creditGain(currencies, currencyIds, fromPending);
-            registry.pendingGain -= bookedPending;
-            y += bookedPending;
-        }
+        if (registry.pendingGain != 0) y += _bookPendingGain(currencies, currencyIds, registry, ctx);
         newAU = ctx.aU;
+    }
+
+    /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from
+    /// the pending amount. Returns the gain booked. Split out for the stack limit
+    function _bookPendingGain(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage registry,
+        MarkContext memory ctx
+    ) private returns (uint256 bookedPending) {
+        uint256 booked = ctx.aU + ctx.tU
+            + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
+        uint256 fromPending = Math.min(registry.pendingGain, slack);
+        bookedPending = _creditGain(currencies, currencyIds, fromPending);
+        registry.pendingGain -= bookedPending;
     }
 
     /// @dev Reads every venue once and derives the backing figures. Split from markYield to stay under the
