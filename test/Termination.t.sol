@@ -1375,19 +1375,23 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         address second = makeAddr("secondGuarantor");
         _addGuarantor(id, second, 1_000e18);
-        address trader = makeAddr("roundTripTrader");
-        for (uint256 i = 0; i < RENT_ACCRUALS; i++) {
-            _contraction(id, trader, _expansion(id, MINT_IN, trader), trader);
+        {
+            address trader = makeAddr("roundTripTrader");
+            for (uint256 i = 0; i < RENT_ACCRUALS; i++) {
+                _contraction(id, trader, _expansion(id, MINT_IN, trader), trader);
+            }
         }
         meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = _ids(id);
         uint256 rent = meta.currency(id).bU;
-        uint256 front = _frontOfTheRent(ids);
-        // A close is due only past the exit-value ceiling, so the loss cuts the rent from there: the smallest
-        // cut a close makes is what that ceiling is past the front
-        uint256 smallestCut = _closeCeiling() + 1 - front;
-        assertLt(smallestCut, rent, "not vacuous: the book outlasts the smallest cut a close makes");
-        _loseVenueShares(front + smallestCut + (rent - smallestCut) / 2, ids);
+        {
+            uint256 front = _frontOfTheRent(ids);
+            // A close is due only past the exit-value ceiling, so the loss cuts the rent from there: the smallest
+            // cut a close makes is what that ceiling is past the front
+            uint256 smallestCut = _closeCeiling() + 1 - front;
+            assertLt(smallestCut, rent, "not vacuous: the book outlasts the smallest cut a close makes");
+            _loseVenueShares(front + smallestCut + (rent - smallestCut) / 2, ids);
+        }
         keeper.markYield();
         keeper.markYield();
 
@@ -1397,9 +1401,8 @@ contract TerminationTest is ForkFixture {
         assertGt(c.bLossU, 0, "and lost part of it");
         assertEq(c.bU + c.bLossU, rent, "and the two halves are the whole book");
 
-        ssAMMHook rentHook = ssAMMHook(address(c.ssammKey.hooks));
-        uint256 owedIssuer = rentHook.claimableRent(issuer);
-        uint256 owedSecond = rentHook.claimableRent(second);
+        uint256 owedIssuer = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
+        uint256 owedSecond = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(second);
         assertGt(owedSecond, 0, "not vacuous: the second Guarantor earned rent");
 
         uint256 snap = vm.snapshotState();
@@ -2197,11 +2200,16 @@ contract TerminationTest is ForkFixture {
         DataTypes.Currency memory cb = meta.currency(b);
         assertTrue(ca.terminated && cb.terminated, "the raise closed both");
         assertEq(ca.sLossU + cb.sLossU, GAP_PAST_THE_VAULT_CLAIM - rentA - rentB, "the cut is the loss past the rent");
-        uint256 escrowA = ca.sU + ca.sLossU;
-        uint256 escrowB = cb.sU + cb.sLossU;
-        assertApproxEqAbs(
-            ca.sLossU * escrowB, cb.sLossU * escrowA, escrowA + escrowB, "each currency bears its share of the escrow"
-        );
+        {
+            uint256 escrowA = ca.sU + ca.sLossU;
+            uint256 escrowB = cb.sU + cb.sLossU;
+            assertApproxEqAbs(
+                ca.sLossU * escrowB,
+                cb.sLossU * escrowA,
+                escrowA + escrowB,
+                "each currency bears its share of the escrow"
+            );
+        }
         (uint256 atA, uint256 amountA) = _firstEvent(logs, CLAIMS_WRITTEN_DOWN_TOPIC, a);
         (uint256 atB, uint256 amountB) = _firstEvent(logs, CLAIMS_WRITTEN_DOWN_TOPIC, b);
         assertEq(amountA, ca.sLossU, "the event reports the cut of the first currency");
@@ -2312,29 +2320,37 @@ contract TerminationTest is ForkFixture {
         assertGt(c.sLossU, 0, "not vacuous: the raise booked a cut");
         uint256 owed = c.sU + c.sLossU;
 
-        uint256 fiatOver = Math.mulDiv((owed + 1) * USDC_TO_WAD, c.lockedD, 1e18, Math.Rounding.Ceil);
-        uint256 claimOver = Math.mulDiv(fiatOver, 1e18, c.lockedD) / USDC_TO_WAD;
-        assertEq(claimOver, owed + 1, "not vacuous: the claim is one unit past the escrow and the cut");
-        deal(address(c.ft), first, fiatOver);
-        vm.prank(first);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ClaimExceedsEscrow.selector, claimOver, owed));
-        meta.claimFiat(a, fiatOver);
-        deal(address(c.ft), first, fiatFirst);
+        {
+            uint256 fiatOver = Math.mulDiv((owed + 1) * USDC_TO_WAD, c.lockedD, 1e18, Math.Rounding.Ceil);
+            uint256 claimOver = Math.mulDiv(fiatOver, 1e18, c.lockedD) / USDC_TO_WAD;
+            assertEq(claimOver, owed + 1, "not vacuous: the claim is one unit past the escrow and the cut");
+            deal(address(c.ft), first, fiatOver);
+            vm.prank(first);
+            vm.expectRevert(abi.encodeWithSelector(MetaVifi.ClaimExceedsEscrow.selector, claimOver, owed));
+            meta.claimFiat(a, fiatOver);
+            deal(address(c.ft), first, fiatFirst);
+        }
 
-        uint256 paidFirst = _claimAndCheckTheEscrow(a, first, fiatFirst);
-        uint256 paidSecond = _claimAndCheckTheEscrow(a, second, fiatSecond);
-        assertLt(paidFirst, Math.mulDiv(fiatFirst, 1e18, c.lockedD) / USDC_TO_WAD, "the first holder bears the cut");
-        assertLt(paidSecond, Math.mulDiv(fiatSecond, 1e18, c.lockedD) / USDC_TO_WAD, "and the second");
+        {
+            uint256 paidFirst = _claimAndCheckTheEscrow(a, first, fiatFirst);
+            uint256 paidSecond = _claimAndCheckTheEscrow(a, second, fiatSecond);
+            assertLt(paidFirst, Math.mulDiv(fiatFirst, 1e18, c.lockedD) / USDC_TO_WAD, "the first holder bears the cut");
+            assertLt(paidSecond, Math.mulDiv(fiatSecond, 1e18, c.lockedD) / USDC_TO_WAD, "and the second");
+        }
 
         // The rest of the escrow and the cut go to a claim of exactly all of it.
-        DataTypes.Currency memory left = meta.currency(a);
-        uint256 all = left.sU + left.sLossU;
-        uint256 fiatAll = Math.mulDiv(all * USDC_TO_WAD, c.lockedD, 1e18, Math.Rounding.Ceil);
-        assertEq(
-            Math.mulDiv(fiatAll, 1e18, c.lockedD) / USDC_TO_WAD, all, "not vacuous: the claim is exactly all of it"
-        );
-        deal(address(c.ft), second, fiatAll);
-        assertEq(_claimAndCheckTheEscrow(a, second, fiatAll), left.sU, "the last claim is paid what the escrow holds");
+        {
+            DataTypes.Currency memory left = meta.currency(a);
+            uint256 all = left.sU + left.sLossU;
+            uint256 fiatAll = Math.mulDiv(all * USDC_TO_WAD, c.lockedD, 1e18, Math.Rounding.Ceil);
+            assertEq(
+                Math.mulDiv(fiatAll, 1e18, c.lockedD) / USDC_TO_WAD, all, "not vacuous: the claim is exactly all of it"
+            );
+            deal(address(c.ft), second, fiatAll);
+            assertEq(
+                _claimAndCheckTheEscrow(a, second, fiatAll), left.sU, "the last claim is paid what the escrow holds"
+            );
+        }
         assertEq(meta.currency(a).sU + meta.currency(a).sLossU, 0, "and nothing is left in either");
     }
 
