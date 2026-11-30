@@ -16,9 +16,11 @@ import {
 } from "test/utils/AdversarialVaults.sol";
 import {DelistVenueFixture} from "test/utils/DelistVenueFixture.sol";
 
-/// @notice A delisting whose caller gives it too little gas must never read as a venue that refused the sweep. The
-/// gas the caller gives is stepped from too little to plenty, and each step is a fresh delisting of an emptied venue
-/// whose adapter holds a gift. Runs on a local chain with the real core and the real `ERC4626Adapter`
+/// @notice A delisting whose caller gives it too little gas must not read as a venue that refused the sweep, as long
+/// as the venue's sweep fits its write cap. The gas the caller gives is stepped from too little to plenty, and each
+/// step is a fresh delisting of an emptied venue whose adapter holds a gift. The `test_acceptedLimit_` cases pin the
+/// limit of that rule, a sweep that needs more than the cap. Runs on a local chain with the real core and the real
+/// `ERC4626Adapter`
 contract AYCDelistSweepGasTest is DelistVenueFixture {
     // The gas the caller gives, from below the floor to well above what any of the venues below needs
     uint256 internal constant SCAN_FROM = 100_000;
