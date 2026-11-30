@@ -16,9 +16,10 @@ interface IGuarantor {
     event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
 
     /// @notice Deposits both legs into id's ssAMM for shares credited to owner
-    /// @dev Reverts for a terminated currency. Not pause-gated: a deposit adds depth and moves no custodied
-    /// dollar out. The first deposit a pool takes, the Issuer's seed, fixes the pool's genesis D for the theta
-    /// reading; no later deposit changes it, and a deposit raises theta
+    /// @dev Reverts for a terminated currency. The core has no pause gate on it, but the ssAMM hook refuses the
+    /// deposit while the protocol or id is paused: it reverts ssAMM__ProtocolPaused or ssAMM__CurrencyPaused.
+    /// The first deposit a pool takes, the Issuer's seed, fixes the pool's genesis D for the theta reading; no
+    /// later deposit changes it, and a deposit raises theta
     /// @param id The currency whose ssAMM receives the deposit
     /// @param owner The account the shares are credited to
     /// @param ftAmount The FT leg, WAD

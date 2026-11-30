@@ -72,6 +72,9 @@ library Errors {
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
     error Factory__CommitmentLockTooLong(uint256 commitmentLock);
 
+    error ssAMM__ProtocolPaused(uint256 until);
+    error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

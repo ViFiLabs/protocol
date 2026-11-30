@@ -177,11 +177,27 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         vm.stopPrank();
     }
 
-    /// @dev A pause does not refuse a deposit, which adds depth and moves no custodied dollar out.
-    function test_addLiquidity_isAllowedWhilePaused() public {
+    /// @dev A pause refuses a deposit, and the deposit mints shares again once the pause is released.
+    /// @dev Re-pinned: this test asserted that a pause did not refuse a deposit. The ssAMM now follows the pause, so
+    /// the hook refuses it with the currency's own error.
+    function test_addLiquidity_isRefusedWhilePaused() public {
         core.pause(false, id, 1 days); // this test holds the Guardian
         assertTrue(_isPaused(core, id), "not vacuous: the currency is stopped");
-        assertGt(_join(bob, JOIN), 0, "and the deposit still mints shares");
+        DataTypes.Currency memory c = core.currency(id);
+        deal(address(c.ft), bob, JOIN);
+        fundCNGN(bob, JOIN / 1e12);
+        bytes memory refused = abi.encodeWithSelector(
+            bytes4(keccak256("ssAMM__CurrencyPaused(bytes32,uint256)")), id, block.timestamp + 1 days
+        );
+        vm.startPrank(bob);
+        c.ft.approve(address(keeper), JOIN);
+        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
+        vm.expectRevert(refused);
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1);
+        vm.stopPrank();
+
+        core.pause(false, id, 0);
+        assertGt(_join(bob, JOIN), 0, "released, the deposit mints shares");
     }
 
     function test_swap_liveCurrencySettles() public {

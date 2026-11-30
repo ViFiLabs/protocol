@@ -14,9 +14,11 @@ import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 // Floor on the ssAMM commitment lock, in seconds. ViFiFactory and Deploy.resolveCommitmentLock refuse a
 // lock below it. File level, so the factory compares against this build's value rather than one a hook
@@ -47,6 +49,9 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// pool shares nothing with this one.
 /// @dev Anyone can initialize a mined but unbound hook first, with a key of their choosing. That only
 /// strands the hook: the factory's initialize then reverts, and the currency opens on a freshly mined one.
+/// @dev A swap and a deposit are refused while the Guardian has paused the protocol or this pool's currency.
+/// The Guarantors' exits, the claims after a termination and the sweep are not paused. The hook reads the
+/// two pause deadlines from its core on every swap and deposit, so a pause ends on its own at its deadline.
 contract ssAMMHook is BaseCustomCurve {
     using CurrencySettler for V4Currency;
     using SafeCast for uint256;
@@ -113,8 +118,8 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Each account's active shares
     mapping(address => uint256) public shares;
 
-    /// @notice The core this hook reports rent to, and the currency whose pool it is. Written once by
-    /// bindCurrency, during createCurrency
+    /// @notice The core this hook reports rent to and reads the pause from, and the currency whose pool it is.
+    /// Written once by bindCurrency, during createCurrency
     address public core;
     bytes32 public currencyId;
 
@@ -273,7 +278,7 @@ contract ssAMMHook is BaseCustomCurve {
         return (rentPendingOf[holder] + _earnedSince(holder, _rentIndex())) / USDC_TO_WAD;
     }
 
-    /// @dev The core's rent accumulator for this currency, the only value this hook reads from the core.
+    /// @dev The core's rent accumulator for this currency.
     function _rentIndex() internal view returns (uint256) {
         return IRent(core).rentIndex(currencyId);
     }
@@ -301,16 +306,30 @@ contract ssAMMHook is BaseCustomCurve {
         if (msg.sender != core) revert NotCore();
     }
 
+    /// @dev Refuses while the protocol or this pool's currency is paused, the protocol first, as the core does.
+    /// Exclusive at the deadline: the pause deadline is the first live second. Two view calls to the core, which
+    /// writes nothing and calls nothing back.
+    function _whenNotPaused() internal view {
+        ICircuitBreaker breaker = ICircuitBreaker(core);
+        uint256 until = breaker.pausedUntil();
+        if (block.timestamp < until) revert Errors.ssAMM__ProtocolPaused(until);
+        bytes32 id = currencyId;
+        until = breaker.pausedUntilOf(id);
+        if (block.timestamp < until) revert Errors.ssAMM__CurrencyPaused(id, until);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   Guarantor liquidity                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice Deposits both legs for shares credited to the owner in userInputSalt. Core only, inside a
-    /// lock that is already open
-    /// @dev Runs the base body unchanged behind the gate, deadline and slippage check included. The core
+    /// lock that is already open. Reverts ssAMM__ProtocolPaused or ssAMM__CurrencyPaused while the protocol or
+    /// this pool's currency is paused
+    /// @dev Runs the base body unchanged behind the gates, deadline and slippage check included. The core
     /// pays, approving this hook for the exact legs first. The owner is checked before either leg is pulled.
     function addLiquidity(AddLiquidityParams calldata params) public payable override returns (BalanceDelta delta) {
         _onlyCore();
+        _whenNotPaused();
         _shareRecipient(params.userInputSalt);
         return super.addLiquidity(params);
     }
@@ -532,6 +551,9 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev Prices one swap against this pool's own reserves; the base pays it from them and returns a
     /// delta that replaces v4's pricing, since the pool has no tick liquidity. Returns the unspecified leg:
     /// the output on an exact-input swap, the input on an exact-output one. There is no swap fee.
+    /// @dev Refuses first, before anything is priced or written, with ssAMM__ProtocolPaused or
+    /// ssAMM__CurrencyPaused while the protocol or this pool's currency is paused. v4 re-throws that inside
+    /// its WrappedError.
     /// @dev sqrtPriceLimitX96 is ignored: the hook zeroes the swap amount, so v4 never checks it. A
     /// swapper's slippage protection must come from the router's minimum output.
     /// @dev An exact input too small to price settles with zero output rather than reverting, so the
@@ -541,6 +563,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// itself refuses an empty pool, a trade that would empty a leg, an amount above v4's int128 settlement,
     /// and a swap on a terminated currency.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
+        _whenNotPaused();
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
         if (rIn == 0 || rOut == 0) revert InsufficientReserves();
