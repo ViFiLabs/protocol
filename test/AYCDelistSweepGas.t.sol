@@ -27,6 +27,9 @@ contract AYCDelistSweepGasTest is DelistVenueFixture {
     bytes4 internal constant SWEEP_FAILED_SILENTLY = bytes4(keccak256("AYC__SweepFailedSilently(address)"));
     // What the heavy venue's redeem burns before it pays, under the 750,000 write cap the venues are listed with
     uint256 internal constant HEAVY_BURN = 600_000;
+    // The burns of the accepted-limit cases: a sweep that needs less than that cap, and one that needs more
+    uint256 internal constant UNDER_CAP_BURN = 700_000;
+    uint256 internal constant OVER_CAP_BURN = 800_000;
 
     /// @dev What one scan counted
     struct Tally {
@@ -38,6 +41,9 @@ contract AYCDelistSweepGasTest is DelistVenueFixture {
         uint256 delistedWithoutSweeping;
         // The lowest gas that delisted, zero if none did
         uint256 lowestDelisting;
+        // The lowest and the highest gas that delisted without the sweep, zero if none did
+        uint256 lowestUnswept;
+        uint256 highestUnswept;
     }
 
     function setUp() public override {
@@ -68,6 +74,8 @@ contract AYCDelistSweepGasTest is DelistVenueFixture {
                     t.swept++;
                 } else {
                     t.delistedWithoutSweeping++;
+                    if (t.lowestUnswept == 0) t.lowestUnswept = gas;
+                    t.highestUnswept = gas;
                 }
             }
             vm.revertToState(snap);
@@ -79,6 +87,7 @@ contract AYCDelistSweepGasTest is DelistVenueFixture {
         console.log("  steps / reverted / swept:", t.steps, t.reverted, t.swept);
         console.log("  delisted without sweeping:", t.delistedWithoutSweeping);
         console.log("  lowest gas that delisted:", t.lowestDelisting);
+        console.log("  lowest / highest gas that delisted without sweeping:", t.lowestUnswept, t.highestUnswept);
     }
 
     /// @dev A venue that can pay, whose redeem costs about 600,000 gas: every step either reverts or sweeps, and the
@@ -95,6 +104,38 @@ contract AYCDelistSweepGasTest is DelistVenueFixture {
         assertGt(t.reverted, 0, "and the steps with too little revert");
         assertEq(t.reverted + t.swept, t.steps);
         assertGt(t.lowestDelisting, _floor(), "the gas given must cover the floor and what the delisting spends first");
+    }
+
+    /// @dev The limit of the floor, and the condition under which it holds. A venue whose sweep needs less than the
+    /// 750,000 write cap it is listed with, and that answers a cut-short step with a reason, is never delisted
+    /// unswept, for any gas the caller gives. This is the control of the accepted limit below
+    function test_acceptedLimit_aSweepUnderItsCapIsNeverDelistedUnswept() public {
+        ReasonedHeavyRedeemVault vault = new ReasonedHeavyRedeemVault(USDC_TOKEN, UNDER_CAP_BURN);
+        ERC4626Adapter adapter = _venue(IERC4626(address(vault)));
+
+        Tally memory t = _scan(vault, adapter, 1_000);
+        _log("accepted limit, control: sweep under its cap, burns 700k", t);
+
+        assertEq(t.delistedWithoutSweeping, 0, "no step delists without sweeping");
+        assertGt(t.swept, 0, "the steps with plenty of gas sweep");
+    }
+
+    /// @dev ACCEPTED LIMIT, not a guarantee. A venue whose sweep needs more than its 750,000 write cap, and that
+    /// answers a cut-short step with a reason, is delisted without its sweep for some caller gas just above the
+    /// floor. The value stays in the adapter and a relisting and a second delisting recover it. The Curator must set
+    /// the write cap above the venue's full sweep. The count is not a bound on the harm and is expected to change
+    /// with the venue's cost. Every such step lies between the floor and the scan's top, so more gas never hurts
+    function test_acceptedLimit_aSweepAboveItsCapCanBeDelistedUnsweptJustAboveTheFloor() public {
+        ReasonedHeavyRedeemVault vault = new ReasonedHeavyRedeemVault(USDC_TOKEN, OVER_CAP_BURN);
+        ERC4626Adapter adapter = _venue(IERC4626(address(vault)));
+
+        Tally memory t = _scan(vault, adapter, 1_000);
+        _log("accepted limit: sweep above its cap, burns 800k", t);
+
+        assertGt(t.delistedWithoutSweeping, 0, "some steps delist without the sweep");
+        assertGt(t.swept, 0, "and the steps with plenty of gas still sweep");
+        assertGt(t.lowestUnswept, _floor(), "none is below the floor");
+        assertLt(t.highestUnswept, SCAN_TO, "and plenty of gas sweeps");
     }
 
     /// @dev A venue that can pay and answers a cut-short step with a reason. Without the floor, the steps that cut
