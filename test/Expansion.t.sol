@@ -101,7 +101,7 @@ contract ExpansionTest is ForkFixture {
     }
 
     /// @dev The mint leg alone, `Delta_F = usdcIn * O_R`, computed independently of
-    /// `MetaVifi` -- `MintTest`'s own derivation of the value `_mint` produces before any
+    /// `MetaVifi` -- `MintTest`'s own derivation of the value `MintLib.mint` produces before any
     /// swap runs.
     function _deltaF(bytes32 id, uint256 usdcIn) internal view returns (uint256) {
         return Math.mulDiv(usdcIn * 1e12, _oR(meta, id), 1e18);
@@ -126,7 +126,7 @@ contract ExpansionTest is ForkFixture {
 
     /// @notice Canon's own supply line for P1 (`core-maths.md:299`) mints `Delta_R` and
     /// `Delta_F` and nothing else -- the swap leg moves value, it does not park any.
-    /// `_mint` credits both books and the swap-and-payout below debits them by exactly the
+    /// `MintLib.mint` credits both books and the swap-and-payout below debits them by exactly the
     /// same amounts, so a completed expansion is parked-book-neutral.
     /// @dev Production change this catches: crediting `zF` with `Delta^swap_F` and never
     /// debiting it on payout (the S_F-inflation bug canon's own trap warning names) leaves
@@ -184,7 +184,7 @@ contract ExpansionTest is ForkFixture {
     }
 
     /// @notice Proposition 8 (`core-maths.md:667`), `E_U = NAV_LP + B_U + NAV_U`, holds
-    /// identically at every state; `expansion` raises escrow (`E_U`, via `_mint`'s `sU`) by
+    /// identically at every state; `expansion` raises escrow (`E_U`, via `MintLib.mint`'s `sU`) by
     /// exactly `usdcIn`, so with `B_U = 0` the LP book (`navL`) must rise by exactly
     /// `usdcIn` less the RISE in `NAV_U = V_F(W_F)` -- the rise in the WHOLE circulating
     /// liability, not `V_F(ftOut)` alone. `W_F` is read off canon's own fiat-supply
@@ -201,21 +201,21 @@ contract ExpansionTest is ForkFixture {
     /// `test_mint_raisesNavLByExactlyTheDollarsIn` pins `navLP` flat) because a bare mint
     /// never touches the pool, so `D` barely moves.
     /// Verified independently before writing this assertion: computing the two sides via
-    /// two entirely separate identities (this one off `navL()`+`_mint`'s escrow line, the
+    /// two entirely separate identities (this one off `navL()`+`MintLib.mint`'s escrow line, the
     /// other off `ft` balances and `dMark`) landed on the SAME number to the raw unit.
     /// @dev PRODUCTION CHANGE THIS CATCHES, proven by mutation rather than argued: value
     /// entering or leaving the L-book that is NOT
     /// the user's liability -- concretely, `aU` credited alongside `sU` inside `expansion`,
-    /// or inside the shared `_mint` (the exact double-count `_mint`'s own docblock warns
+    /// or inside the shared `MintLib.mint` (the exact double-count `MintLib.mint`'s own docblock warns
     /// against). Both mutations moved ONLY this assertion; the other five tests in this
     /// file stayed green.
     /// @dev WHAT IT DOES NOT CATCH, each verified by a surviving mutation rather than
     /// assumed:
     /// (1) An `sU` mis-booking. This assertion never reads `c.sU` -- `EXPAND_IN` on the
     /// right-hand side is the test's own literal, not a readback of storage -- so halving
-    /// `_mint`'s `c.sU += usdcIn` leaves every test in this file, including this one,
+    /// `MintLib.mint`'s `c.sU += usdcIn` leaves every test in this file, including this one,
     /// green. That class is caught in `Mint.t.sol` instead
-    /// (`test_mint_booksTheDollarsAsEscrowNotFloat`), via the same shared `_mint`.
+    /// (`test_mint_booksTheDollarsAsEscrowNotFloat`), via the same shared `MintLib.mint`.
     /// (2) Any `Z_F`-only error. `zF` enters `navL()`'s parked mark as `+c.zF/D` and this
     /// test's own `W_F` proxy subtracts it as `-c.zF/D`, so it cancels exactly out of
     /// `measuredDelta - predictedDelta` regardless of what value it holds; only

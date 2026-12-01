@@ -4,15 +4,15 @@ pragma solidity 0.8.30;
 import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
-import {CoreLib} from "src/lib/CoreLib.sol";
+import {MintLib} from "src/lib/MintLib.sol";
 
-/// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
-/// a test can drive it directly, unswapped -- production reaches `_mint` only through
+/// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`MintLib.mint`) so
+/// a test can drive it directly, unswapped -- production reaches `MintLib.mint` only through
 /// `expansion`, which immediately swaps every minted R forward through the vpAMM and so is
 /// parked-book-NEUTRAL: `zR` never rests at a nonzero value across a completed `expansion`
 /// call. `Z_R`'s marking convention (`MetaVifi._marks`) needs a test that leaves R
 /// parked to pin it at all, and `expansion` structurally cannot be that test.
-/// @dev A wrapper over real production code, NOT a fabricated state -- `_mint` is exercised
+/// @dev A wrapper over real production code, NOT a fabricated state -- `MintLib.mint` is exercised
 /// exactly as written, only reached from a different caller than production uses.
 contract MetaVifiHarness is MetaVifi {
     constructor(
@@ -43,16 +43,18 @@ contract MetaVifiHarness is MetaVifi {
     /// `expansion`. Exposed because `expansion` is parked-book-NEUTRAL -- it swaps the minted
     /// R straight into the pool -- so it cannot exercise a non-trivial `Z_R`, and `Z_R`'s
     /// marking convention needs one.
-    /// @dev It needs no lock and no callback: it exists to reach `_mint`'s bare value math, not
-    /// to stand in for the production route. `_mint` moves no USDC (`expansion` collects it
+    /// @dev It needs no lock and no callback: it exists to reach `MintLib.mint`'s bare value math, not
+    /// to stand in for the production route. `MintLib.mint` moves no USDC (`expansion` collects it
     /// through its caller's callback), so the caller sends the input to the core before this call.
     /// Pulling it here cost the harness the room under EIP-170.
     function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
-        (ftOut, rtOut,) = _mint(id, usdcIn);
+        (ftOut, rtOut,) = MintLib.mint(currencies, rentPerShare, id, usdcIn);
     }
 
+    /// @dev Read through AirlockLib.fullExitR, the same path MetaVifi.removeDepth uses, so the harness
+    /// carries no inlined copy of the exit solver either
     function exposed_fullExitR(bytes32 id) external view returns (uint256) {
-        return CoreLib.fullExitR(currencies, poolManager, id);
+        return AirlockLib.fullExitR(currencies, poolManager, id);
     }
 
     /// @notice Runs the same uncapped removal library call that forced loss realization uses.
@@ -74,7 +76,7 @@ contract MetaVifiHarness is MetaVifi {
         if (operation == 1) {
             DataTypes.Currency storage c = _currency(id);
             c.hU -= amount;
-            (uint256 mintedF, uint256 mintedR) = _mintLegs(c, id, amount);
+            (uint256 mintedF, uint256 mintedR) = MintLib.mintLegs(c, id, amount);
             (uint256 rPooled, uint256 fPooled) = AirlockLib.pushvpAMM(poolManager, c, mintedR, mintedF);
             c.zR -= rPooled;
             c.zF -= fPooled;

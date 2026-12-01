@@ -61,6 +61,7 @@ library CoreLib {
     /// @dev Returns the funding rate, WAD: the protocol rate over the last accepted reference rate.
     /// Returns 1 when a rate above 1 has too little headroom to fund it. Reverts with
     /// ReferenceRateZero on a zero rate. Shared with VARQLib so exact-out mints apply the same rule
+    /// @dev Deviates: the rate follows the standard rule, with no governed per-currency setting for its curve
     function lambda(DataTypes.Currency storage c, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
         uint256 sR = c.rt.totalSupply();

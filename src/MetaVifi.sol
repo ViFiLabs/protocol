@@ -35,6 +35,7 @@ import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {MintLib} from "src/lib/MintLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
@@ -86,7 +87,7 @@ uint256 constant AYC_ROUNDING_DUST = AYC_ROUNDING_UNIT;
 
 /// @notice The ViFi core ledger: mints each currency's fiat and redemption tokens against an oracle rate,
 /// holds the escrow that backs them and the vault's float, and custodies the core's pool positions
-/// @dev Minting runs through expansion (_mint) and burning through contraction (CoreLib.burn)
+/// @dev Minting runs through expansion and addDepth (MintLib) and burning through contraction (CoreLib.burn)
 contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
@@ -404,9 +405,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Refuses every operating function on a terminated currency
-    /// @dev It gates external functions only. _mint, _mintLegs, CoreLib.deployToHeadroom and CoreLib.burn carry no
-    /// check, because termination calls them itself, so any new external caller of them must take this
-    /// modifier. Without it, pushToHub would succeed and strand float in a closed currency's hub. An unknown id
+    /// @dev It gates external functions only. MintLib.mint, MintLib.mintLegs, CoreLib.deployToHeadroom and
+    /// CoreLib.burn carry no check, because termination calls them itself, so any new external caller of them
+    /// must take this modifier. Without it, pushToHub would succeed and strand float in a closed currency's hub. An unknown id
     /// passes here and reverts UnknownCurrency in the body
     modifier notTerminated(bytes32 id) {
         _notTerminated(id);
@@ -627,31 +628,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 usdcIn, uint256 ftOut)
     {
-        if (amount == 0) revert ZeroAmount();
-        DataTypes.Currency storage c = _currency(id);
-
-        (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amount);
-        usdcIn = filled + rest;
-        if (rest > 0) {
-            (uint256 mintedF, uint256 mintedR,) = _mint(id, rest); // what OTC did not fill is minted
-            uint256 swapF = VARQLib.swapRForF(poolManager, c, mintedR);
-            c.zR -= mintedR; // the minted redemption tokens leave the parked book for the pool
-            c.zF += swapF; // the fiat tokens the pool swapped back
-            ftOut = mintedF + swapF;
-            c.zF -= ftOut; // paid out below
-        }
-        ftOut += otcFt;
-        if (amount > 0) {
-            // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
-            uint256 want = uint256(amount);
-            if (ftOut < want) revert VARQLib.ExactOutShortfall(ftOut, want);
-            c.zF += ftOut - want; // the rounding surplus stays parked
-            ftOut = want;
-        }
-
-        if (rest > 0) emit IVARQ.Expansion(id, recipient, rest, ftOut - otcFt);
+        // The OTC leg, the mint, the swap and the books; the Expansion event is the last thing it does.
+        (usdcIn, ftOut) = MintLib.expansion(otcOf, rentPerShare, currencies, poolManager, id, amount, recipient);
 
         VARQLib.collect(usdc, id, usdcIn, data); // the caller pays the USDC in its callback
+        DataTypes.Currency storage c = currencies[id];
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
 
         _syncTheta(id);
@@ -777,17 +758,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _checkDepthWindow();
         uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
-        OtcLib.observe(poolManager, currencies, id); // the mint below can move the street price
-
-        // === LEG 1: mint to the parked books. The hub pays; the escrow and both parked books grow.
-        c.hU -= usdcFromHub;
-        (uint256 mintedF, uint256 mintedR) = _mintLegs(c, id, usdcFromHub);
-
-        // === LEG 2: the balanced push. It moves tokens the core already holds from the parked books
-        // into the position at the pool's own price, so supply and the pool price do not change.
-        (rPooled, fPooled) = AirlockLib.pushvpAMM(poolManager, c, mintedR, mintedF);
-        c.zR -= rPooled;
-        c.zF -= fPooled;
+        // The street-price observe, the mint from the hub and the balanced push into the position.
+        (rPooled, fPooled) = MintLib.addDepth(currencies, poolManager, id, usdcFromHub);
 
         // The push moved redemption tokens from the parked book into the pool, so recheck that every
         // one is accounted for, as expansion and contraction do.
@@ -806,11 +778,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         _checkDepthWindow();
         uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
-        uint256 fullExitRBeforeDepth = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 fullExitRBeforeDepth = AirlockLib.fullExitR(currencies, poolManager, id);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
         (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
         _checkDepthNav(navBeforeDepth);
-        uint256 fullExitRAfterDepth = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 fullExitRAfterDepth = AirlockLib.fullExitR(currencies, poolManager, id);
         uint256 minFullExitRAfterDepth =
             Math.mulDiv(fullExitRBeforeDepth, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
         if (fullExitRAfterDepth < minFullExitRAfterDepth) {
@@ -1062,77 +1034,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         (vaultTake, aU) = TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
     }
 
-    /// @dev The user-funded mint behind expansion: takes the fee off usdcIn, books the two fee shares, and mints
-    /// the net into id's parked books through _mintLegs
-    /// @dev The fee is charged here and not in _mintLegs, which addDepth shares and which charges none. It is on
-    /// the gross input and rounds in the protocol's favour; the escrow and the two fee books sum to usdcIn
-    /// exactly. It moves no USDC: expansion collects it afterwards through the caller's callback
-    function _mint(bytes32 id, uint256 usdcIn)
-        internal
-        returns (uint256 ftOut, uint256 rtOut, DataTypes.Currency storage c)
-    {
-        c = _currency(id);
-        uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18, Math.Rounding.Ceil); // on the gross input, rounded up
-        (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
-
-        c.qU += alphaShare; // the vault's share
-        c.bU += betaShare; // the Guarantors' share
-        _accrueRent(id, betaShare, liveShares); // the same dollars, per live Guarantor share
-
-        (ftOut, rtOut) = _mintLegs(c, id, usdcIn - fee); // only the net input mints
-    }
-
-    /// @dev VARQLib.forward in a stack frame of its own: expansion runs out of stack without it in the
-    /// unoptimized build forge coverage compiles
-    function _forward(bytes32 id, int256 amountSpecified)
-        private
-        returns (uint256 filled, uint256 otcFt, uint256 rest)
-    {
-        return VARQLib.forward(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified);
-    }
-
-    /// @dev Splits a fee, USDC 6 dp, between the vault's fee book and the Guarantors' rent book. The two shares
-    /// sum to fee exactly. With no live Guarantor share the whole fee goes to the vault, so no rent accrues
-    /// to nobody. The hook it reads is the one registration verified for this pool
-    function _splitFee(DataTypes.Currency storage c, uint256 fee)
-        internal
-        view
-        returns (uint256 alphaShare, uint256 betaShare, uint256 liveShares)
-    {
-        return CoreLib.splitFee(c, fee);
-    }
-
-    /// @dev Turns the Guarantors' share of a fee into rent per live share, in WAD dollars, so each Guarantor
-    /// earns only for the time it held its shares. It must run on every fee: catching up at claim time would
-    /// pay rent earned before a share change to the shares after it. liveShares is never zero here, because
-    /// with no live share the whole fee goes to the vault
-    function _accrueRent(bytes32 id, uint256 betaShare, uint256 liveShares) internal {
-        CoreLib.accrueRent(rentPerShare, id, betaShare, liveShares);
-    }
-
-    /// @dev Mints a VARQ pair into id's parked books against usdcIn of new escrow, with no funding attached:
-    /// expansion pays it from the caller and addDepth from the hub. The fiat leg is usdcIn at the oracle rate
-    /// at every lambda. The redemption leg rounds down and resumes at par once the crossing or headroom
-    /// limit binds. Headroom is derived from escrow and redemption supply, so it needs no separate credit
-    /// @dev The budget is read before any effect, because the effects change what it reads. The two mints are
-    /// the core's own tokens minted to itself, so they call out to nothing
-    function _mintLegs(DataTypes.Currency storage c, bytes32 id, uint256 usdcIn)
-        internal
-        returns (uint256 ftOut, uint256 rtOut)
-    {
-        uint256 rate = c.rateSource.rate(id); // the oracle rate, from the currency's own source
-        uint256 deltaU = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(deltaU, rate, 1e18); // the fiat leg, at the oracle rate whatever lambda is
-        rtOut = _fundedR(c, deltaU, _lambda(c, rate)); // the redemption leg, scaled by lambda and capped
-
-        c.sU += usdcIn;
-        c.zR += rtOut;
-        c.zF += ftOut;
-
-        c.ft.mint(address(this), ftOut);
-        c.rt.mint(address(this), rtOut);
-    }
-
     /// @dev Checks that every redemption token sits in the vpAMM position or the parked book, and that the core
     /// holds at least the parked fiat it books. Runs last in every operation that moves either
     function _assertLocations(DataTypes.Currency storage c) internal view {
@@ -1348,21 +1249,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IDepth
     function navLP(bytes32 id) external view returns (uint256) {
         return WaterfallLib.navLP(currencies, poolManager, id);
-    }
-
-    /// @dev The funding rate, WAD: the protocol rate over the last accepted reference rate, read as 1 when
-    /// a rate above 1 has too little headroom to fund it. rate is passed in so a mint prices both
-    /// legs off one oracle read. Reverts ReferenceRateZero on a zero rate. Body in CoreLib.lambda, shared
-    /// with VARQLib
-    /// @dev Deviates: the rate follows the standard rule, with no governed per-currency setting for its curve
-    function _lambda(DataTypes.Currency storage c, uint256 rate) internal view returns (uint256) {
-        return CoreLib.lambda(c, rate);
-    }
-
-    /// @dev The redemption tokens an issuance of deltaU mints, WAD. Reads pre-trade supply and headroom
-    /// for the crossing and subsidy limits, so callers call it before their own effects
-    function _fundedR(DataTypes.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
-        return CoreLib.fundedR(c, deltaU, lam);
     }
 
     /// @dev The spot NAV in WAD: the float, plus each live currency's vpAMM position, both parked books, hub,

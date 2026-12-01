@@ -77,7 +77,7 @@ contract ViFiFactory {
     uint256 internal constant MAX_SSAMM_A = 1_000_000;
 
     // The fee-rate ceiling, 5%. It must never exceed WAD: a fee above the whole input underflows
-    // in MetaVifi._mint, and every expansion of that currency would revert.
+    // in MintLib.mint, and every expansion of that currency would revert.
     uint256 internal constant MAX_GAMMA = 5e16;
 
     // The whole fee to the vault. The core takes the Guarantors' share as the rest of 10_000 bps,
