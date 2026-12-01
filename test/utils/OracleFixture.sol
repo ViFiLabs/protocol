@@ -29,6 +29,12 @@ abstract contract OracleFixture is Test {
     DataTypes.OracleGuardParams internal guard;
 
     function deployOracle() internal {
+        deployOracleUnder(new AccessManager(address(this)));
+    }
+
+    /// @dev The same pair under a governance the caller built. This contract must hold the admin role, so
+    /// it can register and bind before the gate's doors are mapped to any other role.
+    function deployOracleUnder(AccessManager _governance) internal {
         vm.warp(1_700_000_000);
         string memory toml = vm.readFile(CONFIG_PATH);
         url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
@@ -42,7 +48,7 @@ abstract contract OracleFixture is Test {
             tauStale: uint64(vm.parseTomlUint(toml, ".zk_oracle.tau_stale"))
         });
 
-        governance = new AccessManager(address(this));
+        governance = _governance;
         verifier = new Reclaim();
         Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
         witnesses[0] = Reclaim.Witness(vm.addr(WITNESS_KEY), "test-only");
@@ -103,9 +109,24 @@ abstract contract OracleFixture is Test {
         return string.concat(vm.toString(wad / 1e18), ".", string(digits));
     }
 
-    /// @dev Publishes a signed print of `rate` at `timestamp`; true when the gate accepted it.
+    /// @dev Publishes a signed print of `rate` at `timestamp`; true when the gate accepted it, as the
+    /// pending print or, for an unchanged rate, as the live rate.
     function publish(bytes32 currencyId, uint256 rate, uint64 timestamp) internal returns (bool accepted) {
         oracle.publishRate(currencyId, abi.encode(proofFor(rateText(rate), uint32(timestamp))));
-        return gate.currencyState(currencyId).acceptedPublishedAt == timestamp;
+        return gate.lastAcceptedPublishedAt(currencyId) == timestamp;
+    }
+
+    /// @dev Warps to the pending print's deadline, if one is ahead, and pokes, so the pending print is
+    /// the stored live rate.
+    function activate(bytes32 currencyId) internal {
+        uint64 deadline = gate.currencyState(currencyId).pendingDeadline;
+        if (deadline > vm.getBlockTimestamp()) vm.warp(deadline);
+        gate.poke(currencyId);
+    }
+
+    /// @dev Publishes a print and, if the gate accepted it, makes it the stored live rate.
+    function publishLive(bytes32 currencyId, uint256 rate, uint64 timestamp) internal returns (bool accepted) {
+        accepted = publish(currencyId, rate, timestamp);
+        if (accepted) activate(currencyId);
     }
 }

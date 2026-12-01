@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -69,6 +70,9 @@ contract RouteTest is ForkFixture {
     // docblock's measurement. Comfortably below the point where the ssAMM leg stops pricing.
     uint256 internal constant ROUTE_IN = 500e6;
 
+    /// @dev The exit that liquidates the venue is sized above the buffer floor, which is 2,500 USDC on that fixture.
+    uint256 internal constant LIQUIDATING_ROUTE_IN = 6_000e6;
+
     // Past the point the same seed stops pricing (measured: 200,000 succeeds, 500,000 does
     // not) -- what `test_usdcToFiat_letsAnUnpriceableLegBubble` drives.
     uint256 internal constant UNPRICEABLE_IN = 20_000_000e6;
@@ -83,7 +87,10 @@ contract RouteTest is ForkFixture {
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
@@ -144,10 +151,12 @@ contract RouteTest is ForkFixture {
         address holder = makeAddr("holder");
         address to = makeAddr("payee");
 
-        uint256 fiatIn = _usdcToFiat(id, holder, ROUTE_IN, 0, holder);
+        // The exit must exceed the buffer floor that stays idle, so the venue has to pay the rest.
+        uint256 fiatIn = _usdcToFiat(id, holder, LIQUIDATING_ROUTE_IN, 0, holder);
 
-        meta.deployIdle(meta.adapters(0), _idle());
-        assertEq(_idle(), 0, "every idle dollar is in the venue before the exit is asked for");
+        uint256 kept = meta.navL() / BUFFER_FLOOR_DIVISOR;
+        meta.deployIdle(meta.adapters(0), _idle() - kept);
+        assertEq(_idle(), kept, "every idle dollar above the buffer floor is in the venue before the exit is asked for");
         uint256 venueBefore = aycValueOf(meta);
         uint256 aUBefore = meta.aU();
 
@@ -156,10 +165,14 @@ contract RouteTest is ForkFixture {
         uint256 usdcOut = router.fiatToUsdc(id, fiatIn, 0, to);
         vm.stopPrank();
 
-        assertGt(usdcOut, 0, "the route produced a real payment");
+        assertGt(usdcOut, kept, "the route produced a payment above the idle USDC");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
         assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
-        assertEq(venueBefore - aycValueOf(meta), usdcOut + (aUBefore - meta.aU()), "the venue paid it, friction on aU");
+        assertEq(
+            venueBefore - aycValueOf(meta),
+            usdcOut - kept + (aUBefore - meta.aU()),
+            "the venue paid the shortfall, friction on aU"
+        );
     }
 
     /// @dev The core's idle USDC, which a swap exit pays out of before it draws the venue (D110).
@@ -322,6 +335,9 @@ contract RouteTest is ForkFixture {
     /// an error under roughly `1e12` wei of `Z_F` is invisible to `navL()` by construction,
     /// not by a gap in this test. That floor is `navL()`'s own granularity, present on every
     /// mark it takes, not something specific to the round trip.
+    /// @dev The exit buys whole dollars of redemption token, so under one dollar of it stays unbought
+    /// and its fiat parks in `Z_F`, where `navL()` marks it. That is the at most two units a trip
+    /// above the purse: one dollar of R, and the fiat that would have paid for it, at the premium's price.
     function test_roundTrip_doesNotDrainTheProtocol() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
@@ -339,10 +355,13 @@ contract RouteTest is ForkFixture {
             vm.stopPrank();
 
             assertGe(meta.navL(), navBefore, "a round trip never drains the protocol");
-            assertEq(
-                meta.navL() - navBefore,
-                _cU(meta, id) - purseBefore,
-                "and moves navL by exactly the over-collateralization the exit's floored dollar leg left behind"
+            uint256 navGain = meta.navL() - navBefore;
+            uint256 purseGain = _cU(meta, id) - purseBefore;
+            assertGe(navGain, purseGain, "and navL rises by at least the over-collateralization the exit left behind");
+            assertLe(
+                navGain - purseGain,
+                2 * (i + 1),
+                "and by no more than two units a trip over it, the parked fiat of the sub-dollar R left unbought"
             );
         }
     }

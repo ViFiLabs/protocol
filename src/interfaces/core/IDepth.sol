@@ -1,12 +1,31 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+// Shared by the core's NAV bound and deployment's minimum fee check.
+uint256 constant DEPTH_NAV_CAP_BPS = 10;
+// Maximum per-call decrease in one currency's full-exit redemption-token quote.
+uint256 constant DEPTH_EXIT_CAP_BPS = 25;
+// The vault's entry plus exit fee floor as a multiple of the NAV cap, so trading around depth calls loses money.
+uint256 constant DEPTH_FEE_FLOOR_MULTIPLE = 5;
+
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {
+    /// @notice The maximum NAV movement allowed for one addDepth or removeDepth call
+    /// @return cap The cap, in basis points of pre-call NAV
+    function depthNavCapBps() external pure returns (uint256 cap);
+
+    /// @notice Returns the earliest time either depth direction can run again
+    /// @dev One cooldown is shared by addDepth and removeDepth across every currency
+    /// @return at The time, in Unix seconds
+    function depthNextAt() external view returns (uint256 at);
+
     /// @notice Mints id's tokens with hub dollars and adds the largest balanced slice to its vpAMM position
-    /// @dev Keeper only; the Allocator reaches it through VifiKeeper. The mint pays the same issuance rate an
-    /// expansion does, so it can spend the currency's headroom. What the pool does not take stays in the
-    /// parked books. Reverts above the hub balance, or while id is paused or terminated
+    /// @dev Keeper only; the Allocator reaches it through VifiKeeper. Like expansion, the mint uses the
+    /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.
+    /// What the pool does not take stays in the parked books. A call cannot move vault NAV by
+    /// more than 10 bps, and both depth directions share a seven-day cooldown. An eligible,
+    /// unpriced redemption batch also holds both directions. Reverts above the hub balance,
+    /// or while id is paused or terminated
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
     /// @return rPooled The redemption tokens added to the pool, WAD
@@ -15,7 +34,11 @@ interface IDepth {
 
     /// @notice Exercises rOut of id's redemption tokens for hub dollars
     /// @dev Keeper only. Spends the parked books first and pulls from the vpAMM only for the rest, without
-    /// moving the currency's price or the vault's NAV. Reverts if the pull would take the pool below
+    /// moving the currency's price. Its NAV movement is capped at 10 bps of pre-call vault NAV,
+    /// and the currency's full-exit redemption-token quote may fall by at most 25 bps;
+    /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch.
+    /// Forced loss realization uses a separate path and is exempt from this limit.
+    /// Reverts if the pull would take the pool below
     /// residualDepth, if the parked fiat cannot cover the exercise, or while id is paused or terminated.
     /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut
     /// @param id The currency
@@ -30,9 +53,10 @@ interface IDepth {
     /// @return The amount, WAD
     function residualDepth(bytes32 id) external view returns (uint256);
 
-    /// @notice Returns the dollars a single removeDepth can raise from id now
-    /// @dev Zero for a terminated currency. Reads the vpAMM price, which a swap moves. To size a removeDepth
-    /// from it, multiply by 1e12 rather than recomputing in WAD
+    /// @notice Returns the dollars a single uncapped removal can raise from id now
+    /// @dev Zero for a terminated currency. Reads the vpAMM position, which a swap moves. Forced loss
+    /// realization can remove this amount, multiplied by 1e12 rather than recomputed in WAD, at the same
+    /// state. removeDepth is also bounded by the NAV cap and the cooldown, so it may take less
     /// @param id The currency
     /// @return The amount, in USDC 6 dp, rounded down
     function liquidCapacity(bytes32 id) external view returns (uint256);

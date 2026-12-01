@@ -77,7 +77,7 @@ contract ViFiFactory {
     uint256 internal constant MAX_SSAMM_A = 1_000_000;
 
     // The fee-rate ceiling, 5%. It must never exceed WAD: a fee above the whole input underflows
-    // in MetaVifi._mint, and every expansion of that currency would revert.
+    // in MintLib.mint, and every expansion of that currency would revert.
     uint256 internal constant MAX_GAMMA = 5e16;
 
     // The whole fee to the vault. The core takes the Guarantors' share as the rest of 10_000 bps,
@@ -131,13 +131,16 @@ contract ViFiFactory {
     /// no per-pool state. MetaVifi.registerCurrency reads it here and refuses a vpAMM key naming any other.
     address public immutable vpammHook;
 
+    address internal immutable i_oracleGate;
+
     /// @dev The PoolManager is read off MetaVifi rather than passed in, so the factory cannot open a pool
     /// on a PoolManager the core does not use, where navL could not see it.
     /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain;
     /// _checkHookPermissions checks their shape at registration. The vpAMM hook serves every currency, so
     /// it is taken and checked once here. It is mined against the core's address, so the core deploys
     /// first, the hook second and this factory third.
-    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_) {
+    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_, address _oracleGate) {
+        require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
         _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
         address doorCore = vpAMMHook(vpammHook_).metaVifi();
@@ -146,6 +149,7 @@ contract ViFiFactory {
         poolManager = meta_.poolManager();
         i_maxGamma = maxGamma_;
         vpammHook = vpammHook_;
+        i_oracleGate = _oracleGate;
     }
 
     /// @notice Builds one currency and registers it in the core.
@@ -159,9 +163,12 @@ contract ViFiFactory {
     /// created. ssammFee and vpammFee must be zero: the ssAMM hook never collects a curve fee, and the
     /// exit maths assumes a fee-free vpAMM. The protocol's fee is gamma, split with alphaBps; their bounds
     /// keep the fee arithmetic from underflowing. alphaBps may be anywhere from 0 to 10_000.
+    /// @dev The ssAMM hook's amplification must equal ssammA, the value the Issuer signs, because the curve
+    /// runs on the hook's own.
     /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
+        require(p.rateSource == i_oracleGate, Errors.Factory__OracleGateRequired());
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert ssAMMFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
@@ -174,14 +181,14 @@ contract ViFiFactory {
         // The floor is this build's constant, never read off the hook: a hook reporting its own
         // floor could report any floor.
         if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
+        _checkHookAmplification(p.ssammHook, p.ssammA);
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
         // proves only the first; a currency goes live only once its proof request is bound as well.
-        require(p.rateSource.code.length != 0, Errors.Factory__OracleGateRequired());
-        uint256 oR = IRateSource(p.rateSource).rate(id);
-        require(oR != 0 && !IRateSource(p.rateSource).isStale(id), Errors.Factory__OracleGateRequired());
-        require(IOracleGate(p.rateSource).isBound(id), Errors.Factory__ProofRequestUnbound());
+        uint256 oR = IRateSource(i_oracleGate).rate(id);
+        require(oR != 0 && !IRateSource(i_oracleGate).isStale(id), Errors.Factory__OracleGateRequired());
+        require(IOracleGate(i_oracleGate).isBound(id), Errors.Factory__ProofRequestUnbound());
         GenesisMath.Genesis memory g = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer);
 
         // The registration is built in the memory struct it is handed, never in separate locals:
@@ -195,7 +202,7 @@ contract ViFiFactory {
         (c.vpammKey, c.ftIsCurrency0) = _openvpAMM(p, address(c.ft), address(c.rt));
         c.varqKey = _openVARQ(p.varqHook, address(c.ft), oR);
 
-        c.rateSource = IRateSource(p.rateSource);
+        c.rateSource = IRateSource(i_oracleGate);
         c.rwaFiat = p.rwaFiat;
         c.issuer = p.issuer;
         c.provision = p.provision;
@@ -221,6 +228,11 @@ contract ViFiFactory {
         private
     {
         meta.registerCurrency(id, c, g, thetaMin);
+    }
+
+    /// @notice The OracleGate pinned for every currency admitted by this factory.
+    function oracleGate() public view returns (address) {
+        return i_oracleGate;
     }
 
     /// @notice The genesis seed of the currency's ssAMM: the Issuer's genesis fiat and the rwaFiat that pairs
@@ -349,5 +361,13 @@ contract ViFiFactory {
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);
+    }
+
+    /// @dev The curve runs on the hook's own amplification, so the value the factory range-checks and the
+    /// Issuer signs has to be that one. Like the permission bits, it reads the hook's own getter: it catches
+    /// a mistake, not a hostile hook.
+    function _checkHookAmplification(address hook, uint256 signed) internal view {
+        uint256 hookA = ssAMMHook(hook).amplification();
+        if (hookA != signed) revert Errors.Factory__AmplificationMismatch(signed, hookA);
     }
 }

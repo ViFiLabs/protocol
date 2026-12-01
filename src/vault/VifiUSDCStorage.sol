@@ -42,7 +42,8 @@ abstract contract VifiUSDCStorage {
     /*                     Constant Variables                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The fee ceilings. There is no floor, so a fee can always be set back to zero
+    /// @notice The fee ceilings. Entry and exit may individually be zero, but their sum must
+    /// cover five times the core's depth NAV cap whenever the Owner changes fees
     uint16 internal constant MAX_ENTRY_FEE_BPS = 100; // 1%
     uint16 internal constant MAX_EXIT_FEE_BPS = 100; // 1%
     uint16 internal constant MAX_MGMT_FEE_BPS = 200; // 2% per year

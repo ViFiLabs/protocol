@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -10,6 +11,7 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 /// @notice `stepAdapterCap` on the core: the compiled ramp the constructor accepts, the Curator gate,
 /// and the Curator delay. The ramp arithmetic itself is `test/lib/AycLibRamp.t.sol`.
@@ -110,13 +112,15 @@ contract StepAdapterCapTest is ForkFixture {
             vm.expectRevert(
                 abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector)
             );
-            meta.stepAdapterCap(address(venue), 0);
+            meta.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         }
     }
 
     function test_stepAdapterCap_curatorStepsAndNoLedgerMoves() public {
         vm.prank(curator);
-        meta.listAdapter(address(venue), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days));
+        meta.listAdapter(
+            address(venue), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         uint256 aU = meta.aU();
         uint256 marked = meta.aycMarked(address(venue));
@@ -124,7 +128,7 @@ contract StepAdapterCapTest is ForkFixture {
         vm.expectEmit(true, false, false, true, address(meta));
         emit IAYCRegistry.AdapterCapStepped(address(venue), STEP);
         vm.prank(curator);
-        meta.stepAdapterCap(address(venue), STEP);
+        meta.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         vm.snapshotGasLastCall("stepAdapterCap");
 
         assertEq(meta.admissionParams(address(venue)).exposureCap, STEP);
@@ -144,7 +148,8 @@ contract StepAdapterCapTest is ForkFixture {
         FaultyAYCAdapter adapter = new FaultyAYCAdapter(address(delayed), address(asset));
         asset.mint(address(delayed), AUM);
         bytes memory list = abi.encodeCall(
-            MetaVifi.listAdapter, (address(adapter), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days))
+            MetaVifi.listAdapter,
+            (address(adapter), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS))
         );
         vm.prank(curator);
         governance.schedule(address(delayed), list, 0);
@@ -157,9 +162,10 @@ contract StepAdapterCapTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.stepAdapterCap.selector)
         );
-        delayed.stepAdapterCap(address(adapter), STEP);
+        delayed.stepAdapterCap(address(adapter), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
-        bytes memory step = abi.encodeCall(MetaVifi.stepAdapterCap, (address(adapter), STEP));
+        bytes memory step =
+            abi.encodeCall(MetaVifi.stepAdapterCap, (address(adapter), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP));
         vm.prank(curator);
         governance.schedule(address(delayed), step, 0);
         vm.prank(curator);

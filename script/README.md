@@ -243,7 +243,8 @@ goes out straight after genesis.
 ## Step 3, enroll each AYC venue
 
 Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
-`[ayc].freeze_window` in seconds for this venue before the run. The default cap is zero and
+`[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
+`[ayc.gas.<chainId>.<venue>]` (`read_gas`, `write_gas`). The default cap is zero and
 disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
 maximum age accepts 1..30 days. The freeze window accepts 0..`pause_max`; zero means a silent venue
 closes no door. Listing fixes the gain ceiling, the maximum age and the freeze window for that
@@ -261,7 +262,9 @@ LP share vault. `deploy-ayc-adapter` deploys an `ERC4626Adapter` over `VENUE` (a
 `deploy-currency-hooks`). The zero address uses the network default (Morpho on Base mainnet). Any
 other `VENUE` must be listed in `[ayc.venues.<chainId>].approved` in `config.toml`, because the
 adapter gives its venue an unlimited USDC approval: a new venue is a reviewed release. A venue must
-have code and settle in the core's USDC token. `propose-list-adapter` refuses an adapter whose core
+have code, settle in the core's USDC token, and take a deposit at par: `previewDeposit(1e6)` must return at
+least `1e6`, so a share unit is worth at most one raw USDC. A venue that charges a deposit or withdrawal fee is
+not supported. `propose-list-adapter` refuses an adapter whose core
 is not `CORE` or whose venue is neither the default nor listed. `VAULT=` still works as an alias
 for `VENUE=` for one release.
 
@@ -285,18 +288,51 @@ refuses a venue that still holds principal, a watermark or value, or whose valua
 It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
-The Curator moves a listed venue's exposure cap with `stepAdapterCap` (issue #113). A cut always
-passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied,
-delisted and listed again, and the proposal prints a warning for it. A raise must fit the
-`[ayc.ramp]` bounds:
+The Curator moves a listed venue's exposure cap and raises its gas caps with `stepAdapterCap` (issue #113). A cut
+always passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied, delisted and
+listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
+withdrawal gas caps are set at listing from that venue's own row, `[ayc.gas.<chainId>.<venue>]` in `config.toml` (the
+venue address in lowercase hex, the contract the adapter wraps); a venue with no row is refused by name. Each cap is
+about twice the heaviest call measured for that venue at the pinned block and at the chain head, rounded up to the next
+10,000: Morpho Prime 300,000 gas for reads and 730,000 for withdrawals, sUSDS 90,000 and 280,000. A venue that needs more gas than its cap reads as silent
+or refuses until the cap is raised. At twice its measured use a venue sits at about half of its cap. The gas monitor
+(`test/AYCGasMonitor.t.sol`, run at the chain head with `VIFI_FORK_LATEST=true`) warns at 60% of a cap and fails at 75%,
+so a venue's cost can grow by about a fifth before the warning, by half before the failure and to double before the
+cap bites. Raise the cap with `stepAdapterCap` when the warning shows; the raise waits the Curator delay, and until it
+lands the venue stays silent or refuses. A gas cap never falls, stays inside the compiled range (reads 50,000 to
+1,200,000 gas, withdrawals 150,000 to 3,000,000), and the venue set must still fit one transaction. A listing leaves
+room for that: `listAdapter` refuses a sixth venue, and refuses a venue set whose vault path to a mark does not fit
+one transaction with every venue at its full caps, or in which some venue could not have its gas caps doubled inside
+one. At the launch caps the pair is listed with that room and three more venues at the sUSDS caps fit behind it, five
+in all; a second venue at Prime's caps is refused for room. A gas
+raise does not touch the ramp and works on a closed venue:
 
 ```
 make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> CAP=<usdc6>
+make propose-step-adapter-cap    CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter> READ_GAS=<gas> WRITE_GAS=<gas>
 ```
 
-`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the
-ramp forbids. It writes `step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json`
-and `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
+An unset `CAP` leaves the exposure cap, and an unset `READ_GAS` or `WRITE_GAS` leaves that gas cap. Set at least one. A
+call that changes nothing fails.
+
+`propose-step-adapter-cap` simulates the step as the configured Curator and refuses a raise the ramp forbids, a lower
+or out-of-range gas cap, or a venue set that would not fit one transaction. It writes
+`step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json` pair for a
+delayed Curator, and sends no transaction. The gas bound is checked again when the call runs, so a listing that lands
+between scheduling and execution can make a scheduled raise revert.
+
+The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
+the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
+cap, and of `withdrawExact` at a small, a near-full and a full pull against the withdrawal cap. The post-build step of
+`buildspecs/nightly.yml` runs it every night against the latest Base block, and it can be run by hand:
+
+```
+VIFI_FORK_LATEST=true RPC_BASE=<base rpc> forge test --isolate --match-path test/AYCGasMonitor.t.sol -vv
+```
+
+It logs every ratio, prints a warning at 60% of a cap and fails above 75%. Raise the cap with `stepAdapterCap` at the
+warning, because the raise waits the Curator delay. An `AdapterUnreadable` event for an honest venue and a
+`VenueCannotPay` revert are alerts too.
 
 Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.
@@ -359,15 +395,16 @@ Curator who names an address that never signed, or changes any parameter after i
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
-make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
+make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
+make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
 **6b, the Issuer's permit** (issue #235, issue #336). The Issuer signs one Permit2
 `PermitBatchWitnessTransferFrom` for the USDC stake and the rwaFiat seed, in that order. Its
 witness is the whole `CurrencyParams` the admission registers, hook addresses included, and
 the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no transaction and
-writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads.
+writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads. Both commands
+use the OracleGate pinned by the core's factory.
 
 - **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
   `GenesisMath.issuerUsdc` of USDC and `ViFiFactory.seedAmounts` of rwaFiat. The USDC is first, so
@@ -461,6 +498,18 @@ each target, created addresses, and the observed result in `deployments/<chainId
 currency's float USDC in the table above, the core's USDC balance rose by its Issuer USDC, and
 `navL()` did not change.
 
+## Retuning an oracle guard
+
+Update the currency file's `[zk_oracle]` guard values and generate the Curator Safe proposal.
+
+```
+make propose-retune-oracle-guard ORACLE_GATE=<OracleGate> GOVERNANCE=<VifiGovernance> CURRENCY=ngn CHAIN_ID=84532
+```
+
+Both admission and retune proposals require `tau_m + tau_o + ACTIVATION_DELAY <= tau_stale`,
+where `ACTIVATION_DELAY` is the gate's one-hour wait before an accepted print goes live. The
+retune applies all guard values together through `setGuard`.
+
 ## Rebinding a proof request
 
 When a bank changes its API, update the feeder's request, paste the new `request_parameters` line
@@ -477,6 +526,33 @@ Curator permission and simulates the rebind. An immediate
 Curator gets one direct batch; a delayed Curator gets schedule and execute batches. The new
 request replaces the old one. Record both transactions for a delayed call. Anyone holding a
 valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `poke(id)`.
+
+## Re-anchoring the oracle after a large step
+
+`OracleGate.poke` refuses a print that is more than the band from the live rate, and the band is
+at most 25%. When the official source steps further, no guard lets the print through, and the
+currency turns stale after `tau_stale`. The Curator Safe then adopts the proven print with
+`OracleGate.resetAnchor(id, minPrint, maxPrint)`.
+
+1. Set the range `[minPrint, maxPrint]` (fiat per USD, 18 decimals) to hold every rate the Curator
+   accepts, including the drift during the Curator delay. The reset reverts if the stored print is
+   outside the range.
+2. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
+   can cancel it in that time.
+3. Execute in one Safe transaction (one batch): first `OracleZk.publishRate(id, <fresh official
+   proof>)`, then `VifiGovernance.execute(<OracleGate>, <resetAnchor calldata>)`. An immediate Curator
+   calls `resetAnchor` directly in the second step. The reset adopts the print stored when it
+   executes, not when it was scheduled. Anyone can publish a proof during the delay, and an older
+   reading in band of the live rate makes a bare execute revert. The proof published in the same
+   transaction is the print the reset adopts.
+4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
+   desk stays shut until someone calls `poke(id)`. A newer fresh print in that hour is refused with
+   `PENDING_RESET` and stays stored. The reset charges the window's whole move budget for ordinary
+   prints; another Curator reset can move the rate in that window after its own delay. If the reset
+   executes in the window's last hour, the charge expires before the reset goes live. Do not rebind
+   the proof request in that hour: a rebind deletes the reset and keeps its charge.
+5. Record the Safe and on-chain transaction hashes and the adopted rate (the `AnchorReset` event) in
+   `deployments/<chainId>.md`.
 
 ## Adding a currency
 
@@ -501,18 +577,25 @@ one small trade each way through the chain's stock Universal Router and record t
 are wired for that currency, end to end.
 
 - Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
-- Quote with the chain's `V4Quoter.quoteExactInput` over the same path. Do not pass the quote itself as
-  `amountOutMinimum`: a quote read from a manipulated pool approves its own price. Derive the minimum
-  from the oracle rate and a slippage limit you set first.
+- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
+  Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
+  trading transaction: a quote read from a pool that someone moved earlier in the block approves its
+  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate
+  plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
+  rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
-  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
-  exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
+  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`, except for a direct FT sale, which settles
+  first; see the integrator notes below). `test/UniversalRouter.t.sol` has the exact encoding, including the
+  four-field `ExactInputParams` the deployed router decodes.
 
-Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: the output
-is exact and the input is rounded up, at most a few raw units over the least (D120).
+Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
+`amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
+output is exact and the input is rounded up, at most a few raw units over the least (D120).
 
 ## Integrator notes
 
+- Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
+  oracle rate. See the smoke test above.
 - Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the
   PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
   holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
@@ -563,7 +646,7 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, and maximum price age and freeze window in seconds for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |

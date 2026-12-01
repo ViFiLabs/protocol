@@ -2,8 +2,25 @@
 pragma solidity 0.8.30;
 
 library Errors {
+    error Vault__InvalidController(address controller);
     error Vault__LossNotMarked();
     error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
+    error Vault__TerminationPending();
+    error Vault__DepthFeeFloor(uint256 total, uint256 minimum);
+
+    error Core__CosignExpired(bytes32 id);
+    error Core__DepthCooldown(uint256 nextAt);
+    error Core__DepthDuringEligibleEpoch();
+    error Core__DepthFeeFloor(uint256 total, uint256 minimum);
+    error Core__DepthNavExceeded(uint256 movement, uint256 cap);
+    error Core__ExitImpactTooHigh(uint256 beforeQuote, uint256 afterQuote);
+    error Core__OtcPriceTooLow(uint256 price, uint256 minPrice);
+    error Core__OtcNeedsFee();
+    error Core__DeprecatedSelector();
+    error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
+    error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
+
+    error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
 
     error AYC__ZeroAdapter();
     error AYC__AdapterHasNoCode(address venue);
@@ -12,10 +29,12 @@ library Errors {
     error AYC__WrongCore(address expected, address actual);
     error AYC__WrongUsdc(address expected, address actual);
     error AYC__AsynchronousAdapter(address venue);
+    error AYC__RoundingBoundTooHigh(address venue, uint256 bound);
     error AYC__GainCeilingOutOfRange(uint256 bps);
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
     error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
+    error AYC__BufferFloorBreached(uint256 idle, uint256 amount, uint256 floor);
     error AYC__DeprecatedSelector();
     error AYC__UnreadableVenue(address venue);
     error AYC__StaleVenue(address venue, uint256 updatedAt, uint256 maxAge);
@@ -27,14 +46,27 @@ library Errors {
     error AYC__CapStepTooLarge(address venue, uint256 raise, uint256 bound);
     error AYC__CapStepTooSoon(address venue, uint256 nextAt);
     error AYC__VenueClosed(address venue);
+    error AYC__GasBelowFloor(uint256 available, uint256 required);
+    error AYC__ReadGasOutOfRange(uint256 readGas);
+    error AYC__WriteGasOutOfRange(uint256 writeGas);
+    error AYC__GasCapLowered(address venue, uint256 readGas, uint256 writeGas, uint256 newReadGas, uint256 newWriteGas);
+    error AYC__GasBudgetTooLarge(uint256 required, uint256 limit);
+    error AYC__NothingToStep(address venue);
+    error AYC__NoRaiseRoom(uint256 required, uint256 limit);
+    error AYC__VenueLimitReached(uint256 limit);
+    error AYC__SweepFailedSilently(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();
     error AYCAdapter__ZeroUsdc();
     error AYCAdapter__PaymentMismatch(uint256 expected, uint256 received);
+    error AYCAdapter__WithdrawFrictionExceeded(uint256 usdcOut, uint256 consumed);
+    error AYCAdapter__DepositFrictionExceeded(uint256 usdcIn, uint256 friction);
+    error AYCAdapter__SweepWithBasis(uint256 principal);
 
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();
+    error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */
@@ -51,6 +83,7 @@ library Errors {
     error OracleZk__RateNotInProof();
     error OracleZk__InvalidTimestamp();
     error OracleZk__ProofNotNewer(uint64 offered, uint64 stored);
+    error OracleZk__ClaimEpochNotCurrent(uint32 claimEpoch, uint32 currentEpoch);
 
     error OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId);
     error OracleGate__CurrencyNotRegistered(bytes32 currencyId);
@@ -61,6 +94,12 @@ library Errors {
     error OracleGate__TauMOutOfRange();
     error OracleGate__TauStaleOutOfRange();
     error OracleGate__IncoherentTiming();
+    error OracleGate__BandAboveMoveBudget();
+    error OracleGate__ResetNoPrint(bytes32 currencyId);
+    error OracleGate__ResetPrintNotNewer(uint64 publishedAt, uint64 lastAcceptedPublishedAt);
+    error OracleGate__ResetPrintStale(uint64 publishedAt);
+    error OracleGate__ResetPrintOutOfRange(uint256 printRate, uint256 minPrint, uint256 maxPrint);
+    error OracleGate__ResetPrintInBand(uint256 printRate, uint256 liveRate);
 
     error ReclaimProofUtils__MalformedJson();
     error ReclaimProofUtils__MalformedRate();

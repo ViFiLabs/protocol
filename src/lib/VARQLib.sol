@@ -44,11 +44,17 @@ library VARQLib {
     /// covers the FT target after rounding
     uint256 internal constant PAD = 1;
 
+    /// @notice The most raw USDC units an exact-in exit may exercise under the amount its sizing buys back
+    /// when the pool's rounding leaves the exercise short of fiat tokens. A larger gap reverts
+    /// ExerciseShortfall, so an exit that is mis-sized, rather than rounded, is never paid out short
+    uint256 internal constant MAX_EXIT_UNDERPAY_UNITS = 10;
+
     /// @dev The inputs to the exact-out expansion sizing, each rounded against the swapper
     struct SizingLocals {
         uint256 rate; // the reference rate, WAD
         uint256 lam; // the funding rate, WAD
         uint256 budget; // the currency's headroom in WAD, 0 when lam is at or below 1e18
+        uint256 sR; // the pre-trade redemption-token supply, WAD
         uint256 xR; // the vpAMM's virtual R reserve, rounded up
         uint256 yF; // the vpAMM's virtual F reserve, rounded down
     }
@@ -158,12 +164,12 @@ library VARQLib {
     ) external returns (uint256 filled, uint256 otcFt, uint256 rest) {
         if (amountSpecified < 0) {
             uint256 usdcIn = _exactIn(amountSpecified);
-            (filled, otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdcIn);
+            (filled, otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, poolManager, id, usdcIn);
             return (filled, otcFt, usdcIn - filled);
         }
         // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
         uint256 ftOut = uint256(amountSpecified);
-        (filled, otcFt) = OtcLib.tryForwardExactOut(otcOf, rentPerShare, currencies, id, ftOut);
+        (filled, otcFt) = OtcLib.tryForwardExactOut(otcOf, rentPerShare, currencies, poolManager, id, ftOut);
         if (otcFt < ftOut) rest = _usdcInForFtOut(poolManager, CoreLib.currency(currencies, id), id, ftOut - otcFt);
     }
 
@@ -203,7 +209,7 @@ library VARQLib {
         uint256 ftIn,
         bytes calldata data
     ) private returns (uint256 usdcOut) {
-        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
+        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, poolManager, id, ftIn);
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         // The rest, `ftIn - filled`, runs the ordinary exit
         if (filled < ftIn) usdcOut = _exit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
@@ -222,7 +228,8 @@ library VARQLib {
         uint256 usdcOut,
         bytes calldata data
     ) private returns (uint256 ftIn) {
-        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, id, usdcOut);
+        (uint256 filled, uint256 otcUsdc) =
+            OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, poolManager, id, usdcOut);
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (otcUsdc < usdcOut) {
             ftIn = _exitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);
@@ -232,12 +239,27 @@ library VARQLib {
         }
     }
 
-    /// @dev The ordinary exit on exitF fiat tokens: sizes the redemption tokens to buy back, books the
-    /// redemption, collects ftIn, buys the redemption tokens on the vpAMM, exercises them and parks the
-    /// fiat left over. Returns the USDC this path pays out
-    /// @dev The redemption is booked before the callback, since every figure follows from optR, known
-    /// before any interaction. The whole ftIn, the OTC leg included, is collected before the swap because
-    /// the core pays the PoolManager with it
+    /// @dev The redemption tokens an exit exercises when the buy-back of optR left available fiat tokens, fewer
+    /// than the exercise of optR requires: whole raw USDC units, rounded down, so the burn never exceeds
+    /// available. Reverts ExerciseShortfall when that is more than MAX_EXIT_UNDERPAY_UNITS units under optR.
+    /// Callers pass available below required
+    function exercisable(uint256 optR, uint256 available, uint256 required, uint256 rate)
+        internal
+        pure
+        returns (uint256 exercised)
+    {
+        exercised = (Math.mulDiv(available, 1e18, rate) / USDC_TO_WAD) * USDC_TO_WAD;
+        if (optR - exercised > MAX_EXIT_UNDERPAY_UNITS * USDC_TO_WAD) {
+            revert MetaVifi.ExerciseShortfall(available, required);
+        }
+    }
+
+    /// @dev The ordinary exit on exitF fiat tokens: sizes the redemption tokens to buy back, buys them on the
+    /// vpAMM, books the redemption, collects ftIn, settles the swap, exercises what the fiat left covers and
+    /// parks what is left over. Returns the USDC this path pays out
+    /// @dev The swap runs first because the fiat it leaves sets how much is exercised, and so what is booked
+    /// and paid. The redemption is booked before the callback, which collects the whole ftIn, the OTC leg
+    /// included, before the core pays the PoolManager with it
     function _exit(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -253,21 +275,45 @@ library VARQLib {
             (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
             optR = ExitMath.optimalR(exitF, xR, yF, rate); // the redemption tokens to buy back and exercise
         }
-        uint256 redeemed = optR / USDC_TO_WAD; // one redemption token redeems one dollar, floored to 6 dp
+        // Buying whole dollars, one wei under the root, leaves the exercise fiat to spare in all but the
+        // narrowest cases; it parks below.
+        if (optR > 0) optR = ((optR - 1) / USDC_TO_WAD) * USDC_TO_WAD;
+        // A dust exitF buys nothing: the swap is skipped, nothing burns, and all of it is parked below.
+        uint256 fIn = optR == 0 ? 0 : _buyR(poolManager, c, optR);
+        if (fIn > exitF) revert MaxFInExceeded(fIn, exitF);
+
+        uint256 available = exitF - fIn;
+        uint256 required = Math.mulDiv(optR, rate, 1e18); // the fiat tokens the exercise burns
+        uint256 exercised = optR;
+        // The pool rounds the buy-back up, in more than one step across a tick-bitmap word edge. When that
+        // leaves the exercise short, it covers what the fiat allows and the redemption tokens left over park.
+        if (available < required) {
+            exercised = exercisable(optR, available, required, rate);
+            required = Math.mulDiv(exercised, rate, 1e18);
+        }
+        usdcOut = _bookExit(rentPerShare, c, id, exercised, exitF);
+
+        _collect(IERC20(address(c.ft)), id, ftIn, data);
+        if (optR > 0) _settleR(poolManager, c, fIn, optR);
+        CoreLib.burn(c, required, exercised); // only the exercised pair leaves supply
+        c.zR += optR - exercised; // the redemption tokens bought but not exercised are parked
+        c.zF += available - required; // the fiat left over is parked
+    }
+
+    /// @dev Books the ordinary exit for the exercised redemption tokens and emits the contraction. Returns the
+    /// USDC paid out, net of the fee. Split out for the stack limit
+    function _bookExit(
+        mapping(bytes32 => uint256) storage rentPerShare,
+        DataTypes.Currency storage c,
+        bytes32 id,
+        uint256 exercised,
+        uint256 exitF
+    ) private returns (uint256 usdcOut) {
+        uint256 redeemed = exercised / USDC_TO_WAD; // one redemption token redeems one dollar, floored to 6 dp
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18, Math.Rounding.Ceil); // the fee, rounded up
         usdcOut = redeemed - fee; // net of the fee
         _book(rentPerShare, c, id, redeemed, fee);
         emit IVARQ.Contraction(id, msg.sender, exitF, usdcOut);
-
-        _collect(IERC20(address(c.ft)), id, ftIn, data);
-        // A dust exitF buys nothing: the swap is skipped, nothing burns, and all of it is parked below.
-        uint256 fIn = _swapFForRExactOut(poolManager, c, optR, exitF);
-
-        uint256 available = exitF - fIn; // MaxFInExceeded guarantees fIn is at most exitF
-        uint256 required = Math.mulDiv(optR, rate, 1e18); // the fiat tokens the exercise burns
-        if (available < required) revert MetaVifi.ExerciseShortfall(available, required);
-        CoreLib.burn(c, required, optR); // only the exercised pair leaves supply
-        c.zF += available - required; // the fiat left over is parked
     }
 
     /// @dev The exit that pays exactly usdcOut: grosses the target up by the fee, buys that many
@@ -336,8 +382,9 @@ library VARQLib {
     {
         SizingLocals memory s;
         s.rate = c.rateSource.rate(id); // the same read the mint makes later in this call
-        s.lam = CoreLib.lambda(c, id, s.rate);
-        s.budget = s.lam <= 1e18 ? 0 : CoreLib.headroom(c) * USDC_TO_WAD;
+        s.lam = CoreLib.lambda(c, s.rate);
+        s.budget = CoreLib.fundingBudget(c, s.lam);
+        if (s.lam != 1e18) s.sR = c.rt.totalSupply();
         {
             PoolId pid = c.vpammKey.toId();
             (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
@@ -352,7 +399,7 @@ library VARQLib {
                 s.yF = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96);
             }
         }
-        uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.xR, s.yF);
+        uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.sR, s.xR, s.yF);
         return VARQMath.grossUp(Math.ceilDiv(u, USDC_TO_WAD) + PAD, c.gamma);
     }
 

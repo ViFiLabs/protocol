@@ -6,18 +6,19 @@ import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi, EPSILON} from "src/MetaVifi.sol";
+import {MetaVifi, EPSILON, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Canon's funding rule `lambda` (Definition 6, `core-maths.md:236`) at its active
 /// instance `lambda = FR^n`, `n = 1` -- the repricing dial this POC pinned at WAD until the
 /// purse `C_U` existed for its premium to land in.
-/// @dev THE RULE IS ONE MULTIPLICATION AND THE TESTS ARE ABOUT WHERE IT IS *NOT* APPLIED.
+/// @dev These tests cover the distinct fiat and redemption legs and the limits on funding.
 /// Theorem 1's P1 row (`:597`) reads `+Delta_U | +Delta_U*lambda | ...` and P7's (`:603`)
 /// `+u | +u*lambda | ...`: `lambda` sits on `Delta S_R` ALONE and `Delta S_F` is `Delta_U*O_R`
 /// at every lambda. Scaling both legs is the obvious wrong turn, and it is a QUIET one --
@@ -44,7 +45,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// included, and `nav()` with it, which is what `VifiUSDC` prices against, so the vifiUSDC
 /// valuation bricked with it and no un-mint existed. The budget tests below are written as
 /// LIVENESS tests for that reason: each one reads `navL()` after the trade it makes.
-contract LambdaTest is ForkFixture {
+abstract contract LambdaFixture is ForkFixture {
     MetaVifiHarness internal meta;
     /// @dev `lambda` is a lens read since it moved off the core for EIP-170; every quote below is
     /// still checked against what the core really mints.
@@ -94,14 +95,14 @@ contract LambdaTest is ForkFixture {
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         src = new ControlledRateSource("CTL", INIT_RATE);
         meta = _deployGovernedHarness(RR_MAX);
         lens = new ViFiLens(meta);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setVault(lp);
-        factory = _deployFactory(meta);
+        factory = _deployFactory(meta, address(src));
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }
@@ -118,6 +119,11 @@ contract LambdaTest is ForkFixture {
     /// so the P7 tests have something to deploy -- `Depth.t.sol`'s `_genesis`, whose comment
     /// explains why the hub is filled that way rather than left behind by registration.
     function _genesis() internal returns (bytes32 id) {
+        id = _genesis(PROVISION, PREMIUM);
+        meta.pushToHub(id, GENESIS_HUB);
+    }
+
+    function _genesis(uint256 provision, uint256 premium) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         id = _admit(
@@ -126,8 +132,8 @@ contract LambdaTest is ForkFixture {
                 rwaFiat: Addresses.CNGN,
                 rateSource: address(src),
                 issuer: issuer,
-                provision: PROVISION,
-                premium: PREMIUM,
+                provision: provision,
+                premium: premium,
                 buffer: BUFFER,
                 gamma: GAMMA,
                 thetaMin: THETA_MIN,
@@ -140,7 +146,6 @@ contract LambdaTest is ForkFixture {
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
-        meta.pushToHub(id, GENESIS_HUB);
     }
 
     /// @dev Drives `expansion` inside the swapper's lock: `Expansion.t.sol`'s helper.
@@ -148,7 +153,9 @@ contract LambdaTest is ForkFixture {
         fundUSDC(address(router), usdcIn);
         ftOut = router.expansion(id, usdcIn, to);
     }
+}
 
+contract LambdaTest is LambdaFixture {
     /// @dev Canon's `FR = P_R/O_R` (Definition 5, `:224`) computed OUTSIDE the contract, off
     /// the two public views the contract publishes separately. Every assertion on `lambda`
     /// below compares against this rather than against a second copy of `lambda`'s own
@@ -193,15 +200,48 @@ contract LambdaTest is ForkFixture {
         assertEq(lens.lambda(id), 1e18, "and lambda with it (I1's equality case)");
     }
 
-    function test_lambda_clampsStaleRateToPar() public {
+    function test_lambda_keepsBelowParFundingWhileStaleInCoreAndLens() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
         src.setStale(true);
 
         assertLt(_fr(id), 1e18);
-        assertEq(lens.lambda(id), 1e18);
+        assertEq(lens.lambda(id), _fr(id));
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 snapshot = vm.snapshotState();
+        _expansion(id, 100e6, address(this));
+        uint256 staleMinted = meta.currency(id).rt.totalSupply() - supply;
+        assertLt(staleMinted, 100e18);
+
+        vm.revertToState(snapshot);
         src.setStale(false);
         assertEq(lens.lambda(id), _fr(id));
+        _expansion(id, 100e6, address(this));
+        assertEq(meta.currency(id).rt.totalSupply() - supply, staleMinted);
+    }
+
+    function test_lambda_keepsAboveParFundingWhileStaleInCoreAndLens() public {
+        bytes32 id = _genesis();
+        src.setRate(STRENGTHENED_RATE);
+        src.setStale(true);
+
+        assertGt(_fr(id), 1e18);
+        assertEq(lens.lambda(id), _fr(id));
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 headroom = _cU(meta, id);
+        uint256 snapshot = vm.snapshotState();
+        _expansion(id, 100e6, address(this));
+        uint256 staleMinted = meta.currency(id).rt.totalSupply() - supply;
+        uint256 staleHeadroom = _cU(meta, id);
+        assertGt(staleMinted, 100e18);
+        assertLt(staleHeadroom, headroom);
+
+        vm.revertToState(snapshot);
+        src.setStale(false);
+        assertEq(lens.lambda(id), _fr(id));
+        _expansion(id, 100e6, address(this));
+        assertEq(meta.currency(id).rt.totalSupply() - supply, staleMinted);
+        assertEq(_cU(meta, id), staleHeadroom);
     }
 
     /// @notice Canon's s1, a devaluation (`:612`): `O_R > P_R`, so `FR < 1` and issuance is
@@ -334,6 +374,82 @@ contract LambdaTest is ForkFixture {
         assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P1's C_U column, to the 6dp floor");
     }
 
+    function test_expansion_stopsAtTheOracleCrossingWhenSubsidized() public {
+        _assertExpansionAtTheCrossing(800e18);
+    }
+
+    function test_expansion_stopsAtTheOracleCrossingWhenThrottled() public {
+        _assertExpansionAtTheCrossing(DEVALUED_RATE);
+    }
+
+    function test_expansion_landsAtTheExactHeadroomTie() public {
+        bytes32 id = _expandAtHeadroomTie(2e18, 1e18, 1e18, 0);
+        assertEq(_pR(meta, id), 1e18, "the tie lands at the oracle");
+        assertEq(_cU(meta, id), 0, "the tie spends all headroom");
+        assertEq(lens.lambda(id), 1e18, "the next mint issues at par");
+    }
+
+    function test_expansion_exhaustsHeadroomOneWadWeiBeforeTheCrossing() public {
+        bytes32 id = _expandAtHeadroomTie(2e18 + 1, 1e18, 1e18 + 1, 0);
+        assertGe(_pR(meta, id), 1e18, "the rate stays at or above the oracle");
+        assertEq(_cU(meta, id), 0, "the budget binds first");
+        assertEq(lens.lambda(id), 1e18, "the next mint issues at par");
+    }
+
+    function test_expansion_leavesOneWadWeiOfHeadroomAtTheCrossing() public {
+        bytes32 id = _expandAtHeadroomTie(2e18 + 1, 1e18 + 1, 1e18 - 1, 1);
+        assertEq(_pR(meta, id), 1e18 + 1, "the crossing lands at the oracle");
+        assertGt(_cU(meta, id), 0, "the crossing leaves headroom");
+    }
+
+    function _expandAtHeadroomTie(
+        uint256 genesisRate,
+        uint256 oracleRate,
+        uint256 crossingSubsidy,
+        uint256 remainingHeadroom
+    ) internal returns (bytes32 id) {
+        // The genesis produces one RT and one dollar of headroom, so one wei of lambda changes the cap by one wei.
+        src.setRate(genesisRate);
+        id = _genesis(2e6, 0.1e18);
+        src.setRate(oracleRate);
+
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 lam = lens.lambda(id);
+        assertEq(supply, 1e18, "pre-trade RT supply");
+        assertEq(_cU(meta, id) * USDC_TO_WAD, 1e18, "pre-trade budget");
+        assertGt(lam, 1e18, "strengthening currency");
+        assertEq(Math.mulDiv(supply, lam - 1e18, 1e18), crossingSubsidy, "subsidy needed to reach the crossing");
+
+        _expansion(id, 2e6, makeAddr("user"));
+
+        DataTypes.Currency memory c = meta.currency(id);
+        assertEq(c.sU * USDC_TO_WAD - c.rt.totalSupply(), remainingHeadroom, "post-trade WAD headroom");
+    }
+
+    function test_addDepth_refusesACrossingSizedCallAboveTheNavCap() public {
+        bytes32 id = _genesis();
+        uint256 supply = meta.currency(id).rt.totalSupply() / USDC_TO_WAD;
+        uint256 usdcIn = supply + 1_000e6;
+        meta.pushToHub(id, usdcIn - GENESIS_HUB);
+        src.setRate(800e18);
+
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
+        keeper.addDepth(id, usdcIn, 1, type(uint160).max);
+    }
+
+    function _assertExpansionAtTheCrossing(uint256 oracleRate) internal {
+        bytes32 id = _genesis();
+        src.setRate(oracleRate);
+        uint256 supply = meta.currency(id).rt.totalSupply();
+        uint256 purse = _cU(meta, id);
+
+        _expansion(id, 2 * supply / USDC_TO_WAD, makeAddr("user"));
+
+        assertApproxEqAbs(_pR(meta, id), oracleRate, 1, "expansion settles at the oracle");
+        if (oracleRate < INIT_RATE) assertGt(_cU(meta, id), 0, "crossing leaves unused headroom");
+        else assertGt(_cU(meta, id), purse, "throttle refills headroom");
+    }
+
     /// @notice The pinned build as a special case of the live one: at `FR = 1` the premium
     /// is identically zero, so an expansion leaves `C_U` exactly where it found it.
     /// @dev WHY THIS IS NOT A TRIVIAL TEST. A `lambda` pinned at 1 makes the slice identically
@@ -359,17 +475,17 @@ contract LambdaTest is ForkFixture {
     /// callers (`_mint` for P1, `addDepth` for P7), so one multiplication covers both rows.
     /// Testing only `expansion` would leave the allocator-driven path -- where the sizes are
     /// LARGER, not smaller -- unproven.
-    /// @dev `ADD` IS NOT `EXPAND_IN`, deliberately: with the two equal, a P7 assertion that
-    /// had accidentally been handed P1's number would still pass.
+    /// @dev The call stays below the depth NAV cap so the funding rule can be checked directly.
     function test_addDepth_movesTheConvergencePurseByTheAbovePariSlice() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
         uint256 lam = lens.lambda(id);
         uint256 purseBefore = _cU(meta, id);
 
-        keeper.addDepth(id, ADD);
+        uint256 amount = 500e6;
+        keeper.addDepth(id, amount, 1, type(uint160).max);
 
-        uint256 predicted = ADD - Math.mulDiv(ADD, lam, 1e18); // u(1 - lambda)
+        uint256 predicted = amount - Math.mulDiv(amount, lam, 1e18); // u(1 - lambda)
         assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P7's C_U column, to the 6dp floor");
     }
 
@@ -562,28 +678,15 @@ contract LambdaTest is ForkFixture {
         assertEq(_cU(meta, id), 0, "and the purse is spent, not overdrawn");
     }
 
-    /// @notice Canon's `:236`, "the split governs all lambda-paying issuance -- P1 expansions
-    /// and P7 deploys alike": `addDepth` is bounded by the same budget, from the same shared
-    /// `_mintLegs`, and lands on the same exact zero.
-    /// @dev THIS ARM IS NOT OPTIONAL COVER FOR THE P1 ONE. P7's actor is the Allocator, so
-    /// its sizes are set by policy rather than by whatever a user brings -- they are the
-    /// LARGER ones. A budget wired into `expansion` alone would leave the bigger of the two
-    /// lambda-payers able to commit exactly the state this section exists to make
-    /// unreachable, and that was RUN rather than argued: threading a `budgeted` flag through
-    /// `_mintLegs` and passing it `false` from `addDepth` kills this test with
-    /// `HeadroomNegative(125_000, 175_000)` and leaves the other eighteen in this file green.
-    /// @dev IT DEPLOYS TWICE THE CAP, so the split's second leg is exercised rather than just
-    /// its boundary; `GENESIS_HUB` covers it, which is why `SUBSIDY_RATE` and not
-    /// `STRENGTHENED_RATE` sizes this section (see the constant's own note).
-    function test_addDepth_isBoundedByTheSameBudgetAsAnExpansion() public {
+    /// @notice A budget-exhausting depth addition is now refused by the tighter NAV cap.
+    /// @dev The expansion tests above exercise the full subsidy budget independently.
+    function test_addDepth_refusesABudgetExhaustingCallAboveTheNavCap() public {
         bytes32 id = _genesis();
         src.setRate(SUBSIDY_RATE);
         uint256 cap = _cap(id);
 
-        keeper.addDepth(id, cap * 2);
-
-        assertGt(meta.navL(), 0, "the P7 deploy left the valuation readable");
-        assertEq(_cU(meta, id), 0, "and spent the purse to exactly zero, the same as a P1 would");
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
+        keeper.addDepth(id, cap * 2, 1, type(uint160).max);
     }
 
     /// @notice The PROPERTY, fuzzed across the boundary rather than sampled at it: `C_U`

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
@@ -53,7 +54,7 @@ contract vpAMMHookTest is ForkFixture {
         core.setVault(lp);
         core.listAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -139,7 +140,7 @@ contract vpAMMHookTest is ForkFixture {
                 ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, wrong);
+        new ViFiFactory(core, MAX_GAMMA, wrong, address(oracleGate));
     }
 
     /// @notice The broadcast route `DeployVifi` runs: mine against the canonical CREATE2 proxy, then
@@ -168,7 +169,7 @@ contract vpAMMHookTest is ForkFixture {
                 ViFiFactory.vpAMMHookCoreMismatch.selector, address(foreign), otherCore, address(core)
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, address(foreign));
+        new ViFiFactory(core, MAX_GAMMA, address(foreign), address(oracleGate));
     }
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than

@@ -15,6 +15,8 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
+import {ProposeCurrencyAdmission} from "script/propose/ProposeCurrencyAdmission.s.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
@@ -58,6 +60,13 @@ contract IssuerPermitFileWrapper is ScriptUtils {
 contract CuratorSimulationWrapper is ScriptUtils {
     function simulate(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls, uint32 delay) external {
         _simulateCuratorBatch(gov, curator, calls, delay);
+    }
+}
+
+contract ProposeCurrencyAdmissionHarness is ProposeCurrencyAdmission {
+    function admissionGate(address keeper, string memory path) external view returns (OracleGate, address) {
+        Context memory c = _context(keeper, path);
+        return (c.gate, c.params.rateSource);
     }
 }
 
@@ -181,6 +190,13 @@ contract CurrencyAdmissionTest is Test {
         varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
     }
 
+    function test_proposal_readsTheFactoryOracleGate() public {
+        ProposeCurrencyAdmissionHarness proposal = new ProposeCurrencyAdmissionHarness();
+        (OracleGate target, address source) = proposal.admissionGate(address(g.keeper), "config/ngn.config.toml");
+        assertEq(address(target), address(g.oracleGate));
+        assertEq(source, address(g.oracleGate));
+    }
+
     /// @dev Everything `ProposeCurrencyAdmission` does for one file, then the batch executed as the Curator.
     function _admit(string memory path) internal returns (bytes32 id, uint256 approved) {
         string memory toml = vm.readFile(path);
@@ -190,7 +206,7 @@ contract CurrencyAdmissionTest is Test {
         Deploy.ZkOracleParams memory oracle = Deploy.resolveZkOracle(toml);
         (, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(toml);
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+            Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0));
         p.rwaFiat = address(fiat);
         p.issuer = deployer;
 
@@ -255,7 +271,7 @@ contract CurrencyAdmissionTest is Test {
         Deploy.ZkOracleParams memory oracle = Deploy.resolveZkOracle(toml);
         (, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(toml);
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+            Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0));
         uint256 tau = Deploy.resolveCommitmentLock(toml);
         (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
         p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
@@ -288,7 +304,7 @@ contract CurrencyAdmissionTest is Test {
     function test_checkAdmissionHooks_refusesAnAddressTheSaltDidNotProduce() public {
         string memory toml = vm.readFile("config/ngn.config.toml");
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+            Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0));
         uint256 tau = Deploy.resolveCommitmentLock(toml);
         (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
         p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
@@ -484,7 +500,7 @@ contract CurrencyAdmissionTest is Test {
     {
         string memory toml = vm.readFile("config/ngn.config.toml");
         MockFiat fiat = new MockFiat("cNGN", "cNGN", 6);
-        p = Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+        p = Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0));
         p.rwaFiat = address(fiat);
         p.issuer = deployer;
         p.ssammHook = makeAddr("ssamm hook");

@@ -3,22 +3,51 @@ pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+// The value of newCap in stepAdapterCap that leaves the exposure cap, and the ramp, untouched.
+uint256 constant AYC_KEEP_EXPOSURE_CAP = type(uint256).max;
+// The value of a gas cap in stepAdapterCap that leaves that gas cap as it is.
+uint256 constant AYC_KEEP_GAS_CAP = 0;
+
 /// @notice Interface for the core's registry of AYC venues
 interface IAYCRegistry {
     /// @notice Emitted when a venue is listed
     /// @param adapter The venue's adapter
     /// @param params The venue's principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age
-    /// and freeze window, in seconds
+    /// and freeze window, in seconds, and its read and withdrawal gas caps, in gas
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 
     /// @notice Emitted when a venue is delisted
     /// @param adapter The venue's adapter
     event AdapterDelisted(address indexed adapter);
 
+    /// @notice Emitted when a delisted venue's remaining position is swept to the core
+    /// @dev Follows AdapterDelisted in the same call. The amount is zero when the venue held nothing
+    /// @param adapter The venue's adapter
+    /// @param paid The USDC the core received, in USDC 6 dp
+    event AdapterSwept(address indexed adapter, uint256 paid);
+
+    /// @notice Emitted when the sweep of a delisted venue reverted and the delisting went through anyway
+    /// @dev Follows AdapterDelisted in the same call, in place of AdapterSwept. What the adapter still holds stays
+    /// in it, and nothing counts it. Monitors should read this event, since a failed sweep does not revert the delisting
+    /// @param adapter The venue's adapter
+    /// @param reason The first four bytes of the sweep's revert data, zero-padded when the data is shorter
+    event AdapterSweepFailed(address indexed adapter, bytes4 reason);
+
     /// @notice Emitted when a venue's principal cap is stepped
     /// @param adapter The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp
     event AdapterCapStepped(address indexed adapter, uint256 newCap);
+
+    /// @notice Emitted when the Curator raises a venue's gas caps through stepAdapterCap
+    /// @dev Emitted only when a gas cap moves. A call that moves the exposure cap emits AdapterCapStepped
+    /// @param adapter The venue's adapter
+    /// @param oldReadGas The read gas cap before the raise, in gas
+    /// @param newReadGas The read gas cap after the raise, in gas
+    /// @param oldWriteGas The withdrawal gas cap before the raise, in gas
+    /// @param newWriteGas The withdrawal gas cap after the raise, in gas
+    event AdapterGasCapsRaised(
+        address indexed adapter, uint256 oldReadGas, uint256 newReadGas, uint256 oldWriteGas, uint256 newWriteGas
+    );
 
     /// @notice Emitted when a venue's valuation cannot be read, or its price is older than its maximum
     /// age, while marking or paying out
@@ -38,32 +67,69 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Curator. Moves no funds. The cap may be at most the ramp's
     /// initial share of AUM; only the first listing in the core's life skips that bound. AUM is idle USDC
     /// plus the priced AYC total when the call runs, so a donation lifts the bound by its share of it. After
-    /// listing only the cap moves, through stepAdapterCap
+    /// listing only the cap moves, through stepAdapterCap. The adapter must report at most one raw USDC
+    /// unit of valuation rounding; the Curator verifies that bound against the venue implementation.
+    /// The core forwards at most readGas to each read of the venue and writeGas to its exact withdrawal. A
+    /// venue that needs more gas than its cap reads as silent or refuses; raising the cap is the remedy. The
+    /// listing reverts when a cap is outside its compiled range, when five venues are already listed, or when
+    /// the deepest path to a mark, with this venue in the set, could not run inside one transaction's gas with
+    /// every venue spending its full caps. The mark, a termination and the raise's write-down read every venue
+    /// and cannot skip one, and the vault reads every venue before and after its own mark. It also reverts unless
+    /// that still holds with the caps of any one listed venue, this venue included, doubled, each at most to its
+    /// compiled maximum, so every venue keeps room for a raise on its own. Raising two venues together is not
+    /// guaranteed to fit. A venue with lower caps takes less of that room, so how many venues fit depends on their
+    /// caps. A payout asks the venues one at a time and does not bound the listing: a venue that burns its gas costs the payout the gas it
+    /// burns, and a payout the transaction cannot carry through the next venue reverts as a whole
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
-    /// seconds (1 day to 30 days), and freeze window, in seconds (0 to the pause maximum)
+    /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
+    /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
-    /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp
-    /// @dev Governance only, through the Curator. A cut always passes. A raise waits the ramp window
-    /// after the listing or the last raise, adds at most the step share of AUM and reaches at most the
-    /// ceiling share. AUM is idle USDC plus the priced AYC total when the step runs, so a donation before
-    /// a scheduled step lifts the bounds by its share of it. A step to zero from a nonzero cap closes the
-    /// venue for good: no later step raises its cap until it is emptied, delisted and listed again
+    /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp, and raises its gas caps
+    /// @dev Governance only, through the Curator, under the Curator's execution delay and the Guardian's
+    /// cancel. The exposure cap moves only when newCap is not AYC_KEEP_EXPOSURE_CAP. A cut always passes. A
+    /// raise waits the ramp window after the listing or the last raise, adds at most the step share of AUM
+    /// and reaches at most the ceiling share. AUM is idle USDC plus the priced AYC total when the step runs,
+    /// so a donation before a scheduled step lifts the bounds by its share of it. A step to zero from a
+    /// nonzero cap closes the venue for good: no later step raises its cap until it is emptied, delisted and
+    /// listed again. The gas caps move only when readGas or writeGas is not AYC_KEEP_GAS_CAP. A gas cap never
+    /// falls: a lower value reverts, and an equal value leaves that cap as it is. A gas raise does not touch
+    /// the ramp, works on a closed or zero-cap venue, and leaves the exposure cap as it is. Use it when a venue
+    /// has grown heavier and reads as silent or refuses. A gas cap reverts above its compiled maximum, or
+    /// when the deepest path to a mark over the venue set with the new caps could not run inside one
+    /// transaction's gas, checked when the call runs. A call that changes nothing reverts
     /// @param venue The venue's adapter
-    /// @param newCap The new principal cap, in USDC 6 dp; a value scaled to 18 decimals exceeds the ceiling
-    function stepAdapterCap(address venue, uint256 newCap) external;
+    /// @param newCap The new principal cap, in USDC 6 dp, or AYC_KEEP_EXPOSURE_CAP; a value scaled to 18
+    /// decimals exceeds the ceiling
+    /// @param readGas The new read gas cap, in gas, at most 1,200,000, or AYC_KEEP_GAS_CAP
+    /// @param writeGas The new withdrawal gas cap, in gas, at most 3,000,000, or AYC_KEEP_GAS_CAP
+    function stepAdapterCap(address venue, uint256 newCap, uint256 readGas, uint256 writeGas) external;
 
-    /// @notice Delists an empty venue
-    /// @dev Governance only, through the Curator. Reverts unless the venue holds nothing and its
-    /// valuation reads zero
+    /// @notice Delists an empty venue and sweeps what it still holds to the core
+    /// @dev Governance only, through the Curator. Reverts unless the venue's principal and watermark are
+    /// zero and its valuation reads zero. Value left above the gain ceiling by a full pull, or sent to the
+    /// adapter since, is redeemed to the core as idle USDC, with no basis and no watermark, so it renews no
+    /// gain allowance. A venue that cannot redeem it, and reverts with data, does not stop the delisting: the venue
+    /// is delisted, AdapterSweepFailed is emitted and the value stays in the adapter, where nothing counts it.
+    /// Listing the adapter again and delisting it once the venue pays recovers the value. The relisting keeps a
+    /// zero cap and takes no deposit, since a deposit gives the adapter a basis and the value then reads as venue
+    /// gain. Reverts, with the venue still listed, when the gas left before the sweep is below the venue's
+    /// withdrawal gas cap plus the 1/64 a call keeps back, or when the sweep fails with no revert data, as an
+    /// out-of-gas call does. A starved sweep can still read as a refusal if the venue's full sweep needs more
+    /// than the cap, so the cap must cover it
     /// @param venue The venue's adapter
     function delistAdapter(address venue) external;
 
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap, while the
     /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
-    /// never the venue's valuation, so a donation to the venue cannot loosen it
+    /// never the venue's valuation, so a donation to the venue cannot loosen it. The first deposit into
+    /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer.
+    /// Reverts when the deposit would leave idle USDC below floatBufferFloor. That floor binds idle USDC,
+    /// which includes the dollars reserved for redeemers and each currency's escrow.
+    /// Reverts when the venue credits more than two raw units less than amount, so the float never pays
+    /// a larger shortfall; the Allocator deploys into another venue instead
     /// @param venue The venue's adapter
     /// @param amount The USDC to deposit, in USDC 6 dp
     function deployIdle(address venue, uint256 amount) external;
@@ -85,10 +151,16 @@ interface IAYCRegistry {
     /// @notice Returns what the core's AYC venues are worth, which venues cannot be read, and the value
     /// held in silent venues still inside their freeze window
     /// @dev Reads each venue's own valuation, which can be manipulated; never use it as a settlement
-    /// price. A silent venue counts at its last mark. The vault takes no deposits while frozenHeld is
-    /// nonzero
+    /// price. A silent venue with principal counts at its last mark; an empty venue counts at zero.
+    /// A venue that needs more gas than its read cap is silent, so the call finishes with the caller's own
+    /// gas. The vault takes no deposits while frozenHeld is nonzero
     /// @return total The value, in USDC 6 dp
     /// @return unreadable The unreadable or stale venues, in payment order
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
+
+    /// @notice Returns the venue gain already paid out as USDC that no mark has booked
+    /// @dev The next mark books at most this amount, and credits it only to live currencies
+    /// @return gain The paid-out gain waiting for the next mark, in USDC 6 dp
+    function pendingGain() external view returns (uint256 gain);
 }

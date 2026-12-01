@@ -46,8 +46,8 @@ dynamic_test_linking = false
 # EIP-170 headroom back (docs/extraction-spike.md). The cost is a link-time
 # address baked into `MetaVifi`'s bytecode.
 #
-# Seven libraries are linked in all: those three, `AycLib`, `OtcLib`, `GuarantorLib` and
-# `VARQLib` (`Deploy.checkLibraryLinks`).
+# Eight libraries are linked in all: those three, `AycLib`, `OtcLib`, `GuarantorLib`,
+# `VARQLib` and `MintLib` (`Deploy.checkLibraryLinks`).
 #
 # There is deliberately NO `libraries = [...]` key here. That key pins
 # ALREADY-DEPLOYED addresses, which are per-chain and do not exist until a
@@ -59,10 +59,16 @@ dynamic_test_linking = false
 #   forge create src/lib/WaterfallLib.sol:WaterfallLib --libraries src/lib/AycLib.sol:AycLib:<addr> ...
 #   forge create src/lib/AirlockLib.sol:AirlockLib ...
 #   forge create src/lib/TerminationLib.sol:TerminationLib \
-#     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> ...
+#     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> \
+#     --libraries src/lib/WaterfallLib.sol:WaterfallLib:<addr> \
+#     --libraries src/lib/AycLib.sol:AycLib:<addr> ...
 #   forge create src/lib/OtcLib.sol:OtcLib ...
 #   forge create src/lib/GuarantorLib.sol:GuarantorLib ...
 #   forge create src/lib/VARQLib.sol:VARQLib --libraries src/lib/OtcLib.sol:OtcLib:<addr> ...
+#   forge create src/lib/MintLib.sol:MintLib \
+#     --libraries src/lib/OtcLib.sol:OtcLib:<addr> \
+#     --libraries src/lib/VARQLib.sol:VARQLib:<addr> \
+#     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> ...
 #   forge create src/MetaVifi.sol:MetaVifi \
 #     --libraries src/lib/AycLib.sol:AycLib:<addr> \
 #     --libraries src/lib/WaterfallLib.sol:WaterfallLib:<addr> \
@@ -70,19 +76,24 @@ dynamic_test_linking = false
 #     --libraries src/lib/TerminationLib.sol:TerminationLib:<addr> \
 #     --libraries src/lib/OtcLib.sol:OtcLib:<addr> \
 #     --libraries src/lib/GuarantorLib.sol:GuarantorLib:<addr> \
-#     --libraries src/lib/VARQLib.sol:VARQLib:<addr> ...
+#     --libraries src/lib/VARQLib.sol:VARQLib:<addr> \
+#     --libraries src/lib/MintLib.sol:MintLib:<addr> ...
 #
 # THE ORDER ABOVE IS A CONSTRAINT, NOT A PREFERENCE. `TerminationLib` reaches
-# `AirlockLib.pullVpamm`, so the LIBRARY itself must be linked against
-# `AirlockLib` before `MetaVifi` can be linked against it. `VARQLib` calls
-# `OtcLib` and is linked against it the same way. `src/lib/CoreLib.sol`
+# `AirlockLib`, and since the loss raise moved into it, `WaterfallLib` and `AycLib`
+# too, so the LIBRARY itself must be linked against all three before `MetaVifi`
+# can be linked against it. `VARQLib` calls
+# `OtcLib` and is linked against it the same way. `MintLib` calls `OtcLib`,
+# `VARQLib` and `AirlockLib`, so it comes after all three. `src/lib/CoreLib.sol`
 # is the exception that needs nothing: it is `internal` throughout, so `solc`
 # inlines it into each caller and it deploys as a 57-byte stub nobody links.
 #
 # A GREEN SUITE DOES NOT PROVE THAT PATH -- the auto-linking is precisely what
 # would hide a broken one. The sequence for the first four libraries was run against
 # anvil when they landed: both addresses appear in the deployed runtime and it
-# measures the size `forge build --sizes` reports. `OtcLib`, `GuarantorLib` and
+# measures the size `forge build --sizes` reports. The order for the two links that
+# `TerminationLib` gained later, `WaterfallLib` and `AycLib`, follows the link graph
+# and was not run against anvil. `OtcLib`, `GuarantorLib` and
 # `VARQLib` came later, and only their link dependencies were checked: `forge inspect
 # <lib> bytecode` shows one placeholder for `VARQLib` and none for the other two.
 

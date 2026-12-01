@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiUSDCStorage} from "src/vault/VifiUSDCStorage.sol";
@@ -82,6 +83,40 @@ abstract contract VifiUSDCFixture is Test {
         returns (uint64 cutoff, uint64 eligible, uint256 shares, uint256 pE, uint256 obligation, uint256 paid)
     {
         return vault.epochAt(index);
+    }
+}
+
+contract VifiUSDCTerminationGateTest is VifiUSDCFixture {
+    function test_shareOperations_revertWhileTerminationIsPending() public {
+        _deposit(alice, 1_000 * ONE_USDC);
+        metaVifi.setTerminationPending(true);
+
+        vm.startPrank(bob);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.deposit(ONE_USDC, bob);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.mint(1e18, bob);
+        vm.stopPrank();
+
+        _request(alice, vault.balanceOf(alice) / 2);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vm.expectRevert(Errors.Vault__TerminationPending.selector);
+        vault.fulfillEpoch();
+    }
+
+    function test_requestAndPricedClaim_stayOpenWhileTerminationIsPending() public {
+        _deposit(alice, 1_000 * ONE_USDC);
+        uint256 shares = vault.balanceOf(alice) / 2;
+        metaVifi.setTerminationPending(true);
+        assertEq(_request(alice, shares), 1);
+
+        metaVifi.setTerminationPending(false);
+        _fulfilNext();
+        metaVifi.setTerminationPending(true);
+        uint256 claimable = vault.maxRedeem(alice);
+        vm.prank(alice);
+        assertGt(vault.redeem(claimable, alice, alice), 0);
     }
 }
 
@@ -254,6 +289,43 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotAuthorized.selector, alice));
         vault.requestRedeem(1e18, alice, alice);
+    }
+
+    function test_requestRedeem_rejectsTheZeroController() public {
+        _assertInvalidController(address(0));
+    }
+
+    function test_requestRedeem_rejectsTheVaultAsController() public {
+        _assertInvalidController(address(vault));
+    }
+
+    function _assertInvalidController(address controller) internal {
+        uint256 shares = _deposit(alice, 100e6);
+        (uint64 cutoff,,,,,) = vault.epochAt(1);
+        vm.warp(cutoff);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__InvalidController.selector, controller));
+        vault.requestRedeem(shares, controller, alice);
+
+        assertEq(vault.balanceOf(alice), shares);
+        assertEq(vault.balanceOf(address(vault)), 0);
+        assertEq(vault.openEpochIndex(), 1);
+        assertEq(vault.pendingRedeemRequest(1, controller), 0);
+    }
+
+    function test_operator_canRequestForAThirdPartyController() public {
+        _deposit(alice, 100e6);
+        vm.prank(alice);
+        vault.setOperator(bob, true);
+
+        vm.prank(bob);
+        uint256 requestId = vault.requestRedeem(40e18, carol, alice);
+        assertEq(vault.pendingRedeemRequest(requestId, carol), 40e18);
+
+        _fulfilNext();
+        vm.prank(carol);
+        assertEq(vault.redeem(40e18, carol, carol), 40e6);
     }
 
     function test_operator_mayRequestOnBehalf() public {
@@ -513,6 +585,38 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
     }
 }
 
+/// @notice The vault's tolerance for the rounding the venues withhold from a claim. The venue cap is five and an
+/// adapter's part pull loses at most two raw units, so five coarse venues lose exactly the vault's cap of ten
+contract VifiUSDCClaimFrictionTest is VifiUSDCFixture {
+    uint256 internal constant MAX_FRICTION = 10;
+
+    function _fulfilledClaim() internal returns (uint256 claimable) {
+        _deposit(alice, 1_000 * ONE_USDC);
+        _request(alice, vault.balanceOf(alice) / 2);
+        _fulfilNext();
+        claimable = vault.maxRedeem(alice);
+    }
+
+    /// @dev A claim short by exactly the cap is paid, and the claimant receives the assets less the cap
+    function test_redeem_aClaimShortByExactlyTheCapIsPaidAndOneMoreReverts() public {
+        uint256 claimable = _fulfilledClaim();
+        uint256 snap = vm.snapshotState();
+        metaVifi.setDrawShortfall(MAX_FRICTION);
+        uint256 before_ = usdc.balanceOf(alice);
+        vm.prank(alice);
+        vault.redeem(claimable, alice, alice);
+        uint256 got = usdc.balanceOf(alice) - before_;
+        vm.revertToState(snap);
+
+        uint256 expected = got + MAX_FRICTION;
+        assertGt(expected, MAX_FRICTION, "fixture: the claim is larger than the cap");
+        metaVifi.setDrawShortfall(MAX_FRICTION + 1);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, MAX_FRICTION + 1));
+        vault.redeem(claimable, alice, alice);
+    }
+}
+
 contract VifiUSDCViewTest is VifiUSDCFixture {
     function test_asyncPreviews_revert() public {
         vm.expectRevert(VifiUSDC.AsyncFlowHasNoPreview.selector);
@@ -562,6 +666,14 @@ contract VifiUSDCViewTest is VifiUSDCFixture {
 }
 
 contract VifiUSDCFeeTest is VifiUSDCFixture {
+    function test_depthCapRequiresFiveTimesAsMuchEntryAndExitFee() public {
+        metaVifi.setDepthNavCapBps(10);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__DepthFeeFloor.selector, uint256(49), uint256(50)));
+        vault.setFees(24, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
+        vault.setFees(24, 26, 0, 0);
+    }
+
     /// @dev INV8, under the configuration this ships in.
     function test_dormantFees_creditNothing() public {
         _deposit(alice, 10_000 * ONE_USDC);
@@ -580,7 +692,7 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         vm.expectRevert(abi.encodeWithSelector(VifiUSDC.FeeAboveCap.selector, uint16(2001), uint16(2000)));
         vault.setFees(0, 0, 0, 2001);
 
-        // Zero stays legal in both directions: there is deliberately no compiled floor.
+        // This fixture has no depth operation, so it reports a zero depth cap.
         vault.setFees(100, 100, 200, 2000);
         vault.setFees(0, 0, 0, 0);
     }

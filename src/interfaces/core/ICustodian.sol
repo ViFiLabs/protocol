@@ -9,10 +9,13 @@ interface ICustodian {
     function putFloat(uint256 amount) external;
 
     /// @notice Pays USDC out of the float to the vault
-    /// @dev Vault only. Reverts above maxDraw or while the core is paused. Pays less than amount when
-    /// the free float cannot absorb the venue's rounding
+    /// @dev Vault only. Reverts above the payable float or while the core is paused. A priced claim
+    /// may receive one raw USDC unit less when that is the remaining unmarked valuation residue.
+    /// Venue rounding can also reduce payment when the free float cannot absorb it. When idle USDC falls
+    /// short, the venues pay the rest, each call under that venue's own gas cap; before each venue it asks,
+    /// the call reverts as a whole if the gas left is below what that venue's capped calls can use
     /// @param amount The USDC to pay, in USDC 6 dp
-    /// @return delivered The USDC sent, amount less the rounding the float could not absorb
+    /// @return delivered The USDC sent, after any unabsorbed rounding or tolerated residue
     function drawFloat(uint256 amount) external returns (uint256 delivered);
 
     /// @notice Holds back up to ceiling of the float for the vault's fulfilled redemptions
@@ -33,8 +36,8 @@ interface ICustodian {
     function accrueManagerFee(uint256 amount) external returns (uint256 booked);
 
     /// @notice Returns the vault's net asset value
-    /// @dev Reverts when called from inside another core call. Reads each currency's vpAMM price, which
-    /// a swap moves
+    /// @dev Reverts when called from inside another core call. Values circulating fiat at its gross
+    /// exit value, which can change with issuance and pool depth
     /// @return The value, in WAD
     function nav() external view returns (uint256);
 
@@ -56,8 +59,9 @@ interface ICustodian {
     /// @notice Returns the vault's reservations and whether they are covered
     /// @dev Reverts when called from inside another core call
     /// @return reserved The amount reserved, in USDC 6 dp
-    /// @return backing The part of reserved the float can pay now, in USDC 6 dp
-    /// @return lossMarked True when no loss is waiting to be marked
+    /// @return backing The part of reserved the float can pay now, in USDC 6 dp; one raw unit
+    ///         of valuation residue does not reduce this claim
+    /// @return lossMarked True when the unmarked residual is at most one raw USDC unit
     function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked);
 
     /// @notice Returns the float

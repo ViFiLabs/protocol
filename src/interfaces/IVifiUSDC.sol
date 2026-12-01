@@ -78,8 +78,10 @@ interface IVifiUSDC {
     /// @notice Prices the settlement epoch, burns its escrowed shares and reserves what float it can toward
     /// the payout
     /// @dev Permissionless once the epoch is eligible. Marks AYC yield through VifiKeeper first, so the price
-    /// includes it. The price reads live vpAMM marks, which swaps move, and the caller chooses the moment; it
-    /// is fixed once struck, and a later shortfall only delays claims. Reverts while paused, while a silent AYC
+    /// includes it, and reverts as a whole if the gas left is below what every venue read of the mark can
+    /// use. The price uses the circulating fiat's gross exit value, and the caller chooses the moment; it
+    /// is fixed once struck, and a later shortfall only delays claims. Reverts while termination is pending,
+    /// while paused, while a silent AYC
     /// venue is frozen, while a loss awaits marking, before the eligible time, if the epoch is already priced
     /// (use fund), or from inside another core call
     function fulfillEpoch() external;
@@ -101,9 +103,12 @@ interface IVifiUSDC {
     function setEpochTiming(uint64 cooldown, uint64 epochLength) external;
 
     /// @notice Sets the four vault fees
-    /// @dev Owner only. Zero is always allowed. Fees already earned are accrued at the old rates first.
-    /// Turning the performance fee on starts it from the higher of the high-water mark and the current share
-    /// price; the mark never falls, and a first deposit into an empty vault at a higher price raises it
+    /// @dev Owner only. With shares outstanding, marks venue yield before accruing fees at the old rates, and
+    /// reverts as a whole if the gas left is below what every venue read of the mark can use.
+    /// If a venue loss awaits marking, the Owner must have the keeper mark the loss first.
+    /// Turning the performance fee on starts it from the higher of the high-water mark and the marked share
+    /// price. The high-water mark never falls, and a first deposit into an empty vault at a higher price raises it.
+    /// Entry and exit fees together must be at least 50 bps, five times the depth NAV cap.
     /// @param entryFeeBps The fee on deposits, at most 100 bps
     /// @param exitFeeBps The fee on redemption proceeds, at most 100 bps
     /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps
@@ -112,12 +117,12 @@ interface IVifiUSDC {
 
     /// @notice Returns the live share price
     /// @dev Not a redemption quote: a redemption is priced when its epoch is fulfilled. Nets unpaid obligations
-    /// and pending fees, and reads live vpAMM marks, which swaps move
+    /// and pending fees, and reads circulating fiat at its gross exit value
     /// @return The price, WAD USDC per share
     function sharePrice() external view returns (uint256);
 
     /// @notice Returns the core's NAV less the unpaid redemption obligations and pending manager fees
-    /// @dev Zero, not a revert, when those exceed the NAV. Reads live vpAMM marks, which swaps move. Reverts from
+    /// @dev Zero, not a revert, when those exceed the NAV. Reads circulating fiat at its gross exit value. Reverts from
     /// inside another core call
     /// @return The value, WAD
     function liveNav() external view returns (uint256);
@@ -130,8 +135,10 @@ interface IVifiUSDC {
 
     /// @notice Deposits assets USDC and mints shares at the live NAV, after the entry fee
     /// @dev Marks AYC yield through VifiKeeper and accrues time fees first, so existing holders keep what they
-    /// earned; the mark opens a v4 lock, so this cannot run inside another. NAV reads live vpAMM marks, which
-    /// swaps move. The Deposit event records the gross assets. Reverts while paused, while a silent AYC venue
+    /// earned; the mark opens a v4 lock, so this cannot run inside another. The call reverts as a whole if the
+    /// gas left is below what every venue read of the mark can use. NAV uses circulating fiat's gross
+    /// exit value. The Deposit event records the gross assets. Reverts while termination is pending, while
+    /// paused, while a silent AYC venue
     /// is frozen, while a loss awaits marking, when the price is undefined (see maxDeposit), on a first deposit
     /// below 1 USDC, or when no shares would be minted
     /// @param assets The gross payment, USDC 6 dp
@@ -140,8 +147,9 @@ interface IVifiUSDC {
     function deposit(uint256 assets, address receiver) external returns (uint256 shares);
 
     /// @notice Mints exactly shares and charges their gross USDC cost
-    /// @dev Marks and accrues first, with the same reverts as deposit. The cost includes the entry fee and
-    /// rounds up. NAV reads live vpAMM marks, which swaps move
+    /// @dev Marks and accrues first, with the same reverts as deposit, including the gas rule of the mark.
+    /// The cost includes the entry fee and
+    /// rounds up. NAV uses circulating fiat's gross exit value; termination pending also blocks mint
     /// @param shares The shares to mint, 18 dp
     /// @param receiver The account that receives the shares
     /// @return assets The gross USDC paid, 6 dp
@@ -151,9 +159,12 @@ interface IVifiUSDC {
     /// @dev Caller must be the controller or its operator. Pays at the epoch's fixed rate after the exit fee,
     /// rounded down. Requests too small to pay one USDC unit are skipped. Claims are suspended while the float
     /// cannot cover the vault's reservations. Reverts while paused, when nothing is claimable, above the
-    /// claimable amount, or when the payout rounds to zero. When the free float cannot absorb the venue's
-    /// rounding, the receiver gets up to 10 raw units less than assets, and a claim that loses more reverts
-    /// with ClaimFrictionTooHigh
+    /// claimable amount, or when a claim above one raw USDC unit would pay zero. A one-unit claim can
+    /// close with no USDC paid when its entire value is lost to tolerated residue or venue rounding.
+    /// When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less
+    /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh. When idle USDC does not
+    /// cover the payment, the AYC venues pay the rest, and before each venue it asks the call reverts as a
+    /// whole if the gas left is below what that venue's capped calls can use
     /// @param shares The shares to claim, 18 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner
@@ -162,7 +173,7 @@ interface IVifiUSDC {
 
     /// @notice Claims exactly assets USDC from the controller's earliest payable request
     /// @dev As redeem, except the shares discharged are rounded up at the epoch's fixed rate. The same 10 raw
-    /// unit friction bound and ClaimFrictionTooHigh revert apply
+    /// unit friction bound, ClaimFrictionTooHigh revert and gas rule apply
     /// @param assets The USDC to pay, 6 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner
@@ -170,28 +181,28 @@ interface IVifiUSDC {
     function withdraw(uint256 assets, address receiver, address controller) external returns (uint256 shares);
 
     /// @notice Returns liveNav in USDC
-    /// @dev Reads live vpAMM marks, which swaps move; not a settlement price. Share conversions use the
+    /// @dev Reads circulating fiat at its gross exit value; not a settlement price. Share conversions use the
     /// unrounded WAD value
     /// @return assets The value, USDC 6 dp, rounded down
     function totalAssets() external view returns (uint256 assets);
 
     /// @notice Returns the shares a deposit of assets would mint now, after the entry fee
     /// @dev Never more than deposit mints: it counts all AYC yield not yet marked and leaves out pending time
-    /// fees. Reads live vpAMM marks, which swaps move; not a redemption quote
+    /// fees. Reads circulating fiat at its gross exit value; not a redemption quote
     /// @param assets The gross payment, USDC 6 dp
     /// @return shares The shares, 18 dp, rounded down
     function previewDeposit(uint256 assets) external view returns (uint256 shares);
 
     /// @notice Returns the gross USDC a mint of shares would cost now, entry fee included
-    /// @dev Never less than mint charges, for the same reason as previewDeposit. Reads live vpAMM marks, which
-    /// swaps move
+    /// @dev Never less than mint charges, for the same reason as previewDeposit. Reads circulating fiat at its
+    /// gross exit value
     /// @param shares The shares, 18 dp
     /// @return assets The cost, USDC 6 dp, rounded up
     function previewMint(uint256 shares) external view returns (uint256 assets);
 
     /// @notice Returns the most a deposit can take now: unlimited while deposits are open, otherwise zero
-    /// @dev Zero while paused, while a silent AYC venue is frozen (aycStatus reports a nonzero frozenHeld),
-    /// while a loss awaits marking, at zero holder equity with shares live, or, with no shares, while the NAV
+    /// @dev Zero while paused, while a termination is pending (terminationPending), while a silent AYC venue
+    /// is frozen (aycStatus reports a nonzero frozenHeld), while a loss awaits marking, at zero holder equity with shares live, or, with no shares, while the NAV
     /// is below the unpaid obligations and pending fees, which a new deposit would otherwise pay
     /// @param receiver Unused
     /// @return assets The limit, USDC 6 dp
@@ -246,6 +257,11 @@ interface IVifiUSDC {
     /// @dev Only this epoch can be priced or funded
     /// @return epoch The settlement epoch
     function settlementEpochIndex() external view returns (uint64 epoch);
+
+    /// @notice Whether any epoch has requests, is eligible, and has not been priced
+    /// @dev Includes an eligible epoch queued behind one that is priced but still waiting for funds
+    /// @return pending Whether depth operations must wait for the epoch strike
+    function eligibleUnstruckEpoch() external view returns (bool pending);
 
     /// @notice Returns what priced epochs still owe their claimants
     /// @dev A loss can delay payment but never lowers this amount

@@ -4,9 +4,11 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
@@ -26,6 +28,7 @@ library WaterfallLib {
         uint256 tU;
         uint256 backing;
         uint256 gainBacking;
+        uint256 readGas;
     }
 
     /// @dev One read of every venue: the total backing, and each venue's value, readability and last update
@@ -47,7 +50,10 @@ library WaterfallLib {
     /// live currency a gain books nothing and stays unrecognized
     /// @dev Each watermark moves by what was booked: up by the gain booked, down by the loss booked, and not
     /// at all for a loss set against unrecognized gain, so a later recovery is not booked as income. An
-    /// unreadable venue keeps its watermark and is skipped, and its value cannot fund a gain
+    /// emptied venue settles its remaining loss at this mark and clears the watermark when backing covers
+    /// it. A nonempty unreadable venue keeps its watermark and is skipped, and its value cannot fund a gain
+    /// @dev Gain paid out above a venue's watermark remains pending until readable backing has slack and
+    /// a live currency can receive it. A mark only removes the amount it actually credited
     /// @param aU The float that can absorb a loss, USDC 6 dp
     /// @param tU The senior claims no stage absorbs: uncollected manager fees and the float reserved for
     /// redemptions, USDC 6 dp
@@ -66,6 +72,7 @@ library WaterfallLib {
         (MarkContext memory ctx, MarkSnapshot memory snapshot) = _markContext(aycMarked, aU, tU, usdc, registry);
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
+            ctx.readGas = registry.params[ctx.venue].readGas;
             if (!snapshot.readable[i]) {
                 // The freeze window counts from the first mark that sees the silence.
                 if (registry.silentSince[ctx.venue] == 0) registry.silentSince[ctx.venue] = block.timestamp;
@@ -86,7 +93,24 @@ library WaterfallLib {
                 y += bookedGain;
             }
         }
+        if (registry.pendingGain != 0) y += _bookPendingGain(currencies, currencyIds, registry, ctx);
         newAU = ctx.aU;
+    }
+
+    /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from
+    /// the pending amount. Returns the gain booked. Split out for the stack limit
+    function _bookPendingGain(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage registry,
+        MarkContext memory ctx
+    ) private returns (uint256 bookedPending) {
+        uint256 booked = ctx.aU + ctx.tU
+            + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
+        uint256 fromPending = Math.min(registry.pendingGain, slack);
+        bookedPending = _creditGain(currencies, currencyIds, fromPending);
+        registry.pendingGain -= bookedPending;
     }
 
     /// @dev Reads every venue once and derives the backing figures. Split from markYield to stay under the
@@ -105,9 +129,10 @@ library WaterfallLib {
         ctx.aU = aU;
         ctx.tU = tU;
         ctx.backing = snapshot.backing;
-        // An unreadable venue is held at its last mark, so a gain may only draw on backing this pass
-        // actually read.
-        ctx.gainBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
+        // A gain may draw only on readable backing after the rounding buffer. A silent
+        // venue is held at its last mark and cannot fund a gain.
+        uint256 readableBacking = _gainBacking(idle, snapshot.values, snapshot.readable);
+        ctx.gainBacking = readableBacking > registry.roundingReserve ? readableBacking - registry.roundingReserve : 0;
     }
 
     /// @dev Idle USDC plus the value of every venue this pass could read. Split out for the stack limit
@@ -134,9 +159,18 @@ library WaterfallLib {
         // tU is a booked claim too; leaving it out would let a real loss pass as unrecognized gain.
         uint256 booked =
             ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
-        // While the backing covers every booked dollar, the loss sits in unrecognized gain: nothing books
-        // and the watermark stays where it is.
-        if (backing >= booked) return (ctx.aU, 0);
+        // Backing slack absorbs the loss without a ledger write. An empty venue clears its
+        // watermark because no future valuation can carry the remainder.
+        bool empty;
+        if (ctx.live == 0) {
+            try BaseAYCAdapter(ctx.venue).principal{gas: ctx.readGas}() returns (uint256 principal) {
+                empty = principal == 0;
+            } catch {}
+        }
+        if (backing >= booked) {
+            if (empty) aycMarked[ctx.venue] = 0;
+            return (ctx.aU, 0);
+        }
 
         // Otherwise the vault's claim absorbs the uncovered part, capped at this venue's own fall in value.
         uint256 residual = Math.min(booked - backing, ctx.marked - ctx.live);
@@ -146,7 +180,7 @@ library WaterfallLib {
         // shortfall is returned: a revert would unwind the absorption. The watermark falls by what was
         // booked, not the whole residual, or a later recovery would book a gain against dollars nobody
         // wrote down.
-        aycMarked[ctx.venue] = ctx.marked - (residual - shortfall);
+        aycMarked[ctx.venue] = empty ? shortfall : ctx.marked - (residual - shortfall);
     }
 
     /// @dev markYield's gain branch for one venue: books the gain, up to the unrecognized gain the read
@@ -164,21 +198,27 @@ library WaterfallLib {
         // venue cannot fund a gain; what is deferred stays for a later pass.
         uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
-        uint256 n = currencyIds.length;
-        // The escrow is totalled first, in its own pass: dividing by a running total would make each
-        // share depend on registration order.
-        uint256 eTotal = _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: true});
-        if (eTotal == 0) return (0, ctx.aU);
-
-        for (uint256 i = 0; i < n; i++) {
-            DataTypes.Currency storage c = currencies[currencyIds[i]];
-            if (c.terminated) continue; // a terminated currency takes no share
-            uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
-            c.sU += share;
-            y += share;
-        }
+        y = _creditGain(currencies, currencyIds, gain);
         aycMarked[ctx.venue] = ctx.marked + y; // not live: the floored remainder stays unrecognized
         newAU = ctx.aU;
+    }
+
+    /// @dev Credits a backed gain across live escrows using their pre-credit proportions.
+    /// Any division residue remains unbooked for a later mark.
+    function _creditGain(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 gain
+    ) private returns (uint256 credited) {
+        uint256 eTotal = _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: true});
+        if (eTotal == 0) return 0;
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
+            uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
+            c.sU += share;
+            credited += share;
+        }
     }
 
     /// @dev The vault's claim: the float first, then each currency's hub, its vault fee share, and its
@@ -314,13 +354,14 @@ library WaterfallLib {
     /*                    The L-book's mark                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev MetaVifi's NAV sum, WAD, not floored: the float, plus each live currency's hub, vault fee share,
-    /// headroom, vpAMM position and parked books. Reads the vpAMM spot price, which a swap moves
+    /// @dev MetaVifi's NAV sum, WAD. The spot arm marks the position and parked books. The exit arm
+    /// subtracts the circulating fiat's gross exit value from each live currency's dollar books
     function navWad(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
-        IPoolManager poolManager
+        IPoolManager poolManager,
+        bool atExitValue
     ) external view returns (uint256 total) {
         total = aU * USDC_TO_WAD;
         uint256 n = currencyIds.length;
@@ -330,6 +371,10 @@ library WaterfallLib {
             // A terminated currency holds its holders' claim and the Guarantors' rent, not the vault's;
             // counting it would price vault shares off dollars owed to others.
             if (c.terminated) continue;
+            if (atExitValue) {
+                total += _exitEquity(poolManager, c);
+                continue;
+            }
             (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
             // qU, not bU: the vault's fee share is its holders' income, while the Guarantors' share is their
             // rent.
@@ -369,5 +414,42 @@ library WaterfallLib {
         uint256 D = CoreLib.pR(c) + _rho;
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
         parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
+    }
+
+    /// @dev The live currencies' equity at exit value, USDC 6 dp: each one's dollar books less the gross exit
+    /// value of its circulating fiat, floored at zero per currency. The float is not counted. Forced termination
+    /// closes a currency only past this sum plus the float. While the oracle rate equals the protocol rate, a VARQ
+    /// trade moves it by the vault fee share the trade pays and nothing else. With the two apart, the first
+    /// expansion re-prices the protocol rate and moves it by more
+    function exitEquity(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        IPoolManager poolManager
+    ) external view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            DataTypes.Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
+            total += _exitEquity(poolManager, c);
+        }
+        return total / USDC_TO_WAD;
+    }
+
+    /// @dev One live currency's equity at exit value, WAD: its escrow, hub and vault fee book less the gross
+    /// exit value of its circulating fiat. Zero when the exit value is above the books
+    function _exitEquity(IPoolManager poolManager, DataTypes.Currency storage c) private view returns (uint256) {
+        uint256 assets = (c.sU + c.hU + c.qU) * USDC_TO_WAD;
+        uint256 owed = _exitValue(poolManager, c);
+        return assets > owed ? assets - owed : 0;
+    }
+
+    /// @dev Gross dollars an exit of all circulating fiat would redeem, rounded up to USDC precision.
+    function _exitValue(IPoolManager poolManager, DataTypes.Currency storage c) private view returns (uint256) {
+        if (c.rt.totalSupply() == 0) return 0;
+        (, uint256 pooledF) = CoreLib.reserves(poolManager, c);
+        uint256 circulatingF = c.ft.totalSupply() - pooledF - c.zF;
+        (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
+        uint256 exitR = ExitMath.optimalR(circulatingF, xR, yF, CoreLib.pR(c));
+        return Math.ceilDiv(exitR, USDC_TO_WAD) * USDC_TO_WAD;
     }
 }

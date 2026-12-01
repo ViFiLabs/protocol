@@ -15,6 +15,15 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Test} from "@forge-std/Test.sol";
+import {ssAMMSwapRouter} from "test/ssAMMHook.t.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 
 /// @notice The Guarantor book's liquidity doors (D115-D118): VifiKeeper is the only way in, the
 /// owner is the keeper's caller, the ssAMM hook never unlocks, and exit is canon's two steps,
@@ -22,7 +31,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// `createCurrency` seeds the book through the same add path, so `S_G > 0` from birth (`:534`).
 /// @dev The currency charges a fee with a Guarantor share (`gamma = 1%`, `alpha = 50%`), so rent
 /// really accrues and the cooldown's "rent stops at once" is a measured claim, not a vacuous one.
-contract ssAMMLiquidityTest is ForkFixture {
+abstract contract ssAMMLiquidityFixture is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
     TestSwapper internal router;
@@ -42,7 +51,7 @@ contract ssAMMLiquidityTest is ForkFixture {
     uint256 internal constant JOIN = 1_000e18;
     uint256 internal constant ROUTE_IN = 1_000e6;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
@@ -61,6 +70,39 @@ contract ssAMMLiquidityTest is ForkFixture {
         id = _admit(_params("NGN", _deployHookFor(SSAMM_A)));
     }
 
+    function _params(string memory currencyName, ssAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {
+        return ViFiFactory.CurrencyParams({
+            currencyName: currencyName,
+            rwaFiat: Addresses.CNGN,
+            rateSource: _rateSourceFor(currencyName, rateSource),
+            issuer: issuer,
+            provision: PROVISION / 4,
+            premium: PREMIUM,
+            buffer: 0.5e18,
+            gamma: FEE_GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: FEE_ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: address(hook),
+            varqHook: address(_deployVARQHookFor()),
+            vpammFee: 0,
+            vpammTickSpacing: 60
+        });
+    }
+
+    function _ssamm(bytes32 ccy) internal view returns (ssAMMHook) {
+        return ssAMMHook(address(core.currency(ccy).ssammKey.hooks));
+    }
+
+    function _terminate(bytes32 ccy) internal {
+        core.cosignTermination(ccy);
+        keeper.declareTermination(ccy);
+        assertTrue(core.currency(ccy).terminated, "the currency closed");
+    }
+}
+
+contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The one way in (D115)                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -140,6 +182,56 @@ contract ssAMMLiquidityTest is ForkFixture {
         core.pause(false, id, 1 days); // this test holds the Guardian
         assertTrue(_isPaused(core, id), "not vacuous: the currency is stopped");
         assertGt(_join(bob, JOIN), 0, "and the deposit still mints shares");
+    }
+
+    function test_swap_liveCurrencySettles() public {
+        DataTypes.Currency memory c = core.currency(id);
+        ssAMMSwapRouter swapper = new ssAMMSwapRouter(core.poolManager());
+        uint256 amountIn = 10e6;
+        fundCNGN(address(swapper), amountIn);
+        bool zeroForOne = V4Currency.unwrap(c.ssammKey.currency0) == c.rwaFiat;
+
+        swapper.swap(
+            c.ssammKey,
+            SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -int256(amountIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            })
+        );
+
+        assertGt(c.ft.balanceOf(address(swapper)), 0, "the live swap settles FT");
+    }
+
+    function test_syncTheta_checksTheCallerBeforeTheTerminationGate() public {
+        address hook = address(_ssamm(id));
+        vm.prank(hook);
+        core.syncTheta(id);
+
+        _terminate(id);
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.syncTheta.selector));
+        core.syncTheta(id);
+
+        // Any new hook-to-core path that syncs theta must account for this gate.
+        vm.prank(hook);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        core.syncTheta(id);
+    }
+
+    function test_removeLiquidity_releasesSharesAfterTermination() public {
+        _terminate(id);
+        uint256 held = _ssamm(id).shares(issuer);
+        vm.prank(issuer);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
+        vm.warp(unlockAt);
+
+        (uint256 ftOut, uint256 fiatOut) = _remove(issuer);
+
+        assertGt(ftOut, 0, "the holder recovered FT");
+        assertGt(fiatOut, 0, "the holder recovered rwaFiat");
+        assertEq(_ssamm(id).pendingShares(issuer), 0, "the pending position was released");
     }
 
     function test_directAddLiquidityOnTheHookIsRefused() public {
@@ -609,31 +701,6 @@ contract ssAMMLiquidityTest is ForkFixture {
         assertEq(a1, r1, "on both legs");
     }
 
-    function _params(string memory currencyName, ssAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {
-        return ViFiFactory.CurrencyParams({
-            currencyName: currencyName,
-            rwaFiat: Addresses.CNGN,
-            rateSource: _rateSourceFor(currencyName, rateSource),
-            issuer: issuer,
-            provision: PROVISION / 4,
-            premium: PREMIUM,
-            buffer: 0.5e18,
-            gamma: FEE_GAMMA,
-            thetaMin: THETA_MIN,
-            alphaBps: FEE_ALPHA_BPS,
-            ssammA: SSAMM_A,
-            ssammFee: 0,
-            ssammHook: address(hook),
-            varqHook: address(_deployVARQHookFor()),
-            vpammFee: 0,
-            vpammTickSpacing: 60
-        });
-    }
-
-    function _ssamm(bytes32 ccy) internal view returns (ssAMMHook) {
-        return ssAMMHook(address(core.currency(ccy).ssammKey.hooks));
-    }
-
     function _ftIs0() internal view returns (bool) {
         DataTypes.Currency memory c = core.currency(id);
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
@@ -676,12 +743,6 @@ contract ssAMMLiquidityTest is ForkFixture {
 
     /// @dev The governance door: the Guardian co-signs and the Curator declares, both held by this
     /// contract.
-    function _terminate(bytes32 ccy) internal {
-        core.cosignTermination(ccy);
-        keeper.declareTermination(ccy);
-        assertTrue(core.currency(ccy).terminated, "the currency closed");
-    }
-
     function _addParams(address owner) internal view returns (BaseCustomAccounting.AddLiquidityParams memory) {
         return BaseCustomAccounting.AddLiquidityParams({
             amount0Desired: 1e18,
@@ -713,3 +774,122 @@ contract ssAMMLiquidityTest is ForkFixture {
     }
 }
 
+contract TerminatedSsAMMHandler is Test {
+    ssAMMSwapRouter internal immutable i_swapper;
+    IPoolManager internal immutable i_poolManager;
+    bool internal immutable i_ftIsCurrency0;
+    PoolKey internal key;
+    bytes32 internal immutable i_expectedRevert;
+
+    uint256 public rejectedSwaps;
+    bool public unexpectedResult;
+
+    constructor(ssAMMSwapRouter _swapper, IPoolManager _poolManager, PoolKey memory _key, address _ft, bytes32 _id) {
+        i_swapper = _swapper;
+        i_poolManager = _poolManager;
+        i_ftIsCurrency0 = V4Currency.unwrap(_key.currency0) == _ft;
+        key = _key;
+        i_expectedRevert = keccak256(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(_key.hooks),
+                IHooks.beforeSwap.selector,
+                abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, _id),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+    }
+
+    function swap(bool zeroForOne, bool exactOutput, uint256 amountSeed) external {
+        bool specifiedIsCurrency0 = zeroForOne != exactOutput;
+        uint256 unit = specifiedIsCurrency0 == i_ftIsCurrency0 ? 1e18 : 1e6;
+        int256 amount = int256(bound(amountSeed, 1, 10) * unit);
+        SwapParams memory params = SwapParams({
+            zeroForOne: zeroForOne,
+            amountSpecified: exactOutput ? amount : -amount,
+            sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+        });
+
+        try i_swapper.swap(key, params) {
+            unexpectedResult = true;
+        } catch (bytes memory reason) {
+            if (keccak256(reason) == i_expectedRevert) rejectedSwaps++;
+            else unexpectedResult = true;
+        }
+    }
+
+    function bookHash() external view returns (bytes32) {
+        (uint256 reserve0, uint256 reserve1) = ssAMMHook(address(key.hooks)).reserves();
+        IERC20 token0 = IERC20(V4Currency.unwrap(key.currency0));
+        IERC20 token1 = IERC20(V4Currency.unwrap(key.currency1));
+        return keccak256(
+            abi.encode(
+                reserve0,
+                reserve1,
+                token0.balanceOf(address(i_poolManager)),
+                token1.balanceOf(address(i_poolManager)),
+                token0.balanceOf(address(i_swapper)),
+                token1.balanceOf(address(i_swapper))
+            )
+        );
+    }
+}
+
+/// forge-config: default.invariant.fail-on-revert = true
+/// forge-config: pr.invariant.fail-on-revert = true
+/// forge-config: ci.invariant.fail-on-revert = true
+/// forge-config: nightly.invariant.fail-on-revert = true
+/// forge-config: debug.invariant.fail-on-revert = true
+contract ssAMMSwapTerminationTest is ssAMMLiquidityFixture {
+    error UnexpectedSettlement();
+
+    TerminatedSsAMMHandler internal handler;
+    bytes32 internal terminatedBook;
+
+    function setUp() public override {
+        super.setUp();
+        DataTypes.Currency memory c = core.currency(id);
+        ssAMMSwapRouter swapper = new ssAMMSwapRouter(core.poolManager());
+        fundUSDC(address(router), ROUTE_IN);
+        router.expansion(id, ROUTE_IN, address(swapper));
+        fundCNGN(address(swapper), 100_000e6);
+        assertGe(c.ft.balanceOf(address(swapper)), 100_000e18, "router has FT for both swap modes");
+        assertGe(IERC20(c.rwaFiat).balanceOf(address(swapper)), 100_000e6, "router has rwaFiat for both swap modes");
+
+        _terminate(id);
+        assertTrue(core.currency(id).terminated, "the currency has closed");
+        // The rejection must surface before either input leg reaches settlement.
+        bytes memory transferToManager = abi.encodeWithSelector(IERC20.transfer.selector, address(core.poolManager()));
+        bytes memory settlement = abi.encodeWithSelector(UnexpectedSettlement.selector);
+        vm.mockCallRevert(address(c.ft), transferToManager, settlement);
+        vm.mockCallRevert(c.rwaFiat, transferToManager, settlement);
+
+        handler = new TerminatedSsAMMHandler(swapper, core.poolManager(), c.ssammKey, address(c.ft), id);
+        terminatedBook = handler.bookHash();
+
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = TerminatedSsAMMHandler.swap.selector;
+        targetContract(address(handler));
+        targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
+        targetSender(makeAddr("invariantSender"));
+    }
+
+    function test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes() public {
+        handler.swap(true, false, 1);
+        handler.swap(false, false, 1);
+        handler.swap(true, true, 1);
+        handler.swap(false, true, 1);
+
+        assertEq(handler.rejectedSwaps(), 4, "all swaps revert with the wrapped termination error");
+        assertEq(handler.bookHash(), terminatedBook, "neither reserves nor token balances moved");
+    }
+
+    function invariant_terminatedBookRejectsSwapsAndPreservesReserves() public view {
+        assertFalse(handler.unexpectedResult(), "swap must revert with the wrapped termination error");
+        assertEq(handler.bookHash(), terminatedBook, "neither reserves nor token balances moved");
+    }
+
+    function afterInvariant() public view {
+        assertGt(handler.rejectedSwaps(), 0, "the handler reached the termination gate");
+    }
+}

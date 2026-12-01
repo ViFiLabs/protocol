@@ -98,6 +98,14 @@ contract MintTest is ForkFixture {
         return _createCurrency("NGN", PROVISION);
     }
 
+    /// @dev One shared call site for the two-currency tests: with a call site each, `_createCurrency` is
+    /// inlined into both and the test contract no longer compiles under via_ir (stack too deep).
+    function _createNgnAndGhs() internal returns (bytes32 a, bytes32 b) {
+        _fillFloat(GENESIS_FLOAT);
+        a = _createCurrency("NGN", PROVISION);
+        b = _createCurrency("GHS", PROVISION_2);
+    }
+
     /// @dev Constructs one currency against an already-filled float, so a test that wants
     /// two of them does not refill between the pair.
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
@@ -321,9 +329,7 @@ contract MintTest is ForkFixture {
     /// pass the test above. Each currency also has its own `D`, so a mark that reached for
     /// the wrong entry's denominator lands on a different number here.
     function test_mint_raisesNavLForEveryCurrencySeparately() public {
-        _fillFloat(GENESIS_FLOAT);
-        bytes32 a = _createCurrency("NGN", PROVISION);
-        bytes32 b = _createCurrency("GHS", PROVISION_2);
+        (bytes32 a, bytes32 b) = _createNgnAndGhs();
         uint256 navBefore = meta.navL();
 
         _mint(a, MINT_IN);
@@ -376,9 +382,7 @@ contract MintTest is ForkFixture {
     /// mints, so neither term can stand in for the other and a doubled first term is not
     /// the right answer either.
     function test_mint_booksEveryCurrencysEscrowSeparately() public {
-        _fillFloat(GENESIS_FLOAT);
-        bytes32 a = _createCurrency("NGN", PROVISION);
-        bytes32 b = _createCurrency("GHS", PROVISION_2);
+        (bytes32 a, bytes32 b) = _createNgnAndGhs();
         _mint(a, MINT_IN);
         _mint(b, MINT_IN_2);
 

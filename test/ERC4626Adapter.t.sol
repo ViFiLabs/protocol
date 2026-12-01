@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Errors} from "src/utils/Errors.sol";
 import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
+import {ZeroAssetsRefusingVault} from "test/utils/AdversarialVaults.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -30,6 +31,10 @@ contract ERC4626AdapterTest is ForkFixture {
 
     // What PSM3 refuses. Its sUSDS inventory caps deposits at 1,072,325 USDC.
     uint256 internal constant BEYOND_PSM3 = 1_800_000e6;
+
+    // `ZeroAssetsRefusingVault` mints a million shares per raw USDC unit, and the seed deposit sets its supply
+    uint256 internal constant SHARES_PER_RAW_UNIT = 1e6;
+    uint256 internal constant SEED = 1_000e6;
 
     ERC4626Adapter internal adapter;
     address internal metaVifi = makeAddr("metaVifi");
@@ -197,6 +202,151 @@ contract ERC4626AdapterTest is ForkFixture {
         vm.prank(metaVifi);
         adapter.withdrawExact(500_000e6, makeAddr("payee"));
         assertGt(adapter.valuationInUSDC(), 0, "yet the withdrawal succeeded, so the zero was not a liquidity bound");
+    }
+
+    /*  sweeping what a full pull left behind  */
+
+    /// @dev The inverted Cyfrin #12 case on Morpho Steakhouse Prime: shares sent to the adapter lift its value past
+    /// the ceiling, a full pull of the counted value clears the basis, and the sweep redeems every share left
+    function test_sweep_paysTheValueAboveTheCeilingAfterAFullPull() public {
+        _deposit(50_000e6);
+        IERC4626 vault = adapter.vault();
+        address donor = makeAddr("donor");
+        fundUSDC(donor, 15_000e6);
+        vm.startPrank(donor);
+        IERC20(Addresses.USDC).approve(address(vault), 15_000e6);
+        vault.deposit(15_000e6, address(adapter));
+        vm.stopPrank();
+        uint256 ceiling = adapter.principal() + adapter.principal() * MAX_GAIN_BPS / 10_000;
+        assertEq(adapter.valuationInUSDC(), ceiling, "the venue reads at its ceiling");
+
+        vm.prank(metaVifi);
+        adapter.withdrawExact(ceiling, metaVifi);
+        assertEq(adapter.principal(), 0, "a full pull at the ceiling clears the basis");
+        uint256 left = vault.previewRedeem(vault.balanceOf(address(adapter)));
+        assertApproxEqAbs(left, 5_000e6, 5, "and the excess over the ceiling stays in shares");
+        assertEq(adapter.valuationInUSDC(), 0, "where the valuation cannot see it");
+
+        uint256 coreBefore = IERC20(Addresses.USDC).balanceOf(metaVifi);
+        vm.prank(metaVifi);
+        uint256 paid = adapter.sweep(metaVifi);
+
+        assertApproxEqAbs(paid, left, 1, "the sweep redeems the shares at the vault's price");
+        assertEq(IERC20(Addresses.USDC).balanceOf(metaVifi) - coreBefore, paid);
+        assertEq(vault.balanceOf(address(adapter)), 0, "no share is left");
+        assertEq(adapter.principal(), 0, "the basis stays zero");
+        assertEq(adapter.valuationInUSDC(), 0);
+    }
+
+    function test_sweep_sweepsASharesTransferMadeAfterTheAdapterWasEmptied() public {
+        _deposit(10_000e6);
+        uint256 all = adapter.valuationInUSDC();
+        vm.prank(metaVifi);
+        adapter.withdrawExact(all, metaVifi);
+        assertEq(adapter.principal(), 0);
+
+        IERC4626 vault = adapter.vault();
+        fundUSDC(address(this), 1_000e6);
+        IERC20(Addresses.USDC).approve(address(vault), 1_000e6);
+        vault.deposit(1_000e6, address(adapter));
+
+        vm.prank(metaVifi);
+        uint256 paid = adapter.sweep(address(this));
+        assertApproxEqAbs(paid, 1_000e6, 2);
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)), paid);
+        assertEq(vault.balanceOf(address(adapter)), 0);
+    }
+
+    function test_sweep_paysZeroForAnEmptyAdapter() public {
+        vm.prank(metaVifi);
+        assertEq(adapter.sweep(address(this)), 0);
+    }
+
+    function test_sweep_revertsForAnyoneButTheCore() public {
+        vm.expectRevert(Errors.AYCAdapter__NotMetaVifi.selector);
+        adapter.sweep(address(this));
+    }
+
+    function test_sweep_revertsWhileTheBasisIsOpen() public {
+        _deposit(1_000e6);
+        vm.prank(metaVifi);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYCAdapter__SweepWithBasis.selector, 1_000e6));
+        adapter.sweep(metaVifi);
+    }
+
+    /*  a vault that refuses a redemption paying zero assets  */
+
+    /// @dev An adapter over a vault whose share unit is worth a millionth of a raw USDC and that refuses a
+    /// zero-asset redemption. Another depositor's seed gives the vault a supply, and `shares` of it go to the adapter
+    function _adapterHolding(uint256 shares)
+        internal
+        returns (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault)
+    {
+        refusingVault = new ZeroAssetsRefusingVault(IERC20(Addresses.USDC));
+        refusing = new ERC4626Adapter(metaVifi, Addresses.USDC, address(refusingVault));
+        address seeder = makeAddr("seeder");
+        fundUSDC(seeder, SEED);
+        vm.startPrank(seeder);
+        IERC20(Addresses.USDC).approve(address(refusingVault), SEED);
+        refusingVault.deposit(SEED, seeder);
+        refusingVault.transfer(address(refusing), shares);
+        vm.stopPrank();
+    }
+
+    function test_sweep_leavesABalanceWorthNoRawUnitInTheVault() public {
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(SHARES_PER_RAW_UNIT - 1);
+        assertEq(refusingVault.previewRedeem(SHARES_PER_RAW_UNIT - 1), 0, "the balance is worth no raw unit");
+
+        vm.expectCall(address(refusingVault), abi.encodeWithSelector(IERC4626.redeem.selector), 0);
+        vm.prank(metaVifi);
+        assertEq(refusing.sweep(metaVifi), 0, "the sweep pays nothing");
+        assertEq(refusingVault.balanceOf(address(refusing)), SHARES_PER_RAW_UNIT - 1, "the balance stays in the vault");
+    }
+
+    function test_sweep_redeemsABalanceWorthOneRawUnitInFull() public {
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(SHARES_PER_RAW_UNIT);
+        assertEq(refusingVault.previewRedeem(SHARES_PER_RAW_UNIT), 1, "the balance is worth one raw unit");
+
+        vm.expectCall(address(refusingVault), abi.encodeWithSelector(IERC4626.redeem.selector), 1);
+        vm.prank(metaVifi);
+        assertEq(refusing.sweep(metaVifi), 1, "the sweep pays the raw unit");
+        assertEq(refusingVault.balanceOf(address(refusing)), 0, "and no share is left");
+    }
+
+    /// @dev A balance worth a raw unit is redeemed, so a vault that cannot pay that redeem reverts the sweep and the
+    /// shares stay with the adapter
+    function test_sweep_revertsWhenTheVaultRefusesToRedeemABalanceWorthARawUnit() public {
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(SHARES_PER_RAW_UNIT);
+        assertEq(refusingVault.previewRedeem(SHARES_PER_RAW_UNIT), 1, "the balance is worth one raw unit");
+        vm.mockCallRevert(
+            address(refusingVault),
+            abi.encodeWithSelector(IERC4626.redeem.selector),
+            abi.encodeWithSignature("Error(string)", "illiquid")
+        );
+
+        vm.prank(metaVifi);
+        vm.expectRevert(bytes("illiquid"));
+        refusing.sweep(metaVifi);
+        assertEq(refusingVault.balanceOf(address(refusing)), SHARES_PER_RAW_UNIT, "the shares stay with the adapter");
+    }
+
+    /// @dev Below one raw unit the balance stays; from one raw unit up every share is redeemed, the remainder of a
+    /// partial unit included
+    function test_fuzz_sweep_redeemsInFullOrLeavesTheWholeBalance(uint256 shares) public {
+        shares = bound(shares, 1, 5 * SHARES_PER_RAW_UNIT);
+        (ERC4626Adapter refusing, ZeroAssetsRefusingVault refusingVault) = _adapterHolding(shares);
+        uint256 worth = refusingVault.previewRedeem(shares);
+
+        vm.prank(metaVifi);
+        uint256 paid = refusing.sweep(metaVifi);
+
+        if (worth == 0) {
+            assertEq(paid, 0, "a balance worth no raw unit pays nothing");
+            assertEq(refusingVault.balanceOf(address(refusing)), shares, "and stays whole");
+        } else {
+            assertEq(paid, worth, "a balance worth a raw unit pays its value");
+            assertEq(refusingVault.balanceOf(address(refusing)), 0, "and is redeemed in full");
+        }
     }
 }
 

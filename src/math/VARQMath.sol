@@ -18,16 +18,21 @@ library VARQMath {
         return Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil);
     }
 
-    /// @notice Returns the redemption tokens an issuance of deltaU mints at funding rate lam: deltaU*lam, with
-    /// the part above deltaU capped at budget
+    /// @notice Returns the RT minted for deltaU, rounded down. Issuance uses lam up to the oracle crossing
+    /// or available headroom, then continues at par.
     /// @param deltaU The net dollars issued, WAD
-    /// @param lam The funding rate, WAD
+    /// @param lam The pre-trade funding rate, WAD
     /// @param budget The currency's headroom, dollars in WAD, ignored when lam is 1 or below
+    /// @param sR The pre-trade redemption-token supply, WAD
     /// @return The redemption tokens, WAD
-    function fundedR(uint256 deltaU, uint256 lam, uint256 budget) internal pure returns (uint256) {
-        uint256 issued = Math.mulDiv(deltaU, lam, 1e18); // before the headroom cap
-        if (lam <= 1e18) return issued;
-        return issued - deltaU > budget ? deltaU + budget : issued;
+    function fundedR(uint256 deltaU, uint256 lam, uint256 budget, uint256 sR) internal pure returns (uint256) {
+        uint256 funded = Math.min(deltaU, sR);
+        if (lam <= 1e18) return deltaU - Math.mulDiv(funded, 1e18 - lam, 1e18, Math.Rounding.Ceil);
+        return deltaU + _subsidy(funded, lam, budget);
+    }
+
+    function _subsidy(uint256 funded, uint256 lam, uint256 budget) private pure returns (uint256) {
+        return Math.min(Math.mulDiv(funded, lam - 1e18, 1e18), budget);
     }
 
     /// @notice Returns the net USDC u whose expansion yields ftOut fiat tokens, solving
@@ -38,18 +43,31 @@ library VARQMath {
     /// @param oR The reference rate, WAD
     /// @param lam The funding rate, WAD
     /// @param budget The currency's headroom, dollars in WAD, read only when lam is above 1
+    /// @param sR The pre-trade redemption-token supply, WAD
     /// @param xR The vpAMM's redemption-token reserve, WAD
     /// @param yF The vpAMM's fiat reserve, WAD
     /// @return u The net USDC, WAD
-    function netForFtOut(uint256 ftOut, uint256 oR, uint256 lam, uint256 budget, uint256 xR, uint256 yF)
+    function netForFtOut(uint256 ftOut, uint256 oR, uint256 lam, uint256 budget, uint256 sR, uint256 xR, uint256 yF)
         internal
         pure
         returns (uint256 u)
     {
-        u = _root(ftOut, oR, lam, 0, xR, yF); // as if the headroom cap does not bind
-        if (lam > 1e18 && Math.mulDiv(u, lam, 1e18) - u > budget) {
-            // The cap binds; keeping the larger root keeps u at or above the exact answer.
-            u = Math.max(u, _root(ftOut, oR, 1e18, budget, xR, yF));
+        u = _root(ftOut, oR, lam, 0, xR, yF);
+        if (lam > 1e18) {
+            uint256 cap = _subsidy(sR, lam, budget);
+            if (Math.mulDiv(u, lam - 1e18, 1e18, Math.Rounding.Ceil) > cap) {
+                // The applicable input is the larger root because the subsidy is capped.
+                u = Math.max(u, _root(ftOut, oR, 1e18, cap, xR, yF));
+            }
+        } else if (lam < 1e18 && u > sR) {
+            // Solve for the remainder at par from the virtual reserves at the crossing.
+            uint256 rAtCrossing = Math.mulDiv(sR, lam, 1e18);
+            uint256 xAfter = xR + rAtCrossing;
+            uint256 fAtCrossing = Math.mulDiv(sR, oR, 1e18) + Math.mulDiv(yF, rAtCrossing, xAfter);
+            if (ftOut > fAtCrossing) {
+                uint256 yAfter = Math.mulDiv(yF, xR, xAfter);
+                u = Math.min(u, sR + _root(ftOut - fAtCrossing, oR, 1e18, 0, xAfter, yAfter));
+            }
         }
     }
 

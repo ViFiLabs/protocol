@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {aycValueOf} from "test/utils/AycViews.sol";
+import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
@@ -123,7 +124,10 @@ contract ImpairmentTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -246,7 +250,7 @@ contract ImpairmentTest is ForkFixture {
     /// on top -- the state every absorption test below starts from. There is no warp: the venue
     /// does not accrue on this fork, so every dollar of slack here is the donation.
     /// @dev THE `pushToHub` LEG IS WHAT GIVES THE `H_U` ASSERTIONS TEETH, and without it they
-    /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/MetaVifi.sol:1820`),
+    /// assert nothing. `registerCurrency` ends on `CoreLib.deployToHeadroom` (run by `AirlockLib.registerCurrency`),
     /// so canon's published genesis state is `S_U = E_U = Delta^gen_U` with **`H_U = 0`** (`:566`)
     /// -- and "H_U unmoved" against a hub that was empty to begin with is 0 == 0. Canon's `H_U`
     /// stage is the SECOND stage of the Vault claim, so a suite that could not tell an untouched
@@ -494,7 +498,7 @@ contract ImpairmentTest is ForkFixture {
         address venue = address(adapter);
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing genesis");
 
-        meta.deployIdle(meta.adapters(0), _idle()); // every dollar, so the draw below has to reach into the venue
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta)); // every dollar, so the draw below has to reach into the venue
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight with nothing left idle");
 
         vm.prank(lp);
@@ -572,7 +576,7 @@ contract ImpairmentTest is ForkFixture {
         _mint(b, MINT_IN_2);
         meta.pushToHub(a, HUB_PUSH); // canon's float leg A_U -> H_U; genesis leaves H_U at zero
         meta.pushToHub(b, HUB_PUSH);
-        meta.deployIdle(meta.adapters(0), _idle()); // every dollar, so value(AUM) is the venue alone
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta)); // every dollar, so value(AUM) is the venue alone
 
         bytes32[] memory ids = _ids(a, b);
         Claim memory k = _claim(ids);
@@ -581,8 +585,8 @@ contract ImpairmentTest is ForkFixture {
         assertGt(k.fees, 0, "not vacuous: the Q_U stage has something to take");
         assertGt(k.purse, 0, "not vacuous: the C_U stage has something to take");
         assertGt(k.beta, 0, "not vacuous: B_U is non-empty, so stepping over it is a real claim");
-        assertEq(_idle(), 0, "nothing idle, so the books are tight and the loss IS the residual");
-        assertEq(_mU(ids), meta.aycMarked(address(adapter)), "M_U == the watermark with nothing idle");
+        assertEq(_idle(), idleFloorOf(meta), "only the buffer floor is idle, so the loss IS the residual");
+        assertEq(_mU(ids), meta.aycMarked(address(adapter)) + _idle(), "M_U == the watermark plus the idle floor");
         assertGt(meta.aycMarked(address(adapter)), _vaultClaim(k), "the venue can lose more than the claim holds");
     }
 
@@ -842,8 +846,8 @@ contract ImpairmentTest is ForkFixture {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createCurrency("NGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
         bytes32[] memory ids = _ids(id);
-        meta.deployIdle(meta.adapters(0), _idle());
-        assertEq(_mU(ids), meta.aycMarked(address(adapter)), "tight books, so the loss is the residual");
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        assertEq(_mU(ids), meta.aycMarked(address(adapter)) + _idle(), "tight books, so the loss is the residual");
 
         uint256 preLoss = aycValueOf(meta);
         uint256 marked = meta.aycMarked(address(adapter));
@@ -857,7 +861,7 @@ contract ImpairmentTest is ForkFixture {
         _repriceVenue(preLoss); // the venue recovers to exactly where it was
         assertEq(keeper.markYield(), residual, "so the recovery recognizes exactly the residual");
         assertEq(_cU(meta, id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
-        assertEq(_mU(ids), meta.aycMarked(address(adapter)), "the books are tight again on the far side");
+        assertEq(_mU(ids), meta.aycMarked(address(adapter)) + _idle(), "the books are tight again on the far side");
     }
 
     /*  differential oracle  */

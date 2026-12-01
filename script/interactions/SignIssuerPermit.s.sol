@@ -21,13 +21,12 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// leaves it empty if the Safe approved the digest on-chain. Permit2 checks either through
 /// EIP-1271.
 ///
-///   make sign-issuer-permit KEEPER=0x... ORACLE_GATE=0x... CURRENCY=ttd SSAMM_HOOK=0x... \
+///   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... \
 ///     VARQ_HOOK=0x... PERMIT_DEADLINE=<unix seconds> CHAIN_ID=84532
 contract SignIssuerPermit is ScriptUtils {
     function run(
         address keeper,
         string memory currencyConfigPath,
-        address gate,
         address ssammHook,
         address varqHook,
         uint256 deadline
@@ -37,7 +36,8 @@ contract SignIssuerPermit is ScriptUtils {
         _requireCode(varqHook, "varq hook");
         require(deadline > block.timestamp, "deadline");
         string memory toml = _currencyConfig(currencyConfigPath);
-        ViFiFactory.CurrencyParams memory p = Deploy.resolveCurrency(toml, block.chainid, gate, ssammHook, varqHook);
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveAdmissionCurrency(toml, block.chainid, VifiKeeper(keeper).metaVifi(), ssammHook, varqHook);
 
         permit = VifiKeeper.IssuerPermit({
             usdcAmount: GenesisMath.issuerUsdc(p.provision),

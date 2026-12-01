@@ -73,20 +73,28 @@ library Permit2Digest {
         uint256 nonce,
         uint256 deadline
     ) internal pure returns (bytes32) {
+        // Each part is hashed before the next starts, so the inlined digest holds few values at once:
+        // the via-IR build of a test that admits two currencies runs out of stack otherwise.
+        bytes32 witness = seedConsentHash(p, genesisRate);
+        bytes32 structHash = keccak256(
+            abi.encode(
+                PERMIT_BATCH_WITNESS_TRANSFER_FROM_TYPEHASH,
+                permissionsHash(permitted),
+                keeper,
+                nonce,
+                deadline,
+                witness
+            )
+        );
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator(chainId, permit2), structHash));
+    }
+
+    /// @notice The EIP-712 hash of a Permit2 batch's `permitted` array.
+    function permissionsHash(ISignatureTransfer.TokenPermissions[] memory permitted) internal pure returns (bytes32) {
         bytes32[] memory hashes = new bytes32[](permitted.length);
         for (uint256 i; i < permitted.length; ++i) {
             hashes[i] = keccak256(abi.encode(TOKEN_PERMISSIONS_TYPEHASH, permitted[i].token, permitted[i].amount));
         }
-        bytes32 structHash = keccak256(
-            abi.encode(
-                PERMIT_BATCH_WITNESS_TRANSFER_FROM_TYPEHASH,
-                keccak256(abi.encodePacked(hashes)),
-                keeper,
-                nonce,
-                deadline,
-                seedConsentHash(p, genesisRate)
-            )
-        );
-        return keccak256(abi.encodePacked("\x19\x01", domainSeparator(chainId, permit2), structHash));
+        return keccak256(abi.encodePacked(hashes));
     }
 }

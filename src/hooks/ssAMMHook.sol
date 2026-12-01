@@ -534,7 +534,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// router's minimum output is the swapper's guard. An exact output too small to charge for is refused.
     /// @dev A trade the curve cannot price reverts with ssAMMMath's own error, DidNotConverge or
     /// OutOfDomain, inside v4's WrappedError. The hook itself refuses an empty pool, a trade that would
-    /// empty a leg, and an amount above v4's int128 settlement.
+    /// empty a leg, an amount above v4's int128 settlement, and a swap on a terminated currency.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);

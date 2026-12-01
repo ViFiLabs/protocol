@@ -24,7 +24,7 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertEq(vault.balanceOf(bob), shares);
         assertEq(spent, quote);
         assertEq(before - usdc.balanceOf(bob), spent);
-        assertEq(metaVifi.purse(), spent / 100);
+        assertEq(metaVifi.purse(), (spent + 99) / 100);
         assertEq(usdc.balanceOf(address(vault)), 0);
     }
 
@@ -48,6 +48,60 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         vm.prank(bob);
         assertEq(vault.mint(shares, bob), quote);
         assertEq(vault.balanceOf(bob), shares);
+    }
+
+    function test_deposit_roundsTheFeeUpToOneRawUnit() public {
+        _deposit(alice, 100e6);
+        vault.setFees(25, 0, 0, 0);
+        assertEq(vault.previewDeposit(1), 0);
+        assertEq(vault.previewDeposit(400), 399e12);
+
+        vm.prank(bob);
+        vm.expectRevert(VifiUSDC.ZeroShares.selector);
+        vault.deposit(1, bob);
+
+        uint256 preview = vault.previewDeposit(399);
+        assertEq(_deposit(bob, 399), 398e12);
+        assertEq(preview, vault.balanceOf(bob));
+        assertEq(metaVifi.purse(), 1);
+    }
+
+    function test_fuzz_entryAndExitFeesRoundUp(uint256 assets, uint256 batchAssets, uint16 entry, uint16 exitFee)
+        public
+    {
+        _deposit(alice, 100e6);
+        assets = bound(assets, 2, 100e6);
+        batchAssets = bound(batchAssets, 1, 100e6);
+        entry = uint16(bound(entry, 0, 100));
+        exitFee = uint16(bound(exitFee, 0, 100));
+        vault.setFees(entry, exitFee, 0, 0);
+
+        uint256 expectedEntry = (assets * entry + 9_999) / 10_000;
+        uint256 preview = vault.previewDeposit(assets);
+        assertEq(_deposit(bob, assets), preview);
+        assertEq(metaVifi.purse(), expectedEntry);
+
+        _request(alice, batchAssets * 1e12);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        uint256 expectedExit = (batchAssets * exitFee + 9_999) / 10_000;
+        assertEq(obligation, batchAssets - expectedExit);
+        assertEq(paid, obligation);
+        assertEq(metaVifi.purse(), expectedEntry + expectedExit);
+    }
+
+    function test_exitFee_zeroesAOneUnitObligationAndLetsTheQueueAdvance() public {
+        _deposit(alice, 100e6);
+        vault.setFees(0, 25, 0, 0);
+        _request(alice, 1e12);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 0);
+        assertEq(paid, 0);
+        assertEq(metaVifi.purse(), 1);
+        assertEq(metaVifi.aResU(), 0);
+        assertEq(vault.settlementEpochIndex(), 2);
+        assertEq(vault.claimableRedeemRequest(1, alice), 0);
     }
 
     function test_mint_accruesTimeFeesBeforePricing() public {
@@ -78,8 +132,115 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertEq(metaVifi.purse(), 0);
     }
 
+    function test_setFees_marksBeforeEnablingThePerformanceFee() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setUnmarkedGain(100e6);
+        uint256 initial = vm.snapshotState();
+
+        metaVifi.markYield();
+        vault.setFees(0, 0, 0, 2_000);
+        uint256 markedPrice = vault.sharePrice();
+        _deposit(bob, 1e6);
+        uint256 markedFirstFee = metaVifi.purse();
+        assertEq(markedFirstFee, 0);
+
+        assertTrue(vm.revertToState(initial));
+        vault.setFees(0, 0, 0, 2_000);
+        assertEq(metaVifi.unmarkedGain(), 0);
+        assertEq(vault.sharePrice(), markedPrice);
+        _deposit(bob, 1e6);
+        assertEq(metaVifi.purse(), markedFirstFee);
+
+        metaVifi.setUnmarkedGain(50e6);
+        _deposit(bob, 1e6);
+        assertApproxEqAbs(metaVifi.purse(), 10e6, 1);
+    }
+
+    function test_setFees_accruesUnmarkedYieldAtTheOldPerformanceRate() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 0, 1_000);
+        metaVifi.setUnmarkedGain(100e6);
+
+        vault.setFees(0, 0, 0, 2_000);
+
+        assertEq(metaVifi.unmarkedGain(), 0);
+        assertApproxEqAbs(metaVifi.purse(), 10e6, 1);
+        uint256 bookedFee = metaVifi.purse();
+        _deposit(bob, 1e6);
+        assertEq(metaVifi.purse(), bookedFee);
+    }
+
+    function test_setFees_marksYieldAndFundsThePricedEpochBeforeBookingFees() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 100, 0, 1_000);
+        _request(alice, 100e18);
+        metaVifi.setDeliverableCap(40e6, true);
+        _fulfilNext();
+
+        (,,, uint256 struckPrice, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 99e6);
+        assertEq(paid, 40e6);
+        assertEq(vault.pendingManagerFees(), 1e6);
+
+        metaVifi.setDeliverableCap(60e6, true);
+        metaVifi.setUnmarkedGain(100e6);
+        vault.setFees(0, 100, 0, 2_000);
+
+        (,,, uint256 priceAfter, uint256 obligationAfter, uint256 paidAfter) = vault.epochAt(1);
+        assertEq(metaVifi.unmarkedGain(), 0);
+        assertEq(priceAfter, struckPrice);
+        assertEq(obligationAfter, obligation);
+        assertEq(vault.outstandingObligationTotal(), obligation);
+        assertEq(paidAfter, 60e6);
+        assertEq(metaVifi.aResU(), paidAfter);
+        assertEq(vault.settlementEpochIndex(), 1);
+        assertEq(metaVifi.purse(), 0);
+
+        uint256 pending = vault.pendingManagerFees();
+        assertApproxEqAbs(pending, 11e6, 1, "the exit fee plus performance at the old rate");
+        metaVifi.setDeliverableCap(obligation + pending, true);
+        vault.fund();
+        (,,,,, paidAfter) = vault.epochAt(1);
+        assertEq(paidAfter, obligation);
+        assertEq(vault.settlementEpochIndex(), 2);
+        assertEq(vault.pendingManagerFees(), 0);
+        assertEq(metaVifi.purse(), pending);
+    }
+
+    function test_setFees_refusesWhileALossAwaitsMarking() public {
+        _deposit(alice, 100e6);
+        metaVifi.setUnbookedLoss(5e6);
+
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.setFees(25, 25, 0, 2_000);
+
+        assertEq(metaVifi.marks(), 1);
+        assertEq(metaVifi.purse(), 0);
+        metaVifi.setUnbookedLoss(0);
+        vault.setFees(25, 25, 0, 2_000);
+        assertEq(metaVifi.marks(), 2);
+    }
+
+    function test_setFees_keepsTheEarlierHighWaterMarkDuringADrawdown() public {
+        _deposit(alice, 1_000e6);
+        vault.setFees(0, 0, 0, 2_000);
+        metaVifi.setUnmarkedGain(100e6);
+        _deposit(bob, 1e6);
+        uint256 bookedFee = metaVifi.purse();
+        vault.setFees(0, 0, 0, 0);
+        metaVifi.markNav(-int256(50e6));
+        metaVifi.setUnmarkedGain(20e6);
+
+        vault.setFees(0, 0, 0, 2_000);
+
+        metaVifi.setUnmarkedGain(20e6);
+        _deposit(bob, 1e6);
+        assertEq(metaVifi.purse(), bookedFee);
+    }
+
     function test_setFees_beforeFirstDepositDoesNotChargePrincipal() public {
         vault.setFees(0, 0, 0, 2_000);
+        assertEq(metaVifi.marks(), 0);
         _deposit(alice, 1_000e6);
         vm.warp(block.timestamp + 1 days);
         _deposit(bob, 1e6);
@@ -417,10 +578,12 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
 
         uint256 second = _request(alice, 100e18);
         while (vault.settlementEpochIndex() < second) _fulfilNext();
-        _fulfilNext(); // reverted FeeExceedsFloat before the fix
+        uint256 netPrice = vault.sharePrice();
+        _fulfilNext();
 
         (,,, uint256 pE, uint256 obligation, uint256 paid) = vault.epochAt(uint64(second));
-        assertGt(pE, 0, "epoch 2 struck");
+        assertEq(pE, netPrice, "the second strike excludes the funded first obligation");
+        assertEq(vault.outstandingObligationTotal(), firstObligation + obligation);
         assertLt(paid, obligation, "and waits for cash under the delay rule");
         assertGt(vault.pendingManagerFees(), 0, "its exit fee waits behind it");
 
@@ -593,5 +756,130 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         _deposit(bob, 1e6);
         // mgmt 2% of 1,100 = 22; perf 20% of (1,100 - 22 - 1,000) = 15.6; together 37.6.
         assertApproxEqAbs(metaVifi.purse() + vault.pendingManagerFees(), 37.6e6, 0.01e6);
+    }
+}
+
+/// @notice The previews against the calls over a funded venue, on the mock core that lists one venue
+contract VifiUSDCPreviewTest is VifiUSDCFixture {
+    /// @dev What a deposit of `assets` mints and what a mint of `shares` costs, each from the same state
+    function _calls(uint256 assets, uint256 shares) internal returns (uint256 minted, uint256 paid) {
+        _fund(bob, 100_000_000e6);
+        uint256 snap = vm.snapshotState();
+        minted = _deposit(bob, assets);
+        vm.revertToState(snap);
+        vm.prank(bob);
+        paid = vault.mint(shares, bob);
+        vm.revertToState(snap);
+    }
+
+    /// @dev A funded venue's principal is already in the NAV, so it adds nothing to either preview:
+    /// with 1,000 USDC in the vault and 500 of it in the venue, 100 USDC quotes 100 shares
+    function test_previews_equalTheCallsWithAFundedVenue() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueMarked(500e6);
+        uint256 quotedShares = vault.previewDeposit(100e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertEq(quotedShares, 100e18, "previewDeposit ignores the venue's principal");
+        assertEq(quotedAssets, 100e6, "previewMint ignores the venue's principal");
+        (uint256 minted, uint256 paid) = _calls(100e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev Over a funded venue only the gain above the watermark is counted, and the call's mark books it
+    function test_previews_countOnlyTheGainOverTheWatermark() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueMarked(500e6);
+        metaVifi.setUnmarkedGain(100e6);
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertApproxEqRel(quotedShares, 100e18, 1e9, "the 100 gain lifts the price to 1.10");
+        assertApproxEqAbs(quotedAssets, 110e6, 1, "and the mint costs 110");
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev A gain already paid out of a venue is in no venue's value, so the preview reads it from the core,
+    /// and the call's mark books it
+    function test_previews_countAGainThatWasPaidOut() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueMarked(500e6);
+        metaVifi.setPendingGain(100e6);
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertApproxEqRel(quotedShares, 100e18, 1e9, "the 100 gain lifts the price to 1.10");
+        assertApproxEqAbs(quotedAssets, 110e6, 1, "and the mint costs 110");
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev A venue delisted after it paid out a gain leaves that gain pending with no listed venue. The previews
+    /// read it from the core, not from a venue, so they still count it
+    function test_previews_countAPendingGainWhenNoVenueIsListed() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setVenueDelisted(true);
+        metaVifi.setPendingGain(100e6);
+        assertEq(metaVifi.adapterCount(), 0, "no venue is listed");
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        assertApproxEqRel(quotedShares, 100e18, 1e9, "the 100 gain lifts the price to 1.10");
+        assertApproxEqAbs(quotedAssets, 110e6, 1, "and the mint costs 110");
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev Where the mark can book none of the pending gain, the previews stay on the side ERC-4626 allows
+    function test_previews_stayOnTheSafeSideWhenTheMarkBooksNoneOfAPendingGain() public {
+        _deposit(alice, 1_000e6);
+        metaVifi.setPendingGain(100e6);
+        metaVifi.setPendingGainBookable(0);
+        uint256 quotedShares = vault.previewDeposit(110e6);
+        uint256 quotedAssets = vault.previewMint(100e18);
+        (uint256 minted, uint256 paid) = _calls(110e6, 100e18);
+        assertLt(quotedShares, minted, "previewDeposit is under deposit");
+        assertGt(quotedAssets, paid, "previewMint is over mint");
+    }
+
+    function test_fuzz_previews_equalTheCallsWithAVenueAndAGain(
+        uint256 principal,
+        uint256 gain,
+        uint256 pending,
+        uint256 assets,
+        uint256 shares
+    ) public {
+        _deposit(alice, 100e6);
+        metaVifi.setVenueMarked(bound(principal, 0, 1_000_000e6));
+        metaVifi.setUnmarkedGain(bound(gain, 0, 1_000e6));
+        metaVifi.setPendingGain(bound(pending, 0, 1_000e6));
+        assets = bound(assets, 1e6, 1_000_000e6);
+        shares = bound(shares, 1e18, 1_000_000e18);
+        uint256 quotedShares = vault.previewDeposit(assets);
+        uint256 quotedAssets = vault.previewMint(shares);
+        (uint256 minted, uint256 paid) = _calls(assets, shares);
+        assertEq(quotedShares, minted, "previewDeposit equals deposit");
+        assertEq(quotedAssets, paid, "previewMint equals mint");
+    }
+
+    /// @dev Whatever part of the pending gain the mark books, the previews never promise more than the calls
+    function test_fuzz_previews_boundTheCallsWhenTheMarkBooksPartOfAPendingGain(
+        uint256 pending,
+        uint256 bookable,
+        uint256 assets,
+        uint256 shares
+    ) public {
+        _deposit(alice, 100e6);
+        pending = bound(pending, 0, 1_000e6);
+        metaVifi.setPendingGain(pending);
+        metaVifi.setPendingGainBookable(bound(bookable, 0, pending));
+        assets = bound(assets, 1e6, 1_000_000e6);
+        shares = bound(shares, 1e18, 1_000_000e18);
+        uint256 quotedShares = vault.previewDeposit(assets);
+        uint256 quotedAssets = vault.previewMint(shares);
+        (uint256 minted, uint256 paid) = _calls(assets, shares);
+        assertLe(quotedShares, minted, "previewDeposit <= deposit");
+        assertGe(quotedAssets, paid, "previewMint >= mint");
     }
 }

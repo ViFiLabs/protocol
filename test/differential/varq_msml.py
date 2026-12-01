@@ -8,8 +8,8 @@ Not an FFI oracle: run by hand from any directory, with MSML_PATH pointing at th
 
 It inverts with the D122 closed form (a float port of VARQMath.netForFtOut) and D123's canon
 Remark 4 form, then runs MSML's own P1 and P2 policies forward on the result and reports the worst
-relative error over 2,000 random states with FR on both sides of par. Measured 2026-09-25:
-all three I2 branches reached, P1 worst 3.99e-16, P2 worst 4.56e-16 (float precision).
+relative error over 2,000 random states with FR on both sides of par. Expansion covers both
+oracle crossings as well as the subsidy budget limit.
 """
 import os
 import sys, math, random
@@ -25,10 +25,18 @@ def root(f, o, l, bud, x, y):
     D = math.sqrt(b * b + 4 * a * c)
     return 2 * c / (b + D) if b >= 0 else (D - b) / (2 * a)
 
-def net_for_ft_out(f, o, lam, budget, x, y):
+def net_for_ft_out(f, o, lam, budget, s_r, x, y):
     u = root(f, o, lam, 0, x, y)
-    if lam > 1 and u * (lam - 1) > budget:
-        u = max(u, root(f, o, 1.0, budget, x, y))
+    if lam > 1:
+        cap = min(budget, s_r * (lam - 1))
+        if u * (lam - 1) > cap:
+            return max(u, root(f, o, 1.0, cap, x, y))
+    elif lam < 1 and u > s_r:
+        r_crossing = s_r * lam
+        x_after = x + r_crossing
+        f_crossing = s_r * o + y * r_crossing / x_after
+        y_after = y * x / x_after
+        return s_r + root(f - f_crossing, o, 1.0, 0.0, x_after, y_after)
     return u
 
 params = {"Gamma Fee Rate": 0.003, "Alpha Fee Share": 0.5, "Beta Rent Share": 0.5,
@@ -41,9 +49,18 @@ for trial in range(2000):
     vfe["O_R"] = 1333.0 * random.uniform(0.4, 2.5)  # move FR off par both ways
     d = engine.derive(vfe)
     lam = engine.effective_lambda(vfe, d, params, 0)
-    F = random.uniform(1e3, 5e7)
-    u = net_for_ft_out(F, vfe["O_R"], lam, d["C_U"], vfe["X_R"], vfe["Y_F"])
-    branches.add("B" if lam > 1 and u * (lam - 1) > d["C_U"] else ("A>1" if lam > 1 else "A<=1"))
+    F = random.uniform(1e3, 5e8)
+    u = net_for_ft_out(F, vfe["O_R"], lam, d["C_U"], d["S_R"], vfe["X_R"], vfe["Y_F"])
+    crossing = engine.delta_eq_u(vfe, d, lam)
+    legs = engine.budget_split(u, lam, d["C_U"], crossing)
+    if len(legs) == 1:
+        branches.add("before crossing or budget")
+    elif lam < 1:
+        branches.add("throttle crossing")
+    elif legs[0][0] < crossing:
+        branches.add("budget limit")
+    else:
+        branches.add("subsidy crossing")
     gross = u / (1 - params["Gamma Fee Rate"])
     state = {"VFEs": {"NGN": vfe}, "Time": 0}
     got = P.expansion_p1_policy(state, params, [{"currency": "NGN", "amount": gross, "user": "u"}])[0]["d_user_fiat"]
@@ -58,3 +75,5 @@ for trial in range(2000):
 print("branches", sorted(branches))
 print("expansion exact-out vs MSML P1: worst rel err %.3e" % worst_e)
 print("contraction exact-out vs MSML P2: worst rel err %.3e" % worst_c)
+assert len(branches) == 4
+assert worst_e < 1e-12 and worst_c < 1e-12

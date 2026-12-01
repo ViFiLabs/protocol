@@ -6,6 +6,9 @@ import {Errors} from "src/utils/Errors.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 
+/// @dev The gate's activation delay, declared once here so deploy scripts can read it as well.
+uint64 constant ORACLE_ACTIVATION_DELAY = 1 hours;
+
 abstract contract OracleGateStorage is IOracleGate {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Constant Variables                    */
@@ -26,9 +29,12 @@ abstract contract OracleGateStorage is IOracleGate {
     uint64 public constant TAU_M_MIN = 6 hours;
     uint64 public constant TAU_M_MAX = 7 days;
 
-    /// @notice The range the Curator may set for the acceptance age after which a rate is stale
+    /// @notice The range the Curator may set for the live age after which a rate is stale
     uint64 public constant TAU_STALE_MIN = 24 hours;
     uint64 public constant TAU_STALE_MAX = 14 days;
+
+    /// @notice How long an accepted print waits before the gate serves it as the live rate
+    uint64 public constant ACTIVATION_DELAY = ORACLE_ACTIVATION_DELAY;
 
     uint256 internal constant BPS = 10_000;
 
@@ -49,7 +55,7 @@ abstract contract OracleGateStorage is IOracleGate {
         i_zk = address(new OracleZk());
     }
 
-    /// @dev Reverts unless every guard value is within its range and tauStale exceeds tauO.
+    /// @dev Checks the guard ranges, timing, and whether the budget covers the band.
     function _validateGuard(DataTypes.OracleGuardParams memory limits) internal pure {
         require(limits.bandBps >= BAND_BPS_MIN && limits.bandBps <= BAND_BPS_MAX, Errors.OracleGate__BandOutOfRange());
         require(
@@ -63,5 +69,6 @@ abstract contract OracleGateStorage is IOracleGate {
             Errors.OracleGate__TauStaleOutOfRange()
         );
         require(limits.tauStale > limits.tauO, Errors.OracleGate__IncoherentTiming());
+        require(limits.bandBps <= limits.moveBudgetBps, Errors.OracleGate__BandAboveMoveBudget());
     }
 }

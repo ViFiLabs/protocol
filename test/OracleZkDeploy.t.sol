@@ -3,8 +3,12 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
@@ -15,6 +19,10 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 contract OracleZkConfigWrapper {
     function resolveZkOracle(string memory toml) external view returns (Deploy.ZkOracleParams memory) {
         return Deploy.resolveZkOracle(toml);
+    }
+
+    function oracleGuardCall(OracleGate gate, string memory toml) external view returns (SafeBatch.Call[] memory) {
+        return Deploy.oracleGuardCall(gate, toml);
     }
 
     function resolveProofRequest(string memory toml)
@@ -31,8 +39,8 @@ contract OracleZkDeployWrapper {
         return Deploy.oracleGate(governance);
     }
 
-    function currencyRateSource(string memory toml, address supplied) external view returns (IRateSource) {
-        return Deploy.currencyRateSource(toml, supplied);
+    function currencyRateSource(string memory toml, MetaVifi core) external view returns (IRateSource) {
+        return Deploy.currencyRateSource(toml, core);
     }
 }
 
@@ -87,10 +95,55 @@ contract OracleZkDeployTest is Test {
         }
     }
 
+    function test_OracleTimingChecks_refuseWindowsThatOutlastFreshness() public {
+        OracleGate gate = _deploy();
+        string memory toml = vm.readFile("config/kes.config.toml");
+        Deploy.registerOracle(gate, configWrapper.resolveZkOracle(toml));
+        // KES: tauM and tauO are one day each, so the bound is two days plus the activation delay.
+        uint256 bound = 2 days + gate.ACTIVATION_DELAY();
+        string memory invalid =
+            vm.replace(toml, "tau_stale = 259200", string.concat("tau_stale = ", vm.toString(bound - 1)));
+
+        vm.expectRevert(bytes("oracle timing"));
+        configWrapper.resolveZkOracle(invalid);
+        vm.expectRevert(bytes("oracle timing"));
+        configWrapper.oracleGuardCall(gate, invalid);
+
+        // tauM + tauO alone fits, but the delay does not.
+        string memory noDelay = vm.replace(toml, "tau_stale = 259200", "tau_stale = 172800");
+        vm.expectRevert(bytes("oracle timing"));
+        configWrapper.resolveZkOracle(noDelay);
+
+        string memory equal = vm.replace(toml, "tau_stale = 259200", string.concat("tau_stale = ", vm.toString(bound)));
+        assertEq(configWrapper.resolveZkOracle(equal).guard.tauStale, bound);
+        assertEq(configWrapper.oracleGuardCall(gate, equal).length, 1);
+    }
+
+    function test_shippedConfigs_buildAndExecuteEveryGuardRetune() public {
+        OracleGate gate = _deploy();
+        string[6] memory names = ["ars", "brl", "cop", "kes", "ngn", "ttd"];
+        for (uint256 i = 0; i < names.length; i++) {
+            string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
+            Deploy.ZkOracleParams memory p = configWrapper.resolveZkOracle(toml);
+
+            vm.expectRevert(bytes("oracle registration"));
+            configWrapper.oracleGuardCall(gate, toml);
+            Deploy.registerOracle(gate, p);
+
+            SafeBatch.Call[] memory calls = configWrapper.oracleGuardCall(gate, toml);
+            assertEq(calls.length, 1);
+            assertEq(calls[0].to, address(gate));
+            assertEq(calls[0].value, 0);
+            assertEq(calls[0].data, abi.encodeCall(IOracleGate.setGuard, (p.currencyId, p.guard)));
+            (bool applied,) = calls[0].to.call(calls[0].data);
+            assertTrue(applied, names[i]);
+        }
+    }
+
     function test_oracleGate_deploysThePairAndBindsEveryCuratorDoor() public {
         OracleGate gate = _deploy();
         assertEq(OracleZk(gate.zk()).gate(), address(gate));
-        bytes4[8] memory curated = [
+        bytes4[9] memory curated = [
             IOracleGate.registerCurrency.selector,
             IOracleGate.bindProofRequest.selector,
             IOracleGate.setGuard.selector,
@@ -98,7 +151,8 @@ contract OracleZkDeployTest is Test {
             IOracleGate.setMoveBudgetBps.selector,
             IOracleGate.setTauO.selector,
             IOracleGate.setTauM.selector,
-            IOracleGate.setTauStale.selector
+            IOracleGate.setTauStale.selector,
+            IOracleGate.resetAnchor.selector
         ];
         for (uint256 i = 0; i < curated.length; i++) {
             assertEq(governance.getTargetFunctionRole(address(gate), curated[i]), governance.CURATOR_ROLE());
@@ -138,23 +192,29 @@ contract OracleZkDeployTest is Test {
     function test_currencyRateSource_requiresAFreshBoundAdmission() public {
         OracleGate gate = _deploy();
         string memory toml = vm.readFile("config/kes.config.toml");
-        vm.expectRevert(bytes("rate source"));
-        wrapper.currencyRateSource(toml, address(0));
+        MetaVifi core = MetaVifi(address(wrapper));
+        bytes memory factoryCall = abi.encodeCall(IBindings.factory, ());
+        vm.mockCall(address(core), factoryCall, abi.encode(address(0)));
+        vm.expectRevert(bytes("factory"));
+        wrapper.currencyRateSource(toml, core);
+
+        vm.mockCall(address(core), factoryCall, abi.encode(address(configWrapper)));
+        vm.mockCall(address(configWrapper), abi.encodeCall(ViFiFactory.oracleGate, ()), abi.encode(address(gate)));
         vm.expectRevert(bytes("oracle registration"));
-        wrapper.currencyRateSource(toml, address(gate));
+        wrapper.currencyRateSource(toml, core);
 
         Deploy.registerOracle(gate, _kes());
         vm.expectRevert(bytes("oracle proof request unbound"));
-        wrapper.currencyRateSource(toml, address(gate));
+        wrapper.currencyRateSource(toml, core);
 
         (bytes32 id, DataTypes.RateProofRequestParams memory request) = configWrapper.resolveProofRequest(toml);
         request.verifier = address(this); // The official verifier has no code off-chain.
         Deploy.bindProofRequest(gate, id, request);
-        assertEq(address(wrapper.currencyRateSource(toml, address(gate))), address(gate));
+        assertEq(address(wrapper.currencyRateSource(toml, core)), address(gate));
 
         vm.warp(block.timestamp + 3 days + 1);
         vm.expectRevert(bytes("oracle stale at admission"));
-        wrapper.currencyRateSource(toml, address(gate));
+        wrapper.currencyRateSource(toml, core);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

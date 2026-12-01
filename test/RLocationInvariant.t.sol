@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Test} from "@forge-std/Test.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -106,7 +107,7 @@ contract RLocationHandler is Test {
         uint256 hub = meta.currency(id).hU;
         if (hub == 0) return;
         vm.prank(governor);
-        try keeper.addDepth(id, hub < usdc ? hub : usdc) {
+        try keeper.addDepth(id, hub < usdc ? hub : usdc, 1, type(uint160).max) {
             ghost_landed[this.addDepth.selector]++;
         } catch (bytes memory reason) {
             _screen(reason);
@@ -169,7 +170,7 @@ contract RLocationInvariantTest is ForkFixture {
         meta.setVault(lp);
         meta.listAdapter(
             address(new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days)
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
-import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
+import {aycValueOf, aycFrozenHeldOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -71,7 +72,10 @@ abstract contract ContractionFixture is ForkFixture {
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -176,10 +180,17 @@ abstract contract ContractionFixture is ForkFixture {
         (uint256 xR, uint256 yF) = _reserves(id);
         return ExitMath.optimalR(exitF, xR, yF, _pR(meta, id));
     }
+
+    /// @dev What the exact-in exit really buys back and exercises: the root floored to whole dollars of
+    /// redemption token, one wei under it, so the pool's rounding never eats the exercise's fiat.
+    function _boughtR(bytes32 id, uint256 exitF) internal view returns (uint256 optR) {
+        optR = _optR(id, exitF);
+        if (optR > 0) optR = ((optR - 1) / 1e12) * 1e12;
+    }
 }
 
 contract ContractionTest is ContractionFixture {
-    /// @notice `usdcOut` equals `Delta^opt_R` converted to 6dp with no fee, and the
+    /// @notice `usdcOut` equals the whole dollars of `Delta^opt_R` bought back, with no fee, and the
     /// recipient's USDC balance rose by exactly it.
     /// @dev Production change this catches: paying `optR / 1e12` off a stale/recomputed
     /// root, or off `exitF` directly (skipping the quadratic entirely), moves `usdcOut` off
@@ -191,20 +202,21 @@ contract ContractionTest is ContractionFixture {
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
-        uint256 expectedOptR = _optR(id, exitF);
+        uint256 expectedOptR = _boughtR(id, exitF);
         uint256 toBalanceBefore = IERC20(Addresses.USDC).balanceOf(to);
 
         uint256 usdcOut = _contraction(id, holder, exitF, to);
 
-        assertEq(usdcOut, expectedOptR / 1e12, "usdcOut is Delta^opt_R floored to 6dp");
+        assertEq(usdcOut, expectedOptR / 1e12, "usdcOut is the bought R in whole dollars");
         assertEq(
             IERC20(Addresses.USDC).balanceOf(to) - toBalanceBefore, usdcOut, "the recipient's USDC rose by usdcOut"
         );
     }
 
-    /// @notice `ft.totalSupply()` falls by exactly `Delta^opt_R * P_R`, NOT by `exitF` --
+    /// @notice `ft.totalSupply()` falls by exactly the bought `Delta^opt_R * P_R`, NOT by `exitF` --
     /// canon's own correction against `vfe-maths` §4.2 (`:355`), which double-counts the
     /// swap leg because `Delta^swap_F` lands inside `Y_F`, still part of `S_F`.
+    /// @dev The bought R is the root floored to whole dollars, one wei under it.
     /// @dev Production change this catches: burning `exitF - refund` (or `exitF`) instead
     /// of `Delta^opt_R * P_R` alone -- proven by mutation.
     function test_contraction_burnsOnlyTheExercisedFiat() public {
@@ -213,7 +225,7 @@ contract ContractionTest is ContractionFixture {
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
-        uint256 expectedOptR = _optR(id, exitF);
+        uint256 expectedOptR = _boughtR(id, exitF);
         uint256 rate = _pR(meta, id);
         uint256 expectedBurn = Math.mulDiv(expectedOptR, rate, 1e18);
         DataTypes.Currency memory c = meta.currency(id);
@@ -222,8 +234,27 @@ contract ContractionTest is ContractionFixture {
         _contraction(id, holder, exitF, holder);
 
         uint256 burned = supplyBefore - c.ft.totalSupply();
-        assertEq(burned, expectedBurn, "exactly Delta^opt_R * P_R left supply");
+        assertEq(burned, expectedBurn, "exactly the bought Delta^opt_R * P_R left supply");
         assertLt(burned, exitF, "strictly less than the whole exit commitment (the swap leg stayed in supply)");
+    }
+
+    /// @notice The exact-in exit buys back whole dollars of redemption token, one wei under the root,
+    /// and burns exactly that much of it.
+    /// @dev Production change this catches: sizing the buy-back on the unfloored root, which leaves the
+    /// pool's rounding no room.
+    function test_contraction_buysBackWholeDollarsOneWeiUnderTheRoot() public {
+        bytes32 id = _createNgn();
+        address holder = makeAddr("holder");
+        uint256 exitF = _expansion(id, EXPAND_IN, holder) / 2;
+        uint256 root = _optR(id, exitF);
+        uint256 supplyBefore = meta.currency(id).rt.totalSupply();
+
+        _contraction(id, holder, exitF, holder);
+
+        uint256 bought = supplyBefore - meta.currency(id).rt.totalSupply();
+        assertEq(bought % 1e12, 0, "whole dollars of redemption token");
+        assertLt(bought, root, "strictly under the root");
+        assertGe(bought + 1e12, root, "and under it by less than one dollar");
     }
 
     /// @notice `Delta^ref_F` is Definition 7's whole point: zero at the mathematical optimum, and
@@ -234,6 +265,11 @@ contract ContractionTest is ContractionFixture {
     /// whose `fIn` differs from the continuous formula `Y_F*optR/(X_R-optR)` by Q96 sqrt-price
     /// rounding. Measured here before D111: a **100,624 wei** leftover against `exitF = 6.94e24`.
     /// `1e8` keeps ~1,000x headroom over that while staying 16 orders of magnitude under `exitF`.
+    /// @dev The whole-dollar buy-back leaves under one dollar of redemption token unbought, and each of
+    /// those 1e12 wei is worth the pool's price plus `P_R` in fiat that parks instead: the swap would
+    /// have cost the price, and the exercise the rate. So the bound adds
+    /// `1e12 * (rho + P_R) / 1e18` to the `1e8` above, read off the post-exit price, which is the
+    /// dearer one.
     /// @dev Production change this catches: dropping the sweep strands the leftover on the core
     /// outside `Z_F`, so the core's balance would exceed the book it claims.
     function test_contraction_sweepsTheLeftoverToZF() public {
@@ -250,7 +286,12 @@ contract ContractionTest is ContractionFixture {
         uint256 swept = meta.currency(id).zF - zFBefore;
         emit log_named_uint("exitF", exitF);
         emit log_named_uint("swept to Z_F (raw WAD units)", swept);
-        assertLe(swept, 1e8, "the leftover is negligible relative to exitF: v4's own rounding, not a bug");
+        uint256 unboughtWorth = Math.mulDiv(1e12, _rho(meta, id) + _pR(meta, id), 1e18);
+        assertLe(
+            swept,
+            1e8 + unboughtWorth,
+            "the leftover is v4's own rounding plus the sub-dollar R left unbought, negligible next to exitF"
+        );
         assertEq(c.ft.balanceOf(to), 0, "no FT refund to the recipient");
         assertEq(c.ft.balanceOf(address(meta)), meta.currency(id).zF, "the core holds exactly the book it claims");
         assertEq(c.ft.balanceOf(address(router)), 0, "and the swapper paid all of it");
@@ -364,10 +405,12 @@ contract ContractionTest is ContractionFixture {
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
-        meta.deployIdle(meta.adapters(0), _idle());
-        assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
+        uint256 kept = idleFloorOf(meta);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        assertEq(_idle(), kept, "every idle dollar above the buffer floor is deployed before the contraction");
         uint256 expected = _optR(id, exitF) / 1e12;
         expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18, Math.Rounding.Ceil);
+        assertGt(expected, kept, "not vacuous: the payout exceeds the idle USDC");
         uint256 venueBefore = aycValueOf(meta);
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 aUBefore = meta.aU();
@@ -378,8 +421,12 @@ contract ContractionTest is ContractionFixture {
         assertEq(usdcOut, expected, "the exit pays what the quadratic priced");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
         assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
-        assertEq(venueBefore - aycValueOf(meta), usdcOut + friction, "the venue fell by the payout plus friction");
-        assertEq(markedBefore - meta.aycMarked(address(adapter)), usdcOut + friction, "the watermark followed it");
+        assertEq(
+            venueBefore - aycValueOf(meta), usdcOut - kept + friction, "the venue fell by the shortfall plus friction"
+        );
+        assertEq(
+            markedBefore - meta.aycMarked(address(adapter)), usdcOut - kept + friction, "the watermark followed it"
+        );
     }
 
     /// @notice Canon's Proposition 5 (`core-maths.md:361`): every contraction leaves the
@@ -396,116 +443,37 @@ contract ContractionTest is ContractionFixture {
     }
 
     /// @dev A currency with `provision = 1e6` (1 USDC) lands its vpAMM position at
-    /// `L ~= sqrt(X_R*Y_F) ~ 4.08e18` -- verified below -- comfortably under the
-    /// `L ~ 9.2e18` threshold: the sqrt-price
-    /// step needed to exhaust `int128` on `amountCalculated` only reaches
-    /// `sqrtPriceLimitX96` (a genuine short fill) below that line; above it,
-    /// `SafeCastOverflow` fires first and `IncompleteFill` is unreachable, which is exactly
-    /// what the standard fixture (`L ~ 4.1e23`) proves.
+    /// `L ~= sqrt(X_R*Y_F) ~ 4.08e18`, under the `L ~ 9.2e18` threshold: the sqrt-price step that
+    /// exhausts `int128` on `amountCalculated` only reaches `sqrtPriceLimitX96` (a genuine short
+    /// fill) below that line. Above it `SafeCastOverflow` fires first and `IncompleteFill` is
+    /// unreachable, as the standard fixture (`L ~ 4.1e23`) shows.
     uint256 internal constant PARTIAL_FILL_PROVISION = 1e6;
-
-    /// @dev The exit fiat that drives `ExitMath.optimalR` to within single-digit wei of
-    /// `xR` on THIS pool -- measured by a sweep, not guessed. `Y_F*x/(X_R-x)` diverges so fast
-    /// approaching the pole that
-    /// getting within a few wei of a ~5e17-wei `X_R` costs on the order of 1e37-1e38 of
-    /// committed fiat, dwarfing anything a real `expansion` could fund without an even larger
-    /// forward swap on the SAME thin pool tripping its own `IncompleteFill` first.
-    uint256 internal constant PARTIAL_FILL_EXIT_F = 1e38;
 
     function _createPartialFillCurrency() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         return _createCurrency("GHS", PARTIAL_FILL_PROVISION); // standard PREMIUM/BUFFER
     }
 
-    /// @dev A big bare mint via the test harness (never touches the pool) parks at least
-    /// `PARTIAL_FILL_EXIT_F` of FT directly on the core, at the SAME `O_R` ratio genesis
-    /// minted at -- so, unlike a bare `ft.mint`, it leaves `pR(id)` exactly where it was.
-    /// Sized with slack and a floor-rounding margin rather than solved exactly.
-    function _fundCoreWithFt(bytes32 id, uint256 amount) internal {
-        uint256 oR = _oR(meta, id);
-        uint256 usdcIn = Math.mulDiv(amount, 1e6, oR) * 2 + 1_000_000;
-        fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
-        meta.exposed_mint(id, usdcIn);
-        vm.stopPrank();
-    }
-
-    /// @notice `VARQLib.IncompleteFill`: a guard that is real but unreachable at the
-    /// standard fixture's liquidity (`L ~ 4.1e23`, where
-    /// `SafeCastOverflow` fires first). It IS reachable below `L ~ 9.2e18`, which a
-    /// small-`provision` currency genuinely produces: a currency provisioned at ~1 USDC
-    /// lands at `L ~= 4e18`.
-    /// @dev The MECHANISM is genuine: this is the same `swapFForRExactOut` executed against
-    /// the same real pool, and `contraction`'s own `optR`
-    /// selection is what lands `rOut` in the short-fill window -- nothing about the swap
-    /// itself is mocked, stubbed, or short-circuited.
-    /// @dev TWO THINGS ABOUT THE SETUP ARE NOT PRODUCTION-REACHABLE, and are recorded here
-    /// rather than left implicit (round-1 review finding 4).
-    ///
-    /// (1) THE DELIVERY. `_fundCoreWithFt` parks FT on the core via a real bare mint
-    /// (`_mint`, driven through the test harness's `exposed_mint`) -- correctly accounted,
-    /// `pR`-preserving, no fabrication there -- but `_mint` has no recipient argument, and no
-    /// protocol function sweeps the core's own parked `Z_F` to an external address the way
-    /// this test's `vm.prank(address(meta))` transfer does. `expansion` is the only
-    /// production function that pays FT out, and only against a matching fresh mint. There
-    /// is today no protocol-native way to get this much FT onto the router without also
-    /// fabricating the delivery step; using the core's own privileged transfer is the
-    /// smallest available fabrication (it moves real, correctly-minted tokens the core
-    /// legitimately holds, custody only), not a shortcut around the swap itself.
-    ///
-    /// (2) THE SCALE IS NOT PHYSICAL, and -- checked this round -- neither is the smaller
-    /// number a genuinely-circulating exit could ever reach. A binary search against this
-    /// exact fixture found `ExerciseShortfall` (a DIFFERENT, smaller divergence than
-    /// `IncompleteFill` needs) only starts at `exitF ~= 7.07 * W_F` (~29.68 * Y_F) --
-    /// already past what any real exit can commit, since no holder can hold more FT than
-    /// the currency's whole circulating `W_F`. Reaching the FAR TIGHTER `IncompleteFill`
-    /// window (`optR` within single-digit wei of `X_R`, against `ExerciseShortfall`'s
-    /// looser bound) costs orders of magnitude more still (`PARTIAL_FILL_EXIT_F = 1e38`
-    /// against this currency's `W_F ~= 1.4e20`, i.e. ~7e17 times circulating supply). This
-    /// is not a scale this implementation chose and could have chosen smaller: it is set by
-    /// how fast `Y_F*x/(X_R-x)` diverges approaching the pole, the same mechanism canon's
-    /// own Definition 7 is built on. Confirmed separately that deepening the pool closes
-    /// the window almost immediately rather than widening it: `provision` at 100x this
-    /// fixture's (1e8) already puts `ExerciseShortfall` out of reach of a holder funded
-    /// with a further ~1e13x more FT than used here, and the standard fixture
-    /// (`provision = 100_000e6`) hits `SafeCastOverflow` at `exitF ~= 1.8e38` with NO
-    /// `ExerciseShortfall` window found anywhere below it.
-    ///
-    /// Repeated real `expansion` calls cannot substitute for either fabrication: each swaps
-    /// its whole minted R leg forward through this SAME thin pool, growing `X_R` in
-    /// lock-step with the FT it mints (`Delta_F/Delta_R = O_R`, the genesis ratio itself),
-    /// so the reachable fraction of `X_R` converges to a fixed ceiling well short of what
-    /// `IncompleteFill` needs regardless of round count (measured: six escalating rounds
-    /// converged near 99%, never closer).
-    /// @dev `_mint` (via the harness), NOT a bare `ft.mint`, is what supplies the FT
-    /// `_fundCoreWithFt` parks: a bare `ft.mint` raises `ft.totalSupply()` without
-    /// `rt.totalSupply()`, corrupting `pR(id)` and making `contraction`'s own `optR`
-    /// selection disagree with the one probed below (measured: it did, landing on
-    /// `ExerciseShortfall` instead of `IncompleteFill`). `_mint` mints both legs at the SAME
-    /// `O_R` genesis ratio, so `pR` -- and therefore `optR` -- is exactly what it was before
-    /// the fixture touched it.
+    /// @notice `VARQLib.IncompleteFill`: the vpAMM refuses to fill a buy-back that asks for more
+    /// redemption tokens than the pool holds.
+    /// @dev Reached through the exact-out exit, which buys `usdcOut` whole dollars of R with no sizing
+    /// solve in front of it: a payout of one dollar more than the pool's R can supply asks for `xR`
+    /// plus under 1e12 wei, and the swap stops at the price limit. The exact-in exit reaches the guard
+    /// only at sizes far above any circulating FT, so it is not driven here. Nothing is fabricated:
+    /// the pool, the escrow and the call are the ordinary ones, on a currency provisioned at 1 USDC.
     function test_contraction_refusesAPartialFill() public {
         bytes32 id = _createPartialFillCurrency();
         (uint256 xR, uint256 yF) = _reserves(id);
-        uint256 optR = ExitMath.optimalR(PARTIAL_FILL_EXIT_F, xR, yF, _pR(meta, id));
         assertLt(
             Math.sqrt(xR * yF), 9.2e18, "this pool's own L sits under the threshold that makes IncompleteFill reachable"
         );
-        assertLt(xR - optR, 10, "the quadratic lands within single-digit wei of xR -- the genuine partial-fill regime");
+        uint256 usdcOut = xR / 1e12 + 1; // whole dollars of R, one dollar past what the pool holds
+        assertLe(usdcOut, meta.currency(id).sU, "the escrow covers the payout, so the pool is what runs short");
 
-        address recipient = makeAddr("recipient");
-        _fundCoreWithFt(id, PARTIAL_FILL_EXIT_F);
-        DataTypes.Currency memory c = meta.currency(id);
-        vm.prank(address(meta));
-        IERC20(address(c.ft)).transfer(address(router), PARTIAL_FILL_EXIT_F);
-
-        // The short fill's own numbers are the pool's, so the selector is pinned and the
-        // requested leg is checked off the revert data: it is the exit's own `optR`.
-        try router.contraction(id, PARTIAL_FILL_EXIT_F, recipient) returns (uint256) {
+        // The exit runs inside the VARQ pool's `beforeSwap`, so v4 wraps the core's revert.
+        try router.contract_(id, int256(usdcOut), makeAddr("recipient")) returns (uint256) {
             revert("expected a partial fill, the swap filled completely");
         } catch (bytes memory wrapped) {
-            // The exit runs inside the VARQ pool's `beforeSwap`, so v4 wraps the core's revert.
             bytes memory reason = _unwrapHookRevert(wrapped);
             bytes4 selector;
             uint256 filled;
@@ -516,7 +484,7 @@ contract ContractionTest is ContractionFixture {
                 requested := mload(add(reason, 0x44))
             }
             assertEq(selector, VARQLib.IncompleteFill.selector, "the fill guard fired");
-            assertEq(requested, optR, "for exactly the R the exit asked for");
+            assertEq(requested, usdcOut * 1e12, "for exactly the R the payout needs");
             assertLt(filled, requested, "and the pool delivered less");
         }
     }
@@ -525,7 +493,7 @@ contract ContractionTest is ContractionFixture {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
-        meta.deployIdle(address(adapter), _idle());
+        meta.deployIdle(address(adapter), deployableIdleOf(meta));
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
         vm.snapshotGasLastCall("contraction one venue");
         assertGt(paid, 0);
@@ -536,9 +504,13 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
-        _listAboveTheRamp(meta, address(sky), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(sky),
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         meta.deployIdle(address(adapter), 1e6);
-        meta.deployIdle(address(sky), _idle());
+        meta.deployIdle(address(sky), deployableIdleOf(meta));
         uint256 paid = _contraction(id, holder, ftOut / 2, holder);
         vm.snapshotGasLastCall("contraction two venues");
         assertGt(paid, 1e6);
@@ -551,9 +523,13 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(sibling), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(sibling),
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         meta.deployIdle(address(adapter), 1_000e6);
-        meta.deployIdle(address(sibling), _idle());
+        meta.deployIdle(address(sibling), deployableIdleOf(meta));
         uint256 held = meta.aycMarked(address(adapter));
         vm.mockCallRevert(
             address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), "unreadable vault"
@@ -574,7 +550,11 @@ contract ContractionTest is ContractionFixture {
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(sibling), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(sibling),
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
         sibling.setPriceUpdatedAt(block.timestamp - 21 days - 1);
@@ -605,7 +585,10 @@ contract ContractionReentryTest is ContractionFixture {
         vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         meta.setVault(address(vault));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

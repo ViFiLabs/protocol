@@ -9,7 +9,6 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
@@ -59,13 +58,12 @@ library CoreLib {
         return c.sU - sR;
     }
 
-    /// @dev Returns the funding rate, WAD: the protocol rate over the reference rate. Returns 1 when the
-    /// oracle is stale, or when a rate above 1 has too little headroom to fund it. Reverts with
+    /// @dev Returns the funding rate, WAD: the protocol rate over the last accepted reference rate.
+    /// Returns 1 when a rate above 1 has too little headroom to fund it. Reverts with
     /// ReferenceRateZero on a zero rate. Shared with VARQLib so exact-out mints apply the same rule
-    function lambda(DataTypes.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
+    /// @dev Deviates: the rate follows the standard rule, with no governed per-currency setting for its curve
+    function lambda(DataTypes.Currency storage c, uint256 rate) internal view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        // On stale data, hold the fiat rate and stop both subsidy and throttle.
-        if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // fiat supply over redemption supply
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate);
@@ -75,11 +73,15 @@ library CoreLib {
         return fr;
     }
 
-    /// @dev Returns the redemption tokens an issuance of deltaU mints at funding rate lam, capped by the live
-    /// headroom, WAD. VARQMath.fundedR is the rule. Shared with VARQLib so exact-out mints apply the same rule
+    /// @dev Returns the redemption tokens a mint issues at lam until the crossing or the headroom limit, WAD
     function fundedR(DataTypes.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
-        // The headroom in WAD: the most redemption tokens above par it can fund
-        return VARQMath.fundedR(deltaU, lam, lam <= 1e18 ? 0 : headroom(c) * USDC_TO_WAD);
+        if (lam == 1e18) return deltaU;
+        return VARQMath.fundedR(deltaU, lam, fundingBudget(c, lam), c.rt.totalSupply());
+    }
+
+    /// @dev The headroom available to fund above-par issuance, dollars in WAD
+    function fundingBudget(DataTypes.Currency storage c, uint256 lam) internal view returns (uint256) {
+        return lam <= 1e18 ? 0 : headroom(c) * USDC_TO_WAD;
     }
 
     /// @notice Returns the reserve ratio: escrowed dollars over redemption supply, WAD
@@ -88,15 +90,6 @@ library CoreLib {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
         return Math.mulDiv(c.sU, 1e18, sR);
-    }
-
-    /// @notice Returns what the core's AYC position can be realized for, USDC 6 dp, rounded down; zero when no
-    /// venue is bound
-    /// @dev The venue's own preview of the whole position, not a cost basis. An over-report would price vault
-    /// shares against money that is not there
-    function aycValue(BaseAYCAdapter adapter) internal view returns (uint256) {
-        if (address(adapter) == address(0)) return 0;
-        return adapter.valuationInUSDC();
     }
 
     /// @notice Splits one fee into the vault's share and the Guarantors' share, and returns the live
@@ -189,10 +182,25 @@ library CoreLib {
         // the rate below would divide by.
         if (c.terminated) return 0;
         (uint256 xR, uint256 yF) = reserves(poolManager, c);
+        uint256 deltaMaxR = fullExitR(c, xR, yF);
+        return xR > deltaMaxR ? xR - deltaMaxR : 0;
+    }
+
+    /// @dev Returns the redemption tokens a single exit of all circulating fiat would buy, WAD.
+    function fullExitR(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+        internal
+        view
+        returns (uint256)
+    {
+        DataTypes.Currency storage c = currency(currencies, id);
+        (uint256 xR, uint256 yF) = reserves(poolManager, c);
+        return fullExitR(c, xR, yF);
+    }
+
+    function fullExitR(DataTypes.Currency storage c, uint256 xR, uint256 yF) private view returns (uint256) {
         uint256 sF = c.ft.totalSupply();
         uint256 wF = sF - yF - c.zF; // circulating fiat: neither pooled nor parked
-        uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
-        return xR > deltaMaxR ? xR - deltaMaxR : 0;
+        return ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
     }
 
     /// @dev Returns the core's vpAMM position as token amounts, redemption tokens then fiat, WAD. Read off the

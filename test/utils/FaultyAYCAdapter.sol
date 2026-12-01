@@ -19,10 +19,19 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     bool public reenterDeposit;
     bool public reenterWithdraw;
     bool public liquidityUnreadable;
+    bool public lossSparesFullPull;
     bool public priceUpdatedAtUnreadable;
+    bool public sweepFails;
+    uint256 public sweepShortBy;
+    bytes internal sweepRevertData;
+    bool public sweepRevertsRaw;
+    uint256 public sweepBurn;
+    uint256 public sweepGasAtEntry;
     uint256 public liquidityCap = type(uint256).max;
     uint256 internal priceUpdatedAtValue;
     bool internal priceUpdatedAtSet;
+    uint256 internal liquidityReport;
+    bool internal liquidityReportSet;
 
     constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
 
@@ -30,6 +39,13 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     /// partly liquid venue sets this below its value.
     function setLiquidityCap(uint256 value) external {
         liquidityCap = value;
+    }
+
+    /// @dev What `withdrawableNow` reports, apart from what `_withdraw` can pay (`liquidityCap`): zero is
+    /// the Morpho Vaults V2 report, a value above the cap is an overstated one.
+    function setLiquidityReport(uint256 value) external {
+        liquidityReport = value;
+        liquidityReportSet = true;
     }
 
     function setPriceUpdatedAt(uint256 value) external {
@@ -60,6 +76,12 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         withdrawalLoss = value;
     }
 
+    /// @dev A coarse venue loses to its burn granularity on a part pull and nothing on a pull that closes
+    /// the position, so the configured loss then applies to part pulls only.
+    function setLossSparesFullPull(bool value) external {
+        lossSparesFullPull = value;
+    }
+
     function setSynchronous(bool value) external {
         synchronous = value;
     }
@@ -74,6 +96,28 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
 
     function setShortPay(bool value) external {
         shortPay = value;
+    }
+
+    /// @dev Makes the whole-position redemption revert, as a venue that cannot pay would.
+    function setSweepFails(bool value) external {
+        sweepFails = value;
+    }
+
+    /// @dev Makes the whole-position redemption pay this many raw units less than the balance.
+    function setSweepShortBy(uint256 value) external {
+        sweepShortBy = value;
+    }
+
+    /// @dev Makes the whole-position redemption revert with exactly these bytes, none included
+    function setSweepRevertData(bytes memory data) external {
+        sweepRevertData = data;
+        sweepRevertsRaw = true;
+    }
+
+    /// @dev Makes the whole-position redemption burn this much gas before it pays, as a vault that walks many
+    /// markets does
+    function setSweepBurn(uint256 gas) external {
+        sweepBurn = gas;
     }
 
     function setFailAfterPull(bool value) external {
@@ -95,12 +139,35 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
         require(amount <= liquidityCap, "FaultyAYCAdapter: exceeds liquidity cap");
         if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
         i_usdc.transfer(to, shortPay && amount != 0 ? amount - 1 : amount);
-        if (withdrawalLoss != 0) i_usdc.transfer(address(0xdead), withdrawalLoss);
+        bool closesPosition = principal == 0;
+        if (withdrawalLoss != 0 && !(lossSparesFullPull && closesPosition)) {
+            i_usdc.transfer(address(0xdead), withdrawalLoss);
+        }
         if (failAfterPull) unreadable = true;
+    }
+
+    function _withdrawAll(address to) internal override {
+        sweepGasAtEntry = gasleft();
+        uint256 start = gasleft();
+        while (start - gasleft() < sweepBurn) {}
+        if (sweepRevertsRaw) {
+            bytes memory data = sweepRevertData;
+            assembly ("memory-safe") {
+                revert(add(data, 0x20), mload(data))
+            }
+        }
+        require(!sweepFails, "FaultyAYCAdapter: cannot sweep");
+        if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
+        uint256 balance = i_usdc.balanceOf(address(this));
+        i_usdc.transfer(to, balance > sweepShortBy ? balance - sweepShortBy : 0);
     }
 
     function isSynchronous() external view override returns (bool) {
         return synchronous;
+    }
+
+    function valuationRoundingBound() external pure override returns (uint256) {
+        return 0;
     }
 
     function priceUpdatedAt() external view override returns (uint256) {
@@ -113,7 +180,7 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     /// read failure on `withdrawExact`'s post-withdrawal check without also hiding liquidity.
     function withdrawableNow() external view override returns (uint256) {
         require(!liquidityUnreadable, "FaultyAYCAdapter: liquidity unreadable");
-        return liquidityCap;
+        return liquidityReportSet ? liquidityReport : liquidityCap;
     }
 
     function _grossValueUSD() internal view override returns (uint256) {

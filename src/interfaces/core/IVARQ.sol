@@ -21,7 +21,10 @@ interface IVARQ {
 
     /// @notice Swaps USDC for the currency's FT
     /// @dev Must be called inside an open PoolManager lock. The caller pays the USDC in
-    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own
+    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own. The part
+    /// the OTC desk does not fill pays the mint at the oracle rate plus a vpAMM swap at spot, which an
+    /// earlier trade through the core in the same block can move, so an oracle-rate bound does not protect
+    /// it. Set the bound from a quote read before the trade
     /// @param id The currency to expand
     /// @param amount Negative for an exact USDC input, positive for an exact FT output
     /// @param recipient The address that receives the FT
@@ -34,7 +37,16 @@ interface IVARQ {
 
     /// @notice Swaps the currency's FT for USDC
     /// @dev Must be called inside an open PoolManager lock. The caller pays the FT in
-    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own
+    /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own. The USDC
+    /// out is priced on the supply ratio and the vpAMM spot price, not on the oracle rate, and an earlier
+    /// trade through the core in the same block can move the spot price. Set the bound from a quote read
+    /// before the trade. An exact FT input redeems whole dollars of redemption token, and the FT it does
+    /// not use stays in the core instead of coming back to the caller. An exact FT input pays up to 10 raw
+    /// USDC units (0.00001 USDC) under what the same exit would pay if the vpAMM's rounding left the exercise
+    /// enough fiat, instead of reverting, so the caller's own minimum output is the protection against it; a
+    /// larger gap reverts. When idle USDC does not cover the payment, the venues pay the rest, and before each
+    /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can
+    /// use
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC

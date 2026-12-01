@@ -29,9 +29,9 @@ interface IERC7540Redeem {
     /// fulfilment
     /// @dev Caller must be owner or an operator of owner; an ERC-20 allowance is not enough. The controller
     /// receives the claim. The escrowed shares stay in supply and move with the NAV until the epoch is priced,
-    /// and the payout is not guaranteed to be above zero. Reverts while paused or for zero shares
+    /// and the payout is not guaranteed to be above zero. Reverts while paused or for zero shares.
     /// @param shares The shares to escrow, 18 dp
-    /// @param controller The account that receives the claim
+    /// @param controller The account that receives the claim. Must be nonzero and different from the vault.
     /// @param owner The account whose shares are escrowed
     /// @return requestId The epoch joined, never zero; every request in one epoch shares it
     function requestRedeem(uint256 shares, address controller, address owner) external returns (uint256 requestId);

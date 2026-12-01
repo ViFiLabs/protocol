@@ -1,148 +1,42 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ForkFixture} from "./ForkFixture.sol";
+import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
-import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
 
-/// @notice Canon's OTC routing (call 2026-09-23): the shared entry branches into the parked-book
-/// rows on a strict, direction-aware trigger, prices at the effective FMR, and never takes a
-/// parked book below its genesis-measured floor. No mode, no declaration, no Allocator-callable
-/// fill: the branch chooses.
-/// @dev The entries run inside a lock, so most tests drive them through a `TestSwapper` and read the
-/// books afterwards; the end-to-end test goes through the swapper's composed user route.
-contract OtcTest is ForkFixture {
-    MetaVifi internal meta;
-    ViFiFactory internal factory;
-    TestSwapper internal router;
-    ssAMMHook internal hook;
-    address internal rateSource;
-
-    uint256 internal constant GENESIS_FLOAT = 200_000e6;
-    uint256 internal constant PROVISION = 100_000e6;
-    uint256 internal constant BUFFER = 0.5e18;
-    uint256 internal constant PREMIUM = 66650670505745287797;
-    uint256 internal constant SSAMM_A = 1_000;
-    uint256 internal constant SSAMM_FEE = 0;
-    uint24 internal constant VPAMM_FEE = 0;
-    int24 internal constant VPAMM_TICK_SPACING = 60;
-
+/// @notice The OTC desk's routing: the shared entry branches into the parked-book rows when a door is open,
+/// prices at the core's own street and mint prices, and never takes a parked book below its genesis-measured
+/// floor. No mode, no declaration, no Allocator-callable fill: the branch chooses.
+/// @dev The entries run inside a lock, so most tests drive them through a `TestSwapper` and read the books
+/// afterwards; the end-to-end test goes through the swapper's composed user route. The fixture's currency has a
+/// 20 bps fee and a funded hub, and the first touch of every test's block is the call under test
+contract OtcTest is OtcDeskFixture {
     /// @dev The F25 arm, in WAD: the retention fraction the study recommends for the `Z_F` dial.
     uint256 internal constant FLOOR_F25 = 0.25e18;
 
-    /// @dev 30 bps, `Fees.t.sol`'s own rate for the entry-path cliff: the fixture's `GAMMA = 0`
-    /// is inert for a fee-cliff test by construction, so this currency registers at a live rate.
+    /// @dev 30 bps, `Fees.t.sol`'s own rate for the entry-path cliff.
     uint256 internal constant GAMMA_30BPS = 0.003e18;
 
-    bytes32 internal id;
-    address internal user = makeAddr("otcUser");
+    /// @dev A floor this close to the genesis level leaves the desk a book of about 0.1% of it to sell, far under
+    /// what the NAV cap allows, so the floor binds first.
+    uint256 internal constant FLOOR_NEAR_GENESIS = 0.999e18;
 
-    function setUp() public override {
-        super.setUp();
-        rateSource = _gateFor("NGN");
-        meta = _deployGovernedCore(RR_MAX);
-        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
-        meta.setVault(lp);
-        factory = _deployFactory(meta);
-        meta.setFactory(address(factory));
-        _deployKeeper(meta, factory);
-        _fillFloat(GENESIS_FLOAT);
-        id = _createCurrency("NGN", PROVISION, GAMMA, ALPHA_BPS);
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                          Fixture                           */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function _fillFloat(uint256 amount) internal {
-        fundUSDC(lp, amount);
-        vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(meta), amount);
-        meta.putFloat(amount);
-        vm.stopPrank();
-    }
-
-    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma, uint256 alphaBps)
-        internal
-        returns (bytes32)
-    {
-        hook = _deployHookFor(SSAMM_A);
-        return _admit(
-            ViFiFactory.CurrencyParams({
-                currencyName: currencyName,
-                rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
-                issuer: issuer,
-                provision: provision,
-                premium: PREMIUM,
-                buffer: BUFFER,
-                gamma: gamma,
-                alphaBps: alphaBps,
-                ssammA: SSAMM_A,
-                ssammFee: SSAMM_FEE,
-                ssammHook: address(hook),
-                varqHook: address(_deployVARQHookFor()),
-                vpammFee: VPAMM_FEE,
-                vpammTickSpacing: VPAMM_TICK_SPACING,
-                thetaMin: THETA_MIN
-            })
-        );
-    }
-
-    /// @dev The FMR the trigger compares: `O_R` from the entry's own source, plus the Allocator's
-    /// premium.
-    function _fmr(bytes32 ccy) internal view returns (uint256) {
-        return meta.currency(ccy).rateSource.rate(ccy) + meta.otc(ccy).premiumLimit;
-    }
-
-    /// @dev The `Z_F` floor level: `floorZF x genesis Z_F`, the level the fill may not cross.
-    function _floorZF(bytes32 ccy) internal view returns (uint256) {
-        DataTypes.Currency memory c = meta.currency(ccy);
-        return Math.mulDiv(meta.otc(ccy).floorZF, _genesisZF(ccy), 1e18);
-    }
-
-    /// @dev Genesis `Z_F`, recomputed the way the library does.
-    function _genesisZF(bytes32 ccy) internal view returns (uint256) {
-        DataTypes.Currency memory c = meta.currency(ccy);
-        return GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
-    }
-
-    /// @dev Funds the swapper and has it call an entry inside its lock: the swapper holds the
-    /// input leg, pays it through the callback, and is the caller the core sees.
-    function _asRouter(bytes32 ccy, uint256 amountIn, address to, bool forwardEntry) internal returns (uint256 out) {
-        if (forwardEntry) {
-            fundUSDC(address(router), amountIn);
-            out = router.expansion(ccy, amountIn, to);
-        } else {
-            deal(address(meta.currency(ccy).ft), address(router), amountIn);
-            out = router.contraction(ccy, amountIn, to);
-        }
-    }
+    /// @dev The differential fills' ceiling in USDC. A fill this small moves nav() by well under the desk's cap
+    /// even at an 8% gap between the street and mint prices, so the cap clips none of them.
+    uint256 internal constant DIFFERENTIAL_FILL = 100e6;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       The controls                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function test_setOtcPremiumLimit_refusesZeroAndRecords() public {
-        vm.expectRevert(MetaVifi.OtcPremiumNotPositive.selector);
-        meta.setOtcPremiumLimit(id, 0);
-
-        uint256 limit = 1e18;
-        vm.expectEmit(address(meta));
-        emit IOTCDesk.OtcPremiumLimitSet(id, limit);
-        meta.setOtcPremiumLimit(id, limit);
-        assertEq(meta.otc(id).premiumLimit, limit, "the premium is the Allocator's parameter");
-    }
 
     function test_setOtcFloors_refusesPastTheCapAndRecords() public {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.OtcFloorTooHigh.selector, 1e18 + 1, 1e18));
@@ -155,8 +49,8 @@ contract OtcTest is ForkFixture {
         assertEq(meta.otc(id).floorZR, FLOOR_F25, "the R dial");
     }
 
-    /// @dev The split of authority the owner's follow-up pinned: the premium is the Allocator's,
-    /// the floors are the Curator's, and each refuses the other's door.
+    /// @dev The split of authority the owner's follow-up pinned: the door prices are the Allocator's, the floors
+    /// are the Curator's, and each refuses the other's door.
     function test_gating_eachParameterRefusesTheOtherRole() public {
         address allocator = makeAddr("allocator");
         address curator = makeAddr("curator");
@@ -165,9 +59,9 @@ contract OtcTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setOtcPremiumLimit.selector)
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setOtcPrices.selector)
         );
-        meta.setOtcPremiumLimit(id, 1e18);
+        meta.setOtcPrices(id, 1e21, 1e21);
 
         vm.prank(allocator);
         vm.expectRevert(
@@ -175,11 +69,13 @@ contract OtcTest is ForkFixture {
         );
         meta.setOtcFloors(id, FLOOR_F25, 0);
 
+        uint256 s = _street(id);
         vm.prank(allocator);
-        meta.setOtcPremiumLimit(id, 1e18);
+        meta.setOtcPrices(id, s, s);
         vm.prank(curator);
         meta.setOtcFloors(id, FLOOR_F25, 0);
-        assertEq(meta.otc(id).premiumLimit, 1e18, "the Allocator's");
+        assertEq(meta.otc(id).pFwd, s, "the Allocator's forward price");
+        assertEq(meta.otc(id).pRev, s, "the Allocator's reverse price");
         assertEq(meta.otc(id).floorZF, FLOOR_F25, "the Curator's");
     }
 
@@ -187,47 +83,52 @@ contract OtcTest is ForkFixture {
     /*                    The forward branch                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `FMR > P_R` routes a USD-in request through the parked book: the fiat comes out of
-    /// `Z_F` at the FMR, no supply moves, and the pool is untouched.
-    function test_expansion_routesForwardAtTheFmrWhenAboveTheProtocolRate() public {
-        meta.setOtcPremiumLimit(id, 1e21); // far above P_R at genesis
-        uint256 p = _fmr(id);
-        assertGt(p, _pR(meta, id), "not vacuous: the trigger is crossed");
+    /// @dev An open forward door routes a USD-in request through the parked book: the fiat comes out of `Z_F` at
+    /// the clearing price, no supply moves, and the pool is untouched.
+    function test_expansion_routesForwardAtTheClearingPriceWhenTheDoorIsOpen() public {
+        _post(_street(id) / 2, 0);
+        uint256 p = _forwardClearing(id);
 
         uint256 zFBefore = meta.currency(id).zF;
+        uint256 hUBefore = meta.currency(id).hU;
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
-        uint256 escrowBefore = _escrow();
+        uint256 pRBefore = _pR(meta, id);
+        uint256 rhoBefore = _rho(meta, id);
 
         uint256 usdIn = 1_000e6;
-        uint256 expectedFiat = Math.mulDiv(usdIn * USDC_TO_WAD, p, 1e18); // gamma = 0
+        uint256 fee = Math.mulDiv(usdIn, GAMMA_20BPS, 1e18, Math.Rounding.Ceil);
+        uint256 expectedFiat = Math.mulDiv((usdIn - fee) * USDC_TO_WAD, p, 1e18);
         uint256 fiatOut = _asRouter(id, usdIn, user, true);
 
-        assertEq(fiatOut, expectedFiat, "the fill prices at the effective FMR, to the unit");
+        assertEq(fiatOut, expectedFiat, "the fill prices at the clearing price, to the unit");
         assertEq(IERC20(address(meta.currency(id).ft)).balanceOf(user), fiatOut, "and the user received it");
         assertEq(meta.currency(id).zF, zFBefore - fiatOut, "Z_F sold down by the fiat leg");
-        assertEq(meta.currency(id).hU, usdIn, "the net lands in the Hub at a zero fee");
-        assertEq(_escrow() - escrowBefore, usdIn, "E_U books the gross");
+        assertEq(meta.currency(id).hU - hUBefore, usdIn - fee, "the net lands in the Hub");
+        assertEq(meta.currency(id).qU, fee, "and the fee in the vault's book at alpha = 1");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "no issuance: the VARQ is untouched");
-        assertEq(_pR(meta, id), _pR(meta, id), "and the rate is unmoved");
+        assertEq(_pR(meta, id), pRBefore, "the protocol rate is unmoved");
+        assertEq(_rho(meta, id), rhoBefore, "and so is the pool price");
     }
 
-    /// @dev The floor binds the sell-down: a request past it partial-fills at the cap, and the rest
-    /// runs through ordinary expansion in the same call (D119). The whole input is taken, nothing
-    /// is refunded, and the floor holds.
+    /// @dev The floor binds the sell-down: a request past it partial-fills at the cap, and the rest runs through
+    /// ordinary expansion in the same call. The whole input is taken, nothing is refunded, and the floor holds.
     function test_forward_stopsAtTheGenesisFloorAndExpandsTheRest() public {
-        meta.setOtcPremiumLimit(id, 1e21);
-        meta.setOtcFloors(id, FLOOR_F25, 0);
+        _post(_street(id) / 2, 0);
+        meta.setOtcFloors(id, FLOOR_NEAR_GENESIS, 0);
 
         uint256 floorLevel = _floorZF(id);
-        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+        assertGt(floorLevel, 0, "not vacuous: the floor retains a real level");
 
         // The cap, mirrored from the PRE-fill book so the assertion is independent of the return
         // value: `(zF - floor)/((1-gamma)p)`, less the fee-floor slack.
-        uint256 p = _fmr(id);
-        uint256 backed = meta.currency(id).zF - floorLevel;
-        uint256 slack = p / 1e6;
-        backed = backed > slack ? backed - slack : 0;
-        uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - meta.currency(id).gamma) / USDC_TO_WAD;
+        uint256 p = _forwardClearing(id);
+        uint256 cap;
+        {
+            uint256 backed = meta.currency(id).zF - floorLevel;
+            uint256 slack = p / 1e6;
+            backed = backed > slack ? backed - slack : 0;
+            cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - meta.currency(id).gamma) / USDC_TO_WAD;
+        }
         assertGt(cap, 0, "the book above the floor can pay");
 
         uint256 request = cap + 1_000e6; // past the book, so the cap decides the OTC leg
@@ -236,17 +137,22 @@ contract OtcTest is ForkFixture {
         vm.recordLogs();
         uint256 fiatOut = router.expansion(id, request, user);
 
-        uint256 otcFiat = Math.mulDiv(cap * USDC_TO_WAD, p, 1e18);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
         bool seen;
+        uint256 otcFiat;
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
-                (, uint256 amountIn, uint256 filled, uint256 moved,) =
+                uint256 fmr;
+                uint256 amountIn;
+                uint256 filled;
+                uint256 moved;
+                (fmr, amountIn, filled, moved,) =
                     abi.decode(logs[i].data, (uint256, uint256, uint256, uint256, uint256));
                 assertEq(amountIn, request, "the event carries the whole request");
                 assertEq(filled, cap, "the cap sized the fill");
-                assertEq(moved, otcFiat, "at the FMR");
+                assertEq(fmr, p, "at the clearing price");
+                otcFiat = moved;
                 seen = true;
             }
         }
@@ -257,15 +163,14 @@ contract OtcTest is ForkFixture {
         assertGe(meta.currency(id).zF, floorLevel, "the floor held");
     }
 
-    /// @notice The forward fill's fee rounds UP, as the P1 entry path's does:
-    /// `fee = ceil(f.filled*gamma)` (`OtcLib.sol:204`), so a fill one unit under the old
-    /// floor's cliff (`ceilDiv(1e18, gamma)`, 334 micro-units at 30 bps) still pays one unit.
-    /// The SPL-Swap fee-to-zero class is closed on the parked-book path too.
+    /// @notice The forward fill's fee rounds UP, as the entry path's does: `fee = ceil(filled * gamma)`, so a
+    /// fill one unit under the old floor's cliff (`ceilDiv(1e18, gamma)`, 334 micro-units at 30 bps) still pays
+    /// one unit. The fee-to-zero class is closed on the parked-book path too.
     function test_forward_everyNonzeroFillPaysAtLeastOneUnit() public {
         rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT);
         bytes32 feeId = _createCurrency("NGNF", PROVISION, GAMMA_30BPS, ALPHA_BPS);
-        meta.setOtcPremiumLimit(feeId, 1e21); // far above P_R at genesis, so the trigger always fires
+        meta.setOtcPrices(feeId, _street(feeId) / 2, 0);
 
         uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
         assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "the floor would have charged nothing here");
@@ -281,33 +186,27 @@ contract OtcTest is ForkFixture {
         assertLt(meta.currency(feeId).zF, zFBefore, "Z_F sold down");
     }
 
-    /// @dev With no premium set there is no facility: the entry runs its normal path, which mints.
-    function test_expansion_fallsThroughWithoutAPremium() public {
+    /// @dev With no price set there is no facility: the entry runs its normal path, which mints.
+    function test_expansion_fallsThroughWithoutAPrice() public {
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
         uint256 out = _asRouter(id, 1_000e6, user, true);
 
         assertGt(out, 0, "the normal path served the request");
         assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and it minted: OTC did not route");
+        assertEq(meta.currency(id).hU, HUB, "the Hub took nothing");
     }
 
-    /// @dev The strict trigger: at equality the facility does not fill, and the normal path runs.
-    function test_expansion_fallsThroughAtEquality() public {
-        uint256 pRNow = _pR(meta, id);
-        // Pin the oracle so that `O_R + premium == P_R` exactly.
-        meta.setOtcPremiumLimit(id, 1e18);
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow - 1e18));
-        assertEq(_fmr(id), pRNow, "not vacuous: the comparison is exactly equal");
-
+    /// @dev A door price above the street price is shut, and the normal path runs.
+    function test_expansion_fallsThroughWhenThePriceIsAboveTheStreet() public {
+        _post(_street(id) + 1, 0);
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
         _asRouter(id, 1_000e6, user, true);
-        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "equality is not a fill: the normal path ran");
+        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "the normal path ran");
     }
 
-    /// @dev The premium is relative to a live O_R, so a stale rate is no trigger: the crossed forward
-    /// book stands aside and the normal path mints.
+    /// @dev A stale rate is no door: the open forward book stands aside and the normal path mints.
     function test_expansion_fallsThroughOnAStaleRate() public {
-        meta.setOtcPremiumLimit(id, 1e21);
-        assertGt(_fmr(id), _pR(meta, id), "not vacuous: the trigger would fire on a live rate");
+        _post(_street(id) / 2, 0);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(true));
 
         uint256 zFBefore = meta.currency(id).zF;
@@ -321,127 +220,234 @@ contract OtcTest is ForkFixture {
     /*                    The reverse branch                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `FMR < P_R` routes a fiat-in request the other way: the Hub pays USD, `Z_F` takes the
-    /// fiat, and the user's fiat leaves circulation without a burn.
-    function test_contraction_routesReverseWhenBelowTheProtocolRate() public {
-        meta.setOtcPremiumLimit(id, 1e18);
-        meta.pushToHub(id, 40_000e6);
-
-        // Push the comparison the other way by pinning the oracle low.
-        uint256 pRNow = _pR(meta, id);
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
-        uint256 p = _fmr(id);
-        assertLt(p, pRNow, "not vacuous: the mirror trigger is crossed");
+    /// @dev An open reverse door routes a fiat-in request the other way: the Hub pays USD at the street price, `Z_F`
+    /// takes the fiat, and the user's fiat leaves circulation without a burn.
+    function test_contraction_routesReverseWhenTheDoorIsOpen() public {
+        _post(0, _street(id) / 2);
 
         uint256 zFBefore = meta.currency(id).zF;
         uint256 hUBefore = meta.currency(id).hU;
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
-
         uint256 fiatIn = 1_000e18;
-        uint256 expectedUsd = Math.mulDiv(fiatIn, 1e18, p) / USDC_TO_WAD;
-        uint256 usdOut = _asRouter(id, fiatIn, user, false);
+        deal(address(meta.currency(id).ft), address(router), fiatIn);
+        uint256 p = _street(id);
+        uint256 gross = Math.mulDiv(fiatIn, 1e18, p) / USDC_TO_WAD;
+        uint256 fee = Math.mulDiv(gross, GAMMA_20BPS, 1e18, Math.Rounding.Ceil);
+        uint256 usdOut = router.contraction(id, fiatIn, user);
 
-        assertEq(usdOut, expectedUsd, "the reverse prices at the FMR, to the unit");
+        assertEq(usdOut, gross - fee, "the reverse prices at the street price, to the unit");
         assertEq(IERC20(Addresses.USDC).balanceOf(user), usdOut, "and the user received the USD");
         assertEq(meta.currency(id).zF, zFBefore + fiatIn, "the parked book took the fiat");
-        assertEq(meta.currency(id).hU, hUBefore - expectedUsd, "the Hub paid the gross");
+        assertEq(meta.currency(id).hU, hUBefore - gross, "the Hub paid the gross");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "the supply is unmoved");
     }
 
-    /// @dev The mirror of the stale forward case: the crossed reverse book stands aside and the
-    /// normal contraction burns. The parked book still takes the exit's leftover FT (D111), so the
-    /// check is that it did not take the fill.
+    /// @dev The mirror of the stale forward case: the open reverse book stands aside and the normal contraction
+    /// burns. The parked book still takes the exit's leftover FT, so the check is that it did not take the fill.
     function test_contraction_fallsThroughOnAStaleRate() public {
-        meta.setOtcPremiumLimit(id, 1e18);
-        meta.pushToHub(id, 40_000e6);
-        uint256 pRNow = _pR(meta, id);
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
-        assertLt(_fmr(id), pRNow, "not vacuous: the mirror trigger would fire on a live rate");
+        _post(0, _street(id) / 2);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(true));
 
         uint256 zFBefore = meta.currency(id).zF;
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
         uint256 fiatIn = 1_000e18;
         _asRouter(id, fiatIn, user, false);
-        assertLt(meta.currency(id).zF - zFBefore, fiatIn, "the parked book took no fill, only the D111 leftover");
-        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
+        assertLt(meta.currency(id).zF - zFBefore, fiatIn, "the parked book took no fill, only the leftover");
+        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore + fiatIn, "and the normal path burned");
+        assertEq(meta.currency(id).hU, HUB, "the Hub paid no fill");
+    }
+
+    /// @dev The desk does not fill while an accepted print waits, so it never fills at a rate a newer print is
+    /// about to replace. The print counts as pending until a poke commits it: at its deadline the gate already
+    /// serves it, and the desk still waits for the commit.
+    function test_expansion_fallsThroughWhileAPrintIsPending() public {
+        _post(_street(id) / 2, 0);
+        _bindTestWitness(id);
+        uint32 t = uint32(vm.getBlockTimestamp());
+        uint256 newRate = oracleGate.rate(id) * 9_900 / 10_000;
+        OracleZk(oracleGate.zk()).publishRate(id, _testRateProof(id, newRate, t));
+        assertTrue(oracleGate.isPending(id), "the print is pending");
+
+        _assertForwardFallsThrough();
+        vm.warp(uint256(t) + oracleGate.ACTIVATION_DELAY());
+        assertEq(oracleGate.rate(id), newRate, "at the deadline the gate serves the print");
+        assertTrue(oracleGate.isPending(id), "and it is still pending until a poke");
+        _assertForwardFallsThrough();
+
+        oracleGate.poke(id);
+        assertFalse(oracleGate.isPending(id));
+        _nextBlock();
+        _post(_street(id) / 2, 0);
+        uint256 zFBefore = meta.currency(id).zF;
+        _asRouter(id, 1_000e6, user, true);
+        assertLt(meta.currency(id).zF, zFBefore, "after the commit the desk fills again");
+    }
+
+    /// @dev A Curator reset waits in the same pending slot, so the desk stands aside for its whole delay and
+    /// after its deadline until a poke commits it.
+    function test_expansion_fallsThroughWhileAResetIsPending() public {
+        _post(_street(id) / 2, 0);
+        _bindTestWitness(id);
+        uint32 t = uint32(vm.getBlockTimestamp());
+        uint256 step = oracleGate.rate(id) * 13_000 / 10_000;
+        OracleZk(oracleGate.zk()).publishRate(id, _testRateProof(id, step, t));
+        assertFalse(oracleGate.isPending(id), "the band refuses the step");
+        uint256 snapshot = vm.snapshotState();
+        uint256 zFBefore = meta.currency(id).zF;
+        _asRouter(id, 1_000e6, user, true);
+        assertLt(meta.currency(id).zF, zFBefore, "control: with nothing pending the desk fills");
+        vm.revertToState(snapshot);
+
+        oracleGate.resetAnchor(id, step, step);
+        assertTrue(oracleGate.isPending(id), "the reset is pending");
+        _assertForwardFallsThrough();
+        vm.warp(uint256(t) + oracleGate.ACTIVATION_DELAY());
+        assertEq(oracleGate.rate(id), step, "at its deadline the gate serves the reset");
+        assertTrue(oracleGate.isPending(id), "and it is still pending until a poke");
+        _assertForwardFallsThrough();
+        oracleGate.poke(id);
+        assertFalse(oracleGate.isPending(id));
+        _nextBlock();
+        // the reset moved the oracle rate far above the protocol rate: the mint price is over the street price
+        // and the core is crossed, so the desk stays shut for that reason after the commit
+        assertGt(_mintPrice(id), _street(id), "crossed after the reset");
+    }
+
+    function test_contraction_fallsThroughWhileAPrintIsPending() public {
+        _post(0, _street(id) / 2);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isPending.selector), abi.encode(true));
+
+        uint256 hUBefore = meta.currency(id).hU;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e18, user, false);
+        assertEq(meta.currency(id).hU, hUBefore, "the Hub paid no fill");
+        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore + 1_000e18, "and the normal path burned");
+    }
+
+    /// @dev Both exact-output doors read the same rate as the exact-input fills, so both stand aside too.
+    function test_exactOut_fallsThroughWhileAPrintIsPending() public {
+        _post(_street(id) / 2, _street(id) / 2);
+        fundUSDC(address(router), 20_000e6);
+        uint256 hUBefore = meta.currency(id).hU;
+        uint256 snapshot = vm.snapshotState();
+        router.expand(id, int256(100e18), user);
+        assertGt(meta.currency(id).hU, hUBefore, "control: with no print pending the forward door fills");
+        vm.revertToState(snapshot);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isPending.selector), abi.encode(true));
+        router.expand(id, int256(100e18), user);
+        assertEq(meta.currency(id).hU, hUBefore, "the forward exact-output door booked no fill into the Hub");
+        vm.clearMockedCalls();
+
+        deal(address(meta.currency(id).ft), address(router), 100_000e18);
+        hUBefore = meta.currency(id).hU;
+        snapshot = vm.snapshotState();
+        router.contract_(id, int256(10e6), user);
+        assertLt(meta.currency(id).hU, hUBefore, "control: with no print pending the reverse door fills");
+        vm.revertToState(snapshot);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isPending.selector), abi.encode(true));
+        router.contract_(id, int256(10e6), user);
+        assertEq(meta.currency(id).hU, hUBefore, "the reverse exact-output door stands aside");
+    }
+
+    function _assertForwardFallsThrough() internal {
+        uint256 zFBefore = meta.currency(id).zF;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e6, user, true);
+        assertEq(meta.currency(id).zF, zFBefore, "the parked book is untouched");
+        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path minted");
     }
 
     /// @notice The reverse fill's fee rounds UP too: `OtcLib._bookReverse` derives
-    /// `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD` (`OtcLib.sol:304`) and then charges
-    /// `fee = ceil(gross*gamma)` (`:305`), so a gross under the old floor's cliff still pays one
-    /// unit.
-    /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly and the
-    /// fee is the only rounding: the same 334-unit cliff the entry and forward-fill tests pin.
+    /// `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD` and then charges `fee = ceil(gross * gamma)`, so a
+    /// gross under the old floor's cliff still pays one unit.
     function test_reverse_everyNonzeroFillPaysAtLeastOneUnit() public {
         rateSource = _gateFor("NGNF2"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT); // a second currency draws its own provision from A_U
         bytes32 feeId = _createCurrency("NGNF2", PROVISION, GAMMA_30BPS, ALPHA_BPS);
-        meta.setOtcPremiumLimit(feeId, 1e18);
         _fillFloat(GENESIS_FLOAT); // and pushToHub draws from A_U too; keep it funded
-        meta.pushToHub(feeId, 1_000e6); // ample cash at p = 1e18: the Hub's cap never binds below
-
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(0));
-        uint256 p = _fmr(feeId);
-        assertEq(p, 1e18, "priced at parity: gross = filled / 1e12 exactly, no rounding at the mulDiv step");
-        assertLt(p, _pR(meta, feeId), "not vacuous: the mirror trigger is crossed");
+        meta.pushToHub(feeId, 1_000e6);
+        meta.setOtcPrices(feeId, 0, _street(feeId) / 2);
 
         uint256 grossCliff = Math.ceilDiv(1e18, GAMMA_30BPS);
         assertEq(grossCliff, 334, "the same 334 micro-units cliff as the entry and forward-fill paths");
-        uint256 filledAtCliff = grossCliff * USDC_TO_WAD;
+        // a fiat amount worth about one raw unit under the cliff at the street price, so the gross is just under it
+        uint256 p = _street(feeId);
+        uint256 fiatIn = Math.mulDiv(grossCliff - 1, p, 1e6);
+        deal(address(meta.currency(feeId).ft), address(router), fiatIn);
+        uint256 gross = Math.mulDiv(fiatIn, 1e18, p) / USDC_TO_WAD;
+        assertEq(Math.mulDiv(gross, GAMMA_30BPS, 1e18), 0, "not vacuous: the floor would have charged nothing");
+        assertGt(gross, 0, "and the gross is a real amount");
 
-        // Under the old cliff: the fill takes Z_F up, and the Hub's cash pays out less one unit of fee.
         uint256 zFBefore = meta.currency(feeId).zF;
         uint256 hUBefore = meta.currency(feeId).hU;
-        uint256 usdOut = _asRouter(feeId, filledAtCliff - USDC_TO_WAD, user, false);
-        assertEq(usdOut, grossCliff - 2, "the gross less its one-unit fee");
+        uint256 usdOut = router.contraction(feeId, fiatIn, user);
+        assertEq(usdOut, gross - 1, "the gross less its one-unit fee");
         assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, 1, "the two buckets took one unit");
-        assertEq(meta.currency(feeId).zF - zFBefore, filledAtCliff - USDC_TO_WAD, "Z_F took the whole fiat leg");
-        assertEq(hUBefore - meta.currency(feeId).hU, grossCliff - 1, "and the Hub paid the gross");
+        assertEq(meta.currency(feeId).zF - zFBefore, fiatIn, "Z_F took the whole fiat leg");
+        assertEq(hUBefore - meta.currency(feeId).hU, gross, "and the Hub paid the gross");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Differential oracle                     */
     /*.•°:°.´+˚.*°.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
 
-    /// @notice Differential oracle for `OtcLib`'s exact-in fills
-    /// (`test/differential/otc_fill.py`): an independent Python replica of
-    /// `_tryForward`/`_bookForward`, `_tryReverse`/`_bookReverse` and
-    /// `CoreLib.splitFee`/`pR`, on exact integer arithmetic (every quantity here is a floor of
-    /// an integer ratio, never an irrational root). Drives REAL fills through a fresh
-    /// fee-bearing currency over a small grid of premium/floor/size corners and checks the
-    /// resulting ledger deltas against the reference.
-    /// @dev EVERY FILL IS SIZED TO LAND FULLY INSIDE THE OTC BOOK: `usdIn`/`fiatIn` is chosen as
-    /// a fraction of the CURRENT cap, read fresh before each fill. A fill past the cap blends
-    /// into ordinary expansion/contraction (minting or burning), which this reference does not
-    /// model, and a blended fill's ledger deltas would not isolate `OtcLib`'s own arithmetic
-    /// from the mint/burn path's.
+    /// @notice Differential oracle for `OtcLib`'s exact-in fills (`test/differential/otc_fill.py`): an
+    /// independent Python replica of the fill sizing and booking and of `CoreLib.splitFee`, on exact integer
+    /// arithmetic. Drives REAL fills through a fresh fee-bearing currency over a small grid of state and floor
+    /// corners and checks the resulting ledger deltas against the reference.
+    /// @dev The reference takes the clearing price as a premium over a zero rate, with the protocol rate set so
+    /// its own trigger is always crossed. The price rules are checked by `OtcPricing.t.sol`; this checks what
+    /// a fill does with a price.
+    /// @dev EVERY FILL IS SIZED TO LAND FULLY INSIDE THE OTC BOOK: `usdIn`/`fiatIn` is chosen as a fraction of the
+    /// CURRENT cap, read fresh before each fill, and held under DIFFERENTIAL_FILL so the NAV cap leaves it whole.
+    /// A fill past either cap blends into ordinary expansion or contraction, which this reference does not model.
     function test_differential_forwardAndReverseFillsMatchTheReference() public {
         rateSource = _gateFor("NGND");
         _fillFloat(GENESIS_FLOAT);
         bytes32 id2 = _createCurrency("NGND", PROVISION, GAMMA_30BPS, 6_000);
+        meta.pushToHub(id2, 50_000e6);
 
-        uint256[3] memory premiumLimits = [uint256(1e18), 5e17, 2e20];
+        // the strengthening, in bps of the protocol rate, and the floor of each forward corner
+        uint256[3] memory strengths = [uint256(0), 300, 800];
         uint256[3] memory floorZFs = [uint256(0.25e18), 0, 0.9e18];
-        for (uint256 i = 0; i < premiumLimits.length; i++) {
-            meta.setOtcPremiumLimit(id2, premiumLimits[i]);
+        for (uint256 i = 0; i < strengths.length; i++) {
+            uint256 snap = vm.snapshotState();
+            if (strengths[i] != 0) _mockRateBelow(id2, strengths[i]);
+            meta.setOtcPrices(id2, _street(id2) / 2, 0);
             meta.setOtcFloors(id2, floorZFs[i], 0);
-            _assertForwardMatchesReference(id2, premiumLimits[i], floorZFs[i]);
+            _assertForwardMatchesReference(id2, floorZFs[i]);
+            vm.revertToState(snap);
+            vm.clearMockedCalls();
         }
 
-        meta.pushToHub(id2, 50_000e6);
-        uint256[2] memory reversePremiumLimits = [uint256(1e18), 5e17];
-        for (uint256 i = 0; i < reversePremiumLimits.length; i++) {
-            meta.setOtcPremiumLimit(id2, reversePremiumLimits[i]);
-            _assertReverseMatchesReference(id2, reversePremiumLimits[i]);
+        uint256[2] memory pushes = [uint256(0), 400e6]; // the street price at the start, and after a small mint
+        for (uint256 i = 0; i < pushes.length; i++) {
+            uint256 snap = vm.snapshotState();
+            if (pushes[i] != 0) {
+                fundUSDC(address(router), pushes[i]);
+                router.expansion(id2, pushes[i], address(router));
+                _nextBlock();
+            }
+            meta.setOtcPrices(id2, 0, _street(id2) / 2);
+            _assertReverseMatchesReference(id2);
+            vm.revertToState(snap);
         }
     }
 
-    /// @dev One forward corner: reads the CURRENT state, sizes `usdIn` to a safe fraction of the
-    /// cap that state implies, asks the reference what it expects, drives the real fill, and
-    /// checks the ledger deltas against it.
-    function _assertForwardMatchesReference(bytes32 ccy, uint256 premiumLimit, uint256 floorZFWad) internal {
-        (uint256 usdIn, uint256[6] memory want) = _setupForward(ccy, premiumLimit, floorZFWad);
+    /// @dev The oracle prints bps below the protocol rate, which puts the mint price under the street price
+    function _mockRateBelow(bytes32 ccy, uint256 bps) internal {
+        vm.mockCall(
+            rateSource,
+            abi.encodeWithSelector(IRateSource.rate.selector),
+            abi.encode(Math.mulDiv(_pR(meta, ccy), 10_000 - bps, 10_000))
+        );
+    }
+
+    /// @dev One forward corner: reads the CURRENT state, sizes `usdIn` to a safe fraction of the cap that state
+    /// implies, asks the reference what it expects, drives the real fill, and checks the ledger deltas
+    function _assertForwardMatchesReference(bytes32 ccy, uint256 floorZFWad) internal {
+        uint256 p = _forwardClearing(ccy);
+        (uint256 usdIn, uint256[6] memory want) = _setupForward(ccy, p, floorZFWad);
         if (usdIn == 0) return; // this corner left no room to fill; skip rather than assert a vacuous zero
 
         DataTypes.Currency memory c = meta.currency(ccy);
@@ -459,29 +465,21 @@ contract OtcTest is ForkFixture {
         assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
     }
 
-    /// @dev Sizes `usdIn` and runs the FFI reference for one forward corner, split out of
-    /// `_assertForwardMatchesReference` purely to keep its local count under the stack-too-deep
-    /// ceiling `forge coverage` hits with `viaIR` off (coverage.yml disables it for accurate line
-    /// reports). Returns `usdIn == 0` for a corner with no room to fill; `want` is then unset and
-    /// must not be read.
-    function _setupForward(bytes32 ccy, uint256 premiumLimit, uint256 floorZFWad)
+    /// @dev Sizes `usdIn` and runs the FFI reference for one forward corner. Returns `usdIn == 0` for a corner
+    /// with no room to fill; `want` is then unset and must not be read.
+    function _setupForward(bytes32 ccy, uint256 p, uint256 floorZFWad)
         internal
         returns (uint256 usdIn, uint256[6] memory want)
     {
         DataTypes.Currency memory c = meta.currency(ccy);
-        uint256 rate = c.rateSource.rate(ccy);
-        uint256 pRNow = _pR(meta, ccy);
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
-        uint256 p = rate + premiumLimit;
 
         {
-            // Scoped so these stack-too-deep-under-no-viaIR locals free their slots before the
-            // 13-argument FFI call below (coverage.yml disables viaIR for accurate line reports).
             uint256 floorLevel = Math.mulDiv(floorZFWad, _genesisZF(ccy), 1e18);
             uint256 held = floorLevel + p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
             uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
-            usdIn = cap / 10;
+            usdIn = cap / 10 < DIFFERENTIAL_FILL ? cap / 10 : DIFFERENTIAL_FILL;
         }
         if (usdIn == 0) return (0, want);
 
@@ -494,9 +492,7 @@ contract OtcTest is ForkFixture {
                 floorZFWad: floorZFWad,
                 zF: c.zF,
                 gamma: c.gamma,
-                premiumLimit: premiumLimit,
-                rate: rate,
-                pRNow: pRNow,
+                price: p,
                 amountWad: usdIn,
                 totalShares: totalShares,
                 alphaBps: c.alphaBps
@@ -506,11 +502,9 @@ contract OtcTest is ForkFixture {
         assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
     }
 
-    /// @dev One reverse corner, the mirror of `_assertForwardMatchesReference`: prices the
-    /// trigger low enough to cross (`setOtcPremiumLimit` plus a pinned oracle read), sizes
-    /// `fiatIn` to a safe fraction of the Hub's cap, and checks the same four ledger deltas.
-    function _assertReverseMatchesReference(bytes32 ccy, uint256 premiumLimit) internal {
-        (uint256 fiatIn, uint256[6] memory want) = _setupReverse(ccy, premiumLimit);
+    /// @dev One reverse corner, the mirror of `_assertForwardMatchesReference`
+    function _assertReverseMatchesReference(bytes32 ccy) internal {
+        (uint256 fiatIn, uint256[6] memory want) = _setupReverse(ccy);
         if (fiatIn == 0) return;
 
         DataTypes.Currency memory c = meta.currency(ccy);
@@ -523,44 +517,33 @@ contract OtcTest is ForkFixture {
         DataTypes.Currency memory c2 = meta.currency(ccy);
         assertEq(usdcOut, want[4], "usdcOut matches the reference");
         assertEq(c2.zF - zFBefore, fiatIn, "Z_F rose by exactly the fiat taken");
-        // H_U falls by the gross USDC (filled priced down from WAD fiat, not filled itself,
-        // which is a different denomination): gross = usdcOut + fee, both already USDC-scale.
+        // H_U falls by the gross USDC: gross = usdcOut + fee, both already USDC-scale.
         assertEq(hUBefore - c2.hU, want[4] + want[1], "H_U fell by the gross, usdcOut + fee");
         assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
         assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
     }
 
-    /// @dev Sizes `fiatIn` and runs the FFI reference for one reverse corner, split out of
-    /// `_assertReverseMatchesReference` purely to keep its local count under the stack-too-deep
-    /// ceiling `forge coverage` hits with `viaIR` off (coverage.yml disables it for accurate line
-    /// reports). Returns `fiatIn == 0` for a corner with no room to fill; `want` is then unset
-    /// and must not be read.
-    function _setupReverse(bytes32 ccy, uint256 premiumLimit)
-        internal
-        returns (uint256 fiatIn, uint256[6] memory want)
-    {
+    /// @dev Sizes `fiatIn` and runs the FFI reference for one reverse corner. Returns `fiatIn == 0` for a corner
+    /// with no room to fill; `want` is then unset and must not be read.
+    function _setupReverse(bytes32 ccy) internal returns (uint256 fiatIn, uint256[6] memory want) {
         DataTypes.Currency memory c = meta.currency(ccy);
-        uint256 pRNow = _pR(meta, ccy);
-        // Pin the oracle low enough that the mirror trigger crosses regardless of premiumLimit.
-        uint256 rate = pRNow / 2;
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
 
-        uint256 p = rate + premiumLimit;
-        uint256 cap = Math.mulDiv(p, c.hU, 1e6);
-        fiatIn = cap / 10;
+        fiatIn = Math.mulDiv(_street(ccy), c.hU, 1e6) / 10;
+        uint256 ceiling = Math.mulDiv(_street(ccy), DIFFERENTIAL_FILL, 1e6);
+        if (fiatIn > ceiling) fiatIn = ceiling;
         if (fiatIn == 0) return (0, want);
+        uint256 p = _street(ccy);
 
-        want = _referenceReverse(c.hU, c.gamma, premiumLimit, rate, pRNow, fiatIn, totalShares, c.alphaBps);
+        want = _referenceReverse(c.hU, c.gamma, p, fiatIn, totalShares, c.alphaBps);
         assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this fiatIn");
         assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
     }
 
-    /// @dev Shared shape for `_referenceForward` and `_referenceForwardExactOut`'s FFI
-    /// arguments, passed by reference (one memory pointer) rather than 13 scalar parameters so
-    /// the call site stays under the stack-too-deep ceiling `forge coverage` hits with `viaIR`
-    /// off (coverage.yml disables it for accurate line reports). `amountWad` is `usdIn` for a
-    /// forward fill, `ftOutTarget` for a forward exact-out fill.
+    /// @dev Shared shape for `_referenceForward` and `_referenceForwardExactOut`'s FFI arguments, passed by
+    /// reference (one memory pointer) rather than 13 scalar parameters so the call site stays under the
+    /// stack-too-deep ceiling `forge coverage` hits with `viaIR` off. `amountWad` is `usdIn` for a forward fill,
+    /// `ftOutTarget` for a forward exact-out fill. The reference clears at `price`, WAD
     struct OtcReferenceParams {
         uint256 provisionWad;
         uint256 oR;
@@ -569,9 +552,7 @@ contract OtcTest is ForkFixture {
         uint256 floorZFWad;
         uint256 zF;
         uint256 gamma;
-        uint256 premiumLimit;
-        uint256 rate;
-        uint256 pRNow;
+        uint256 price;
         uint256 amountWad;
         uint256 totalShares;
         uint256 alphaBps;
@@ -579,7 +560,7 @@ contract OtcTest is ForkFixture {
 
     /// @dev The forward reference over FFI, ABI-decoded as the six words it prints.
     function _referenceForward(OtcReferenceParams memory p) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](17);
+        string[] memory inputs = new string[](14);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "forward";
@@ -590,13 +571,10 @@ contract OtcTest is ForkFixture {
         inputs[7] = vm.toString(p.floorZFWad);
         inputs[8] = vm.toString(p.zF);
         inputs[9] = vm.toString(p.gamma);
-        inputs[10] = vm.toString(p.premiumLimit);
-        inputs[11] = vm.toString(p.rate);
-        inputs[12] = vm.toString(p.pRNow);
-        inputs[13] = vm.toString(uint256(0)); // isStale: always live in this grid
-        inputs[14] = vm.toString(p.amountWad);
-        inputs[15] = vm.toString(p.totalShares);
-        inputs[16] = vm.toString(p.alphaBps);
+        inputs[10] = vm.toString(p.price);
+        inputs[11] = vm.toString(p.amountWad);
+        inputs[12] = vm.toString(p.totalShares);
+        inputs[13] = vm.toString(p.alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
@@ -604,48 +582,41 @@ contract OtcTest is ForkFixture {
     function _referenceReverse(
         uint256 hU,
         uint256 gamma,
-        uint256 premiumLimit,
-        uint256 rate,
-        uint256 pRNow,
+        uint256 price,
         uint256 fiatIn,
         uint256 totalShares,
         uint256 alphaBps
     ) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](12);
+        string[] memory inputs = new string[](9);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "reverse";
         inputs[3] = vm.toString(hU);
         inputs[4] = vm.toString(gamma);
-        inputs[5] = vm.toString(premiumLimit);
-        inputs[6] = vm.toString(rate);
-        inputs[7] = vm.toString(pRNow);
-        inputs[8] = vm.toString(uint256(0)); // isStale: always live in this grid
-        inputs[9] = vm.toString(fiatIn);
-        inputs[10] = vm.toString(totalShares);
-        inputs[11] = vm.toString(alphaBps);
+        inputs[5] = vm.toString(price);
+        inputs[6] = vm.toString(fiatIn);
+        inputs[7] = vm.toString(totalShares);
+        inputs[8] = vm.toString(alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
-    /// @notice Differential oracle for the forward EXACT-OUT door,
-    /// `OtcLib.tryForwardExactOut`: a thin wrapper that grosses a target `ftOut` up into the
-    /// `usdIn` the exact-in fill above needs (`VARQMath.grossUp`, two ceiling steps so the fill
-    /// never undershoots), then refunds any ceiling overshoot back to `Z_F` rather than handing
-    /// it to the caller. Driven through `TestSwapper.expand`'s positive `amountSpecified`, which
-    /// already routes this currency's VARQ pool through `VARQLib.forward`'s own sign branch --
-    /// the same door a live user's exact-out expansion takes.
-    /// @dev SIZED SO THE OTC LEG ALONE COVERS THE WHOLE TARGET: `ftOutTarget` is priced off a
-    /// small fraction of the exact-in cap, well under what the ceiling-grossed `usdIn` the door
-    /// computes can cover, so `rest == 0` and the swap settles inside this one fill -- the same
-    /// discipline the exact-in grid uses, for the same reason.
+    /// @notice Differential oracle for the forward EXACT-OUT door, `OtcLib.tryForwardExactOut`: a thin wrapper
+    /// that grosses a target `ftOut` up into the `usdIn` the exact-in fill above needs (`VARQMath.grossUp`, two
+    /// ceiling steps so the fill never undershoots), then refunds any ceiling overshoot back to `Z_F` rather than
+    /// handing it to the caller. Driven through `TestSwapper.expand`'s positive `amountSpecified`, which already
+    /// routes this currency's VARQ pool through `VARQLib.forward`'s own sign branch.
+    /// @dev SIZED SO THE OTC LEG ALONE COVERS THE WHOLE TARGET: `ftOutTarget` is priced off a small fraction of the
+    /// exact-in cap, well under what the ceiling-grossed `usdIn` the door computes can cover, so `rest == 0` and
+    /// the swap settles inside this one fill.
     function test_differential_forwardExactOutMatchesTheReference() public {
         rateSource = _gateFor("NGND3");
         _fillFloat(GENESIS_FLOAT);
         bytes32 id3 = _createCurrency("NGND3", PROVISION, GAMMA_30BPS, 6_000);
-        meta.setOtcPremiumLimit(id3, 1e18);
+        meta.setOtcPrices(id3, _street(id3) / 2, 0);
         meta.setOtcFloors(id3, 0.25e18, 0);
 
-        (uint256 ftOutTarget, uint256 cap, uint256[6] memory want) = _setupForwardExactOut(id3);
+        uint256 p = _forwardClearing(id3);
+        (uint256 ftOutTarget, uint256 cap, uint256[6] memory want) = _setupForwardExactOut(id3, p);
 
         DataTypes.Currency memory c = meta.currency(id3);
         fundUSDC(address(router), cap); // ample: exact-out pays what the swap ends up owing
@@ -664,22 +635,15 @@ contract OtcTest is ForkFixture {
         assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
     }
 
-    /// @dev Sizes the exact-out target and runs the FFI reference, split out of the test above
-    /// purely to keep its local count under the stack-too-deep ceiling `forge coverage` hits
-    /// with `viaIR` off (coverage.yml disables it for accurate line reports).
-    function _setupForwardExactOut(bytes32 id3)
+    /// @dev Sizes the exact-out target and runs the FFI reference
+    function _setupForwardExactOut(bytes32 id3, uint256 p)
         internal
         returns (uint256 ftOutTarget, uint256 cap, uint256[6] memory want)
     {
         DataTypes.Currency memory c = meta.currency(id3);
-        uint256 rate = c.rateSource.rate(id3);
-        uint256 pRNow = _pR(meta, id3);
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
-        uint256 p = rate + 1e18;
 
         {
-            // Scoped so these stack-too-deep-under-no-viaIR locals free their slots before the
-            // 13-argument FFI call below (coverage.yml disables viaIR for accurate line reports).
             uint256 floorLevel = Math.mulDiv(0.25e18, _genesisZF(id3), 1e18);
             uint256 held = floorLevel + p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
@@ -699,9 +663,7 @@ contract OtcTest is ForkFixture {
                 floorZFWad: 0.25e18,
                 zF: c.zF,
                 gamma: c.gamma,
-                premiumLimit: 1e18,
-                rate: rate,
-                pRNow: pRNow,
+                price: p,
                 amountWad: ftOutTarget,
                 totalShares: totalShares,
                 alphaBps: c.alphaBps
@@ -714,7 +676,7 @@ contract OtcTest is ForkFixture {
 
     /// @dev The forward-exact-out reference over FFI, ABI-decoded as the six words it prints.
     function _referenceForwardExactOut(OtcReferenceParams memory p) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](17);
+        string[] memory inputs = new string[](14);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "forward_exact_out";
@@ -725,49 +687,37 @@ contract OtcTest is ForkFixture {
         inputs[7] = vm.toString(p.floorZFWad);
         inputs[8] = vm.toString(p.zF);
         inputs[9] = vm.toString(p.gamma);
-        inputs[10] = vm.toString(p.premiumLimit);
-        inputs[11] = vm.toString(p.rate);
-        inputs[12] = vm.toString(p.pRNow);
-        inputs[13] = vm.toString(uint256(0)); // isStale: always live
-        inputs[14] = vm.toString(p.amountWad);
-        inputs[15] = vm.toString(p.totalShares);
-        inputs[16] = vm.toString(p.alphaBps);
+        inputs[10] = vm.toString(p.price);
+        inputs[11] = vm.toString(p.amountWad);
+        inputs[12] = vm.toString(p.totalShares);
+        inputs[13] = vm.toString(p.alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
-    /// @notice Differential oracle for the reverse EXACT-OUT door, `OtcLib.tryReverseExactOut`:
-    /// the mirror of the forward one, grossing a target `usdcOut` up into the `fiatIn` the
-    /// exact-in fill needs and refunding any ceiling overshoot to `H_U`. Driven through
-    /// `TestSwapper.contract_`'s positive `amountSpecified`, the same door a live user's
-    /// exact-out contraction takes.
+    /// @notice Differential oracle for the reverse EXACT-OUT door, `OtcLib.tryReverseExactOut`: the mirror of the
+    /// forward one, grossing a target `usdcOut` up into the `fiatIn` the exact-in fill needs and refunding any
+    /// ceiling overshoot to `H_U`. Driven through `TestSwapper.contract_`'s positive `amountSpecified`, the same
+    /// door a live user's exact-out contraction takes.
     function test_differential_reverseExactOutMatchesTheReference() public {
         rateSource = _gateFor("NGND4");
         _fillFloat(GENESIS_FLOAT);
         bytes32 id4 = _createCurrency("NGND4", PROVISION, GAMMA_30BPS, 6_000);
-        meta.setOtcPremiumLimit(id4, 1e18);
         _fillFloat(GENESIS_FLOAT);
         meta.pushToHub(id4, 1_000e6);
+        meta.setOtcPrices(id4, 0, _street(id4) / 2);
 
         DataTypes.Currency memory c = meta.currency(id4);
-        uint256 pRNow = _pR(meta, id4);
-        uint256 rate = pRNow / 2; // pins the mirror trigger crossed regardless of premiumLimit
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
-
-        // A safe fraction of H_U itself, not of the exact-in `fiatIn` cap: `_tryReverse`'s cap
-        // formula (`mulDiv(p, hU, 1e6)`) bounds `fiatIn`, a FIAT-WAD quantity, not `usdcOut`,
-        // which is roughly `fiatIn / p` smaller. `_tryReverse`'s own cap exists precisely to
-        // keep `gross <= hU`, so staying well under `hU` here is the correct, much smaller bound.
         uint256 usdcOutTarget = c.hU / 20;
         assertGt(usdcOutTarget, 0, "not vacuous: the fixture's cap leaves room for a real target");
 
-        uint256[6] memory want =
-            _referenceReverseExactOut(c.hU, c.gamma, 1e18, rate, pRNow, usdcOutTarget, totalShares, c.alphaBps);
+        deal(address(c.ft), address(router), c.ft.totalSupply()); // ample: pays what the swap owes
+        uint256 p = _street(id4);
+        uint256[6] memory want = _referenceReverseExactOut(c.hU, c.gamma, p, usdcOutTarget, totalShares, c.alphaBps);
         assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this usdcOut");
         assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
         assertEq(want[4], usdcOutTarget, "not vacuous: the reference predicts the OTC leg alone meets the target");
 
-        deal(address(c.ft), address(router), c.ft.totalSupply()); // ample: pays what the swap owes
         uint256 zFBefore = c.zF;
         uint256 hUBefore = c.hU;
         uint256 qUBefore = c.qU;
@@ -789,26 +739,21 @@ contract OtcTest is ForkFixture {
     function _referenceReverseExactOut(
         uint256 hU,
         uint256 gamma,
-        uint256 premiumLimit,
-        uint256 rate,
-        uint256 pRNow,
+        uint256 price,
         uint256 usdcOutTarget,
         uint256 totalShares,
         uint256 alphaBps
     ) internal returns (uint256[6] memory out) {
-        string[] memory inputs = new string[](12);
+        string[] memory inputs = new string[](9);
         inputs[0] = "python3";
         inputs[1] = "test/differential/otc_fill.py";
         inputs[2] = "reverse_exact_out";
         inputs[3] = vm.toString(hU);
         inputs[4] = vm.toString(gamma);
-        inputs[5] = vm.toString(premiumLimit);
-        inputs[6] = vm.toString(rate);
-        inputs[7] = vm.toString(pRNow);
-        inputs[8] = vm.toString(uint256(0)); // isStale: always live
-        inputs[9] = vm.toString(usdcOutTarget);
-        inputs[10] = vm.toString(totalShares);
-        inputs[11] = vm.toString(alphaBps);
+        inputs[5] = vm.toString(price);
+        inputs[6] = vm.toString(usdcOutTarget);
+        inputs[7] = vm.toString(totalShares);
+        inputs[8] = vm.toString(alphaBps);
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
@@ -816,10 +761,10 @@ contract OtcTest is ForkFixture {
     /*                    The shared user entry                   */
     /*.•°:°.´+˚.*.•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
 
-    /// @dev PERMISSIONLESS AND AUTOMATIC: a plain user calls the ordinary route and the core routes
-    /// the flow through OTC on its own. The user never learns which door served them.
+    /// @dev PERMISSIONLESS AND AUTOMATIC: a plain user calls the ordinary route and the core routes the flow
+    /// through OTC on its own. The user never learns which door served them.
     function test_userRoute_isServedByOtcWithoutChoosingIt() public {
-        meta.setOtcPremiumLimit(id, 1e21);
+        _post(_street(id) / 2, 0);
 
         uint256 usdIn = 5e6;
         fundUSDC(user, usdIn);
@@ -842,10 +787,5 @@ contract OtcTest is ForkFixture {
             }
         }
         assertTrue(otc, "the core chose the OTC branch for a permissionless user route");
-    }
-
-    function _escrow() internal view returns (uint256) {
-        DataTypes.Currency memory c = meta.currency(id);
-        return c.sU + c.hU + c.qU + c.bU;
     }
 }

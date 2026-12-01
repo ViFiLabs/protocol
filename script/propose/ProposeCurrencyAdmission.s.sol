@@ -40,14 +40,13 @@ contract ProposeCurrencyAdmission is ScriptUtils {
     function run(
         address keeper,
         string memory currencyConfigPath,
-        address gate,
         address ssammHook,
         address varqHook,
         uint256 ssammSalt,
         uint256 varqSalt,
         string memory sourceCommit
     ) external returns (SafeBatch.Call[] memory calls) {
-        Context memory c = _context(keeper, currencyConfigPath, gate);
+        Context memory c = _context(keeper, currencyConfigPath);
         c.params.ssammHook = ssammHook;
         c.params.varqHook = varqHook;
         _checkPrerequisites(c, ssammSalt, varqSalt);
@@ -69,19 +68,18 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         console.log("import it in Safe{Wallet} > Transaction Builder, as %s", c.curator);
     }
 
-    function _context(address keeper, string memory path, address gate) internal view returns (Context memory c) {
+    function _context(address keeper, string memory path) internal view returns (Context memory c) {
         _requireCode(keeper, "keeper");
-        _requireCode(gate, "oracle gate");
         c.keeper = VifiKeeper(keeper);
         c.core = c.keeper.metaVifi();
         c.governance = VifiGovernance(c.core.governance());
-        c.gate = OracleGate(gate);
-        _requireCode(c.gate.zk(), "oracle zk");
         c.curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
         c.toml = _currencyConfig(path);
         c.oracle = Deploy.resolveZkOracle(c.toml);
         (, c.request) = Deploy.resolveProofRequest(c.toml);
-        c.params = Deploy.resolveCurrency(c.toml, block.chainid, gate, address(0), address(0));
+        c.params = Deploy.resolveAdmissionCurrency(c.toml, block.chainid, c.core, address(0), address(0));
+        c.gate = OracleGate(c.params.rateSource);
+        _requireCode(c.gate.zk(), "oracle zk");
         _requireCode(c.params.rwaFiat, "rwa");
         c.seed = Deploy.seedAmountAtGenesis(c.toml, block.chainid);
     }

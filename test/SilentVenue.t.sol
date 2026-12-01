@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -35,7 +36,11 @@ contract SilentVenueTest is AycFixture {
     function setUp() public override {
         super.setUp();
         silent = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(silent), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(silent),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
@@ -132,6 +137,8 @@ contract SilentVenueTest is AycFixture {
     }
 
     function test_priceAgeAtMaxEmitsAndPastMaxIsUnreadable() public {
+        _createNgn();
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
         silent.setPriceUpdatedAt(block.timestamp - 21 days);
 
         vm.expectEmit(true, false, false, true, address(meta));
@@ -144,7 +151,7 @@ contract SilentVenueTest is AycFixture {
         silent.setPriceUpdatedAt(block.timestamp - 21 days - 1);
         vm.recordLogs();
         vm.expectEmit(true, false, false, true, address(meta));
-        emit IAYCRegistry.AdapterUnreadable(address(silent), 0);
+        emit IAYCRegistry.AdapterUnreadable(address(silent), VENUE_DEPOSIT);
         keeper.markYield();
         _assertNoAdapterPriceAging(vm.getRecordedLogs());
     }
@@ -287,7 +294,9 @@ contract SilentVenueTest is AycFixture {
 
         _createNgn();
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
-        meta.deployIdle(address(adapter), _idle());
+        // The buffer floor stays idle, so the draw pays that much from idle USDC before it pulls from the venue.
+        meta.deployIdle(address(adapter), _idle() - meta.navL() / BUFFER_FLOOR_DIVISOR);
+        uint256 keptIdle = _idle();
         uint256 held = meta.aycMarked(address(silent));
         uint256 silentBalance = IERC20(Addresses.USDC).balanceOf(address(silent));
         uint256 healthyMarkedBefore = meta.aycMarked(address(adapter));
@@ -305,8 +314,8 @@ contract SilentVenueTest is AycFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(lp) - lpBalanceBefore, draw);
         assertEq(meta.aycMarked(address(silent)), held);
         assertEq(IERC20(Addresses.USDC).balanceOf(address(silent)), silentBalance);
-        assertGe(healthyConsumed, draw);
-        assertEq(meta.aU(), floatBefore - healthyConsumed);
+        assertGe(healthyConsumed, draw - keptIdle);
+        assertEq(meta.aU(), floatBefore - healthyConsumed - keptIdle);
 
         uint256 floatAfterDraw = meta.aU();
         _fillFloat(MANAGER_FEE);
@@ -377,8 +386,13 @@ contract SilentVenueTest is AycFixture {
     }
 
     function test_freezeWindowZero_neverFreezes() public {
+        meta.delistAdapter(address(adapter));
         FaultyAYCAdapter open = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(open), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0));
+        _listAboveTheRamp(
+            meta,
+            address(open),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         _createNgn();
         meta.deployIdle(address(open), VENUE_DEPOSIT);
         open.setUnreadable(true);
@@ -390,11 +404,19 @@ contract SilentVenueTest is AycFixture {
     }
 
     function test_listAdapter_refusesAFreezeWindowAboveThePauseCeiling() public {
+        meta.delistAdapter(address(adapter));
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
-        meta.listAdapter(address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1));
+        meta.listAdapter(
+            address(venue),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
 
-        _listAboveTheRamp(meta, address(venue), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(venue),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         assertEq(meta.admissionParams(address(venue)).freezeWindow, 7 days);
     }
 }

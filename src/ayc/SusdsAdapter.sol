@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
-import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 
 // The largest maxPremiumBps the constructor accepts. The deployed value comes from config.toml.
@@ -52,6 +52,11 @@ contract SusdsAdapter is BaseAYCAdapter {
     }
 
     /// @inheritdoc IBaseAYCAdapter
+    function valuationRoundingBound() external pure override returns (uint256) {
+        return AYC_ROUNDING_UNIT;
+    }
+
+    /// @inheritdoc IBaseAYCAdapter
     /// @dev The rate provider's rho: when Sky's rate was last relayed. The provider extrapolates from it, so
     /// an old value does not mean a wrong price
     function priceUpdatedAt() external view override returns (uint256) {
@@ -77,6 +82,14 @@ contract SusdsAdapter is BaseAYCAdapter {
     function _withdraw(uint256 usdcAmount, address to) internal override {
         uint256 maxIn = usdcAmount * USDC_TO_SUSDS;
         PSM.swapExactOut(Addresses.SUSDS, Addresses.USDC, usdcAmount, maxIn, to, 0);
+    }
+
+    /// @dev Swaps the whole sUSDS balance with the same par bound as a withdrawal, so a rate below par
+    /// reverts. A balance too small to buy one raw USDC unit stays in the adapter
+    function _withdrawAll(address to) internal override {
+        uint256 bal = SUSDS.balanceOf(address(this));
+        if (bal == 0 || PSM.previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, bal) == 0) return;
+        PSM.swapExactIn(Addresses.SUSDS, Addresses.USDC, bal, bal / USDC_TO_SUSDS, to, 0);
     }
 
     /// @dev The whole sUSDS balance previewed back to USDC through PSM3, rounded down

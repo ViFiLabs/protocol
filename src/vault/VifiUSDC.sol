@@ -8,6 +8,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
+import {IDepth, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -20,6 +22,7 @@ import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice The VifiKeeper entry the vault calls to mark AYC yield in a fresh lock
 interface IVifiKeeperMark {
@@ -131,8 +134,13 @@ contract VifiUSDC is
         if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
         if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
         if (_perfFeeBps > MAX_PERF_FEE_BPS) revert FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
+        uint256 minimumDepthFees = IDepth(i_metaVifi).depthNavCapBps() * DEPTH_FEE_FLOOR_MULTIPLE;
+        if (uint256(_entryFeeBps) + _exitFeeBps < minimumDepthFees) {
+            revert Errors.Vault__DepthFeeFloor(uint256(_entryFeeBps) + _exitFeeBps, minimumDepthFees);
+        }
 
-        // Accrue at the old rates first, or a change would bill elapsed time at a rate not then in force.
+        if (totalSupply() != 0) _markBeforePricing();
+        // Accrue fees on marked gain and elapsed time at the rates in effect before this call.
         _accrueTimeFees();
 
         if (perfFeeBps == 0 && _perfFeeBps != 0) {
@@ -187,7 +195,7 @@ contract VifiUSDC is
     {
         _prepareDeposit();
         _checkDeposit(assets);
-        uint256 fee = Math.mulDiv(assets, entryFeeBps, BPS);
+        uint256 fee = _entryFee(assets);
         shares = _convertToShares(assets - fee, Math.Rounding.Floor);
         if (shares == 0) revert ZeroShares();
         _settleDeposit(assets, fee, shares, receiver);
@@ -204,7 +212,7 @@ contract VifiUSDC is
         if (shares == 0) revert ZeroShares();
         assets = _grossForShares(shares, liveNav());
         _checkDeposit(assets);
-        _settleDeposit(assets, Math.mulDiv(assets, entryFeeBps, BPS), shares, receiver);
+        _settleDeposit(assets, _entryFee(assets), shares, receiver);
     }
 
     /// @inheritdoc IERC7540Redeem
@@ -217,6 +225,9 @@ contract VifiUSDC is
         _requireNotPaused();
         if (shares == 0) revert ZeroShares();
         if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
+        if (controller == address(0) || controller == address(this)) {
+            revert Errors.Vault__InvalidController(controller);
+        }
 
         uint64 epoch = rollOpenEpoch();
         _transfer(owner, address(this), shares);
@@ -244,18 +255,19 @@ contract VifiUSDC is
         if (block.timestamp < current.eligibleTime) revert EpochNotEligible(epoch, current.eligibleTime);
 
         _markBeforePricing();
+        _requireNoPendingTermination();
         _accrueTimeFees();
 
         uint256 batch = current.sharesRequested;
         uint256 supply = totalSupply();
 
         // Priced before the burn, while the escrowed shares are still in supply.
-        // Deviates: priced on the NAV net of earlier epochs' unpaid obligations, not the gross NAV,
-        // which still counts cash owed to earlier claimants and would price this batch too high.
+        // Deviates: price on NAV net of amounts still owed to earlier claimants, including funded claims
+        // that have yet to be collected.
         uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 
         uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
-        uint256 fee = Math.mulDiv(grossObligations, exitFeeBps, BPS);
+        uint256 fee = Math.mulDiv(grossObligations, exitFeeBps, BPS, Math.Rounding.Ceil);
 
         current.pE = price;
         current.obligation = grossObligations - fee;
@@ -267,10 +279,9 @@ contract VifiUSDC is
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
         // Queued, not booked: the fee ranks behind the redeemers it was charged on, so it is booked
-        // only after _fund, from float no epoch needs.
+        // only after the epoch is funded, from float no epoch needs. _settleFees funds the epoch first.
         pendingFees += fee;
 
-        _fund(epoch);
         _settleFees();
     }
 
@@ -454,28 +465,47 @@ contract VifiUSDC is
         return rounding == Math.Rounding.Ceil ? Math.ceilDiv(wad, USDC_TO_WAD) : wad / USDC_TO_WAD;
     }
 
-    /// @dev The netted NAV plus all AYC gain not yet marked, WAD. It is never below the NAV a deposit
-    /// prices at after its mark, so previews never promise more than a deposit or mint delivers
+    /// @dev The netted NAV plus the gain each listed venue shows over its own watermark, WAD. A venue's
+    /// principal is already in the NAV, so only the part over its watermark is added. A venue that does not
+    /// answer adds nothing, and a loss in one venue never offsets a gain in another. The gain already paid
+    /// out of a venue and not yet marked is added whole, and the mark books at most that much. It is never
+    /// below the NAV a deposit prices at after its mark, so previews never promise more than a deposit or mint
+    /// delivers
     function _previewNav() internal view returns (uint256) {
-        (uint256 live,,) = IAYCRegistry(i_metaVifi).aycStatus();
-        uint256 marked = IRealizer(i_metaVifi).aycMarked(address(IBindings(i_metaVifi).adapter()));
-        return liveNav() + (live > marked ? (live - marked) * USDC_TO_WAD : 0); // widening is exact
+        uint256 unmarked; // USDC 6 dp
+        uint256 count = IAYCRegistry(i_metaVifi).adapterCount();
+        for (uint256 i = 0; i < count; i++) {
+            address venue = IAYCRegistry(i_metaVifi).adapters(i);
+            uint256 readGas = IAYCRegistry(i_metaVifi).admissionParams(venue).readGas;
+            try IBaseAYCAdapter(venue).valuationInUSDC{gas: readGas}() returns (uint256 live) {
+                uint256 marked = IRealizer(i_metaVifi).aycMarked(venue);
+                if (live > marked) unmarked += live - marked;
+            } catch {}
+        }
+        unmarked += IAYCRegistry(i_metaVifi).pendingGain();
+        return liveNav() + unmarked * USDC_TO_WAD; // widening is exact
     }
 
-    /// @dev The gross USDC a mint of shares costs at netNav, entry fee included, rounded up
+    /// @dev The fee charged on gross USDC, rounded up to a raw unit.
+    function _entryFee(uint256 assets) internal view returns (uint256) {
+        return Math.mulDiv(assets, entryFeeBps, BPS, Math.Rounding.Ceil);
+    }
+
+    /// @dev The minimum gross USDC that leaves enough net assets after the rounded-up entry fee.
     function _grossForShares(uint256 shares, uint256 netNav) internal view returns (uint256) {
         uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
-        return net == 0 ? 0 : Math.mulDiv(net - 1, BPS, BPS - entryFeeBps) + 1;
+        return Math.mulDiv(net, BPS, BPS - entryFeeBps, Math.Rounding.Ceil);
     }
 
-    /// @dev Whether a deposit or mint can go through: not paused, no frozen silent venue, no loss awaiting
-    /// its mark, and a defined price
+    /// @dev Whether a deposit or mint can go through: not paused, no termination pending, no frozen silent
+    /// venue, no loss awaiting its mark, and a defined price
     function _depositOpen() internal view returns (bool) {
         if (_isPaused()) return false;
         (,, uint256 frozenHeld) = IAYCRegistry(i_metaVifi).aycStatus();
         if (frozenHeld != 0) return false;
         (,, bool lossMarked) = ICustodian(i_metaVifi).vaultLiquidity();
-        return lossMarked && _priceDefined();
+        if (!lossMarked || ITerminator(i_metaVifi).terminationPending()) return false;
+        return _priceDefined();
     }
 
     /// @dev Asks the core to reserve up to what a priced epoch still owes and records what it reserved.
@@ -521,9 +551,9 @@ contract VifiUSDC is
 
         if (release != 0) ICustodian(i_metaVifi).releaseFloat(release);
         uint256 paid = ICustodian(i_metaVifi).drawFloat(assets);
-        if (paid == 0) revert ZeroAssets();
+        if (paid == 0 && assets != 1) revert ZeroAssets();
         if (assets - paid > MAX_CLAIM_FRICTION) revert ClaimFrictionTooHigh(assets - paid);
-        IERC20(i_usdc).safeTransfer(receiver, paid);
+        if (paid != 0) IERC20(i_usdc).safeTransfer(receiver, paid);
 
         emit Withdraw(msg.sender, receiver, controller, paid, shares);
     }
@@ -569,7 +599,12 @@ contract VifiUSDC is
         _requireNotFrozen();
         rollOpenEpoch();
         _markBeforePricing();
+        _requireNoPendingTermination();
         _accrueTimeFees();
+    }
+
+    function _requireNoPendingTermination() internal view {
+        if (ITerminator(i_metaVifi).terminationPending()) revert Errors.Vault__TerminationPending();
     }
 
     /// @dev Every price is set on a fresh mark. Reverts while a loss awaits marking; the keeper marks losses
@@ -705,7 +740,7 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function previewDeposit(uint256 assets) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return _toShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), _previewNav(), Math.Rounding.Floor);
+        return _toShares(assets - _entryFee(assets), _previewNav(), Math.Rounding.Floor);
     }
 
     /// @inheritdoc IVifiUSDC
@@ -787,6 +822,21 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function settlementEpochIndex() external view returns (uint64) {
         return settlementEpoch;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    /// @dev Walks from the settlement epoch to the open one, so an epoch behind one that is priced but not yet
+    /// funded counts too. Only epochs from the settlement epoch on can be unpriced, and an epoch opens at most
+    /// once per epoch length, so the walk is as long as the queue of unpriced epochs
+    function eligibleUnstruckEpoch() external view returns (bool pending) {
+        uint64 last = epochIndex;
+        for (uint64 epoch = settlementEpoch; epoch <= last; epoch++) {
+            Epoch storage current = epochs[epoch];
+            if (block.timestamp >= current.eligibleTime && !current.fulfilled && current.sharesRequested != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// @inheritdoc IVifiUSDC

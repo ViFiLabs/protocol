@@ -7,8 +7,8 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// @notice Read lens over MetaVifi: named getters over the core's public functions
 /// @dev Holds no state but the core address and reads only the core's ABI, never its storage, so a new lens can
 /// replace it without a core change. Every value is a live read that swaps, marks and fee growth move inside a
-/// block: quote with it, then settle through the core's own guarded functions. Never use a value here as a
-/// settlement price or a hard floor
+/// block. A trade's bound comes from a quote read before the trade, never from a value here. Never use a value
+/// here as a settlement price or a hard floor
 interface IViFiLens {
     /// @notice Returns the float a consumer other than the vault may take now
     /// @dev The float less any loss not yet marked and less the vault's reservations; zero when the float cannot
@@ -20,7 +20,8 @@ interface IViFiLens {
     /// @return assets The minimum deployment buffer, in USDC 6 dp
     function bufferFloor() external view returns (uint256 assets);
 
-    /// @notice Returns the part of the float no deployment may take
+    /// @notice Returns the buffer floor: the idle USDC a venue deposit must leave, and the unreserved float a hub
+    /// push must leave
     /// @dev One percent of the vault's NAV, which reads each currency's vpAMM price, so a swap moves it. A
     /// deployment limit, not a settlement price or a redemption limit
     /// @return assets The amount, in USDC 6 dp
@@ -68,8 +69,8 @@ interface IViFiLens {
     function cU(bytes32 id) external view returns (uint256 cU);
 
     /// @notice Returns the reference rate id's rate source publishes, in fiat per USD, WAD
-    /// @dev Oracle-derived, and the rate every mint and exit prices at. It stays at the last accepted rate while
-    /// stale. Never use this view alone as a settlement price
+    /// @dev Oracle-derived, and the rate every mint prices at. It stays at the last accepted rate while
+    /// stale. Never use this view as a settlement price, and never derive a trade's slippage bound from it
     /// @param id The currency id
     /// @return oR The rate, WAD
     function oR(bytes32 id) external view returns (uint256 oR);
@@ -100,13 +101,25 @@ interface IViFiLens {
 
     /// @notice Returns the funding rate a mint of id would apply now: redemption tokens issued per dollar
     /// @dev Below 1e18 a mint issues fewer redemption tokens per dollar and refills the purse; above it, more,
-    /// paid from the purse. Returns 1e18 while the rate is stale, or when it would be above 1e18 with the purse
-    /// effectively empty. A pre-trade spot quote: each mint moves it, and a large mint above 1e18 can settle at a
-    /// blended rate between this quote and 1e18. Reverts with MetaVifi.CurrencyTerminated for a terminated
+    /// paid from the purse. Staleness leaves the rate against the last accepted reference rate unchanged.
+    /// Returns 1e18 when the rate would be above 1e18 with the purse effectively empty.
+    /// Each mint moves this pre-trade quote. A mint that reaches the oracle crossing or
+    /// exhausts headroom issues its remainder at par. Reverts with MetaVifi.CurrencyTerminated for a terminated
     /// currency and MetaVifi.ReferenceRateZero when the rate source has no rate
     /// @param id The currency id
     /// @return rate The funding rate, WAD
     function lambda(bytes32 id) external view returns (uint256 rate);
+
+    /// @notice Returns id's OTC desk as the next fill in this block would see it
+    /// @dev Prices are fiat per USD, WAD. The block street price is the live one unless the core has already
+    /// recorded this block's price. Both street and mint prices read the vpAMM price, which a swap moves inside a
+    /// block, so a door state here can change before a fill lands. Never a settlement price. Reverts with
+    /// MetaVifi.CurrencyTerminated for a terminated currency
+    /// @param id The currency id
+    /// @return desk The two posted door prices, the block and live street prices, the live mint price, the reverse
+    /// high-water mark after decay, each door's first failing check, and the timestamp the reverse door passes its
+    /// mark check at the current street price
+    function otcDesk(bytes32 id) external view returns (DataTypes.OtcDeskView memory desk);
 
     /// @notice Returns whether the Guardian's protocol-wide pause is in force
     /// @return paused True while block.timestamp is below pausedUntil

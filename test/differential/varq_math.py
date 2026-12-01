@@ -5,14 +5,14 @@ Like exit_math.py, this does not evaluate the closed forms at higher precision. 
 the code claims to satisfy and solves THAT, by a different method, so a mis-derived quadratic
 disagrees instead of agreeing:
 
-  expand  canon P1 (core-maths.md section 5.1) with I2's budget (Definition 6):
-              F(u) = u*O_R + Y_F*dR/(X_R + dR),  dR = lambda*u until u*(lambda-1) > C_U, then u + C_U
+  expand  F(u) = u*O_R + Y_F*dR/(X_R + dR).
+          Issuance uses the pre-trade lambda until the crossing or budget limit, then par.
           F rises strictly in u, so bisection finds the u with F(u) = ftOut.
 
   exit    canon Definition 7's split identity read with x fixed (Remark 4's USDC-out mode):
               exitF = Y_F*x/(X_R - x) + x*P_R
 
-Usage:  varq_math.py expand <ftOut> <oR> <lambda> <budget> <xR> <yF>   (all WAD integers)
+Usage:  varq_math.py expand <ftOut> <oR> <lambda> <budget> <sR> <xR> <yF>   (all WAD integers)
         varq_math.py exit   <x> <xR> <yF> <pR>                          (all WAD integers)
 Prints the ABI-encoded uint256 result (expand: u floored; exit: exitF floored) for vm.ffi.
 """
@@ -23,23 +23,23 @@ mp.dps = 60
 WAD = mpf(10) ** 18
 
 
-def issued_r(u, lam, budget):
-    """I2: par plus as much subsidy as the purse holds (the split's two legs, summed)."""
-    if lam <= 1 or u * (lam - 1) <= budget:
-        return u * lam
-    return u + budget
+def issued_r(u, lam, budget, s_r):
+    funded = min(u, s_r)
+    if lam > 1:
+        funded = min(funded, budget / (lam - 1))
+    return funded * lam + (u - funded)
 
 
-def expansion_out(u, o_r, lam, budget, x_r, y_f):
-    d_r = issued_r(u, lam, budget)
+def expansion_out(u, o_r, lam, budget, s_r, x_r, y_f):
+    d_r = issued_r(u, lam, budget, s_r)
     return u * o_r + y_f * d_r / (x_r + d_r)
 
 
-def solve_expand(ft_out, o_r, lam, budget, x_r, y_f):
+def solve_expand(ft_out, o_r, lam, budget, s_r, x_r, y_f):
     lo, hi = mpf(0), ft_out / o_r + 1
-    for _ in range(600):
+    for _ in range(225):
         mid = (lo + hi) / 2
-        if expansion_out(mid, o_r, lam, budget, x_r, y_f) < ft_out:
+        if expansion_out(mid, o_r, lam, budget, s_r, x_r, y_f) < ft_out:
             lo = mid
         else:
             hi = mid

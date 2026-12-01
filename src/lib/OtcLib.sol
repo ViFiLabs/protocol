@@ -2,41 +2,118 @@
 pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
 /// @notice The core's OTC desk. A forward fill sells parked FT for USDC into the hub; a reverse fill
 /// buys FT into the parked books with hub dollars. Expansion and contraction try a fill first and send
 /// the rest through VARQ
-/// @dev Kept out of MetaVifi, which sits near the contract size limit. A fill prices at the oracle rate
-/// plus the premium limit, the same rate the trigger compares against the supply ratio; the supply ratio
-/// is never used as a price
+/// @dev Kept out of MetaVifi, which sits near the contract size limit. A door opens on the street price the
+/// core recorded at the block's first touch, against the Allocator's absolute door price. A fill clears at the
+/// core's own prices, never at a posted price: the mint price for a forward fill and the street price for a
+/// reverse one, each on the vault's side of the block and live values. The supply ratio is never used as a
+/// price
+/// @dev A fill is also clipped to the bound on the desk's effect on nav() that IOTCDesk describes
 library OtcLib {
     /// @notice The highest either parked-book floor may be: the whole genesis book, WAD
     uint256 internal constant MAX_OTC_FLOOR = 1e18;
+
+    /// @notice The basis-point denominator: 10_000 bps is 100%
+    uint256 internal constant BPS = 10_000;
+
+    /// @notice How far the live street price may sit from the block's, in bps of the block's, before both
+    /// doors shut for the call
+    uint256 internal constant TAU_BPS = 10;
+
+    /// @notice The time over which the reverse high-water mark falls by one fee, seconds
+    uint256 internal constant MARK_DECAY_PERIOD = 7 days;
+
+    /// @notice The setter refuses a non-zero price below the live street price over this divisor
+    uint256 internal constant MIN_PRICE_DIVISOR = 2;
+
+    /// @notice The value the snapshot's street price saturates at; a door never fills against it
+    uint256 internal constant SATURATED = type(uint96).max;
+
+    /// @notice The most the desk's fills may move nav(), in bps of nav(): the standing effect of each
+    /// currency's desk fills, and their sum over the live currencies, stay within plus or minus this
+    uint256 internal constant NAV_CAP_BPS = 5;
+
+    /// @dev Bit offsets of the observer word's four fields, low to high
+    uint256 private constant MARK_SHIFT = 96;
+    uint256 private constant BLOCK_SHIFT = 192;
+    uint256 private constant TIME_SHIFT = 224;
+
+    /// @dev Storage slots of MetaVifi's float, aU, and currency registry, currencyIds. The core's storage is
+    /// append-only, so they never move; the library reads them to value the whole core the way nav() does
+    uint256 internal constant FLOAT_SLOT = 0;
+    uint256 internal constant CURRENCY_IDS_SLOT = 5;
+
+    /// @dev The largest magnitude, WAD, the closed-form clip works with: 1e36 is a trillion trillion tokens, far
+    /// above any supply, and keeps the squares in the discriminant inside 256 bits
+    uint256 private constant ROOT_LIMIT = 1e36;
+
+    /// @dev The 4 of the discriminant b^2 - 4ac and the 2 of the root's numerator and denominator
+    int256 private constant QUADRATIC_FOUR = 4;
+    uint256 private constant QUADRATIC_TWO = 2;
+
+    /// @dev The most times a clipped fill is re-measured against the exact booking maths before the desk gives
+    /// the fill up. The closed-form size sits under the edge in every state tried, so the passes are a safety net
+    uint256 private constant REFINE_PASSES = 8;
+
+    // A linked library has no storage base to hold its state, so the namespaced struct sits here.
+    /// @custom:storage-location erc7201:vifi.storage.OtcLib
+    struct OtcStorage {
+        mapping(bytes32 ccy => uint256 word) snapshotOf;
+        mapping(bytes32 ccy => DataTypes.OtcNet net) netOf;
+    }
+
+    bytes32 internal constant OTC_STORAGE_LOCATION =
+        keccak256(abi.encode(uint256(keccak256("vifi.storage.OtcLib")) - 1)) & ~bytes32(uint256(0xff));
+
+    /// @dev The observer's reads for one call, kept in memory to stay inside the stack limit of the
+    /// unoptimized coverage build
+    struct Observation {
+        DataTypes.OtcSnapshot w; // the observer word, after this call's update
+        uint256 sLive; // the live street price, WAD
+        uint256 rho; // the live vpAMM price, WAD
+    }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       The controls                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Sets the Allocator's premium limit over the oracle rate, WAD
-    /// @dev Reverts on zero, since a zero premium would fill at the bare oracle rate, and above uint128
-    function setLimit(
+    /// @notice Sets the Allocator's two door prices, WAD
+    /// @dev Reverts on a non-zero price while the currency's fee is zero, and on a non-zero price below half the
+    /// live street price. Never writes the observer word
+    function setPrices(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
+        IPoolManager poolManager,
         bytes32 ccy,
-        uint256 premiumLimit
+        uint256 pFwd,
+        uint256 pRev
     ) external {
-        CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
-        if (premiumLimit == 0) revert MetaVifi.OtcPremiumNotPositive();
-        if (premiumLimit > type(uint128).max) revert MetaVifi.OtcPremiumTooLarge(premiumLimit);
-        // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
-        otcOf[ccy].premiumLimit = uint128(premiumLimit);
-        emit IOTCDesk.OtcPremiumLimitSet(ccy, premiumLimit);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
+        if (pFwd != 0 || pRev != 0) {
+            if (c.gamma == 0) revert Errors.Core__OtcNeedsFee();
+            uint256 minPrice = (CoreLib.pR(c) + CoreLib.rho(poolManager, c)) / MIN_PRICE_DIVISOR;
+            if (pFwd != 0 && pFwd < minPrice) revert Errors.Core__OtcPriceTooLow(pFwd, minPrice);
+            if (pRev != 0 && pRev < minPrice) revert Errors.Core__OtcPriceTooLow(pRev, minPrice);
+        }
+        DataTypes.OtcState storage o = otcOf[ccy];
+        o.pFwd = SafeCast.toUint128(pFwd);
+        o.pRev = SafeCast.toUint128(pRev);
+        emit IOTCDesk.OtcPricesSet(ccy, pFwd, pRev);
     }
 
     /// @notice Sets the Curator's two parked-book floors, as shares of each book's genesis level, WAD
@@ -63,7 +140,38 @@ library OtcLib {
     /*                     The routing branch                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev _tryForward's working values, kept in memory to stay inside the stack limit of the
+    /// @dev The core's standing at a fill, read once before the fill: nav(), the filling currency's desk effect
+    /// and the other live currencies' summed effect, the filling currency's exit curve, and the band the fill
+    /// may leave the effect in. Kept in memory to stay inside the stack limit of the unoptimized coverage build
+    struct Standing {
+        bool ok; // every live currency's effect is defined
+        uint256 navUsdc; // nav() before the fill, USDC 6 dp
+        int256 effect; // the filling currency's effect, USDC 6 dp
+        int256 others; // the other live currencies' effects summed, USDC 6 dp
+        int256 usdcNet; // the filling currency's net USDC booked by desk fills, USDC 6 dp
+        uint256 circ; // the filling currency's circulating fiat, WAD
+        uint256 xR; // its vpAMM virtual redemption-token reserve, WAD
+        uint256 yF; // its vpAMM virtual fiat reserve, WAD
+        uint256 pRate; // its protocol rate, WAD
+        uint256 eBase; // the exit value of its circulating fiat without the desk's net sale, WAD
+        int256 hi; // the highest effect a forward fill may leave, USDC 6 dp
+        int256 lo; // the lowest effect a reverse fill may leave, USDC 6 dp
+    }
+
+    /// @dev One live currency's reading for Standing
+    struct Reading {
+        bool ok;
+        uint256 equity; // the currency's equity at exit value, WAD
+        int256 effect; // its desk effect, USDC 6 dp
+        int256 usdcNet;
+        uint256 circ;
+        uint256 xR;
+        uint256 yF;
+        uint256 pRate;
+        uint256 eBase;
+    }
+
+    /// @dev _fillForward's working values, kept in memory to stay inside the stack limit of the
     /// unoptimized coverage build
     struct ForwardFillLocals {
         uint256 p;
@@ -73,9 +181,10 @@ library OtcLib {
         uint256 betaShare;
         uint256 liveShares;
         uint256 ftOut;
+        Standing s;
     }
 
-    /// @dev _tryReverse's working values, kept in memory for the same reason
+    /// @dev _fillReverse's working values, kept in memory for the same reason
     struct ReverseFillLocals {
         uint256 p;
         uint256 filled;
@@ -84,22 +193,31 @@ library OtcLib {
         uint256 betaShare;
         uint256 liveShares;
         uint256 usdcOut;
+        Standing s;
     }
 
     /// @notice The branch expansion tries first: fills as much of usdIn as the parked FT allows. Returns
     /// the USDC filled and the FT delivered; the core sends the rest through VARQ
-    /// @dev Fills only when the fill rate gives more FT per USD than the supply ratio; equality does not
-    /// fill. A zero return is a fall-through, not a refusal: no premium set, a stale rate, the trigger not
-    /// crossed, or the parked FT at or below its floor. The fill never sells the parked FT below its
-    /// floor. It books the fill and moves no tokens; the core collects and pays the whole swap once
+    /// @dev Runs the observer before anything else. A zero return is a fall-through, not a refusal: the door
+    /// is off or shut, the parked FT is at or below its floor, or the desk's standing effect on nav() leaves no
+    /// room. The fill never sells the parked FT below its floor, and is clipped to the standing room. It books
+    /// the fill and moves no tokens; the core collects and pays the whole swap once
     function tryForward(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
+        IPoolManager poolManager,
         bytes32 ccy,
         uint256 usdIn
     ) external returns (uint256 filled, uint256 ftOut) {
-        return _tryForward(otcOf, rentPerShare, currencies, ccy, usdIn);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
+        DataTypes.OtcState storage o = otcOf[ccy];
+        uint256 p = _admit(poolManager, c, ccy, o.pFwd, true);
+        if (p == 0) return (0, 0);
+        ForwardFillLocals memory f;
+        f.p = p;
+        f.s = _standing(poolManager, currencies, ccy);
+        return _fillForward(o, rentPerShare, c, ccy, usdIn, f);
     }
 
     /// @notice The forward branch for an exact-out expansion: fills as much of the FT target ftOut as the
@@ -110,44 +228,40 @@ library OtcLib {
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
+        IPoolManager poolManager,
         bytes32 ccy,
         uint256 ftOut
     ) external returns (uint256 filled, uint256 otcFt) {
-        uint256 premiumLimit = otcOf[ccy].premiumLimit;
-        if (premiumLimit == 0) return (0, 0);
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
-        // A stale rate falls to the normal path, as in _tryForward.
-        if (c.rateSource.isStale(ccy)) return (0, 0);
-        uint256 p = c.rateSource.rate(ccy) + premiumLimit;
+        DataTypes.OtcState storage o = otcOf[ccy];
+        uint256 p = _admit(poolManager, c, ccy, o.pFwd, true);
+        if (p == 0) return (0, 0);
         uint256 usdIn = VARQMath.grossUp(Math.mulDiv(ftOut, 1e6, p, Math.Rounding.Ceil), c.gamma);
-        (filled, otcFt) = _tryForward(otcOf, rentPerShare, currencies, ccy, usdIn);
+        ForwardFillLocals memory f;
+        f.p = p;
+        f.s = _standing(poolManager, currencies, ccy);
+        (filled, otcFt) = _fillForward(o, rentPerShare, c, ccy, usdIn, f);
         if (otcFt > ftOut) {
-            c.zF += otcFt - ftOut;
+            uint256 surplus = otcFt - ftOut;
+            c.zF += surplus;
             otcFt = ftOut;
+            // The surplus never left the books, so the desk sold ftOut of fiat for the whole fill.
+            _recordNet(ccy, -SafeCast.toInt256(surplus), 0);
         }
     }
 
-    function _tryForward(
-        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
+    function _fillForward(
+        DataTypes.OtcState storage o,
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        DataTypes.Currency storage c,
         bytes32 ccy,
-        uint256 usdIn
+        uint256 usdIn,
+        ForwardFillLocals memory f
     ) private returns (uint256 filled, uint256 ftOut) {
-        DataTypes.Currency storage c;
-        ForwardFillLocals memory f;
-        // Scoped so the trigger's and the cap's locals leave the stack before the booking call; the
-        // unoptimized coverage build has no slot to spare for them.
+        if (!f.s.ok) return (0, 0);
+        // Scoped so the cap's locals leave the stack before the booking call; the unoptimized coverage
+        // build has no slot to spare for them.
         {
-            DataTypes.OtcState storage o = otcOf[ccy];
-            if (o.premiumLimit == 0) return (0, 0);
-
-            c = CoreLib.currency(currencies, ccy);
-            // The premium is over a live oracle rate; on a stale rate the fill falls to the normal path.
-            if (c.rateSource.isStale(ccy)) return (0, 0);
-            f.p = c.rateSource.rate(ccy) + o.premiumLimit;
-            if (f.p <= CoreLib.pR(c)) return (0, 0);
-
             // One raw USDC unit's worth of FT is held back over the floor as spare margin.
             uint256 held = _floorZF(c, o.floorZF) + f.p / 1e6;
             uint256 backed = c.zF > held ? c.zF - held : 0;
@@ -155,6 +269,7 @@ library OtcLib {
 
             f.filled = usdIn < cap ? usdIn : cap;
         }
+        f.filled = _clipForward(f.s, c.gamma, f.p, f.filled);
         if (f.filled == 0) return (0, 0);
 
         _bookForward(c, rentPerShare, ccy, f);
@@ -164,7 +279,7 @@ library OtcLib {
 
     /// @dev Books a forward fill: the net USDC to the hub, the fee split between the vault and the
     /// Guarantors, and the FT out of the parked books, then checks supply did not move. Split from
-    /// _tryForward for stack depth
+    /// _fillForward for stack depth
     function _bookForward(
         DataTypes.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -180,6 +295,7 @@ library OtcLib {
         c.qU += f.alphaShare;
         c.bU += f.betaShare;
         c.zF -= f.ftOut;
+        _recordNet(ccy, SafeCast.toInt256(f.ftOut), SafeCast.toInt256(f.filled - f.fee));
         CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.liveShares);
 
         _assertSupplyUnchanged(c, ccy, supplyBefore);
@@ -187,17 +303,24 @@ library OtcLib {
 
     /// @notice The branch contraction tries first: fills as much of fiatIn as the hub can pay. Returns the
     /// FT filled and the USDC owed; the core sends the rest through VARQ
-    /// @dev Fills only when the fill rate is below the supply ratio. No floor limits it, since it only adds
-    /// to the parked FT; the hub's dollars bound it. It books the fill and moves no tokens; the core
-    /// collects the FT and pays the USDC with the rest of the swap
+    /// @dev Runs the observer before anything else. No floor limits the fill, since it only adds to the
+    /// parked FT; the hub's dollars and the desk's standing room bound it. It books the fill and moves no
+    /// tokens; the core collects the FT and pays the USDC with the rest of the swap
     function tryReverse(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
+        IPoolManager poolManager,
         bytes32 ccy,
         uint256 fiatIn
     ) external returns (uint256 filled, uint256 usdcOut) {
-        return _tryReverse(otcOf, rentPerShare, currencies, ccy, fiatIn);
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
+        uint256 p = _admit(poolManager, c, ccy, otcOf[ccy].pRev, false);
+        if (p == 0) return (0, 0);
+        ReverseFillLocals memory f;
+        f.p = p;
+        f.s = _standing(poolManager, currencies, ccy);
+        return _fillReverse(rentPerShare, c, ccy, fiatIn, f);
     }
 
     /// @notice The reverse branch for an exact-out contraction: fills as much of the USDC target usdcOut as
@@ -208,47 +331,41 @@ library OtcLib {
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
+        IPoolManager poolManager,
         bytes32 ccy,
         uint256 usdcOut
     ) external returns (uint256 filled, uint256 otcUsdc) {
-        uint256 premiumLimit = otcOf[ccy].premiumLimit;
-        if (premiumLimit == 0) return (0, 0);
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
-        // A stale rate falls to the normal path, as in _tryForward.
-        if (c.rateSource.isStale(ccy)) return (0, 0);
-        uint256 p = c.rateSource.rate(ccy) + premiumLimit;
+        uint256 p = _admit(poolManager, c, ccy, otcOf[ccy].pRev, false);
+        if (p == 0) return (0, 0);
         uint256 fiatIn = Math.mulDiv(VARQMath.grossUp(usdcOut, c.gamma), p, 1e6, Math.Rounding.Ceil);
-        (filled, otcUsdc) = _tryReverse(otcOf, rentPerShare, currencies, ccy, fiatIn);
+        ReverseFillLocals memory f;
+        f.p = p;
+        f.s = _standing(poolManager, currencies, ccy);
+        (filled, otcUsdc) = _fillReverse(rentPerShare, c, ccy, fiatIn, f);
+        // The gross less the fee equals usdcOut exactly while a fiat unit is worth under a raw USDC unit, so this
+        // branch does not run; it stays as the mirror of the forward trim
         if (otcUsdc > usdcOut) {
-            c.hU += otcUsdc - usdcOut;
+            uint256 surplus = otcUsdc - usdcOut;
+            c.hU += surplus;
             otcUsdc = usdcOut;
+            // The surplus went back to the hub, so the fill booked that much less out of it.
+            _recordNet(ccy, 0, SafeCast.toInt256(surplus));
         }
     }
 
-    function _tryReverse(
-        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
+    function _fillReverse(
         mapping(bytes32 => uint256) storage rentPerShare,
-        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        DataTypes.Currency storage c,
         bytes32 ccy,
-        uint256 fiatIn
+        uint256 fiatIn,
+        ReverseFillLocals memory f
     ) private returns (uint256 filled, uint256 usdcOut) {
-        DataTypes.Currency storage c;
-        ReverseFillLocals memory f;
-        // Scoped for the same reason as in _tryForward.
-        {
-            DataTypes.OtcState storage o = otcOf[ccy];
-            if (o.premiumLimit == 0) return (0, 0);
-
-            c = CoreLib.currency(currencies, ccy);
-            // A stale rate falls to the normal path, as in _tryForward.
-            if (c.rateSource.isStale(ccy)) return (0, 0);
-            f.p = c.rateSource.rate(ccy) + o.premiumLimit;
-            if (f.p >= CoreLib.pR(c)) return (0, 0);
-
-            // The hub pays the gross, so its dollars bound the fill.
-            uint256 cap = Math.mulDiv(f.p, c.hU, 1e6);
-            f.filled = fiatIn < cap ? fiatIn : cap;
-        }
+        if (!f.s.ok) return (0, 0);
+        // The hub pays the gross, so its dollars bound the fill.
+        uint256 cap = Math.mulDiv(f.p, c.hU, 1e6);
+        f.filled = fiatIn < cap ? fiatIn : cap;
+        f.filled = _clipReverse(f.s, f.p, f.filled);
         if (f.filled == 0) return (0, 0);
 
         _bookReverse(c, rentPerShare, ccy, f);
@@ -257,7 +374,7 @@ library OtcLib {
     }
 
     /// @dev Books a reverse fill: the FT into the parked books, the gross out of the hub and the fee split
-    /// between the vault and the Guarantors, then checks supply did not move. Split from _tryReverse for
+    /// between the vault and the Guarantors, then checks supply did not move. Split from _fillReverse for
     /// stack depth
     function _bookReverse(
         DataTypes.Currency storage c,
@@ -275,14 +392,401 @@ library OtcLib {
         c.hU -= gross;
         c.qU += f.alphaShare;
         c.bU += f.betaShare;
+        _recordNet(ccy, -SafeCast.toInt256(f.filled), -SafeCast.toInt256(gross));
         CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.liveShares);
 
         _assertSupplyUnchanged(c, ccy, supplyBefore);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Observer and doors                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Records the street price at the first core touch of a block and raises the reverse mark
+    /// @dev Called by the core paths that move the street price without an OTC entry, before they move it, so the
+    /// block's price is the one before the move
+    function observe(IPoolManager poolManager, mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 ccy)
+        external
+    {
+        _observe(poolManager, CoreLib.currency(currencies, ccy), ccy);
+    }
+
+    /// @dev Runs the observer, then the door's checks. Returns the door's clearing price, WAD, or zero when it
+    /// does not fill
+    function _admit(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 ccy, uint256 price, bool forward)
+        private
+        returns (uint256 p)
+    {
+        Observation memory ob = _observe(poolManager, c, ccy);
+        return _quote(c, ccy, price, forward, ob);
+    }
+
+    /// @dev Records the street price at the first core touch of a block and raises the reverse mark. Runs first
+    /// in every OTC entry, before any pool move and whatever the door prices are, so a swap earlier in the block
+    /// cannot change what the block's price is taken as. Does not revert on a large street price: one that
+    /// overflows the word saturates the snapshot, which shuts both doors for the block
+    function _observe(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 ccy)
+        private
+        returns (Observation memory ob)
+    {
+        ob.rho = CoreLib.rho(poolManager, c);
+        ob.sLive = CoreLib.pR(c) + ob.rho;
+        mapping(bytes32 => uint256) storage words = _store().snapshotOf;
+        uint256 stored = words[ccy];
+        ob.w = _unpack(stored);
+
+        // forge-lint: disable-next-line(unsafe-typecast) , only the low 32 bits of the block number are kept
+        uint32 blockNow = uint32(block.number);
+        bool inRange = ob.sLive < SATURATED;
+        if (ob.w.blockLow != blockNow) {
+            // forge-lint: disable-next-line(unsafe-typecast) , the saturation test above proves the value fits uint96
+            ob.w.sBlock = inRange ? uint96(ob.sLive) : uint96(SATURATED);
+            ob.w.blockLow = blockNow;
+        }
+        if (inRange && ob.sLive > markEff(ob.w.mark, ob.w.markTime, c.gamma)) {
+            // forge-lint: disable-next-line(unsafe-typecast) , the saturation test above proves the value fits uint96
+            ob.w.mark = uint96(ob.sLive);
+            // forge-lint: disable-next-line(unsafe-typecast) , timestamps are kept to 32 bits and differenced with wrap
+            ob.w.markTime = uint32(block.timestamp);
+        }
+        uint256 packed = _pack(ob.w);
+        if (packed != stored) words[ccy] = packed;
+    }
+
+    /// @dev A door's clearing price, WAD, or zero when it does not fill. The checks run in this order: the door's
+    /// price is set, the rate is usable, the block's price did not saturate, the live street price is within
+    /// TAU_BPS of the block's, the block's price is at or above the door's, the core is not crossed, and for the
+    /// reverse door the block's price is above the decayed mark less one fee. The observer has already written
+    /// this block's price, so the block's snapshot is always current here
+    function _quote(DataTypes.Currency storage c, bytes32 ccy, uint256 price, bool forward, Observation memory ob)
+        private
+        view
+        returns (uint256 p)
+    {
+        if (price == 0) return 0;
+        IRateSource source = c.rateSource;
+        // A rate that is stale, or has a newer accepted print waiting, is not one the desk fills at.
+        if (source.isStale(ccy) || source.isPending(ccy)) return 0;
+        uint256 sBlock = ob.w.sBlock;
+        if (sBlock == SATURATED) return 0;
+        uint256 gap = ob.sLive > sBlock ? ob.sLive - sBlock : sBlock - ob.sLive;
+        if (gap * BPS > sBlock * TAU_BPS) return 0;
+        if (sBlock < price) return 0;
+        uint256 rate = source.rate(ccy);
+        uint256 mintPrice = rate + Math.mulDiv(CoreLib.lambda(c, rate), ob.rho, 1e18);
+        if (mintPrice > ob.sLive) return 0;
+
+        if (!forward) {
+            // The block's price must be within one fee of the decayed mark. The threshold rounds up, against the fill.
+            uint256 floor =
+                Math.mulDiv(markEff(ob.w.mark, ob.w.markTime, c.gamma), 1e18 - c.gamma, 1e18, Math.Rounding.Ceil);
+            if (sBlock < floor) return 0;
+            // The vault buys the fiat at the higher of the block and live prices.
+            return sBlock > ob.sLive ? sBlock : ob.sLive;
+        }
+        // The vault sells the fiat at the lowest of the block price, the live price and the mint price.
+        p = sBlock < ob.sLive ? sBlock : ob.sLive;
+        return p < mintPrice ? p : mintPrice;
+    }
+
+    /// @notice Returns the reverse high-water mark after decay, WAD
+    /// @dev The mark falls linearly by the currency's fee over MARK_DECAY_PERIOD, from the time it was last
+    /// raised, and floors at zero. Rounds up, so the door it gates opens no earlier than the exact value would
+    function markEff(uint256 mark, uint32 markTime, uint256 gamma) internal view returns (uint256) {
+        uint32 elapsed;
+        unchecked {
+            // forge-lint: disable-next-line(unsafe-typecast) , only the low 32 bits of the timestamp are kept
+            elapsed = uint32(block.timestamp) - markTime; // 32-bit wrap, correct for gaps under 136 years
+        }
+        uint256 cut = Math.mulDiv(mark, gamma * elapsed, 1e18 * MARK_DECAY_PERIOD);
+        return cut >= mark ? 0 : mark - cut;
+    }
+
+    /// @notice Returns the observer word for ccy
+    function snapshotOf(bytes32 ccy) internal view returns (DataTypes.OtcSnapshot memory) {
+        return _unpack(_store().snapshotOf[ccy]);
+    }
+
+    function _store() private pure returns (OtcStorage storage $) {
+        bytes32 location = OTC_STORAGE_LOCATION;
+        assembly {
+            $.slot := location
+        }
+    }
+
+    function _unpack(uint256 word) private pure returns (DataTypes.OtcSnapshot memory w) {
+        // forge-lint: disable-next-line(unsafe-typecast) , each field is the low bits of the shifted word by design
+        w.sBlock = uint96(word);
+        // forge-lint: disable-next-line(unsafe-typecast) , each field is the low bits of the shifted word by design
+        w.mark = uint96(word >> MARK_SHIFT);
+        // forge-lint: disable-next-line(unsafe-typecast) , each field is the low bits of the shifted word by design
+        w.blockLow = uint32(word >> BLOCK_SHIFT);
+        // forge-lint: disable-next-line(unsafe-typecast) , each field is the low bits of the shifted word by design
+        w.markTime = uint32(word >> TIME_SHIFT);
+    }
+
+    function _pack(DataTypes.OtcSnapshot memory w) private pure returns (uint256) {
+        return uint256(w.sBlock) | (uint256(w.mark) << MARK_SHIFT) | (uint256(w.blockLow) << BLOCK_SHIFT)
+            | (uint256(w.markTime) << TIME_SHIFT);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The standing nav cap                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Reads the core the way nav() does, in one loop, with every live currency's desk effect: the net USDC
+    /// its fills booked less the exit value its net fiat sold added, fees left out. ok is false when any live
+    /// currency's effect cannot be computed. Sets the band the fill may leave the effect in
+    function _standing(IPoolManager poolManager, mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 ccy)
+        private
+        view
+        returns (Standing memory s)
+    {
+        bytes32[] storage ids = _currencyIds();
+        mapping(bytes32 => DataTypes.OtcNet) storage nets = _store().netOf;
+        uint256 total = _float() * USDC_TO_WAD;
+        uint256 n = ids.length;
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 id = ids[i];
+            DataTypes.Currency storage cj = currencies[id];
+            // nav() leaves a terminated currency out, and so does the cap
+            if (cj.terminated) continue;
+            Reading memory r = _read(poolManager, cj, nets[id]);
+            if (!r.ok) return s;
+            total += r.equity;
+            if (id == ccy) {
+                s.effect = r.effect;
+                s.usdcNet = r.usdcNet;
+                s.circ = r.circ;
+                s.xR = r.xR;
+                s.yF = r.yF;
+                s.pRate = r.pRate;
+                s.eBase = r.eBase;
+            } else {
+                s.others += r.effect;
+            }
+        }
+        s.ok = true;
+        s.navUsdc = total / USDC_TO_WAD;
+        int256 cap = SafeCast.toInt256(Math.mulDiv(s.navUsdc, NAV_CAP_BPS, BPS));
+        int256 sum = s.effect + s.others;
+        s.hi = SignedMath.min(SignedMath.max(cap, s.effect), SignedMath.max(cap, sum) - s.others);
+        s.lo = SignedMath.max(SignedMath.min(-cap, s.effect), SignedMath.min(-cap, sum) - s.others);
+    }
+
+    /// @dev One live currency's equity at exit value and desk effect. The equity is nav()'s own term for the
+    /// currency, with the same rounding; a currency with no redemption supply has no exit value
+    function _read(IPoolManager poolManager, DataTypes.Currency storage c, DataTypes.OtcNet storage net)
+        private
+        view
+        returns (Reading memory r)
+    {
+        uint256 assets = (c.sU + c.hU + c.qU) * USDC_TO_WAD;
+        r.usdcNet = net.usdc;
+        if (c.rt.totalSupply() == 0) {
+            r.ok = true;
+            r.equity = assets;
+            r.effect = net.usdc;
+            return r;
+        }
+        (, uint256 pooledF) = CoreLib.reserves(poolManager, c);
+        uint256 supply = c.ft.totalSupply();
+        if (supply < pooledF + c.zF) return r;
+        r.circ = supply - pooledF - c.zF;
+        (r.xR, r.yF) = CoreLib.curveReserves(poolManager, c);
+        r.pRate = CoreLib.pR(c);
+        (bool okNow, uint256 eNow) = _exitAt(r.circ, r.xR, r.yF, r.pRate);
+        if (!okNow) return r;
+        // The circulating fiat the core would have had if the desk had never sold
+        int256 base = SafeCast.toInt256(r.circ) - int256(net.fiat);
+        if (base < 0) return r;
+        r.eBase = eNow;
+        if (net.fiat != 0) {
+            bool okBase;
+            (okBase, r.eBase) = _exitAt(SafeCast.toUint256(base), r.xR, r.yF, r.pRate);
+            if (!okBase) return r;
+        }
+        r.equity = assets > eNow ? assets - eNow : 0;
+        r.effect = net.usdc - (SafeCast.toInt256(eNow) - SafeCast.toInt256(r.eBase)) / SafeCast.toInt256(USDC_TO_WAD);
+        r.ok = true;
+    }
+
+    /// @dev The gross dollars an exit of circ fiat would redeem, rounded up to USDC precision as nav() rounds
+    /// it. ok is false where the exit cannot be sized
+    function _exitAt(uint256 circ, uint256 xR, uint256 yF, uint256 pRate)
+        private
+        pure
+        returns (bool ok, uint256 value)
+    {
+        (bool solved, uint256 r) = ExitMath.tryOptimalR(circ, xR, yF, pRate);
+        if (!solved) return (false, 0);
+        return (true, Math.ceilDiv(r, USDC_TO_WAD) * USDC_TO_WAD);
+    }
+
+    /// @dev The currency's effect after a forward fill of filled USDC at price p, from the exact booking
+    /// arithmetic. A forward fill adds the net USDC to the hub and puts the fiat it pays out into circulation
+    function _afterForward(Standing memory s, uint256 gamma, uint256 p, uint256 filled)
+        private
+        pure
+        returns (bool ok, int256 d)
+    {
+        uint256 net = filled - Math.mulDiv(filled, gamma, 1e18, Math.Rounding.Ceil);
+        uint256 ftOut = Math.mulDiv(net * USDC_TO_WAD, p, 1e18);
+        uint256 eAfter;
+        (ok, eAfter) = _exitAt(s.circ + ftOut, s.xR, s.yF, s.pRate);
+        if (!ok) return (false, 0);
+        d = s.usdcNet + SafeCast.toInt256(net) - (SafeCast.toInt256(eAfter) - SafeCast.toInt256(s.eBase))
+            / SafeCast.toInt256(USDC_TO_WAD);
+    }
+
+    /// @dev The currency's effect after a reverse fill of filled fiat at price p. A reverse fill pays the gross
+    /// out of the hub and takes the fiat out of circulation
+    function _afterReverse(Standing memory s, uint256 p, uint256 filled) private pure returns (bool ok, int256 d) {
+        if (filled > s.circ) return (false, 0);
+        uint256 gross = Math.mulDiv(filled, 1e18, p) / USDC_TO_WAD;
+        uint256 eAfter;
+        (ok, eAfter) = _exitAt(s.circ - filled, s.xR, s.yF, s.pRate);
+        if (!ok) return (false, 0);
+        d = s.usdcNet - SafeCast.toInt256(gross) - (SafeCast.toInt256(eAfter) - SafeCast.toInt256(s.eBase))
+            / SafeCast.toInt256(USDC_TO_WAD);
+    }
+
+    /// @dev The largest forward fill, at most filled0 USDC, that leaves the effect at or below the band's top.
+    /// Zero when none can be sized
+    function _clipForward(Standing memory s, uint256 gamma, uint256 p, uint256 filled0)
+        private
+        pure
+        returns (uint256 filled)
+    {
+        if (filled0 == 0) return 0;
+        (bool ok, int256 d) = _afterForward(s, gamma, p, filled0);
+        if (!ok) return 0;
+        if (d <= s.hi) return filled0;
+        filled = _closedForward(s, gamma, p, filled0);
+        for (uint256 k = 0; k < REFINE_PASSES; k++) {
+            if (filled == 0) return 0;
+            (ok, d) = _afterForward(s, gamma, p, filled);
+            if (!ok) return 0;
+            if (d <= s.hi) return filled;
+            filled -= _cut(filled, d - s.hi, d - s.effect);
+        }
+        return 0;
+    }
+
+    /// @dev The largest reverse fill, at most filled0 fiat, that leaves the effect at or above the band's
+    /// bottom. Zero when none can be sized
+    function _clipReverse(Standing memory s, uint256 p, uint256 filled0) private pure returns (uint256 filled) {
+        if (filled0 == 0) return 0;
+        (bool ok, int256 d) = _afterReverse(s, p, filled0);
+        if (!ok) return 0;
+        if (d >= s.lo) return filled0;
+        filled = _closedReverse(s, p, filled0);
+        for (uint256 k = 0; k < REFINE_PASSES; k++) {
+            if (filled == 0) return 0;
+            (ok, d) = _afterReverse(s, p, filled);
+            if (!ok) return 0;
+            if (d >= s.lo) return filled;
+            filled -= _cut(filled, s.lo - d, s.effect - d);
+        }
+        return 0;
+    }
+
+    /// @dev How much to take off a fill x that overshot the band by excess, when the effect moved by moved over
+    /// the whole fill: the share of x that excess is of moved, rounded up and at least one unit. Takes all of x
+    /// when the numbers do not support a cut
+    function _cut(uint256 x, int256 excess, int256 moved) private pure returns (uint256) {
+        if (excess <= 0 || moved <= 0) return x;
+        uint256 cut = Math.mulDiv(x, SafeCast.toUint256(excess), SafeCast.toUint256(moved), Math.Rounding.Ceil);
+        if (cut == 0) return 1;
+        return cut > x ? x : cut;
+    }
+
+    /// @dev The forward fill that lands the effect on the band's top, in closed form and in the continuous
+    /// exit value, rounded down. The exit value's own rounding moves it by a few raw units, which the clip's
+    /// re-measurement settles. Zero when the quadratic has no usable root
+    function _closedForward(Standing memory s, uint256 gamma, uint256 p, uint256 filled0)
+        private
+        pure
+        returns (uint256)
+    {
+        int256 w = (s.usdcNet - s.hi) * SafeCast.toInt256(USDC_TO_WAD) + SafeCast.toInt256(s.eBase);
+        (bool ok, uint256 u) = _root(s, p, w);
+        if (!ok) return 0;
+        int256 span = SafeCast.toInt256(u) - w;
+        if (span <= 0) return 0;
+        uint256 net = SafeCast.toUint256(span) / USDC_TO_WAD;
+        uint256 filled = Math.mulDiv(net, 1e18, 1e18 - gamma);
+        return filled < filled0 ? filled : filled0;
+    }
+
+    /// @dev The reverse fill that lands the effect on the band's bottom, in closed form, rounded down
+    function _closedReverse(Standing memory s, uint256 p, uint256 filled0) private pure returns (uint256) {
+        int256 w = (s.usdcNet - s.lo) * SafeCast.toInt256(USDC_TO_WAD) + SafeCast.toInt256(s.eBase);
+        (bool ok, uint256 u) = _root(s, p, w);
+        if (!ok) return 0;
+        int256 span = w - SafeCast.toInt256(u);
+        if (span <= 0) return 0;
+        uint256 filled = Math.mulDiv(SafeCast.toUint256(span), p, 1e18);
+        return filled < filled0 ? filled : filled0;
+    }
+
+    /// @dev The exit value u, in redemption tokens, at which a fill reaches its band edge: the root in (0, xR) of
+    /// a*u^2 + b*u - k*xR = 0 with a = p - pR, k = circ - p*w and b = yF - a*xR + k, where w is the exit value the
+    /// edge puts at a zero fill and p is the fill's price, fiat per USD. All in WAD
+    function _root(Standing memory s, uint256 p, int256 w) private pure returns (bool ok, uint256 u) {
+        int256 a = SafeCast.toInt256(p) - SafeCast.toInt256(s.pRate);
+        int256 k = SafeCast.toInt256(s.circ) - _mulDivS(SafeCast.toInt256(p), w, 1e18);
+        int256 b = SafeCast.toInt256(s.yF) - _mulDivS(a, SafeCast.toInt256(s.xR), 1e18) + k;
+        int256 t = _mulDivS(a, k, 1e18);
+        // Past this size the discriminant could overflow; no real currency is near it, and the clip gives up
+        if (SignedMath.abs(b) > ROOT_LIMIT || SignedMath.abs(t) > ROOT_LIMIT || s.xR > ROOT_LIMIT) return (false, 0);
+        int256 disc = b * b + QUADRATIC_FOUR * t * SafeCast.toInt256(s.xR);
+        if (disc < 0) return (false, 0);
+        uint256 sq = Math.sqrt(SafeCast.toUint256(disc));
+        if (k > 0) {
+            // The product form of the root: no cancellation, and sound for a of either sign
+            int256 den = b + SafeCast.toInt256(sq);
+            if (den <= 0) return (false, 0);
+            u = Math.mulDiv(QUADRATIC_TWO * SafeCast.toUint256(k), s.xR, SafeCast.toUint256(den));
+        } else {
+            if (a <= 0 || b >= 0) return (false, 0);
+            u = Math.mulDiv(sq + SignedMath.abs(b), 1e18, QUADRATIC_TWO * SafeCast.toUint256(a));
+        }
+        return (u < s.xR, u);
+    }
+
+    /// @dev x * y / d with the sign of the product, rounded toward zero
+    function _mulDivS(int256 x, int256 y, uint256 d) private pure returns (int256) {
+        uint256 m = Math.mulDiv(SignedMath.abs(x), SignedMath.abs(y), d);
+        return (x < 0) != (y < 0) ? -SafeCast.toInt256(m) : SafeCast.toInt256(m);
+    }
+
+    /// @dev Adds one fill's net fiat and net USDC to the currency's running desk totals
+    function _recordNet(bytes32 ccy, int256 dFiat, int256 dUsdc) private {
+        DataTypes.OtcNet storage net = _store().netOf[ccy];
+        net.fiat = SafeCast.toInt128(int256(net.fiat) + dFiat);
+        net.usdc = SafeCast.toInt128(int256(net.usdc) + dUsdc);
+    }
+
+    /// @dev The core's float, aU, read from its fixed slot
+    function _float() private view returns (uint256 v) {
+        uint256 slot = FLOAT_SLOT;
+        assembly {
+            v := sload(slot)
+        }
+    }
+
+    /// @dev The core's currency registry, currencyIds, at its fixed slot
+    function _currencyIds() private pure returns (bytes32[] storage ids) {
+        uint256 slot = CURRENCY_IDS_SLOT;
+        assembly {
+            ids.slot := slot
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Internals                         */
-    /*.•°:°.´+˚.*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The parked FT a forward fill may not sell below: floorZF of the genesis parked FT, recomputed
     /// from the currency's registration parameters rather than stored

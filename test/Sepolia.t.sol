@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -9,7 +10,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -167,7 +168,9 @@ contract SepoliaDeploymentTest is Test {
         (address door, uint256 doorSalt) = Deploy.minevpAMMHook(address(this), pm, address(meta), hookSalt);
         hookSalt = doorSalt + 1;
         assertEq(address(Deploy.getvpAMMHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
-        factory = Deploy.factory(meta, MAX_GAMMA, door);
+        rateSource = Deploy.oracleGate(address(governance));
+        Deploy.bindOracleGate(governance, address(rateSource));
+        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource));
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
@@ -188,12 +191,13 @@ contract SepoliaDeploymentTest is Test {
         fiat = new MockFiat("cNGN", "cNGN", 6);
         vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
         adapter = Deploy.aycAdapter(meta, address(vault));
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
 
         // 4. The currency: admitted to the chain's oracle gate, per-currency hook mined and
         //    deployed, then the registration that draws the provision.
-        rateSource = Deploy.oracleGate(address(governance));
-        Deploy.bindOracleGate(governance, address(rateSource));
         string memory ngnToml = vm.readFile("config/ngn.config.toml");
         Deploy.registerOracle(rateSource, Deploy.resolveZkOracle(ngnToml));
         (bytes32 ngnId, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(ngnToml);
@@ -338,8 +342,10 @@ contract SepoliaDeploymentTest is Test {
         assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
         assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 
-        // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
-        meta.deployIdle(meta.adapters(0), IERC20(address(usdc)).balanceOf(address(meta)));
+        // 4. Deploy the rest of the idle balance above the buffer floor, so a withdrawal MUST come out of the
+        //    venue for everything past the floor.
+        uint256 kept = meta.navL() / BUFFER_FLOOR_DIVISOR;
+        meta.deployIdle(meta.adapters(0), IERC20(address(usdc)).balanceOf(address(meta)) - kept);
 
         // 5. The LP exits, and the exit is ASYNCHRONOUS now: request, wait out the cooldown,
         // fulfil, then claim. The rented strategy's synchronous `withdraw` is what vifiUSDC
@@ -363,7 +369,11 @@ contract SepoliaDeploymentTest is Test {
 
         assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, paid, "the LP was paid what it claimed");
         assertApproxEqAbs(paid, WITHDRAW, 1, "and that is the amount it asked to exit");
-        assertEq(venueBefore - IERC20(address(usdc)).balanceOf(address(vault)), paid, "the venue paid it");
+        assertEq(
+            venueBefore - IERC20(address(usdc)).balanceOf(address(vault)),
+            paid - kept,
+            "the venue paid what idle lacked"
+        );
         assertApproxEqAbs(
             adapter.principal(),
             Math.mulDiv(basisBefore, vault.balanceOf(address(adapter)), sharesBefore),

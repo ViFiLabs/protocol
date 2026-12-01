@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {TEST_READ_GAS} from "test/utils/AycCaps.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice `MetaVifi`, as `vifiUSDC` sees it: the float interface and a float.
 /// @dev It implements the complete float interface, including live backing and reservation
@@ -30,6 +32,18 @@ contract MockMetaVifi {
 
     uint256 public pausedUntil;
 
+    bool public terminationPending;
+
+    uint256 public depthNavCapBps;
+
+    function setDepthNavCapBps(uint256 cap) external {
+        depthNavCapBps = cap;
+    }
+
+    function setTerminationPending(bool pending) external {
+        terminationPending = pending;
+    }
+
     /// @notice When set, the float refuses to deliver more than this, whatever `aU` says.
     /// @dev THE DIFFERENCE BETWEEN CAPACITY AND DELIVERABILITY, which is what the delay rule is
     /// about. A float can be large and still undeliverable if the dollars are sitting in a venue
@@ -39,6 +53,7 @@ contract MockMetaVifi {
 
     constructor(IERC20 _usdc) {
         usdc = _usdc;
+        venue = new MockAycVenue(this);
     }
 
     /*································· the vault boundary ······························*/
@@ -74,14 +89,22 @@ contract MockMetaVifi {
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
+    /// @dev What a payout comes up short by, as the rounding the venues withhold: it is kept in the mock
+    uint256 public drawShortfall;
+
+    function setDrawShortfall(uint256 shortfall) external {
+        drawShortfall = shortfall;
+    }
+
     function drawFloat(uint256 amount) external returns (uint256) {
         require(amount <= maxDraw(), "MockMetaVifi: draw exceeds float");
         aU -= amount;
         // The one consumer that may reach into the reserve, because the reserve is for it.
         uint256 release = amount < aResU ? amount : aResU;
         aResU -= release;
-        usdc.safeTransfer(msg.sender, amount);
-        return amount;
+        uint256 paid = amount - drawShortfall;
+        usdc.safeTransfer(msg.sender, paid);
+        return paid;
     }
 
     /// @dev An `A_U -> psi_U` reclassification, which is what canon's R-2 makes the fees. It is a
@@ -144,30 +167,64 @@ contract MockMetaVifi {
     /// @notice How many marks the vault ran, so a test can see it marked before pricing.
     uint256 public marks;
 
-    /// @dev The mock is its own keeper and its own venue: `keeper()` and `adapter()` answer with
-    /// this contract, and the venue's value over its watermark is `unmarkedGain`.
+    /// @notice The one listed venue, as the vault reads the registry: its count, its address, its
+    /// watermark and its valuation.
+    MockAycVenue public immutable venue;
+
+    /// @notice The venue's watermark, USDC-6: the value the last mark booked it at.
+    uint256 public venueMarked;
+
+    /// @dev The mock is its own keeper and lists one venue. The venue's value is its watermark plus
+    /// `unmarkedGain`, so a test can fund it with principal and then add a gain over the watermark.
     function keeper() external view returns (address) {
         return address(this);
     }
 
-    function adapter() external view returns (address) {
-        return address(this);
+    /// @dev Whether the venue was delisted, which leaves the registry with no listed venue
+    bool public venueDelisted;
+
+    function adapterCount() external view returns (uint256) {
+        return venueDelisted ? 0 : 1;
+    }
+
+    function adapters(uint256) external view returns (address) {
+        return address(venue);
+    }
+
+    /// @dev Only the read gas cap is read by the vault; it is the compiled floor.
+    function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory params) {
+        params.readGas = TEST_READ_GAS;
+    }
+
+    function aycMarked(address venueAddress) external view returns (uint256) {
+        return venueAddress == address(venue) ? venueMarked : 0;
+    }
+
+    function venueValue() external view returns (uint256) {
+        return venueMarked + unmarkedGain;
     }
 
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld) {
-        return (unmarkedGain, unreadable, aycFrozenHeld);
+        return (venueMarked + unmarkedGain, unreadable, aycFrozenHeld);
     }
 
-    function aycMarked(address) external pure returns (uint256) {
-        return 0;
-    }
+    /// @notice Venue gain already paid out as USDC that no mark has booked, USDC-6. The next `markYield`
+    /// books up to `pendingGainBookable` of it, as the real mark books it only into live currencies.
+    uint256 public pendingGain;
+
+    /// @dev What a mark can credit of `pendingGain`: all of it, or less where no live currency can take it.
+    uint256 internal pendingGainBookable = type(uint256).max;
 
     /// @dev `VifiKeeper.markYield`, collapsed: the gain books into the marked book, as the real
-    /// mark books it into the escrow.
+    /// mark books it into the escrow, and the venue's watermark rises with it. A pending gain left the
+    /// venue, so it books without moving the watermark.
     function markYield() external returns (uint256 y) {
-        y = unmarkedGain;
+        uint256 bookedPending = pendingGain < pendingGainBookable ? pendingGain : pendingGainBookable;
+        y = unmarkedGain + bookedPending;
         bookValue += y;
+        venueMarked += unmarkedGain;
         unmarkedGain = 0;
+        pendingGain -= bookedPending;
         marks += 1;
     }
 
@@ -175,6 +232,24 @@ contract MockMetaVifi {
 
     function setUnmarkedGain(uint256 amount) external {
         unmarkedGain = amount;
+    }
+
+    function setVenueDelisted(bool value) external {
+        venueDelisted = value;
+    }
+
+    function setPendingGain(uint256 amount) external {
+        pendingGain = amount;
+    }
+
+    /// @dev Caps what a mark books of the pending gain, as a core with no live currency books none of it
+    function setPendingGainBookable(uint256 amount) external {
+        pendingGainBookable = amount;
+    }
+
+    /// @dev Funds the venue with principal the NAV already counts: the watermark rises and no ledger moves
+    function setVenueMarked(uint256 amount) external {
+        venueMarked = amount;
     }
 
     function setAycFrozenHeld(uint256 held) external {
@@ -220,5 +295,18 @@ contract MockMetaVifi {
         if (rest != 0) {
             aU = rest > aU ? 0 : aU - rest;
         }
+    }
+}
+
+/// @notice The venue `MockMetaVifi` lists: the valuation the vault reads for each listed venue.
+contract MockAycVenue {
+    MockMetaVifi internal immutable i_core;
+
+    constructor(MockMetaVifi _core) {
+        i_core = _core;
+    }
+
+    function valuationInUSDC() external view returns (uint256) {
+        return i_core.venueValue();
     }
 }

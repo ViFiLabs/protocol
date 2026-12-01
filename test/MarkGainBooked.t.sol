@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
@@ -23,10 +24,20 @@ contract MarkGainBookedTest is AycFixture {
 
     function setUp() public override {
         super.setUp();
+        // Two default-cap venues are the most a listing admits, so the fixture's Sky venue leaves
+        meta.delistAdapter(address(adapter));
         first = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         second = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(first), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
-        _listAboveTheRamp(meta, address(second), DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(first),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        _listAboveTheRamp(
+            meta,
+            address(second),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         id = _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(PURSE);

@@ -146,7 +146,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
-.PHONY: propose-rebind-proof-request bind-proof-request
+.PHONY: propose-rebind-proof-request bind-proof-request propose-retune-oracle-guard
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: propose-step-adapter-cap
@@ -161,7 +161,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	prepare-sepolia-fiat prepare-sepolia-fiat-simulate \
 	deploy-vifi deploy-vifi-simulate deploy-vifi-resume deploy-lens deploy-lens-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
-	propose-currency-admission propose-rebind-proof-request \
+	propose-currency-admission propose-rebind-proof-request propose-retune-oracle-guard \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
 	propose-step-adapter-cap
@@ -355,7 +355,7 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the seven
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the eight
 # delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
 # (setKeeper), the VifiUSDC share vault (setVault) and the chain's OracleGate (Curator doors
 # mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
@@ -364,9 +364,10 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 # USDC is required where the network maps none (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
-# eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
-# TerminationLib carries one of its own for AirlockLib; WaterfallLib carries one of
-# its own for AycLib. `forge script` resolves that graph in dependency order and
+# link-time placeholders for all eight delegatecalled libraries, TerminationLib
+# carries its own for AirlockLib, WaterfallLib and AycLib, WaterfallLib
+# carries its own for AycLib, and MintLib carries its own for OtcLib, VARQLib and
+# AirlockLib. `forge script` resolves that graph in dependency order and
 # prepends the library deployments to the broadcast by itself, via CREATE2 -- so
 # their addresses are a pure function of their bytecode and a REDEPLOY reuses them
 # with no flag either (measured: 8 transactions on the first run, 5 on the second).
@@ -529,12 +530,17 @@ propose-delist-adapter: check-rpc check-core check-adapter
 		--sig "run(address,address)" $(CORE) $(ADAPTER) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-# Simulates the Curator moving the listed ADAPTER's exposure cap to CAP (USDC6) and writes the Safe
-# batch, in the same shapes as propose-list-adapter. A raise outside the ramp fails the simulation.
+# Simulates the Curator moving the listed ADAPTER's exposure cap to CAP (USDC6), raising its read and
+# withdrawal gas caps to READ_GAS and WRITE_GAS (gas), or both, and writes the Safe batch, in the same shapes
+# as propose-list-adapter. An unset CAP leaves the exposure cap, an unset gas cap leaves that cap. A raise
+# outside the ramp, a lower gas cap, a gas cap above the compiled maximum, a venue set that would not fit one
+# transaction, or a call that changes nothing fails the simulation.
+KEEP_EXPOSURE_CAP = 115792089237316195423570985008687907853269984665640564039457584007913129639935
 propose-step-adapter-cap: check-rpc check-core check-adapter
-	@test -n "$(CAP)" || { echo "error: CAP is unset - the new exposure cap in USDC6"; exit 1; }
+	@test -n "$(CAP)$(READ_GAS)$(WRITE_GAS)" || { echo "error: set CAP, READ_GAS or WRITE_GAS"; exit 1; }
 	@$(FORGE) script script/propose/ProposeStepAdapterCap.s.sol:ProposeStepAdapterCap \
-		--sig "run(address,address,uint256)" $(CORE) $(ADAPTER) $(CAP) \
+		--sig "run(address,address,uint256,uint256,uint256)" $(CORE) $(ADAPTER) \
+		$(if $(CAP),$(CAP),$(KEEP_EXPOSURE_CAP)) $(if $(READ_GAS),$(READ_GAS),0) $(if $(WRITE_GAS),$(WRITE_GAS),0) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).
@@ -581,12 +587,12 @@ approve-issuer: check-release check-issuer-sender check-rpc
 # its keystore; a contract (Safe) Issuer runs it with ISSUER_PASSWORD unset and gets the digest to
 # sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's delay, which
 # propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.
-#   make sign-issuer-permit KEEPER=0x... ORACLE_GATE=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
-sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-oracle-gate check-permit-deadline
+#   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
+sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-permit-deadline
 	@$(SIGN_ISSUER) $(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \
 		$(ISSUER_SIGNER_FLAGS) \
-		--sig "run(address,string,address,address,address,uint256)" \
-		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(PERMIT_DEADLINE) \
+		--sig "run(address,string,address,address,uint256)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(SSAMM_HOOK) $(VARQ_HOOK) $(PERMIT_DEADLINE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 check-permit-deadline:
@@ -618,14 +624,19 @@ deploy-currency-hooks: check-release check-password check-sender check-rpc check
 # SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the proposal recomputes
 # each hook's CREATE2 address from its salt and refuses a mismatch, so a hook address alone
 # (without the salt that produced it) is not enough to pass the check (vifi#245).
-propose-currency-admission: check-rpc check-keeper check-oracle-gate
+propose-currency-admission: check-rpc check-keeper
 	@$(FORGE) script script/propose/ProposeCurrencyAdmission.s.sol:ProposeCurrencyAdmission \
-		--sig "run(address,string,address,address,address,uint256,uint256,string)" \
-		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(SSAMM_SALT) $(VARQ_SALT) $(SOURCE_COMMIT) \
+		--sig "run(address,string,address,address,uint256,uint256,string)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(SSAMM_HOOK) $(VARQ_HOOK) $(SSAMM_SALT) $(VARQ_SALT) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 propose-rebind-proof-request: check-rpc check-oracle-gate check-governance
 	@$(FORGE) script script/propose/ProposeRebindProofRequest.s.sol:ProposeRebindProofRequest \
+		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+propose-retune-oracle-guard: check-rpc check-oracle-gate check-governance
+	@$(FORGE) script script/propose/ProposeRetuneOracleGuard.s.sol:ProposeRetuneOracleGuard \
 		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 

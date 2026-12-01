@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
-import {ControlledRateSource} from "./Factory.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -20,12 +22,19 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Canon's stage-3a gauge (`core-maths.md:774`): `liquidCapacity`, the dollars one
-/// `removeDepth` (P8) can actually raise out of a VFE's positions, and the weight the forced
+/// uncapped forced removal can raise out of a VFE's positions, and the weight the forced
 /// realization of `:429` apportions an impairment residual by.
+/// @dev Public Allocator removals have a separate NAV cap and cooldown. Tests of the maximal
+/// gauge use the harness's PoolManager lock around the same library call used by forced loss
+/// realization; the loss driver itself is exercised below.
 /// @dev THE SUITE'S ONE JOB IS TO SEPARATE THE GAUGE FROM THE REMOVAL BOUND. The superseded
 /// `terminate` guard measured a VFE's capacity as `residualDepth(id) + c.zR`; canon writes `z* + r*` with
 /// `r* = min(S^res_R, (Z_F - z* P_R)/(P_R - rho))`, and `residualDepth`'s own docblock proves
 /// from Lemma 3 (`:389`) that the second arm is strictly the smaller whenever fiat circulates.
+/// The contract prices the pull at the position's own fiat per redemption token (`Y_F/X_R`), not at
+/// the spot `rho`, and holds back two fiat wei of the budget. The two agree to far less than one 6 dp
+/// step at the fixtures below, so the hand derivation and the spot-priced helpers still describe the
+/// figures; the executable-capacity tests at the end of the file pin the difference.
 /// The gap is not decorative: on this fixture the two read 48,917.368421 against 50,085.966322,
 /// and after one maximal P8 they read ZERO against 2,471.443554. Every test below is written so
 /// that substituting the superseded form kills it.
@@ -149,6 +158,37 @@ contract RealizationTest is ForkFixture {
     /// own instruction to a caller sizing a P8 off it.
     uint256 internal constant USDC_TO_WAD_T = 1e12;
 
+    /// @dev The expansion and contraction that put `_funded()` where a removal of the spot-priced
+    /// capacity reverts: the expansion leaves the spot price reading above the position's ratio, and
+    /// the contraction leaves the most a removal accepts 20,000 wei of redemption tokens below a 6 dp
+    /// boundary, less than the 47,984 wei the spot-priced figure overstates it by. The exit buys whole
+    /// micro-units of redemption token and parks the fiat left over, so the size is tuned within one
+    /// such step. USDC 6 dp and FT wei.
+    uint256 internal constant WINDOW_EXPANSION_USDC = 6_982_317_861;
+    uint256 internal constant WINDOW_CONTRACTION_FT = 999_987_944_344_734_167_870;
+
+    /// @dev How far below a 6 dp boundary the contraction picker aims the most a removal accepts, RT wei.
+    /// The spot price overstated the capacity by tens of thousands of wei, so a state this close under a
+    /// boundary is one where that capacity rounded up across it.
+    uint256 internal constant WINDOW_BELOW_WEI = 20_000;
+
+    /// @dev How far above a 6 dp boundary the picker aims it, RT wei: a state where a capacity that holds
+    /// back more than `CAPACITY_SLACK_WEI` drops a whole dollar.
+    uint256 internal constant WINDOW_ABOVE_WEI = 16;
+
+    /// @dev The most steps the contraction picker takes before it settles for the last size it tried.
+    uint256 internal constant PICKER_STEPS = 8;
+
+    /// @dev The trade sizes the executable-capacity fuzz draws from.
+    uint256 internal constant MIN_TRADE_USDC = 1e6;
+    uint256 internal constant MAX_TRADE_USDC = 20_000e6;
+
+    /// @dev How many RT wei the most a removal accepts may exceed one dollar above the capacity: what the
+    /// capacity is allowed to hold back from the exact figure. A few wei, since the held-back fiat is
+    /// worth a fraction of an RT wei at this fixture's rate; a loose bound would hide an over-cautious
+    /// capacity.
+    uint256 internal constant CAPACITY_SLACK_WEI = 4;
+
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
@@ -162,7 +202,10 @@ contract RealizationTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days));
+        meta.listAdapter(
+            address(adapter),
+            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -220,22 +263,20 @@ contract RealizationTest is ForkFixture {
     /// derivation in the file header is taken at.
     function _funded() internal returns (bytes32 id) {
         id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
     }
 
-    /// @dev A fresh strengthening rate and a funded P7 leave more parked R than parked fiat
-    /// can exercise, with P_R below rho. All books are reached through the protocol's doors;
-    /// the controlled source supplies the accepted rate, as in `Lambda.t.sol`.
+    /// @dev A fresh strengthening rate and a deep parked-book fixture leave more parked R
+    /// than parked fiat can exercise, with P_R below rho. The test harness batches the
+    /// balanced add that public depth policy would spread over several cooldown windows.
     function _fiatLimitedCurrency() internal returns (bytes32 id) {
-        ControlledRateSource source = new ControlledRateSource("NGN", NGN_GENESIS_RATE);
-        rateSource = address(source);
         id = _funded();
         _fillFloat(1_400_000e6);
         meta.pushToHub(id, 1_300_000e6);
         meta.deployHubToHeadroom(id, 1_250_000e6);
-        source.setRate(50e18);
-        keeper.addDepth(id, 50_000e6);
-        meta.deployIdle(meta.adapters(0), _idle());
+        _mockOracleRate(rateSource, id, 50e18);
+        meta.exposed_unboundedAddDepth(id, 50_000e6);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
 
         DataTypes.Currency memory c = meta.currency(id);
         uint256 rate = _pR(meta, id);
@@ -311,7 +352,7 @@ contract RealizationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
         // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
         // large enough to open it for `dead` closes its siblings in the same call -- and this
@@ -336,6 +377,12 @@ contract RealizationTest is ForkFixture {
     /// @dev Killed by: any change to the gauge's form. Substituting the superseded `residualDepth(id) +
     /// c.zR` moves it to 50,085.966322; dropping the `min` on `r*` moves it to the same place;
     /// dropping `z*` moves it to 38,947.368421.
+    function test_publicRemoveDepth_refusesAMaximalGaugeAboveTheNavCap() public {
+        bytes32 id = _funded();
+        vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
+        keeper.removeDepth(id, meta.liquidCapacity(id) * 1e12);
+    }
+
     function test_liquidCapacity_isCanonsEffectiveGaugeToTheUnit() public {
         bytes32 id = _funded();
         DataTypes.Currency memory c = meta.currency(id);
@@ -375,7 +422,7 @@ contract RealizationTest is ForkFixture {
     /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
     /// @dev Killed by: the superseded form and every other over-stating mutation, which make the SECOND call
     /// revert `ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
-    function test_liquidCapacity_isWhatAMaximalRemoveDepthActuallyRaises() public {
+    function test_liquidCapacity_isWhatAMaximalForcedRemovalRaises() public {
         bytes32 id = _funded();
         uint256 gauge = meta.liquidCapacity(id);
         assertGt(gauge, 0, "not vacuous: there is capacity to raise");
@@ -387,7 +434,7 @@ contract RealizationTest is ForkFixture {
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
         keeper.removeDepth(id, (gauge + 1) * 1e12);
 
-        (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, gauge * 1e12);
+        (uint256 rExercised, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, gauge * 1e12);
 
         assertLe(usdcToHub, gauge, "P8 never raises more than the gauge promised");
         assertApproxEqAbs(usdcToHub, gauge, 1, "and raises it to the unit, less the pull's own wei");
@@ -403,7 +450,7 @@ contract RealizationTest is ForkFixture {
     /// @dev Finding 13: P7 can make the parked leg fiat-limited while P_R <= rho. The
     /// quoted capacity then needs a pool pull even when the request is less than Z_R.
     /// Killed by: using min(rOut, Z_R), which skips that pull and reverts ParkedFiatShortfall.
-    function test_removeDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
+    function test_forcedRemoveDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
         bytes32 id = _fiatLimitedCurrency();
         DataTypes.Currency memory before = meta.currency(id);
         uint256 gauge = meta.liquidCapacity(id);
@@ -415,7 +462,7 @@ contract RealizationTest is ForkFixture {
         vm.expectPartialRevert(MetaVifi.RemovalExceedsResidual.selector);
         keeper.removeDepth(id, (gauge + 1) * USDC_TO_WAD_T);
 
-        (uint256 exercised, uint256 raised) = keeper.removeDepth(id, gauge * USDC_TO_WAD_T);
+        (uint256 exercised, uint256 raised) = meta.exposed_forcedRemoveDepth(id, gauge * USDC_TO_WAD_T);
         DataTypes.Currency memory after_ = meta.currency(id);
         assertLe(raised, gauge, "the withdrawal does not exceed the quote");
         assertApproxEqAbs(raised, gauge, 1, "the quoted dollars reach the hub, less pool rounding");
@@ -425,13 +472,13 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(exercised, gauge * USDC_TO_WAD_T, 1e6, "the request is exercised");
     }
 
-    function test_removeDepth_keepsThePoolWhenParkedFiatCoversTheRequest() public {
+    function test_forcedRemoveDepth_keepsThePoolWhenParkedFiatCoversTheRequest() public {
         bytes32 id = _fiatLimitedCurrency();
         DataTypes.Currency memory before = meta.currency(id);
         uint256 request = Math.mulDiv(before.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
         uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
 
-        (uint256 exercised, uint256 raised) = keeper.removeDepth(id, request * USDC_TO_WAD_T);
+        (uint256 exercised, uint256 raised) = meta.exposed_forcedRemoveDepth(id, request * USDC_TO_WAD_T);
         DataTypes.Currency memory after_ = meta.currency(id);
         assertEq(raised, request, "the parked books cover the request exactly");
         assertEq(exercised, request * USDC_TO_WAD_T, "the parked leg has no pool rounding");
@@ -450,9 +497,11 @@ contract RealizationTest is ForkFixture {
         uint256 need = (parkedUsd + meta.liquidCapacity(id)) / 2;
         assertGt(need, parkedUsd, "the raise needs fiat from the pool");
         assertLt(need * USDC_TO_WAD_T, c.zR, "the old split would revert before booking the loss");
+        assertGt(need * USDC_TO_WAD_T, meta.nav() * 10 / 10_000, "forced realization exceeds the depth cap");
         _impairTo(_vaultClaim(ids) + need, ids);
 
         keeper.markYield();
+        assertEq(meta.depthNextAt(), 0, "forced realization did not charge the depth cooldown");
 
         assertFalse(meta.currency(id).terminated, "the available depth covers the loss");
         assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "the mark restores backing");
@@ -496,7 +545,7 @@ contract RealizationTest is ForkFixture {
     /// cannot raise a cent -- and stage 3a would then demand it and revert.
     function test_liquidCapacity_readsZeroWhileTheRemovalBoundStillReportsDepth() public {
         bytes32 id = _funded();
-        keeper.removeDepth(id, meta.liquidCapacity(id) * 1e12);
+        meta.exposed_forcedRemoveDepth(id, meta.liquidCapacity(id) * 1e12);
 
         assertEq(meta.liquidCapacity(id), 0, "the VFE can raise nothing more");
         assertGt(meta.residualDepth(id), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
@@ -558,10 +607,12 @@ contract RealizationTest is ForkFixture {
         router.contraction(id, exitF, to);
     }
 
-    /// @dev `r*`'s fiat budget arm, `(Z_F - z* P_R)/(P_R - rho)`, derived in the test off
-    /// quantities the core merely reports -- `Depth.t.sol:_parkedFiatCeiling` generalized to a
-    /// non-zero `z*`. The `min` in `liquidCapacity` chooses between THIS and `residualDepth(id)`,
-    /// and `_assertBudgetArmBinds` is what pins which one it takes.
+    /// @dev `r*`'s fiat budget arm at the SPOT price, `(Z_F - z* P_R)/(P_R - rho)`, derived in the
+    /// test off quantities the core merely reports -- `Depth.t.sol:_parkedFiatCeiling` generalized to
+    /// a non-zero `z*`. This is the superseded model, kept for two uses: the old figure that the
+    /// non-vacuity assertions compare against, and the reading of which arm the `min` takes. The
+    /// contract itself prices the pull at `Y_F/X_R` and holds back two fiat wei, so its arm sits a
+    /// few thousand wei from this one at these fixtures, far inside one 6 dp step.
     function _budgetArm(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
         uint256 pr = _pR(meta, id);
@@ -575,8 +626,8 @@ contract RealizationTest is ForkFixture {
         return Math.min(c.zR, Math.mulDiv(c.zF, 1e18, _pR(meta, id)));
     }
 
-    /// @dev HOW FINELY THE BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number that
-    /// decides whether comparing the two ceilings means anything at a given state. The arm is
+    /// @dev HOW FINELY THE SPOT-PRICED BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number
+    /// that decides whether comparing the two ceilings means anything at a given state. The arm is
     /// `(Z_F - z* P_R)/(P_R - rho)`, so `d(arm)/d(rho) = arm/(P_R - rho) ~ X_R/(P_R - rho)` --
     /// an amplification of 3.26e19 on the drained fixture, i.e. 32.6 wei of arm for every
     /// WAD-unit of error in `rho`. And `rho` carries error: MEASURED at the drained state, it
@@ -601,7 +652,11 @@ contract RealizationTest is ForkFixture {
         assertGt(sRes, arm, string.concat(at, ": S^res_R is STRICTLY the larger arm"));
         gap = sRes - arm;
         assertGt(gap, _armResolutionWei(id), string.concat(at, ": and by more than rho can resolve"));
-        assertEq(meta.liquidCapacity(id), (zStar + arm) / 1e12, string.concat(at, ": and the min took the budget one"));
+        // The contract prices the pull at the position's own ratio, so its figure equals the spot-priced
+        // one only to within one 6 dp unit; an exact match would be luck of the floor.
+        assertApproxEqAbs(
+            meta.liquidCapacity(id), (zStar + arm) / 1e12, 1, string.concat(at, ": and the min took the budget one")
+        );
         emit log_named_uint(string.concat("gap S^res_R - budget arm, wei @ ", at), gap);
     }
 
@@ -729,7 +784,7 @@ contract RealizationTest is ForkFixture {
     function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         ids = new bytes32[](2);
         ids[0] = a;
         ids[1] = b;
@@ -742,7 +797,7 @@ contract RealizationTest is ForkFixture {
         a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         c = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         ids = _ids(a, b, c);
     }
 
@@ -889,7 +944,7 @@ contract RealizationTest is ForkFixture {
     /// the per-VFE cap, which lets the sweep reach into a book that cannot fund an exercise.
     function test_realizeForLoss_leavesAVfeAtItsFloorUntouched() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        keeper.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacity(b), 0, "GHS can raise nothing more");
         assertGt(meta.residualDepth(b), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
@@ -996,9 +1051,13 @@ contract RealizationTest is ForkFixture {
     function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
         (,, bytes32[] memory ids) = _twoLive();
         FaultyAYCAdapter healthy = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(meta, address(healthy), DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days));
+        _listAboveTheRamp(
+            meta,
+            address(healthy),
+            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         _fillFloat(10_000e6);
-        meta.deployIdle(address(healthy), 10_000e6);
+        meta.deployIdle(address(healthy), 9_000e6); // the extra float raises the buffer floor, so 1,000 stay idle
 
         uint256 healthyMark = meta.aycMarked(address(healthy));
         uint256 impairedMark = meta.aycMarked(address(adapter));
@@ -1026,16 +1085,17 @@ contract RealizationTest is ForkFixture {
     /// which is canon's own trigger -- a VFE that "must dip past its liquid capacity into the
     /// `Delta^max_R` reserve ... is no longer a functioning venue and terminates" (`:429`) -- and
     /// `unrealized` is what `terminate` then has to make up.
-    /// @dev AND THE MARK STILL CANNOT BOOK IT AFTERWARDS, which is the operational form of the same
-    /// claim -- but it says so by leaving the bound violated rather than by reverting. Past
-    /// stage 3 the residual belongs to canon's stage 4 (Beta) and stage 5 (the fiat write-down),
-    /// neither of which exists here.
+    /// @dev AND PAST STAGE 3 THE RESIDUAL BELONGS TO CANON'S STAGE 4 (Beta) AND STAGE 5 (the fiat
+    /// write-down). The same raise writes the rent off whole, then the rest off the holders' claims,
+    /// which it books as a cut they are paid net of -- so `unrealized`, the part past both, is zero,
+    /// and the bound is closed once the mark has spent the Vault's take.
     /// @dev IT IS ALSO WHERE THE SHORT REGIME'S PER-VFE DEMAND IS PINNED, since
     /// `test_realizationShare_isWhatTheDriverDemandsToTheUnit` can only reach the covering one --
     /// see the comment on the assertions below for why the two regimes need different forms of
     /// the same claim.
-    /// @dev Killed by: reporting `unrealized` as zero; by capping `need` at `unmet` without the
-    /// `total` arm, which would make the driver claim it raised 96,852 dollars.
+    /// @dev Killed by: capping `need` at `unmet` without the `total` arm, which would make the
+    /// driver claim it raised 96,852 dollars; by reporting what the positions could not raise as
+    /// `unrealized` while the rent and the holders' claims still stand behind it.
     function test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
         uint256 total = meta.liquidCapacityTotal();
@@ -1058,13 +1118,16 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.liquidCapacity(b), 0, "and so was GHS");
         assertLe(realized, total, "and never more than the registry could raise");
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
-        assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
+        assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "what they could not raise took the rent whole");
+        assertEq(unrealized, 0, "and the holders' claims stand behind the rest, so nothing is unmet");
 
+        assertGt(meta.currency(a).sLossU + meta.currency(b).sLossU, 0, "the rest was written off the holders' claims");
         keeper.markYield();
-        assertGt(
+        assertApproxEqAbs(
             BackingBound.mU(meta, ids),
             BackingBound.valueAum(meta),
-            "the mark cannot close a gap past the whole Vault claim, and reports it by leaving it open"
+            2,
+            "and nothing stands unbooked once the mark has spent the Vault's take"
         );
     }
 
@@ -1104,12 +1167,12 @@ contract RealizationTest is ForkFixture {
     /// must hear so rather than read a zero -- but `realizeForLoss` skips the passes instead of
     /// forwarding it, because the collateral door it fires is the only way to close a VFE now
     /// (D93). Forwarding would leave an impairment that deepens after stage 3a exhausted every
-    /// gauge with no door at all. So the raise raises nothing, reports the whole demand as
-    /// unrealized, and closes what canon says is no longer a functioning venue.
+    /// gauge with no door at all. So the raise raises nothing, closes what canon says is no longer
+    /// a functioning venue, and hands the demand to the rent and then the holders' claims.
     function test_realizeForLoss_skipsTheSweepWhenTheWholeLiveRegistryIsAtItsFloor() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        keeper.removeDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
-        keeper.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacityTotal(), 0, "the registry can raise nothing");
         assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on NGN");
@@ -1122,7 +1185,8 @@ contract RealizationTest is ForkFixture {
 
         (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
         assertEq(realized, 0, "there was nothing to raise");
-        assertEq(unrealized, SHORTFALL, "and the whole demand is reported as unmet");
+        assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "the rent took the demand first");
+        assertEq(unrealized, 0, "and the holders' claims stand behind the rest");
         assertTrue(meta.currency(a).terminated, "but the door still opened on NGN");
         assertTrue(meta.currency(b).terminated, "and on GHS");
     }
@@ -1209,6 +1273,34 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.currency(dead).sU, before.sU, "nor its escrow");
     }
 
+    /// @dev A pause does not stop the forced raise, so this is what a pause leaves of `P_R` and `rho` while it
+    /// runs. The raise burns fiat and redemption tokens in the live supply ratio and pulls depth at the live
+    /// price. Both currencies draw, and the second one draws from its pool. `rho` and `P_R` are unchanged to the wei.
+    /// The burn floors the fiat it takes, so in another state `P_R` can only rise, and only by rounding.
+    function test_realizeForLoss_underAGlobalPauseLeavesRhoAndTheProtocolRateInPlace() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        uint256 pRA = _pR(meta, a);
+        uint256 pRB = _pR(meta, b);
+        uint256 rhoA = _rho(meta, a);
+        uint256 rhoB = _rho(meta, b);
+        uint256 sRA = _sR(a);
+        uint256 sRB = _sR(b);
+        uint256 poolRB = meta.currency(b).xR;
+
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        meta.pause(true, bytes32(0), 1 days);
+        (uint256 realized,) = keeper.realizeForLoss();
+
+        assertEq(realized, UNMET, "the raise ran under the pause and placed the residual");
+        assertLt(_sR(a), sRA, "it burned redemption tokens of the first currency");
+        assertLt(_sR(b), sRB, "and of the second");
+        assertLt(meta.currency(b).xR, poolRB, "the second currency's pool gave up depth");
+        assertEq(_rho(meta, a), rhoA, "rho of the first currency did not move");
+        assertEq(_rho(meta, b), rhoB, "rho of the second did not move");
+        assertEq(_pR(meta, a), pRA, "P_R of the first currency did not move");
+        assertEq(_pR(meta, b), pRB, "P_R of the second did not move");
+    }
+
     /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS, AND THIS IS WHAT SAYS SO FROM OUTSIDE.
     /// `_absorbStage`'s docblock names the trap: a split that divided by a RUNNING total would
     /// apportion each VFE against the VFEs before it, so the first registered would be weighted
@@ -1239,7 +1331,7 @@ contract RealizationTest is ForkFixture {
     function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
-        meta.deployIdle(meta.adapters(0), _idle());
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = b;
         ids[1] = a;
@@ -1298,5 +1390,202 @@ contract RealizationTest is ForkFixture {
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.liquidCapacity(id);
+    }
+
+    /*  executable capacity  */
+
+    /// @dev What `liquidCapacity` promised before it priced the pull at the position's own ratio, WAD:
+    /// the parked arm plus the fiat budget arm at the spot price `rho`. Rebuilt here, from reported
+    /// quantities, as the figure the executable capacity is compared against.
+    function _spotPricedCapacity(bytes32 id) internal view returns (uint256) {
+        uint256 sRes = meta.residualDepth(id);
+        if (_pR(meta, id) <= _rho(meta, id)) return _zStar(id) + sRes;
+        return _zStar(id) + Math.min(_budgetArm(id), sRes);
+    }
+
+    /// @dev Whether the forced removal of `rOut` redemption tokens reverts at the current state. The
+    /// state is restored afterwards.
+    function _forcedRemovalReverts(bytes32 id, uint256 rOut) internal returns (bool reverted) {
+        uint256 snap = vm.snapshotState();
+        try meta.exposed_forcedRemoveDepth(id, rOut) {}
+        catch {
+            reverted = true;
+        }
+        vm.revertToState(snap);
+    }
+
+    /// @dev The most redemption tokens (WAD) a forced removal accepts, by bisection: `lo` is accepted and
+    /// `hi` is refused.
+    function _maxRemovable(bytes32 id, uint256 lo, uint256 hi) internal returns (uint256) {
+        while (hi - lo > 1) {
+            uint256 mid = lo + (hi - lo) / 2;
+            if (_forcedRemovalReverts(id, mid)) hi = mid;
+            else lo = mid;
+        }
+        return lo;
+    }
+
+    /// @dev The most a forced removal accepts now, searched within a dollar either side of the capacity.
+    function _maxRemovableNearCapacity(bytes32 id) internal returns (uint256) {
+        uint256 cap = meta.liquidCapacity(id);
+        return _maxRemovable(id, (cap - 1) * USDC_TO_WAD_T, (cap + 2) * USDC_TO_WAD_T);
+    }
+
+    /// @dev The most a forced removal accepts after `user` contracts `ftIn` fiat; the state is restored
+    /// afterwards.
+    function _maxRemovableAfterContraction(bytes32 id, address user, uint256 ftIn) internal returns (uint256 e) {
+        uint256 snap = vm.snapshotState();
+        _contraction(id, user, ftIn, user);
+        e = _maxRemovableNearCapacity(id);
+        vm.revertToState(snap);
+    }
+
+    /// @dev Whether `maxRemovable` sits where the picker aims: just below a 6 dp boundary, where a
+    /// capacity that overstates crosses it, or just above one, where a capacity that holds back more than
+    /// the slack drops a whole dollar.
+    function _inWindow(uint256 maxRemovable, bool justAbove) internal pure returns (bool) {
+        uint256 rem = maxRemovable % USDC_TO_WAD_T;
+        return justAbove ? rem < WINDOW_ABOVE_WEI : rem >= USDC_TO_WAD_T - WINDOW_BELOW_WEI;
+    }
+
+    /// @dev Moves a contraction size, by Newton steps on the measured slope, until the most a removal
+    /// accepts sits in the chosen window. Every step is a quote. It stops early on a flat slope and
+    /// returns the last size tried otherwise; the caller's assertions hold at any size, and the window is
+    /// what makes them bite.
+    function _contractionIntoWindow(bytes32 id, address user, uint256 ftStart, uint256 ftMax, bool justAbove)
+        internal
+        returns (uint256 ftIn)
+    {
+        ftIn = ftStart;
+        uint256 step = ftStart / 8 + 1e18;
+        if (ftIn + step > ftMax) return ftIn;
+        uint256 e = _maxRemovableAfterContraction(id, user, ftIn);
+        int256 slopePerFt =
+            (int256(_maxRemovableAfterContraction(id, user, ftIn + step)) - int256(e)) / int256(step / 1e18);
+        if (slopePerFt == 0) return ftIn;
+        int256 target = justAbove ? int256(WINDOW_ABOVE_WEI / 2) : int256(USDC_TO_WAD_T - WINDOW_BELOW_WEI / 2);
+        for (uint256 i = 0; i < PICKER_STEPS; i++) {
+            if (_inWindow(e, justAbove)) return ftIn;
+            // The shortest signed distance to the target remainder, within half a dollar either way.
+            int256 move = target - int256(e % USDC_TO_WAD_T);
+            if (move > int256(USDC_TO_WAD_T / 2)) move -= int256(USDC_TO_WAD_T);
+            else if (move <= -int256(USDC_TO_WAD_T / 2)) move += int256(USDC_TO_WAD_T);
+            int256 next = int256(ftIn) + (move * 1e18) / slopePerFt;
+            if (next < 1e18 || next > int256(ftMax)) return ftIn;
+            ftIn = uint256(next);
+            e = _maxRemovableAfterContraction(id, user, ftIn);
+        }
+    }
+
+    /// @dev A funded currency whose FT is `currency0` (or not, per the flag). Which token sorts first is
+    /// a property of the factory's deployment nonce, so this opens currencies until one has the order.
+    function _fundedWithOrder(bool ftIsCurrency0) internal returns (bytes32 id) {
+        for (uint256 i = 0; i < 16; i++) {
+            id = _openCurrency(ZETA_HALF, string.concat("ORD", vm.toString(i)));
+            if (meta.currency(id).ftIsCurrency0 == ftIsCurrency0) break;
+        }
+        assertEq(meta.currency(id).ftIsCurrency0, ftIsCurrency0, "the requested token order was reached");
+        _mintWithFee(id, MINT_IN);
+        meta.pushToHub(id, HUB_PUSH);
+    }
+
+    /// @dev One expansion, then a contraction picked to leave the most a removal accepts in the chosen
+    /// window, then the property: a forced removal of exactly `liquidCapacity` executes and raises it to
+    /// the unit, the capacity never exceeds what a removal accepts, and it sits no more than the slack
+    /// below it once the 6 dp floor is set aside.
+    function _assertCapacityIsExecutable(bytes32 id, uint256 usdcSeed, uint256 ftSeed, bool justAbove) internal {
+        address user = makeAddr("user");
+        uint256 usdcIn = bound(usdcSeed, MIN_TRADE_USDC, MAX_TRADE_USDC);
+        fundUSDC(address(router), usdcIn);
+        router.expansion(id, usdcIn, user);
+
+        uint256 ftBalance = meta.currency(id).ft.balanceOf(user);
+        uint256 ftStart = bound(ftSeed, 1e18, ftBalance / 2);
+        _contraction(id, user, _contractionIntoWindow(id, user, ftStart, ftBalance, justAbove), user);
+
+        uint256 cap = meta.liquidCapacity(id);
+        assertGt(cap, 0, "not vacuous: there is capacity to raise");
+        uint256 maxRemovable = _maxRemovableNearCapacity(id);
+        assertGe(maxRemovable, cap * USDC_TO_WAD_T, "a removal of the capacity is accepted");
+        assertLt(
+            maxRemovable - cap * USDC_TO_WAD_T,
+            USDC_TO_WAD_T + CAPACITY_SLACK_WEI,
+            "and what it leaves unused is under a dollar plus the slack"
+        );
+
+        (, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, cap * USDC_TO_WAD_T);
+        assertLe(usdcToHub, cap, "the removal never raises more than the capacity");
+        assertApproxEqAbs(usdcToHub, cap, 1, "and raises it to the unit, less the pull's own wei");
+    }
+
+    /// @dev A removal of exactly `liquidCapacity` must execute in every reachable state, so a loss past
+    /// the vault claim plus every live capacity cannot revert the raise. This is the state where the
+    /// spot-priced capacity overstated by 47,984 wei and the contraction left the most a removal accepts
+    /// 20,000 wei under a 6 dp boundary.
+    function test_liquidCapacity_fullCapacityRemovalSucceedsAfterAnExpansionAndAContraction() public {
+        bytes32 id = _funded();
+        address user = makeAddr("user");
+        assertTrue(meta.currency(id).ftIsCurrency0, "the fixture is the currency0 order, where rho reads high");
+
+        fundUSDC(address(router), WINDOW_EXPANSION_USDC);
+        router.expansion(id, WINDOW_EXPANSION_USDC, user);
+        _contraction(id, user, WINDOW_CONTRACTION_FT, user);
+
+        // Not vacuous: a removal of what the spot price promised is refused in this state.
+        uint256 spotRequest = (_spotPricedCapacity(id) / USDC_TO_WAD_T) * USDC_TO_WAD_T;
+        assertTrue(_forcedRemovalReverts(id, spotRequest), "the spot-priced capacity cannot be removed here");
+
+        uint256 cap = meta.liquidCapacity(id);
+        assertGe(_maxRemovableNearCapacity(id), cap * USDC_TO_WAD_T, "the capacity is within what a removal takes");
+        (, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, cap * USDC_TO_WAD_T);
+        assertApproxEqAbs(usdcToHub, cap, 1, "and a removal of exactly the capacity raises it to the unit");
+    }
+
+    function test_realizeForLoss_succeedsWhenTheLossPassesEveryCapacityInTheWindow() public {
+        bytes32 id = _funded();
+        address user = makeAddr("user");
+        fundUSDC(address(router), WINDOW_EXPANSION_USDC);
+        router.expansion(id, WINDOW_EXPANSION_USDC, user);
+        _contraction(id, user, WINDOW_CONTRACTION_FT, user);
+        assertTrue(
+            _forcedRemovalReverts(id, (_spotPricedCapacity(id) / USDC_TO_WAD_T) * USDC_TO_WAD_T),
+            "not vacuous: the spot-priced capacity cannot be removed here"
+        );
+
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = id;
+        uint256 total = meta.liquidCapacityTotal();
+        _impairTo(_vaultClaim(ids) + total + 1e6, ids);
+
+        uint256 snap = vm.snapshotState();
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+        assertApproxEqAbs(realized, total, 1, "the raise took the whole capacity");
+        assertApproxEqAbs(unmet, 1e6, 1, "and left only the loss past it");
+        vm.revertToState(snap);
+
+        keeper.markYield();
+    }
+
+    /// @dev Each case deploys and trades live Base-fork currencies and quotes the picker's contractions.
+    /// A 64-case run of this test took 48 seconds with its setup, so the 100,000 cases of the nightly
+    /// profile would take hours; nightly runs twice the CI count.
+    /// forge-config: pr.fuzz.runs = 64
+    /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 256
+    function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency0(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
+        public
+    {
+        _assertCapacityIsExecutable(_funded(), usdcSeed, ftSeed, justAbove);
+    }
+
+    /// @dev The other token order, where the spot price reads low instead of high. A 64-case run took 37
+    /// seconds with its setup.
+    /// forge-config: pr.fuzz.runs = 64
+    /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 256
+    function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency1(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
+        public
+    {
+        _assertCapacityIsExecutable(_fundedWithOrder(false), usdcSeed, ftSeed, justAbove);
     }
 }

@@ -20,13 +20,21 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AycLib, AYC_MAX_AGE_MIN, AYC_MAX_AGE_MAX} from "src/lib/AycLib.sol";
+import {
+    AYC_READ_GAS_MAX,
+    AYC_READ_GAS_MIN,
+    AYC_WRITE_GAS_MAX,
+    AYC_WRITE_GAS_MIN
+} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {MintLib} from "src/lib/MintLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {DEPTH_NAV_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -36,6 +44,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
+import {ORACLE_ACTIVATION_DELAY} from "src/oracle/OracleGateStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -150,6 +159,10 @@ library Deploy {
     /// eleven times the expected cost.
     uint256 internal constant HOOK_MINE_LIMIT = 655_360;
 
+    /// @dev One USDC, 6 dp. A venue whose share unit is worth at most one raw USDC mints at least this
+    /// many share units for it.
+    uint256 internal constant AYC_PAR_PROBE = 1e6;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -184,15 +197,63 @@ library Deploy {
         require(maxAge >= AYC_MAX_AGE_MIN && maxAge <= AYC_MAX_AGE_MAX, "max_age");
     }
 
+    /// @dev The read gas cap the core forwards to each read of `venue`, gas, from that venue's row
+    /// `[ayc.gas.<chainId>.<venue>]` (the venue address in lowercase hex), inside the compiled range. The row
+    /// sets each venue's own cap at about twice the heaviest read the venue was measured to make. A venue that
+    /// outgrows it reads as silent until the Curator raises it with `stepAdapterCap`. A venue with no row is
+    /// refused by name: nothing downstream knows what cap it should have.
+    function resolveReadGas(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (uint256 readGas)
+    {
+        string memory key = _gasKey(chainId, venue, "read_gas");
+        require(StdConstants.VM.keyExistsToml(toml, key), "read_gas: no row for this venue");
+        readGas = _tolerantUint(toml, key);
+        require(readGas >= AYC_READ_GAS_MIN && readGas <= AYC_READ_GAS_MAX, "read_gas");
+    }
+
+    /// @dev The gas cap the core forwards to `venue`'s exact withdrawal, gas, from the same row, inside the
+    /// compiled range. About twice the heaviest withdrawal measured for the venue, small, near-full and full
+    /// pulls all counted.
+    function resolveWriteGas(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (uint256 writeGas)
+    {
+        string memory key = _gasKey(chainId, venue, "write_gas");
+        require(StdConstants.VM.keyExistsToml(toml, key), "write_gas: no row for this venue");
+        writeGas = _tolerantUint(toml, key);
+        require(writeGas >= AYC_WRITE_GAS_MIN && writeGas <= AYC_WRITE_GAS_MAX, "write_gas");
+    }
+
+    function _gasKey(uint256 chainId, address venue, string memory name) private pure returns (string memory) {
+        return string.concat(
+            ".ayc.gas.",
+            StdConstants.VM.toString(chainId),
+            ".",
+            StdConstants.VM.toLowercase(StdConstants.VM.toString(venue)),
+            ".",
+            name
+        );
+    }
+
     /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
     /// freeze window is seconds, and zero means no silent-venue freeze. The core refuses a window
     /// above `pause_max` at listing, by name (`AYC__FreezeWindowOutOfRange`), so it is not guarded here.
-    function resolveAdmissionParams(string memory toml) internal pure returns (DataTypes.AdmissionParams memory) {
+    /// The gas caps are the venue's own row, see `resolveReadGas`.
+    function resolveAdmissionParams(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (DataTypes.AdmissionParams memory)
+    {
         return DataTypes.AdmissionParams(
             _tolerantUint(toml, ".ayc.exposure_cap"),
             resolveMaxGainBps(toml),
             resolveMaxAge(toml),
-            _tolerantUint(toml, ".ayc.freeze_window")
+            _tolerantUint(toml, ".ayc.freeze_window"),
+            resolveReadGas(toml, chainId, venue),
+            resolveWriteGas(toml, chainId, venue)
         );
     }
 
@@ -400,6 +461,17 @@ library Deploy {
         // The issuer is the only free input here that nothing downstream checks by name: it
         // funds the genesis USDC stake and rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @notice Build admission or issuer-permit params using the core's pinned OracleGate.
+    function resolveAdmissionCurrency(
+        string memory toml,
+        uint256 chainId,
+        MetaVifi core,
+        address ssammHook_,
+        address varqHook_
+    ) internal view returns (ViFiFactory.CurrencyParams memory) {
+        return resolveCurrency(toml, chainId, address(_factoryOracleGate(core)), ssammHook_, varqHook_);
     }
 
     /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
@@ -646,7 +718,7 @@ library Deploy {
         require(network.poolManager.code.length > 0, "poolmanager");
     }
 
-    /// @notice The seven delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The eight delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -672,6 +744,7 @@ library Deploy {
         require(address(OtcLib).code.length > 0, "otclib");
         require(address(GuarantorLib).code.length > 0, "guarantorlib");
         require(address(VARQLib).code.length > 0, "varqlib");
+        require(address(MintLib).code.length > 0, "mintlib");
     }
 
     /// @notice The link-time address of each delegatecalled library, read back off the
@@ -679,7 +752,7 @@ library Deploy {
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
     /// the caller's own creation code at link time, so taking the address here makes the
     /// consuming script carry a link reference of its own — which is exactly what forces
-    /// forge to place all seven even on a run that only prints them. Wrapped as functions so
+    /// forge to place all eight even on a run that only prints them. Wrapped as functions so
     /// a script never has to import the libraries it does not otherwise touch.
     function aycLib() internal pure returns (address) {
         return address(AycLib);
@@ -707,6 +780,10 @@ library Deploy {
 
     function varqLib() internal pure returns (address) {
         return address(VARQLib);
+    }
+
+    function mintLib() internal pure returns (address) {
+        return address(MintLib);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -809,7 +886,9 @@ library Deploy {
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
         g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
-        g.factory = factory(g.metaVifi, p.maxGamma, g.door);
+        g.oracleGate = oracleGate(address(g.governance));
+        bindOracleGate(g.governance, address(g.oracleGate));
+        g.factory = factory(g.metaVifi, p.maxGamma, g.door, address(g.oracleGate));
         bindGovernance(g.governance, g.metaVifi);
         bindFactory(g.metaVifi, g.factory);
         g.keeper = keeper(g.metaVifi, g.factory);
@@ -819,8 +898,6 @@ library Deploy {
         applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
-        g.oracleGate = oracleGate(address(g.governance));
-        bindOracleGate(g.governance, address(g.oracleGate));
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
     }
 
@@ -888,8 +965,8 @@ library Deploy {
     /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, so the core comes first, the
     /// door second and the factory third. The factory's constructor checks the door's permission
     /// bits, so a wrong address reverts here.
-    function factory(MetaVifi meta, uint256 maxGamma, address door) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta, maxGamma, door);
+    function factory(MetaVifi meta, uint256 maxGamma, address door, address gate) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma, door, gate);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -978,10 +1055,7 @@ library Deploy {
     }
 
     /// @notice The four G-50 fee rows from `config.toml`, basis points.
-    /// @dev READ EVEN WHEN EVERY ONE IS ZERO, which is how the protocol ships. A deploy that
-    /// skipped the read when the table was all zeros would silently accept a mistyped key, and
-    /// the first anyone would know is a fee that never fired. The compiled ceilings in
-    /// `VifiUSDCStorage` bound these; there is deliberately no floor, so zero stays legal.
+    /// @dev The entry and exit fees together must cover five times the depth NAV cap.
     function vaultFees(string memory toml)
         internal
         pure
@@ -991,17 +1065,15 @@ library Deploy {
         exitBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
         mgmtBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.management_bps"));
         perfBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
+        require(uint256(entryBps) + exitBps >= DEPTH_NAV_CAP_BPS * DEPTH_FEE_FLOOR_MULTIPLE, "depth fee floor");
     }
 
-    /// @notice Apply the configured fees, and only when at least one is nonzero.
-    /// @dev THE ZERO CASE SENDS NO TRANSACTION. `setFees(0,0,0,0)` is a no-op against a contract
-    /// that already ships at zero, so firing it would put a meaningless entry in every
-    /// deployment's broadcast record -- the committed artifact that is supposed to be the record
-    /// of what actually changed.
+    /// @notice Apply the configured fees.
+    /// @dev NO ZERO-FEE SHORTCUT. `vaultFees` refuses any row whose entry plus exit fee is under the
+    /// depth floor, so a parsed row is never all zero, and the vault refuses such a row itself.
     function applyVaultFees(VifiUSDC vifiUsdc, uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps)
         internal
     {
-        if (entryBps | exitBps | mgmtBps | perfBps == 0) return;
         vifiUsdc.setFees(entryBps, exitBps, mgmtBps, perfBps);
     }
 
@@ -1031,7 +1103,9 @@ library Deploy {
     /// `[ayc.venues.<chainId>].approved`.
     /// @dev A VENUE IS CUSTODY. The adapter gives it an unlimited USDC approval, and `asset() == USDC`
     /// is the only property the adapter checks, so a look-alike venue passes it. The approved list is
-    /// in the tagged config, so adding a venue is a reviewed release.
+    /// in the tagged config, so adding a venue is a reviewed release. A venue whose share unit is worth
+    /// more than one raw USDC is refused: a deposit into it loses the rounding of that share unit, which
+    /// the adapter's deposit bound would then refuse.
     function resolveAycVenue(string memory toml, uint256 chainId, address supplied)
         internal
         view
@@ -1046,6 +1120,7 @@ library Deploy {
             venue = supplied;
         }
         require(venue.code.length > 0, "venue");
+        require(IERC4626(venue).previewDeposit(AYC_PAR_PROBE) >= AYC_PAR_PROBE, "venue: share unit above 1 raw USDC");
     }
 
     function _approvedVenue(string memory toml, uint256 chainId, address venue) private view returns (bool) {
@@ -1089,16 +1164,21 @@ library Deploy {
             SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.delistAdapter, (venue))});
     }
 
-    /// @notice The Curator's move of one listed AYC venue's exposure cap, as one call for one Safe transaction.
-    /// @dev A cut always passes. A raise must fit the ramp, so the proposal simulates it first.
-    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap)
+    /// @notice The Curator's move of one listed AYC venue's exposure cap and gas caps, as one call for one Safe
+    /// transaction.
+    /// @dev Pass `AYC_KEEP_EXPOSURE_CAP` as `newCap` to leave the exposure cap, and zero as a gas cap to leave
+    /// that gas cap. A cut always passes. A raise must fit the ramp, a gas cap never falls, and the venue set must
+    /// still fit one transaction, so the proposal simulates it first.
+    function stepAdapterCapCall(MetaVifi meta, address venue, uint256 newCap, uint256 readGas, uint256 writeGas)
         internal
         pure
         returns (SafeBatch.Call[] memory calls)
     {
         calls = new SafeBatch.Call[](1);
         calls[0] = SafeBatch.Call({
-            to: address(meta), value: 0, data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap))
+            to: address(meta),
+            value: 0,
+            data: abi.encodeCall(IAYCRegistry.stepAdapterCap, (venue, newCap, readGas, writeGas))
         });
     }
 
@@ -1323,6 +1403,12 @@ library Deploy {
             tauM: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_m")),
             tauStale: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_stale"))
         });
+        // A spent move budget refuses every moving print until the window ends. This bound keeps that
+        // wait, plus the age a print may have and the delay before an accepted print goes live, inside
+        // tauStale for a window that starts under these values. A window already open at a retune keeps
+        // its old end.
+        uint256 longestFreshGap = uint256(p.guard.tauM) + p.guard.tauO + ORACLE_ACTIVATION_DELAY;
+        require(longestFreshGap <= p.guard.tauStale, "oracle timing");
     }
 
     /// @notice The proof request the admission batch (and a later `bind-proof-request` rebind) binds, from the currency file.
@@ -1379,10 +1465,10 @@ library Deploy {
         gate.bindProofRequest(currencyId, request);
     }
 
-    /// @dev Admin binds currency admission, source binding, and every guard setter to the Curator,
-    /// once per chain.
+    /// @dev Admin binds currency admission, source binding, every guard setter and the re-anchor to the
+    /// Curator, once per chain.
     function bindOracleGate(VifiGovernance gov, address gate) internal {
-        bytes4[] memory curated = new bytes4[](8);
+        bytes4[] memory curated = new bytes4[](9);
         curated[0] = IOracleGate.registerCurrency.selector;
         curated[1] = IOracleGate.bindProofRequest.selector;
         curated[2] = IOracleGate.setGuard.selector;
@@ -1391,18 +1477,24 @@ library Deploy {
         curated[5] = IOracleGate.setTauO.selector;
         curated[6] = IOracleGate.setTauM.selector;
         curated[7] = IOracleGate.setTauStale.selector;
+        curated[8] = IOracleGate.resetAnchor.selector;
         gov.setTargetFunctionRole(gate, curated, gov.CURATOR_ROLE());
     }
 
-    /// @dev A currency may be created only against a gate that has admitted it, is fresh, and has
-    /// its proof request bound. The factory refuses each too; this names the step to run.
-    function currencyRateSource(string memory toml, address supplied) internal view returns (IRateSource source) {
-        require(supplied.code.length != 0, "rate source");
+    /// @dev A currency may be created only once the pinned gate has a fresh rate and a bound proof request.
+    function currencyRateSource(string memory toml, MetaVifi core) internal view returns (IRateSource source) {
+        OracleGate gate = _factoryOracleGate(core);
         bytes32 id = _currencyId(toml);
-        require(IRateSource(supplied).rate(id) != 0, "oracle registration");
-        require(!IRateSource(supplied).isStale(id), "oracle stale at admission");
-        require(IOracleGate(supplied).isBound(id), "oracle proof request unbound");
-        return IRateSource(supplied);
+        require(gate.rate(id) != 0, "oracle registration");
+        require(!gate.isStale(id), "oracle stale at admission");
+        require(gate.isBound(id), "oracle proof request unbound");
+        return IRateSource(address(gate));
+    }
+
+    function _factoryOracleGate(MetaVifi core) private view returns (OracleGate) {
+        address boundFactory = core.factory();
+        require(boundFactory.code.length != 0, "factory");
+        return OracleGate(ViFiFactory(boundFactory).oracleGate());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1468,6 +1560,20 @@ library Deploy {
         calls = new SafeBatch.Call[](1);
         calls[0] = SafeBatch.Call({
             to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.bindProofRequest, (currencyId, request))
+        });
+    }
+
+    /// @notice Builds the Curator call to apply the configured guard to a registered currency.
+    function oracleGuardCall(OracleGate gate, string memory toml)
+        internal
+        view
+        returns (SafeBatch.Call[] memory calls)
+    {
+        ZkOracleParams memory p = resolveZkOracle(toml);
+        require(gate.rate(p.currencyId) != 0, "oracle registration");
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.setGuard, (p.currencyId, p.guard))
         });
     }
 

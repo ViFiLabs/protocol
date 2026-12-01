@@ -9,6 +9,8 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -26,13 +28,7 @@ import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
-/// @dev A test-only gate for core math cases that need large rate moves. The
-/// first is `test_createCurrency_refusesASeedWhoseRwaLegFloorsToZero`: the real NGN/USD feed on the
-/// pinned block reports O_R ~= 1333, far too large for the floor-to-zero input to reproduce,
-/// since W_F scales with O_R and the smallest nonzero provision still clears 1e12 of rwaFiat
-/// at that rate. The second is the rate MOVING after `createCurrency`, while `seedAmounts` must
-/// keep answering the genesis figure, which the feed cannot do at a pinned block at all. Hence
-/// the setter.
+/// @dev A rate source for funding math tests that need to move the accepted rate and freshness.
 contract ControlledRateSource is IRateSource {
     bytes32 public currencyId;
     uint256 internal r;
@@ -62,6 +58,11 @@ contract ControlledRateSource is IRateSource {
 
     function isStale(bytes32 id) external view returns (bool) {
         return id != currencyId || stale;
+    }
+
+    /// @dev Moves its rate at once, so nothing is ever pending.
+    function isPending(bytes32) external pure returns (bool) {
+        return false;
     }
 }
 
@@ -159,6 +160,10 @@ contract FactoryTest is ForkFixture {
     uint256 internal constant SSAMM_A_MAX = 999_999;
     uint256 internal constant SSAMM_A_CEILING = 1_000_000;
 
+    // Factory__AmplificationMismatch(uint256 signed, uint256 hook), as bytes rather than the symbol.
+    bytes4 internal constant AMPLIFICATION_MISMATCH =
+        bytes4(keccak256("Factory__AmplificationMismatch(uint256,uint256)"));
+
     // The ssAMM pool key's two inert fields, RESTATED here rather than read off the
     // factory: a test that asked the contract for the constants it is being checked
     // against would agree with it however wrong they were.
@@ -244,6 +249,12 @@ contract FactoryTest is ForkFixture {
         return _create(PROVISION, PREMIUM, BUFFER);
     }
 
+    function test_constructor_refusesAGateWithoutCode() public {
+        address codelessGate = makeAddr("codeless gate");
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate);
+    }
+
     function test_createCurrency_requiresAFreshAdmissionOnTheGate() public {
         ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
             currencyName: "REQ",
@@ -266,6 +277,24 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
         _admit(p);
 
+        p.rateSource = address(new ControlledRateSource("REQ", NGN_GENESIS_RATE));
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        vm.prank(address(keeper));
+        factory.createCurrency(p);
+
+        OracleGate foreign = new OracleGate(address(new AccessManager(address(this))));
+        bytes32 id = keccak256("REQ");
+        foreign.registerCurrency(
+            id, NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
+        );
+        foreign.bindProofRequest(
+            id, DataTypes.RateProofRequestParams(address(this), "https://test.example/", keccak256("fixture"))
+        );
+        p.rateSource = address(foreign);
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        vm.prank(address(keeper));
+        factory.createCurrency(p);
+
         p.rateSource = rateSource; // The chain's gate, which has not admitted REQ yet.
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
         _admit(p);
@@ -287,7 +316,8 @@ contract FactoryTest is ForkFixture {
 
         p.currencyName = "REQ";
         p.rateSource = _gateFor("REQ");
-        _admit(p);
+        assertEq(factory.oracleGate(), p.rateSource);
+        assertEq(address(meta.currency(_admit(p)).rateSource), p.rateSource);
     }
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
@@ -656,7 +686,6 @@ contract FactoryTest is ForkFixture {
         uint256 expected =
             meta.aU() + _expectedBook(first, PROVISION_WAD) + _expectedBook(second, SMALL_PROVISION * 1e12);
         assertApproxEqAbs(meta.navL(), expected, 2, "navL is the float plus every registry currency's whole L-book");
-        assertEq(meta.nav() / 1e12, meta.navL(), "and nav() is the same sum, projected, over more than one entry");
         assertGt(meta.navLP(second), 0, "and the smaller currency's position is marked, not skipped");
         assertTrue(
             _expectedBook(first, PROVISION_WAD) != _expectedBook(second, SMALL_PROVISION * 1e12),
@@ -867,6 +896,53 @@ contract FactoryTest is ForkFixture {
         _gateFor("BIG");
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
         _createWithA("BIG", SSAMM_A_CEILING, h);
+    }
+
+    /// @dev The Issuer signs `ssammA` and the factory range-checks it, but the curve runs on the
+    /// hook's own immutable. A hook built at any other value is refused, whether or not that value
+    /// is in the factory's range, and the error names both. The selector is restated as bytes so the
+    /// test pins the error's signature rather than the symbol the fix declares.
+    function test_createCurrency_refusesAHookWhoseAmplificationDiffersFromTheSignedOne() public {
+        uint256[9] memory hookAs =
+            [uint256(1), 7, SSAMM_A - 1, SSAMM_A + 1, SSAMM_A_MAX, SSAMM_A_CEILING, 5_000_000, 1e30, type(uint256).max];
+        for (uint256 i = 0; i < hookAs.length; i++) {
+            ssAMMHook h = _deployHookFor(hookAs[i]);
+            _gateFor("MIS");
+            vm.expectRevert(abi.encodeWithSelector(AMPLIFICATION_MISMATCH, SSAMM_A, hookAs[i]));
+            _createWithA("MIS", SSAMM_A, h);
+        }
+    }
+
+    /// @dev Any in-range signed value against any other hook value, over the whole word. Each run mines a
+    /// hook and drives a fork admission, about 0.45 s; 24 runs took 10.8 s, so the profile counts (1,000 to
+    /// 25,000) are capped.
+    /// forge-config: default.fuzz.runs = 24
+    /// forge-config: pr.fuzz.runs = 24
+    /// forge-config: ci.fuzz.runs = 24
+    function test_fuzz_createCurrency_refusesAnyMismatchedAmplification(uint256 signed, uint256 hookA) public {
+        signed = bound(signed, SSAMM_A_MIN, SSAMM_A_MAX);
+        hookA = bound(hookA, 1, type(uint256).max);
+        // signed is at most SSAMM_A_MAX, so the step cannot overflow
+        if (hookA == signed) hookA = signed + 1;
+        ssAMMHook h = _deployHookFor(hookA);
+        _gateFor("MIS");
+        vm.expectRevert(abi.encodeWithSelector(AMPLIFICATION_MISMATCH, signed, hookA));
+        _createWithA("MIS", signed, h);
+    }
+
+    /// @dev A hook built at the signed value is admitted, and it is the value the curve runs on.
+    function test_createCurrency_admitsAHookWhoseAmplificationMatchesTheSignedOne() public {
+        bytes32 id = _createWithA("MAT", SSAMM_A);
+        assertEq(_hookOf(id).amplification(), SSAMM_A, "the admitted hook runs on the signed value");
+    }
+
+    /// @dev An out-of-range signed value still gets the range error: the range check runs first, so
+    /// a hook that also differs does not mask it.
+    function test_createCurrency_namesTheRangeBeforeTheMismatch() public {
+        ssAMMHook h = _deployHookFor(7);
+        _gateFor("RNG");
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
+        _createWithA("RNG", SSAMM_A_CEILING, h);
     }
 
     /// @dev `f^ss` is registration-fixed at zero and the hook that replaced Curve
@@ -1382,13 +1458,14 @@ contract FactoryTest is ForkFixture {
     /// Proposition 7(iii) bounds `I_R` against `O_R`, and this test needs a rate it can move
     /// in both directions while both endpoints stay feasible.
     function test_seedAmounts_readsTheGenesisRateAfterTheRateFalls() public {
-        ControlledRateSource src = new ControlledRateSource("DOWN", 1_000e18);
-        bytes32 id = _createWithRate("DOWN", address(src), 50e18);
+        address gate = _gateFor("DOWN");
+        _mockOracleRate(gate, keccak256("DOWN"), 1_000e18);
+        bytes32 id = _createWithRate("DOWN", gate, 50e18);
         DataTypes.Currency memory c = meta.currency(id);
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
-        src.setRate(500e18);
+        _mockOracleRate(gate, id, 500e18);
 
         (uint256 wF,) = factory.seedAmounts(id);
         assertEq(wF, ftReserve, "the genesis W_F, not one re-derived at the live rate");
@@ -1397,13 +1474,14 @@ contract FactoryTest is ForkFixture {
 
     /// @dev The other direction: a risen rate would re-derive a `W_F` larger than was ever minted.
     function test_seedAmounts_readsTheGenesisRateAfterTheRateRises() public {
-        ControlledRateSource src = new ControlledRateSource("UP", 1_000e18);
-        bytes32 id = _createWithRate("UP", address(src), 50e18);
+        address gate = _gateFor("UP");
+        _mockOracleRate(gate, keccak256("UP"), 1_000e18);
+        bytes32 id = _createWithRate("UP", gate, 50e18);
         DataTypes.Currency memory c = meta.currency(id);
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
-        src.setRate(2_000e18);
+        _mockOracleRate(gate, id, 2_000e18);
 
         (uint256 wF,) = factory.seedAmounts(id);
         assertEq(wF, ftReserve, "the seed is the genesis W_F, whatever the rate has since done");

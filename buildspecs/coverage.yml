@@ -57,7 +57,11 @@ phases:
       # in, and coverage builds are instrumented and unoptimized - the wrong
       # artifact to hold against EIP-170. The pr and merge gates size the
       # real one.
-      - forge coverage --no-match-test '[bB]ytecodeSize' --report lcov --report summary
+      # Three more tests are left out for the same reason as bytecodeSize: they hold a gas use against a bound
+      # (a venue's against half of its launch cap, a desk fill's against a per-currency bound), and the
+      # instrumented build uses more gas than the production bytecode. They run in the pr gate. Two threads
+      # keep the run under the build container's memory: an unbounded run was killed (exit status 137).
+      - forge coverage --threads 2 --no-match-test '[bB]ytecodeSize|test_fork_everyCold|test_stress_aFillReadsEveryLiveCurrency' --report lcov --report summary
       - |
         python3 - << 'PYEOF'
         import os, sys

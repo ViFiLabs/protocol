@@ -6,17 +6,24 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {BaseAYCAdapterStorage} from "src/ayc/BaseAYCAdapterStorage.sol";
-import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+import {IBaseAYCAdapter, AYC_DEPOSIT_FRICTION_MAX, AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The base of every AYC venue adapter: the core-only gate, the cost basis, the capped valuation and
 /// the USDC functions the core calls
-/// @dev Everything here is in USDC. A venue implements _deploy, _withdraw and _grossValueUSD, converting to
-/// its own asset inside them, plus the three venue views. The core enforces admission and exposure caps
+/// @dev Everything here is in USDC. A venue implements _deploy, _withdraw, _withdrawAll and _grossValueUSD,
+/// converting to its own asset inside them, plus the three venue views. The core enforces admission and
+/// exposure caps
 abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
+
+    /// @dev The most value a deposit may credit below the USDC it sends, in raw USDC units
+    uint256 internal constant DEPOSIT_FRICTION_MAX = AYC_DEPOSIT_FRICTION_MAX;
+
+    /// @dev The most value a withdrawal may consume above the USDC it pays, in raw USDC units
+    uint256 internal constant WITHDRAW_FRICTION_MAX = AYC_WITHDRAW_FRICTION_MAX;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */
@@ -34,10 +41,17 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IBaseAYCAdapter
+    /// @dev The credit is read from the uncapped venue value, not from the capped valuation
     function deposit(uint256 usdcIn) external onlyMetaVifi nonReentrant {
+        uint256 grossBefore = _grossValueUSD();
         principal += usdcIn;
         i_usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         _deploy(usdcIn);
+        uint256 grossAfter = _grossValueUSD();
+        uint256 friction = grossAfter >= grossBefore
+            ? usdcIn - Math.min(grossAfter - grossBefore, usdcIn)
+            : usdcIn + (grossBefore - grossAfter);
+        if (friction > DEPOSIT_FRICTION_MAX) revert Errors.AYCAdapter__DepositFrictionExceeded(usdcIn, friction);
     }
 
     /// @inheritdoc IBaseAYCAdapter
@@ -50,13 +64,25 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
         }
         _withdraw(usdcOut, to);
         // Checked after the interaction. A revert undoes this venue's whole pull, basis cut included,
-        // and the core moves on to its next venue.
+        // and the core then empties the venue in one full pull or moves to its next venue.
         uint256 received = i_usdc.balanceOf(to) - beforeBalance;
         require(received == usdcOut, Errors.AYCAdapter__PaymentMismatch(usdcOut, received));
         if (usdcOut != 0) {
             uint256 afterValue = valuationInUSDC();
             consumed = value > afterValue ? value - afterValue : 0;
+            if (consumed > usdcOut && consumed - usdcOut > WITHDRAW_FRICTION_MAX) {
+                revert Errors.AYCAdapter__WithdrawFrictionExceeded(usdcOut, consumed);
+            }
         }
+    }
+
+    /// @inheritdoc IBaseAYCAdapter
+    /// @dev The payment is the recipient's balance change, not what the venue reports
+    function sweep(address to) external onlyMetaVifi nonReentrant returns (uint256 paid) {
+        require(principal == 0, Errors.AYCAdapter__SweepWithBasis(principal));
+        uint256 beforeBalance = i_usdc.balanceOf(to);
+        _withdrawAll(to);
+        paid = i_usdc.balanceOf(to) - beforeBalance;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -71,6 +97,9 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     function _deploy(uint256 usdcAmount) internal virtual;
     /// @dev Pays exactly usdcAmount out of the venue to to
     function _withdraw(uint256 usdcAmount, address to) internal virtual;
+    /// @dev Pays the whole position out of the venue to to, in USDC, and does nothing when the venue holds none
+    /// or only a balance worth no raw USDC unit
+    function _withdrawAll(address to) internal virtual;
     /// @dev The whole position's value, in USDC 6 dp, rounded down
     function _grossValueUSD() internal view virtual returns (uint256);
 

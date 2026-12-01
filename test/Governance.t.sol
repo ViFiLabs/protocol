@@ -8,6 +8,12 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
+contract DepthFeeCoreStub {
+    function depthNavCapBps() external pure returns (uint256) {
+        return 10;
+    }
+}
+
 /// @notice `VifiGovernance` on its own: the constructor's range, the five-role topology it wires,
 /// and the execution window it overrides (D73). The gates those roles open live in
 /// `test/GovernanceGates.t.sol`, which needs a fork and a whole protocol; nothing here does.
@@ -618,26 +624,26 @@ contract VifiGovernanceTest is Test {
     /// keyed on membership alone would notice.
     /// @dev Through the deploy path: the deploy key binds the vault and applies the configured
     /// fees as the Owner it still is, and after the sweep only the configured Owner reaches the fee
-    /// door. The vault's core is never called by `setFees` on an empty ledger, so any address does.
+    /// door. A small core stub reports the depth cap used by the fee guard.
     function test_sweepRoles_leavesTheVaultFeeDoorWithTheConfiguredOwner() public {
         address deployer = makeAddr("deployer");
         VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
-        VifiUSDC vault = new VifiUSDC(makeAddr("core"), makeAddr("usdc"), address(gov), 7 days, 14 days);
+        VifiUSDC vault = new VifiUSDC(address(new DepthFeeCoreStub()), makeAddr("usdc"), address(gov), 7 days, 14 days);
 
         vm.startPrank(deployer);
         Deploy.bindVaultGovernance(gov, vault);
-        Deploy.applyVaultFees(vault, 10, 10, 0, 0);
+        Deploy.applyVaultFees(vault, 25, 25, 0, 0);
         Deploy.sweepRoles(gov, _appointment(), _delays(), deployer);
         vm.stopPrank();
 
         vm.prank(deployer);
         vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, deployer, VifiUSDC.setFees.selector));
-        vault.setFees(0, 0, 0, 0);
+        vault.setFees(50, 0, 0, 0);
 
         vm.prank(owner);
-        vault.setFees(0, 0, 0, 0);
+        vault.setFees(50, 0, 0, 0);
         (uint16 entry,,,) = vault.fees();
-        assertEq(entry, 0, "the configured Owner reset the fee");
+        assertEq(entry, 50, "the configured Owner changed the fee within its floor");
     }
 
     /// @dev The deployability gate for governance (AGENTS section 11), which this change alters by
@@ -655,7 +661,7 @@ contract VifiGovernanceTest is Test {
         (uint16 entry, uint16 exit_, uint16 mgmt, uint16 perf) = Deploy.vaultFees(vm.readFile("config.toml"));
         address deployer = makeAddr("deployer");
         VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
-        VifiUSDC vault = new VifiUSDC(makeAddr("core"), makeAddr("usdc"), address(gov), 7 days, 14 days);
+        VifiUSDC vault = new VifiUSDC(address(new DepthFeeCoreStub()), makeAddr("usdc"), address(gov), 7 days, 14 days);
 
         vm.startPrank(deployer);
         Deploy.bindVaultGovernance(gov, vault);
