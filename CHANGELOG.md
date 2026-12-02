@@ -1,5 +1,86 @@
 # Changelog
 
+## [0.3.0](https://github.com/ViFiLabs/protocol/compare/v0.2.1...v0.3.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ayc:** set each venue's gas caps at twice its measured use and lower the compiled minimums
+* **ayc:** bound the venue listing over the real mark paths and cap it at five
+* **ayc:** hold ten venues, bound a listing by the mark and check fund gas per venue
+* **ayc:** fold the venue gas-cap raise into stepAdapterCap
+* **core:** price OTC fills at the core mint and street prices
+
+### Features
+
+* **ayc:** fold the venue gas-cap raise into stepAdapterCap ([5cebe62](https://github.com/ViFiLabs/protocol/commit/5cebe62078d2bceaf2a4e692bca7ae9f42159f0f))
+* **ayc:** give each venue its own gas caps and let the Curator raise them ([4345421](https://github.com/ViFiLabs/protocol/commit/4345421c2fa87858d68f25ada26588c17b450361))
+* **ayc:** hold ten venues, bound a listing by the mark and check fund gas per venue ([c29c0dd](https://github.com/ViFiLabs/protocol/commit/c29c0dd572372bcfa43cb2acba6a31dcff8e825a))
+* **ayc:** leave room at listing to double every venue gas cap ([ef1b88d](https://github.com/ViFiLabs/protocol/commit/ef1b88d0dab6a05a58f0cb9fffb36ef2ea13d1ca))
+* **core:** absorb a loss past the Vault claim through the rent, then the holders' claims ([1bed922](https://github.com/ViFiLabs/protocol/commit/1bed9225422a2026c03bb391f7fccc1499f145fc))
+* **core:** add sLossU to Currency, zeroed at registration ([e8a0655](https://github.com/ViFiLabs/protocol/commit/e8a0655cd3d33faaa4256c7a834ad02634467d4e))
+* **core:** book the holders' cut at the raise ([e3f8e30](https://github.com/ViFiLabs/protocol/commit/e3f8e30b8d0ab655ce37c1ae674e7f01c348e6fc))
+* **core:** make the manager purse wait with the reservation ([c001272](https://github.com/ViFiLabs/protocol/commit/c0012725c319eaf60896530dcc9e49f59054aa2f))
+* **core:** refuse a rent claim while a loss past the Vault claim is not booked ([863005c](https://github.com/ViFiLabs/protocol/commit/863005cbe07ab24af5259bb2fb012b8600673eca))
+* **core:** share a rent write-down pro-rata among a currency's Guarantors ([bbf9fd0](https://github.com/ViFiLabs/protocol/commit/bbf9fd0a7f6273d21f7e1fcd4ff1d231caad445e))
+
+
+### Bug Fixes
+
+* **ayc:** bound aggregate quote rounding from float ([c09d1b5](https://github.com/ViFiLabs/protocol/commit/c09d1b5578653a9a137a79f8d5f4335fb95e7d41))
+* **ayc:** bound the venue listing over the real mark paths and cap it at five ([a8c6414](https://github.com/ViFiLabs/protocol/commit/a8c6414f5fdec5b3c73e795bfa4bfcf23bdc7810))
+* **ayc:** bound what a venue withdrawal consumes and retry it in full ([93fa192](https://github.com/ViFiLabs/protocol/commit/93fa1929c3637386c58b6cb47df3bb41d30bde4c))
+* **ayc:** cap the gas of each venue call and floor the paths that write from a read ([c1c301f](https://github.com/ViFiLabs/protocol/commit/c1c301fac151be2f62bf437717cefa374fe18194))
+* **ayc:** complete a delisting when the sweep reverts with data ([4492233](https://github.com/ViFiLabs/protocol/commit/449223323d61bccc1076a5c0ff6aad1aab37d03c))
+* **ayc:** floor the gas of the raise's two write-down passes and of the residual read ([501a3ea](https://github.com/ViFiLabs/protocol/commit/501a3ea850432013abd7204bb5c7520e86847dc6))
+* **ayc:** keep the float buffer floor idle in deployIdle ([ce1aaa0](https://github.com/ViFiLabs/protocol/commit/ce1aaa023a958b0261463a8a126334d89c4e9b8c))
+* **ayc:** leave a venue balance worth no raw USDC unit out of the sweep's redeem ([012d0d3](https://github.com/ViFiLabs/protocol/commit/012d0d3c7c2b68518ecec4b26dfcd915d4b768ff))
+* **ayc:** refuse a deposit the venue does not credit at par ([f115b4a](https://github.com/ViFiLabs/protocol/commit/f115b4a95052cdc7c29eae7618e712d5cf31e657))
+* **ayc:** retain payout loss and paid gain for marking ([e9a1e4b](https://github.com/ViFiLabs/protocol/commit/e9a1e4b485a546400374fbffe9f57435caff9fbd))
+* **ayc:** retry a venue that refused a part of the payout ([0a7de92](https://github.com/ViFiLabs/protocol/commit/0a7de92f4cf5adade4f09e3d55e422d65810f5a0))
+* **ayc:** set each venue's gas caps at twice its measured use and lower the compiled minimums ([79ae785](https://github.com/ViFiLabs/protocol/commit/79ae785bc627b9bdc8df900ed17cd07106cbd0e9))
+* **ayc:** set Prime's gas caps at twice its heaviest measured call ([9ea1760](https://github.com/ViFiLabs/protocol/commit/9ea176042c02c3165dbda758a218cda61bf14fee))
+* **ayc:** sweep a venue left above its gain ceiling to the core at delist ([b19137b](https://github.com/ViFiLabs/protocol/commit/b19137bad72f339590ca357c0aa63bf1a42cd509))
+* **core:** allow for the floored redemption leg of the position in liquidCapacity ([e5dbce5](https://github.com/ViFiLabs/protocol/commit/e5dbce508ce67502e74d4e701992c973501a8de8))
+* **core:** bind addDepth to allocator price band ([48b8555](https://github.com/ViFiLabs/protocol/commit/48b85550711b9111108905980c1356df5e361a63))
+* **core:** bound allocator depth operations ([7debb9c](https://github.com/ViFiLabs/protocol/commit/7debb9c16bf98c04205c55a1ad617f401084fe05))
+* **core:** buy back whole dollars of redemption token in the exact-in exit ([2b9eaa3](https://github.com/ViFiLabs/protocol/commit/2b9eaa3b67d6b7032c05b64a825d8aa3b07600c8))
+* **core:** cap allocator depth removal exit impact ([565c42c](https://github.com/ViFiLabs/protocol/commit/565c42c2ff1fe882897ee1cc0da8ca48a2a0f09d))
+* **core:** cap the OTC desk's standing effect on nav() at 5 bps and clip fills to it ([e889b87](https://github.com/ViFiLabs/protocol/commit/e889b870b069d88933756158e34ed58ed7befe1d))
+* **core:** decide forced termination on exit-value equity, not a spot-priced capacity ([9815e88](https://github.com/ViFiLabs/protocol/commit/9815e884d9c99fb567683f1edd3a72135b8094eb))
+* **core:** hold back the wei margin on the surplus side of liquidCapacity ([9c5df38](https://github.com/ViFiLabs/protocol/commit/9c5df38f3ef2a6b02da3e6ef8b7bf52f649efad0))
+* **core:** keep a live position's spot-priced depth out of a holder's payout ([ceddd5d](https://github.com/ViFiLabs/protocol/commit/ceddd5daa1292799ef474ee08cf59549d1a2c716))
+* **core:** pay what the fiat left covers when the exit buy-back rounds against the exercise ([6648e99](https://github.com/ViFiLabs/protocol/commit/6648e9976e4aac691583ef5ebfb0766d9753ebd3))
+* **core:** price OTC fills at the core mint and street prices ([722ded0](https://github.com/ViFiLabs/protocol/commit/722ded0579305670dd4448360b1454bdc9d76024))
+* **core:** refuse a cut fiat claim while any currency is still live ([18ff5d5](https://github.com/ViFiLabs/protocol/commit/18ff5d55550b5f395b11bfa6c960dcfb37cbcf66))
+* **core:** refuse a ssAMM hook whose amplification differs from the signed ssammA ([84fb93a](https://github.com/ViFiLabs/protocol/commit/84fb93a9c4fccb375af0d1ea7eb98a76dd5846d5))
+* **core:** restore the via-IR test build after the factory gate pin ([7d5446e](https://github.com/ViFiLabs/protocol/commit/7d5446e2f216b8f8026711c83ef797218516bc0b))
+* **core:** run the theta breach total down during a recovery ([7b11b22](https://github.com/ViFiLabs/protocol/commit/7b11b22bba38e8762b422db14cb858493a70326b)), closes [#395](https://github.com/ViFiLabs/protocol/issues/395)
+* **core:** scale the surplus test by the share of the position the residual draws ([5516e5d](https://github.com/ViFiLabs/protocol/commit/5516e5d6d084507c62044d4c4af77249754448f3))
+* **core:** size liquidCapacity from what a pull returns, not spot rho ([1dd7129](https://github.com/ViFiLabs/protocol/commit/1dd71295db62c53731d6562f0466bb002440773b))
+* **core:** split a raise's write-down over the losing venues pro-rata ([a66dff0](https://github.com/ViFiLabs/protocol/commit/a66dff08056428d68e7381113b5fa49b7f2f9cd2))
+* **factory:** pin the canonical OracleGate at admission ([7428d66](https://github.com/ViFiLabs/protocol/commit/7428d6610c2b34146b66362809cc30bfd6e6727e))
+* **oracle:** accept unchanged prints after a budget retune ([ff8b471](https://github.com/ViFiLabs/protocol/commit/ff8b4717d305d29fe6fbf92eb2d8118fbe56f1c3))
+* **oracle:** activate an accepted print after a delay, ordered against the last accepted print ([9be844d](https://github.com/ViFiLabs/protocol/commit/9be844d130a4ff7ad9c1df59021fc849cab490d4)), closes [#391](https://github.com/ViFiLabs/protocol/issues/391)
+* **oracle:** include the activation delay in the timing check and document the public window ([4e9c825](https://github.com/ViFiLabs/protocol/commit/4e9c8252856b73863e0de5cce8f2b0c35d0841d9)), closes [#391](https://github.com/ViFiLabs/protocol/issues/391)
+* **oracle:** let the Curator re-anchor the gate to a proven print beyond the band ([a26e615](https://github.com/ViFiLabs/protocol/commit/a26e61545a14b034350b0fabc2f781386a3d5267)), closes [#396](https://github.com/ViFiLabs/protocol/issues/396)
+* **oracle:** refuse a proof claim from a retired verifier epoch ([c9798ff](https://github.com/ViFiLabs/protocol/commit/c9798ff4a8cc3b901c61785bdf3e8eacb62b9d4e)), closes [#391](https://github.com/ViFiLabs/protocol/issues/391)
+* **oracle:** require the move budget to cover the band ([fb8dcfe](https://github.com/ViFiLabs/protocol/commit/fb8dcfe7ff3475d5294a1b2295671462ab3b3832))
+* remediate the Cyfrin audit findings ([b05319c](https://github.com/ViFiLabs/protocol/commit/b05319c3ab5f108ed99b09cea0a5ac0d99329b5c))
+* **ssamm:** refuse swaps on terminated currencies ([c652b5c](https://github.com/ViFiLabs/protocol/commit/c652b5c271cc5e5edb32fcb68185332951169963))
+* **vault:** close one-unit claims with a dust write-off ([f6d6df7](https://github.com/ViFiLabs/protocol/commit/f6d6df7eb3c5836543e5124dd8096305c4a79ef1))
+* **vault:** count only each venue's unmarked gain in the previews ([621de0b](https://github.com/ViFiLabs/protocol/commit/621de0bd97c24d406f2b70a0fcee473f3421608e))
+* **vault:** count the paid-out venue gain in the deposit and mint previews ([ed955e0](https://github.com/ViFiLabs/protocol/commit/ed955e0ceaa7812dd4309cfe5615d4fe4f88e4a5))
+* **vault:** fund the epoch once in fulfillEpoch and pin the heaviest mark path ([7d356de](https://github.com/ViFiLabs/protocol/commit/7d356dedca9a559d5dcc3184fd5aa9f206102338))
+* **vault:** gate share pricing during pending termination ([6b76329](https://github.com/ViFiLabs/protocol/commit/6b7632967f3ab174d2f09f9fbd7f8419201f2dce))
+* **vault:** hold depth for any eligible unpriced epoch, not only the settlement epoch ([c6fa361](https://github.com/ViFiLabs/protocol/commit/c6fa3612f2253734c80e375aa930f2b6e59a49b0))
+* **vault:** price shares from gross fiat exit value ([f0fe17b](https://github.com/ViFiLabs/protocol/commit/f0fe17ba1f2747f73734de6fd9c4b867218c2acd))
+* **vault:** read the venue read cap from the registry with no fallback ([1a2fdb4](https://github.com/ViFiLabs/protocol/commit/1a2fdb46c398f1cbc3859e168659b2c6c5cc6381))
+* **vault:** report zero maxDeposit and maxMint while a termination is pending ([2722472](https://github.com/ViFiLabs/protocol/commit/2722472a126fc46f04844db433e0fefb64396f20))
+* **vault:** validate redemption controllers and correct fee accounting ([98a9087](https://github.com/ViFiLabs/protocol/commit/98a908717382900c01261720be178659fb99e589))
+* **vpamm:** keep the funding rate unchanged when the oracle is stale ([3d96ecd](https://github.com/ViFiLabs/protocol/commit/3d96ecda157e913023ea5cd8d7a28cae1a974eeb)), closes [#413](https://github.com/ViFiLabs/protocol/issues/413)
+* **vpamm:** stop the funding subsidy at the equilibrium crossing ([1638d08](https://github.com/ViFiLabs/protocol/commit/1638d08f3407ce7f3358bb06fc289e9c1e69d68b))
+
 ## [0.2.1](https://github.com/ViFiLabs/protocol/compare/v0.2.0...v0.2.1) (2026-10-26)
 
 
