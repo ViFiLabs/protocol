@@ -98,8 +98,12 @@ interface IOracleGate is IRateSource {
     /// refused with PENDING_RESET and stays stored; from the deadline a poke commits the reset first and then
     /// judges the stored print against it. A print at or below RATE_FLOOR or at or above RATE_CEILING is
     /// refused with OUT_OF_RANGE, never pending and never live, and the live rate then ages like any rate
-    /// with no accepted print. Reverts only for an unregistered currency. A rejected print
-    /// changes no state other than the commit
+    /// with no accepted print. A print signed under a verifier epoch that is no longer current
+    /// reads as no print (NO_PRINT) until a proof signed under the current epoch is published. Reverts only
+    /// for an unregistered currency, or when the bound verifier reverts on currentEpoch while a print is
+    /// stored. In that case a matured pending print is not committed: rate and isStale still serve it, but
+    /// isPending stays true and the OTC desk stays shut until a Curator rebind clears the stored print. A
+    /// rejected print changes no state other than the commit
     /// @param currencyId The registered currency
     /// @return accepted True when the print passed the freshness, range, band and move-budget checks. False with
     /// ALREADY_ACCEPTED when no newer print exists, also for a poke that only commits a pending print
@@ -116,7 +120,9 @@ interface IOracleGate is IRateSource {
     /// anyone can publish a newer or older proof before then. So publish a fresh proof in the same
     /// transaction as the call, and give a range that holds every rate the Curator accepts. The print must
     /// be nonzero, within the admitted rates, newer than the live and any pending print, no older than tauO,
-    /// inside the range and outside the band of the live rate; each refusal has its own error. The print's signed time becomes
+    /// inside the range and outside the band of the live rate; each refusal has its own error. A print
+    /// signed under a retired verifier epoch counts as no print, so publish the fresh proof first. The
+    /// print's signed time becomes
     /// the order key, so an older proof cannot publish afterwards. It replaces any pending print, which gives
     /// its charge back first, and waits a full ACTIVATION_DELAY of its own: rate and isStale serve it from
     /// its deadline, and isPending, which shuts the OTC desk, stays true until a poke commits it. It charges

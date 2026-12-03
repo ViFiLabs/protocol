@@ -88,7 +88,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         // A signed timestamp is part of the claim, so an accepted print can never be published again. A
         // rejected one can, and the gate judges it again, as a poke would.
         // forge-lint: disable-next-line(unsafe-typecast) , parseRate refuses zero and anything above uint128, so the cast is exact
-        s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt);
+        s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt, epoch);
         _verify(request.verifier, proof);
         emit IOracleZk.RatePublished(currencyId, rate, publishedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
@@ -101,6 +101,10 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     /// @inheritdoc IOracleZk
     function latestPrint(bytes32 currencyId) external view returns (uint256 rate, uint64 publishedAt) {
         DataTypes.OraclePrint storage print = s_prints[currencyId];
+        if (print.rate == 0) return (0, 0);
+        // A print signed under an epoch the verifier has since retired reads as no print, so the gate never
+        // judges it. A republished print under the current epoch replaces it.
+        if (Reclaim(s_proofRequests[currencyId].verifier).currentEpoch() != print.epoch) return (0, 0);
         return (print.rate, print.publishedAt);
     }
 

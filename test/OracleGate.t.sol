@@ -40,6 +40,8 @@ contract OracleGateTest is OracleFixture {
     string internal constant NEW_REQUEST =
         '{"method":"GET","responseMatches":[],"url":"https://www.replacement-source.example/fx/kes"}';
 
+    uint256 internal constant REPLACEMENT_KEY = 0xB0B;
+
     uint64 internal delay;
 
     // The ruled bounds as literals, so the regressions below compile and fail on a gate that has none.
@@ -263,6 +265,12 @@ contract OracleGateTest is OracleFixture {
         vm.snapshotGasLastCall("OracleZk.latestPrint");
         oracle.proofRequests(CCY);
         vm.snapshotGasLastCall("OracleZk.proofRequests");
+    }
+
+    function test_latestPrint_storedPrint_gas() public {
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(at(10_500)), uint32(block.timestamp))));
+        oracle.latestPrint(CCY);
+        vm.snapshotGasLastCall("OracleZk.latestPrintStored");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1476,6 +1484,125 @@ contract OracleGateTest is OracleFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Witness rotation                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A print stored and refused for the move budget while the old epoch was current is not judged
+    /// after the verifier rotates, even once the window rolls and the print is still younger than tauO.
+    function test_poke_doesNotJudgeAPrintOfARetiredEpochAfterTheWindowRolls() public {
+        (uint64 windowEnd,, uint256 before, uint256 offered, bytes memory oldProof, uint32 oldEpoch) =
+            _storeABudgetRefusedPrint();
+        uint32 newEpoch = _rotate();
+        assertEq(newEpoch, oldEpoch + 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ClaimEpochNotCurrent.selector, oldEpoch, newEpoch));
+        oracle.publishRate(CCY, oldProof);
+
+        vm.warp(windowEnd);
+        vm.prank(makeAddr("permissionless poker"));
+        (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted, "a print of a retired epoch must not be accepted");
+        assertEq(newRate, 0);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(_state().pendingRate, 0, "nothing is pending");
+        vm.warp(windowEnd + delay);
+        assertEq(gate.rate(CCY), before, "the rate stays");
+        assertTrue(offered != before);
+    }
+
+    /// @dev The rotation costs an honest feed one publication: a print signed under the new epoch is judged at
+    /// once, against the window as it stands.
+    function test_poke_judgesAPrintPublishedAgainUnderTheNewEpoch() public {
+        (uint64 windowEnd,, uint256 before,,,) = _storeABudgetRefusedPrint();
+        _rotate();
+        vm.warp(windowEnd);
+
+        uint256 honest = before * 10_500 / 10_000;
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, honest, uint32(vm.getBlockTimestamp()))));
+        assertEq(_state().pendingRate, honest, "a new-epoch print is judged in the publishing call");
+        assertEq(gate.rate(CCY), before);
+        activate(CCY);
+        assertEq(gate.rate(CCY), honest);
+    }
+
+    /// @dev A print refused out of band stays stored for a later retune. After a rotation that retune finds
+    /// no print to judge.
+    function test_poke_aRetunedBandDoesNotRevivePrintOfARetiredEpoch() public {
+        assertFalse(publish(CCY, at(11_500), uint64(vm.getBlockTimestamp())));
+        _rotate();
+        gate.setBandBps(CCY, 2_000);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(_state().pendingRate, 0);
+    }
+
+    /// @dev The Curator cannot adopt a print of a retired epoch as a reset: the call refuses it as no print.
+    /// A print published again under the new epoch can be adopted.
+    function test_resetAnchor_cannotAdoptAPrintOfARetiredEpoch() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        uint256 step = at(15_000); // outside the band of the live rate: refused and stored
+        assertFalse(publish(CCY, step, signedAt));
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, step, "stored before the rotation");
+
+        _rotate();
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetNoPrint.selector, CCY));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, 0);
+
+        vm.warp(signedAt + 1);
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, step, uint32(signedAt + 1))));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, step);
+        assertTrue(_state().pendingReset);
+    }
+
+    /// @dev The accepted bound: a print the gate already accepted as pending goes live after the delay even
+    /// if its epoch retires inside the delay. It needed a witness key held before its retirement, moves the
+    /// rate by at most one band step, and a Curator rebind inside the delay drops it.
+    function test_poke_aPrintPendingAtTheRotationStillGoesLiveAfterTheDelay() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        uint256 offered = at(10_500);
+        assertTrue(publish(CCY, offered, signedAt));
+        uint64 deadline = _state().pendingDeadline;
+        assertEq(deadline, signedAt + delay);
+
+        _rotate();
+        assertEq(_state().pendingRate, offered, "still pending after the rotation");
+
+        vm.warp(deadline - 1);
+        assertEq(gate.rate(CCY), genesisRate, "the delay still holds");
+        vm.warp(deadline);
+        assertEq(gate.rate(CCY), offered, "a pending print of a retired epoch goes live at its deadline");
+        gate.poke(CCY);
+        assertEq(_state().acceptedRate, offered, "and the next poke commits it");
+        assertLe(_state().acceptedRate - genesisRate, genesisRate * guard.bandBps / 10_000, "by at most one band step");
+    }
+
+    /// @dev An honest print under the new epoch, published inside the delay, replaces the pending print of the
+    /// retired epoch and keeps its deadline, so the retired print never goes live.
+    function test_poke_anHonestNewEpochPrintReplacesAPendingPrintOfARetiredEpoch() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        assertTrue(publish(CCY, at(11_000), signedAt));
+        uint64 deadline = _state().pendingDeadline;
+
+        _rotate();
+        vm.warp(signedAt + 60);
+        uint256 honest = at(10_100);
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, honest, uint32(signedAt + 60))));
+        assertEq(_state().pendingRate, honest, "the new-epoch print replaces the pending print");
+        assertEq(_state().pendingDeadline, deadline, "and keeps the first deadline");
+
+        vm.warp(deadline - 1);
+        assertEq(gate.rate(CCY), genesisRate, "the delay still holds");
+        vm.warp(deadline);
+        assertEq(gate.rate(CCY), honest, "the honest print goes live, not the retired one");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Tuning                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -1629,6 +1756,58 @@ contract OracleGateTest is OracleFixture {
         gate.bindProofRequest(
             CCY, DataTypes.RateProofRequestParams(address(verifier), NEW_PREFIX, keccak256(bytes(NEW_REQUEST)))
         );
+    }
+
+    /// @dev Rotates the verifier to a fresh epoch whose witness is `REPLACEMENT_KEY`.
+    function _rotate() internal returns (uint32 newEpoch) {
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(REPLACEMENT_KEY), "replacement");
+        verifier.addNewEpoch(witnesses, 1);
+        return verifier.currentEpoch();
+    }
+
+    /// @dev A proof of the bound request for the verifier's current epoch, signed by `key`.
+    function _proofSignedBy(uint256 key, uint256 rate, uint32 timestamp)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        proof = proofFor(rateText(rate), timestamp);
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, s, v);
+    }
+
+    /// @dev Two accepted 10% moves spend 2,000 of the 2,500 bps budget, then a third 10% print signed just
+    /// before the window ends is stored and refused for the budget. Returns the window end, the third
+    /// print's signed time, the live rate, the offered rate, its encoded proof and the epoch it names.
+    function _storeABudgetRefusedPrint()
+        internal
+        returns (uint64 windowEnd, uint64 signedAt, uint256 before, uint256 offered, bytes memory proof, uint32 epoch)
+    {
+        windowEnd = _state().windowEnd;
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        epoch = verifier.currentEpoch();
+        vm.warp(t0 + 1);
+        assertTrue(publishLive(CCY, at(11_000), t0 + 1));
+        uint256 first = gate.rate(CCY);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        assertTrue(publishLive(CCY, first * 11_000 / 10_000, uint64(vm.getBlockTimestamp())));
+        before = gate.rate(CCY);
+        assertEq(_state().moveAccumBps, 2_000);
+
+        vm.warp(windowEnd - 100);
+        signedAt = uint64(vm.getBlockTimestamp());
+        offered = before * 11_000 / 10_000;
+        proof = abi.encode(proofFor(rateText(offered), uint32(signedAt)));
+        oracle.publishRate(CCY, proof);
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, offered, "stored before the rotation");
+        assertEq(_state().pendingRate, 0, "refused, so nothing is pending");
+        assertTrue(gate.lastAcceptedPublishedAt(CCY) != signedAt, "and it is not the accepted ordering key");
     }
 }
 
