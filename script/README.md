@@ -284,13 +284,17 @@ make propose-delist-adapter      CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 ```
 
 `propose-delist-adapter` simulates `delistAdapter` as the configured `[governance].curator` and
-refuses a venue that still holds principal, a watermark or value, or whose valuation read fails.
-It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
+refuses a venue that still holds value or a watermark, or whose valuation read fails, and an open venue
+that still has a basis. A closed venue that answers zero with a basis left (its watermark at most the core's rounding
+reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter, nothing
+recovers them, and the address can never be listed again, so the proposal prints a `WARNING:` line when the adapter's
+`principal()` is not zero. It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
 The Curator moves a listed venue's exposure cap and raises its gas caps with `stepAdapterCap` (issue #113). A cut
 always passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied, delisted and
-listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
+listed again, and the proposal prints a warning for it. A closed venue that is delisted with a basis left is retired
+and never reopens. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
 withdrawal gas caps are set at listing from that venue's own row, `[ayc.gas.<chainId>.<venue>]` in `config.toml` (the
 venue address in lowercase hex, the contract the adapter wraps); a venue with no row is refused by name. Each cap is
 about twice the heaviest call measured for that venue at the pinned block and at the chain head, rounded up to the next

@@ -16,6 +16,7 @@ import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {WithdrawHarvestVault} from "test/utils/WithdrawHarvestVault.sol";
 import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract FractionalQuoteAYCAdapter is BaseAYCAdapter {
@@ -150,6 +151,36 @@ contract AycMarkOrderHarness {
 
     function roundingReserve() external view returns (uint256) {
         return registry.roundingReserve;
+    }
+
+    function roundingLiability() external view returns (uint256) {
+        return registry.roundingLiability;
+    }
+
+    function markedOf(address venue) external view returns (uint256) {
+        return marked[venue];
+    }
+
+    function venueCount() external view returns (uint256) {
+        return registry.venues.length;
+    }
+
+    function listedOf(address venue) external view returns (bool) {
+        return registry.listed[venue];
+    }
+
+    function closedOf(address venue) external view returns (bool) {
+        return registry.closed[venue];
+    }
+
+    /// @dev Test-only: sets a watermark the ledger would otherwise reach only through a long sequence of marks
+    function forceMarked(address venue, uint256 value) external {
+        marked[venue] = value;
+    }
+
+    /// @dev Test-only: sets the escrow a payout draws on
+    function forceEscrow(uint256 value) external {
+        currencies[ID].sU = value;
     }
 
     function closeCurrency() external {
@@ -560,5 +591,86 @@ contract AYCSettlementInvariantTest is AYCMarkOrderTest {
     function invariant_oneMarkSettlesEveryAffordableVenueLoss() public {
         core.mark();
         assertLe(core.residual(), 1, "an affordable venue loss stays unmarked");
+    }
+}
+
+/// @notice A fee-free ERC-4626 venue that harvests inside its withdrawal: the yield is outside the vault until the pull
+/// that pays the core brings it in, so the valuation read before the pull does not show it
+contract AYCWithdrawHarvestTest is Test {
+    uint256 internal constant SEED = 1_000_000e6;
+    uint256 internal constant PRINCIPAL = 100e6;
+    uint256 internal constant YIELD = 50_005e6; // 5% of SEED + PRINCIPAL, of which the adapter holds 5e6
+    uint256 internal constant MAX_YIELD = 150_000e6;
+    uint256 internal constant PULL = 10e6;
+    uint256 internal constant ESCROW = 90e6;
+
+    MockUSDC internal usdc;
+    WithdrawHarvestVault internal vault;
+    ERC4626Adapter internal adapter;
+    AycMarkOrderHarness internal core;
+
+    function setUp() public {
+        vm.warp(1_700_000_000);
+        usdc = new MockUSDC();
+        core = new AycMarkOrderHarness(IERC20(address(usdc)));
+
+        address strategyReserve = makeAddr("strategyReserve");
+        vault = new WithdrawHarvestVault(IERC20(address(usdc)), strategyReserve);
+
+        usdc.mint(address(this), SEED);
+        IERC20(address(usdc)).approve(address(vault), SEED);
+        vault.deposit(SEED, address(this));
+
+        usdc.mint(strategyReserve, MAX_YIELD);
+        vm.prank(strategyReserve);
+        IERC20(address(usdc)).approve(address(vault), MAX_YIELD);
+
+        adapter = new ERC4626Adapter(address(core), address(usdc), address(vault));
+        core.listWithGainBps(address(adapter), PRINCIPAL, 10_000);
+        usdc.mint(address(core), PRINCIPAL);
+        core.deploy(address(adapter), PRINCIPAL);
+        assertEq(core.markedOf(address(adapter)), PRINCIPAL);
+        assertEq(usdc.balanceOf(address(core)), 0, "a payout must pull the venue");
+    }
+
+    /// @dev Gain credited to the escrow so far, given that pulled USDC has already left it
+    function _booked(uint256 paid) internal view returns (uint256) {
+        return core.escrow() + paid - ESCROW;
+    }
+
+    function test_pull_theGainTheVaultHarvestsInsideTheWithdrawalReachesPendingGain() public {
+        vault.queueYield(YIELD);
+        core.pay(PULL);
+        assertApproxEqAbs(adapter.valuationInUSDC(), 95e6, 2, "the remaining position includes the yield");
+        assertApproxEqAbs(core.markedOf(address(adapter)), 95e6, 2, "the watermark follows net consumption");
+        assertApproxEqAbs(core.pendingGain(), 5e6, 2, "the yield recognised inside the withdrawal is carried");
+        assertApproxEqAbs(core.mark(), 5e6, 2, "and the next mark books it");
+        assertLe(core.pendingGain(), 2);
+        assertEq(core.mark(), 0, "once");
+        assertApproxEqAbs(_booked(PULL), 5e6, 2);
+    }
+
+    /// @dev Recognising the yield before the pull, with a mark in between, books the same
+    function test_fuzz_payThenMarkEqualsMarkThenPayWithAHarvestingVault(uint256 yieldSeed, uint256 pullSeed) public {
+        uint256 queued = bound(yieldSeed, 0, MAX_YIELD);
+        uint256 pull = bound(pullSeed, 1e6, 80e6);
+
+        uint256 snapshot = vm.snapshotState();
+        vault.queueYield(queued);
+        core.pay(pull);
+        core.mark();
+        assertEq(core.mark(), 0, "the gain is booked once");
+        uint256 payFirst = _booked(pull);
+        uint256 floatPayFirst = core.aU();
+
+        vm.revertToState(snapshot);
+        vault.queueYield(queued);
+        vault.harvest();
+        core.mark();
+        core.pay(pull);
+        core.mark();
+        assertEq(core.mark(), 0, "the gain is booked once");
+        assertApproxEqAbs(_booked(pull), payFirst, 4, "the order of the pull and the mark does not change the escrow");
+        assertApproxEqAbs(core.aU(), floatPayFirst, 2, "or the friction the float pays");
     }
 }

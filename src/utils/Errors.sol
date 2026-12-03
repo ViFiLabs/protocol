@@ -56,6 +56,7 @@ library Errors {
     error AYC__NoRaiseRoom(uint256 required, uint256 limit);
     error AYC__VenueLimitReached(uint256 limit);
     error AYC__SweepFailedSilently(address venue);
+    error AYC__VenueRetired(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();
