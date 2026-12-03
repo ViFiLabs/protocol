@@ -166,8 +166,8 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     /// @dev An outsider that already holds a lock calls `keeper.enforceTermination`;
-    /// `PoolManager.unlock` refuses to nest, so the theta read can never follow a swap in the same
-    /// lock (D114).
+    /// `PoolManager.unlock` refuses to nest, so the rule door never runs inside another lock, whatever
+    /// that lock did to the pools (D114).
     function test_enforceTermination_cannotRunInsideAnotherLock() public {
         bytes32 id = _admit(_params("NGN"));
         LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
@@ -175,9 +175,9 @@ contract VifiKeeperTest is ForkFixture {
         holder.run(address(keeper), abi.encodeCall(VifiKeeper.enforceTermination, (id)));
     }
 
-    /// @dev Once the Issuer has walked its genesis book out of the ssAMM (D116, D117), the book
-    /// holds no rwa depth to speak of, so the withdrawal opens a breach record. The unappointed
-    /// call reaches the core and reads the clock.
+    /// @dev Once the Issuer has walked its genesis book out of the ssAMM (D116, D117), the pool's
+    /// invariant is a sliver of its genesis value, so the withdrawal opens a breach record. The
+    /// unappointed call reaches the core and reads the clock.
     function test_enforceTermination_isPermissionlessThroughTheKeeper() public {
         hookTau = 1 days; // inside the gate's `tauStale`
         bytes32 id = _admit(_params("NGN"));

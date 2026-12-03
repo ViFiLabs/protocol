@@ -58,7 +58,7 @@ contract AYCRetireVenueTest is Test {
             2_500,
             MetaVifi.TerminationParams({
                 thetaMinFloor: 0.01e18,
-                thetaMinCeiling: 0.1e18,
+                thetaMinCeiling: 0.5e18,
                 graceWindow: 7 days,
                 graceWindowFloor: 1 days,
                 graceWindowCeiling: 30 days

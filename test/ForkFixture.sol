@@ -93,12 +93,12 @@ abstract contract ForkFixture is Test {
     /// `Headroom.t.sol` builds a core at a TIGHTER value where it needs to prove config binds.
     uint256 internal constant DEFEND_CAP_BPS = 2_500;
 
-    /// @dev Canon's PROVISIONAL theta floor and cure window, the figures `config.toml` carries while
-    /// the addenda await the contracts sitting (`core-maths.md:540`, `overview:534`). The suite runs
-    /// at the committed values so a test that trips the rule door trips the deployed one.
-    uint256 internal constant THETA_MIN = 0.05e18;
+    /// @dev The theta floor default (a fraction of the genesis invariant), its band and the grace window,
+    /// the figures `config.toml` and the currency configs carry. The suite runs at the committed values
+    /// so a test that trips the rule door trips the deployed one.
+    uint256 internal constant THETA_MIN = 0.1e18;
     uint256 internal constant THETA_MIN_FLOOR = 0.01e18;
-    uint256 internal constant THETA_MIN_CEILING = 0.1e18;
+    uint256 internal constant THETA_MIN_CEILING = 0.5e18;
     uint256 internal constant GRACE_WINDOW = 7 days;
     uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
     uint256 internal constant GRACE_WINDOW_CEILING = 30 days;
@@ -560,6 +560,22 @@ abstract contract ForkFixture is Test {
         vm.warp(unlockAt);
         vm.prank(issuer);
         keeper.removeLiquidity(id, 0, 0);
+    }
+
+    /// @dev `bps` of the Issuer's shares back out as tokens, through the cooldown, and the tokens paid. A real
+    /// Guarantor withdrawal: both legs leave pro rata, so the pool keeps its price and theta falls by that share.
+    /// Warps to the unlock time.
+    function _withdrawIssuerShare(MetaVifi core, bytes32 id, uint256 bps)
+        internal
+        returns (uint256 ftOut, uint256 fiatOut)
+    {
+        ssAMMHook h = ssAMMHook(address(core.currency(id).ssammKey.hooks));
+        uint256 shares = h.shares(issuer) * bps / 10_000;
+        vm.prank(issuer);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+        vm.warp(unlockAt);
+        vm.prank(issuer);
+        (ftOut, fiatOut) = keeper.removeLiquidity(id, 0, 0);
     }
 
     /// @dev The FT the vpAMM holds, read off balances: the PoolManager's whole FT balance less the

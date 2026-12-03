@@ -221,7 +221,7 @@ contract NetworkConfigTest is Test {
             "[currency]\n",
             "currency_name = \"TST\"\n",
             "issuer = \"0x0000000000000000000000000000000000000001\"\n",
-            "theta_min = \"50000000000000000\"\n",
+            "theta_min = \"100000000000000000\"\n",
             "[currency.genesis]\n",
             "provision = \"100000000000\"\n",
             "buffer = \"0\"\n",

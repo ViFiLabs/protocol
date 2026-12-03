@@ -35,7 +35,7 @@ contract ViFiFactory {
         uint256 premium; // the vpAMM's opening price, fiat per redemption token, WAD; nonzero
         uint256 buffer; // genesis buffer share, a WAD fraction below 1
         uint256 gamma; // the fee rate, a WAD fraction, at most the factory's ceiling
-        uint256 thetaMin; // this currency's exit-depth floor, WAD, within the core's bounds
+        uint256 thetaMin; // the initial theta floor, a WAD fraction of the genesis D, within the core's bounds
         uint256 alphaBps; // the vault's share of the fee, bps; the Guarantors get the rest
         uint256 ssammA; // ssAMM amplification
         uint256 ssammFee; // ssAMM fee; must be zero

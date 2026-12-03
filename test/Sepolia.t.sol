@@ -88,11 +88,11 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal constant DEFEND_WINDOW = 1 days; // canon's defend window, and its compiled floor
     uint256 internal constant DEFEND_CAP_BPS = 2_500;
 
-    /// @dev The committed `[termination]` figures, PROVISIONAL while the addenda await the
-    /// contracts sitting -- this suite deploys what `config.toml` deploys.
-    uint256 internal constant THETA_MIN = 0.05e18;
+    /// @dev The committed `[termination]` figures and the currency configs' default floor -- this suite
+    /// deploys what `config.toml` deploys.
+    uint256 internal constant THETA_MIN = 0.1e18;
     uint256 internal constant THETA_MIN_FLOOR = 0.01e18;
-    uint256 internal constant THETA_MIN_CEILING = 0.1e18;
+    uint256 internal constant THETA_MIN_CEILING = 0.5e18;
     uint256 internal constant GRACE_WINDOW = 7 days;
     uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
     uint256 internal constant GRACE_WINDOW_CEILING = 30 days; // canon's 25%, and its compiled ceiling

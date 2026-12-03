@@ -20,9 +20,10 @@ currency_name = "ARS"
 # `approve-issuer` and signs one permit for both with `sign-issuer-permit`.
 issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
-# `theta_min`, this currency's exit-depth floor, WAD; `config/ngn.config.toml` documents it in
-# full. 5%, the provisional figure the suite exercises, inside `config.toml`'s `[termination]` band.
-theta_min = "50000000000000000"
+# `theta_min`, this currency's initial theta floor, WAD, a fraction of the genesis invariant;
+# `config/ngn.config.toml` documents it in full. 10%, the default, inside `config.toml`'s
+# `[termination]` band.
+theta_min = "100000000000000000"
 
 # The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. 18 dp, the planned cARS's
 # width (decided 2026-09-29).

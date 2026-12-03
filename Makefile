@@ -149,7 +149,7 @@ COVERAGE_MIN ?= 95
 .PHONY: propose-rebind-proof-request bind-proof-request propose-retune-oracle-guard
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
-.PHONY: propose-step-adapter-cap
+.PHONY: propose-step-adapter-cap propose-set-theta-min
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build safe-tx-hash
@@ -164,7 +164,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	propose-currency-admission propose-rebind-proof-request propose-retune-oracle-guard \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
-	propose-step-adapter-cap
+	propose-step-adapter-cap propose-set-theta-min
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -541,6 +541,18 @@ propose-step-adapter-cap: check-rpc check-core check-adapter
 	@$(FORGE) script script/propose/ProposeStepAdapterCap.s.sol:ProposeStepAdapterCap \
 		--sig "run(address,address,uint256,uint256,uint256)" $(CORE) $(ADAPTER) \
 		$(if $(CAP),$(CAP),$(KEEP_EXPOSURE_CAP)) $(if $(READ_GAS),$(READ_GAS),0) $(if $(WRITE_GAS),$(WRITE_GAS),0) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Simulates the Curator moving a live currency's theta floor to THETA_MIN (WAD, a fraction of the currency's
+# genesis invariant, inside the band in config.toml's [termination]) and writes the Safe batch, in the same
+# shapes as propose-list-adapter. CURRENCY_NAME is the name the currency was admitted under, upper case. An
+# unknown or terminated currency, or a floor outside the band, fails the simulation. The proposal is a
+# simulation and sends no transaction, so it has no broadcast twin.
+CURRENCY_NAME ?= $(shell echo $(CURRENCY) | tr a-z A-Z)
+propose-set-theta-min: check-rpc check-core
+	@test -n "$(THETA_MIN)" || { echo "error: set THETA_MIN (WAD, e.g. 100000000000000000 for 10%)"; exit 1; }
+	@$(FORGE) script script/propose/ProposeSetThetaMin.s.sol:ProposeSetThetaMin \
+		--sig "run(address,string,uint256)" $(CORE) $(CURRENCY_NAME) $(THETA_MIN) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).

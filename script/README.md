@@ -325,6 +325,21 @@ or out-of-range gas cap, or a venue set that would not fit one transaction. It w
 delayed Curator, and sends no transaction. The gas bound is checked again when the call runs, so a listing that lands
 between scheduling and execution can make a scheduled raise revert.
 
+The Curator moves a live currency's theta floor with `setThetaMin`. Theta is the currency's ssAMM pool invariant over its
+invariant at genesis, and the floor is a fraction of that genesis invariant: 10% by default (`theta_min` in the currency
+file), inside the 1% to 50% band in `[termination]`. The change waits the Curator delay and the Guardian can cancel it
+while it waits. The core refuses an unknown or terminated currency and a floor outside the band. A floor above the
+currency's theta now starts a breach when the call lands and shuts the vault's share gate while it stands; a close still
+needs a full grace window of net breach. The proposal prints a warning for it:
+
+```
+make propose-set-theta-min    CORE=<MetaVifi> CHAIN_ID=8453 CURRENCY_NAME=NGN THETA_MIN=<wad>
+```
+
+`propose-set-theta-min` simulates the change as the configured Curator, prints the old floor, the new floor and theta
+now, and writes `set-theta-min.<currency>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json`
+pair for a delayed Curator. It sends no transaction, so it has no broadcast twin.
+
 The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
 the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
 cap, and of `withdrawExact` at a small, a near-full and a full pull against the withdrawal cap. The post-build step of
@@ -661,11 +676,11 @@ which is why their hashes are recorded there.
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
-| `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
+| `config.toml` | `[termination]` | step 1 | the theta floor's band (1% to 50% of genesis) and the grace window |
 | `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
+| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain; `theta_min` is its first theta floor, a WAD fraction of the genesis invariant |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
 | `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |
 | `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |

@@ -536,9 +536,10 @@ contract ssAMMHook is BaseCustomCurve {
     /// swapper's slippage protection must come from the router's minimum output.
     /// @dev An exact input too small to price settles with zero output rather than reverting, so the
     /// router's minimum output is the swapper's guard. An exact output too small to charge for is refused.
-    /// @dev A trade the curve cannot price reverts with ssAMMMath's own error, DidNotConverge or
-    /// OutOfDomain, inside v4's WrappedError. The hook itself refuses an empty pool, a trade that would
-    /// empty a leg, an amount above v4's int128 settlement, and a swap on a terminated currency.
+    /// @dev A trade the curve cannot price, or that would leave reserves whose invariant cannot be solved,
+    /// reverts with ssAMMMath's own error, DidNotConverge or OutOfDomain, inside v4's WrappedError. The hook
+    /// itself refuses an empty pool, a trade that would empty a leg, an amount above v4's int128 settlement,
+    /// and a swap on a terminated currency.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
@@ -552,7 +553,10 @@ contract ssAMMHook is BaseCustomCurve {
         // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
         uint128 newOut = uint128(rOut - amountOut);
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
-        // The core's theta reads this pool's rwaFiat reserve, so the core re-measures it after every swap.
+        // The core's theta solves D on the stored reserves in key order first, so a swap whose stored state that
+        // solve cannot settle reverts here.
+        ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
+        // The core's theta reads this pool's invariant, so the core re-measures it after every swap.
         IThetaSync(core).syncTheta(currencyId);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;

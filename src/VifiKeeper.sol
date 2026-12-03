@@ -220,7 +220,7 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Runs the termination rule for id. Permissionless. It opens a fresh lock for the one
     /// call, and PoolManager.unlock refuses to open inside another lock, so nothing can swap the
-    /// vpAMM ahead of the theta read in the same lock.
+    /// vpAMM ahead of the rate a close locks in the same lock.
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake) {
         (outcome, vaultTake) =
             abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (DataTypes.ThetaOutcome, uint256));

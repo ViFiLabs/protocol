@@ -23,6 +23,12 @@ interface ITerminator {
     /// @param vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     event Terminated(bytes32 indexed id, uint256 lockedD, uint256 wF, uint256 vaultTake);
 
+    /// @notice Emitted when the Curator moves a currency's theta floor
+    /// @param id The currency
+    /// @param oldFloor The floor before the change, WAD, a fraction of the genesis D
+    /// @param newFloor The floor after the change, WAD, a fraction of the genesis D
+    event ThetaMinSet(bytes32 indexed id, uint256 oldFloor, uint256 newFloor);
+
     /// @notice Emitted when a holder claims against a terminated currency
     /// @param ccy The currency
     /// @param holder The holder whose FT was burnt and who was paid
@@ -81,14 +87,38 @@ interface ITerminator {
     /// @return The timestamp of the latest co-sign, or zero if there is none
     function cosignedAtOf(bytes32 id) external view returns (uint256);
 
-    /// @notice Returns the theta of id: the reachable depth over the claim an exit may make on it
+    /// @notice Moves id's theta floor
+    /// @dev Curator only, through VifiGovernance behind the Curator's execution delay; the Guardian can cancel it
+    /// while it waits. Reverts for an unknown or a terminated currency, and for a floor outside the range fixed
+    /// at construction. The breach clock is brought up to now at the old floor before the write and again at the
+    /// new floor after it, so time already spent below the old floor stays on the record. Raising the floor
+    /// above the current theta starts a breach at once and holds the vault's share gate shut while it stands;
+    /// lowering it can end one. A raise over a record that is still running down resumes the time saved on it,
+    /// less the recovery already earned, so the close can fall due sooner than a full grace window after the
+    /// raise
+    /// @param id The currency
+    /// @param thetaMin The new floor, WAD, as a fraction of the genesis D
+    function setThetaMin(bytes32 id, uint256 thetaMin) external;
+
+    /// @notice Returns the theta of id: the ssAMM pool's invariant D now over its D at genesis
+    /// @dev Moves with the pool's size: a Guarantor withdrawal, the sweep that empties the pool and a deposit.
+    /// A swap, an expansion or a contraction does not move it beyond rounding. Reads as type(uint256).max
+    /// before the genesis D is recorded and as zero for an empty or one-sided pool; never reverts. It does not
+    /// measure how much rwaFiat the pool can pay out
     /// @param id The currency
     /// @return The theta, WAD
     function theta(bytes32 id) external view returns (uint256);
 
+    /// @notice Returns the ssAMM pool's invariant D at genesis, which theta is measured against
+    /// @dev Written once, from the Issuer's seed deposit, and never overwritten by a later deposit
+    /// @param id The currency
+    /// @return The genesis D, WAD, or zero before the seed
+    function genesisDOf(bytes32 id) external view returns (uint256);
+
     /// @notice Returns the theta floor of id
     /// @param id The currency
-    /// @return The floor below which a breach starts, WAD
+    /// @return The floor below which a breach starts, WAD, as a fraction of the genesis D. The Issuer's signed
+    /// value at admission, then whatever the Curator set
     function thetaMinOf(bytes32 id) external view returns (uint256);
 
     /// @notice Returns when id's open theta breach record was first measured

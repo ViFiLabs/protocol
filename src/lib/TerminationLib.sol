@@ -15,7 +15,7 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
@@ -107,32 +107,47 @@ library TerminationLib {
         emit ITerminator.Claimed(id, msg.sender, fiatAmount, 0, usdcOut);
     }
 
-    /// @dev The body of MetaVifi.theta, WAD: the ssAMM's rwaFiat reserve over the FT in circulation. Only
-    /// the rwaFiat leg counts, since that is what an exiting holder swaps into, scaled by the hook's own
-    /// fixed scales rather than a live decimals() read. Circulation excludes the FT the vpAMM and the
-    /// parked books hold. With nothing in circulation it returns type(uint256).max, above any floor
-    function theta(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
-        external
-        view
-        returns (uint256)
-    {
-        return _theta(CoreLib.currency(currencies, id), poolManager);
+    /// @dev The body of MetaVifi.theta, WAD: the ssAMM pool's invariant D now over its D at genesis. D is
+    /// solved over the hook's reserves at its own fixed scales, not a live decimals() read, and at the hook's
+    /// amplification; the circulating FT is no input. Never reverts: a currency with no genesis D yet reads as
+    /// type(uint256).max, above any floor, and an empty or one-sided pool reads as zero. A pool whose D settles
+    /// in neither reserve order reads the sum of its reserves, an upper bound of D, so no pool reads low
+    function theta(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        mapping(bytes32 => uint256) storage genesisDOf,
+        bytes32 id
+    ) external view returns (uint256) {
+        return _theta(CoreLib.currency(currencies, id), genesisDOf[id]);
+    }
+
+    /// @dev Records id's genesis D from the pool as it stands, once: the call returns at once when a genesis D
+    /// is already recorded. MetaVifi calls it after the Issuer's seed deposit, the first deposit a pool takes
+    /// and the one that opens it, so the pool then holds only the seed and its D is the genesis D
+    function recordGenesisD(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        mapping(bytes32 => uint256) storage genesisDOf,
+        bytes32 id
+    ) external {
+        if (genesisDOf[id] != 0) return;
+        genesisDOf[id] = _invariant(CoreLib.currency(currencies, id));
     }
 
     /// @notice Moves id's breach clock to now, at the theta it reads now. Called after every write that
-    /// can move theta, so the clock measures each stretch below the floor
+    /// can move theta, so the clock measures each stretch below the floor: a Guarantor deposit or
+    /// withdrawal, the sweep of the pool, a change of the floor, and, as security rather than need, every ssAMM
+    /// swap, expansion and contraction, which move none
     /// @return Where the clock stands after the step; only enforceTermination acts on it
     function syncTheta(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
         mapping(bytes32 => uint256) storage thetaMinOf,
+        mapping(bytes32 => uint256) storage genesisDOf,
         mapping(bytes32 => uint256) storage pausedUntilOf,
-        IPoolManager poolManager,
         bytes32 id,
         uint256 grace
     ) external returns (DataTypes.ThetaOutcome) {
         (DataTypes.ThetaClock memory k, bool opened) =
-            _syncTheta(currencies, clocks, thetaMinOf, pausedUntilOf, poolManager, id, grace);
+            _syncTheta(currencies, clocks, thetaMinOf, genesisDOf, pausedUntilOf, id, grace);
         if (k.breachedAt == 0) return DataTypes.ThetaOutcome.Sound;
         if (opened) return DataTypes.ThetaOutcome.Checkpointed;
         if (!k.due(block.timestamp, pausedUntilOf[id], pausedUntilOf[bytes32(0)], grace)) {
@@ -182,8 +197,8 @@ library TerminationLib {
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
         mapping(bytes32 => uint256) storage thetaMinOf,
+        mapping(bytes32 => uint256) storage genesisDOf,
         mapping(bytes32 => uint256) storage pausedUntilOf,
-        IPoolManager poolManager,
         bytes32 id,
         uint256 grace
     ) private returns (DataTypes.ThetaClock memory k, bool opened) {
@@ -195,7 +210,7 @@ library TerminationLib {
             return (k, false);
         }
 
-        bool below = _theta(c, poolManager) < thetaMinOf[id];
+        bool below = _theta(c, genesisDOf[id]) < thetaMinOf[id];
         (uint40 breachedAt, uint40 since, bool wasBelow) = (k.breachedAt, k.since, k.below);
         // The pause deadlines matter only when a stretch below the floor starts or ends.
         bool flips = below != wasBelow;
@@ -204,17 +219,20 @@ library TerminationLib {
         if (k.breachedAt != breachedAt || k.since != since || k.below != wasBelow) clocks[id] = k;
     }
 
-    function _theta(DataTypes.Currency storage c, IPoolManager poolManager) private view returns (uint256) {
-        (, uint256 yF) = CoreLib.reserves(poolManager, c);
-        uint256 wF = c.ft.totalSupply() - yF - c.zF;
-        if (wF == 0) return type(uint256).max;
+    function _theta(DataTypes.Currency storage c, uint256 genesisD) private view returns (uint256) {
+        if (genesisD == 0) return type(uint256).max;
+        return Math.mulDiv(_invariant(c), 1e18, genesisD);
+    }
 
+    /// @dev The ssAMM pool's D over the hook's reserves scaled to WAD at its amplification, never reverting. D
+    /// is solved in key order, then in reverse order; a pool that settles neither way reads the sum of its
+    /// reserves. The invariant never exceeds that sum, so that fallback cannot read low, and a dust pool's sum
+    /// is dust. An empty or one-sided pool reads zero
+    function _invariant(DataTypes.Currency storage c) private view returns (uint256) {
         IssAMMHook hook = IssAMMHook(address(c.ssammKey.hooks));
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 s0, uint256 s1) = hook.wadScales();
-        bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
-
-        return Math.mulDiv(ftIsCurrency0 ? r1 * s1 : r0 * s0, 1e18, wF);
+        return ssAMMMath.readD(r0 * s0, r1 * s1, hook.amplification());
     }
 
     /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
