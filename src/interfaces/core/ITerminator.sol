@@ -59,11 +59,11 @@ interface ITerminator {
 
     /// @notice Terminates id when theta is below its floor and its net breach time reaches the grace window
     /// @dev VifiKeeper only. Never reverts on theta: it checkpoints a new breach, reports one still curing,
-    /// clears one that has run out, or terminates. Time below the floor counts net of paused time, and a
-    /// stretch below saves at most one grace window. Each second above the floor takes half a second off
-    /// the saved total, rounded up once per stretch above. Reverts while the protocol or id is paused, and
-    /// once id is terminated. A close marks the AYC venues first and reverts as a whole when the gas left
-    /// is below what every venue read of the mark can use
+    /// clears one that has run out, or terminates. Time below the floor counts net of paused time, and when a
+    /// stretch below ends, the saved total is capped at one grace window. Each second above the floor takes
+    /// half a second off the saved total, rounded up once per stretch above. Reverts while the protocol or id
+    /// is paused, and once id is terminated. A close marks the AYC venues first and reverts as a whole when
+    /// the gas left is below what every venue read of the mark can use
     /// @param id The currency to check
     /// @return outcome What the call did
     /// @return vaultTake The amount the Vault's share was paid to the float when it terminates, else zero
