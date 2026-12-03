@@ -57,11 +57,13 @@ interface IOracleGate is IRateSource {
     );
 
     /// @notice Admits a currency, seeding its live rate and guard. No proof is needed
-    /// @dev Curator only, one call per currency. The genesis rate is a governance decision taken as given,
-    /// and it starts the staleness clock now, so a currency with no accepted proof becomes stale after tauStale.
+    /// @dev Curator only, one call per currency. The genesis rate is a governance decision taken as given
+    /// within the admitted rates, strictly above RATE_FLOOR and strictly below RATE_CEILING, and it starts the
+    /// staleness clock now, so a currency with no accepted proof becomes stale after tauStale.
     /// Proofs can move the rate only after bindProofRequest
     /// @param currencyId The currency, as keccak256(bytes(currencyName)), as in ViFiFactory
-    /// @param genesisRate Fiat per USD, WAD. A governance seed, not a proven print
+    /// @param genesisRate Fiat per USD, WAD. A governance seed, not a proven print; reverts outside the
+    /// admitted rates
     /// @param limits The bps limits and durations in seconds, within the compiled bounds
     function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuardParams calldata limits)
         external;
@@ -94,10 +96,12 @@ interface IOracleGate is IRateSource {
     /// newer unchanged print goes live at once, refreshes freshness without spending budget and replaces any
     /// pending print other than a reset. Until a resetAnchor print's deadline, every newer fresh print is
     /// refused with PENDING_RESET and stays stored; from the deadline a poke commits the reset first and then
-    /// judges the stored print against it. Reverts only for an unregistered currency. A rejected print
+    /// judges the stored print against it. A print at or below RATE_FLOOR or at or above RATE_CEILING is
+    /// refused with OUT_OF_RANGE, never pending and never live, and the live rate then ages like any rate
+    /// with no accepted print. Reverts only for an unregistered currency. A rejected print
     /// changes no state other than the commit
     /// @param currencyId The registered currency
-    /// @return accepted True when the print passed the freshness, band and move-budget checks. False with
+    /// @return accepted True when the print passed the freshness, range, band and move-budget checks. False with
     /// ALREADY_ACCEPTED when no newer print exists, also for a poke that only commits a pending print
     /// @return newRate The accepted rate, fiat per USD, WAD; zero when rejected. Unless it equals the live
     /// rate, the gate serves it only from the deadline in PrintAccepted. A proof establishes where a rate
@@ -111,8 +115,8 @@ interface IOracleGate is IRateSource {
     /// The print adopted is the one OracleZk stores when the call executes, not when it was scheduled, and
     /// anyone can publish a newer or older proof before then. So publish a fresh proof in the same
     /// transaction as the call, and give a range that holds every rate the Curator accepts. The print must
-    /// be nonzero, newer than the live and any pending print, no older than tauO, inside the range and
-    /// outside the band of the live rate; each refusal has its own error. The print's signed time becomes
+    /// be nonzero, within the admitted rates, newer than the live and any pending print, no older than tauO,
+    /// inside the range and outside the band of the live rate; each refusal has its own error. The print's signed time becomes
     /// the order key, so an older proof cannot publish afterwards. It replaces any pending print, which gives
     /// its charge back first, and waits a full ACTIVATION_DELAY of its own: rate and isStale serve it from
     /// its deadline, and isPending, which shuts the OTC desk, stays true until a poke commits it. It charges

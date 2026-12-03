@@ -547,7 +547,7 @@ currency turns stale after `tau_stale`. The Curator Safe then adopts the proven 
    transaction is the print the reset adopts.
 4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
    desk stays shut until someone calls `poke(id)`. A newer fresh print in that hour is refused with
-   `PENDING_RESET` and stays stored. The reset charges the window's whole move budget for ordinary
+   `PENDING_RESET` (`OUT_OF_RANGE` if it lies outside the admitted rates) and stays stored. The reset charges the window's whole move budget for ordinary
    prints; another Curator reset can move the rate in that window after its own delay. If the reset
    executes in the window's last hour, the charge expires before the reset goes live. Do not rebind
    the proof request in that hour: a rebind deletes the reset and keeps its charge.

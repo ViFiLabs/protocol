@@ -88,6 +88,7 @@ library Errors {
     error OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId);
     error OracleGate__CurrencyNotRegistered(bytes32 currencyId);
     error OracleGate__BadGenesisRate();
+    error OracleGate__ResetPrintOutsideAdmittedRates(uint256 printRate);
     error OracleGate__BandOutOfRange();
     error OracleGate__MoveBudgetOutOfRange();
     error OracleGate__TauOOutOfRange();

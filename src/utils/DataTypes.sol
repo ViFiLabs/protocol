@@ -113,7 +113,8 @@ library DataTypes {
         STALE_PUBLICATION,
         DEVIATION,
         MOVE_BUDGET,
-        PENDING_RESET
+        PENDING_RESET,
+        OUT_OF_RANGE
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -44,7 +44,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
-import {ORACLE_ACTIVATION_DELAY} from "src/oracle/OracleGateStorage.sol";
+import {ORACLE_ACTIVATION_DELAY, ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -1396,6 +1396,8 @@ library Deploy {
     function resolveZkOracle(string memory toml) internal view returns (ZkOracleParams memory p) {
         p.currencyId = _currencyId(toml);
         p.genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
+        // The gate refuses a genesis rate outside these bounds at registration, so refuse it before broadcast.
+        require(p.genesisRate > ORACLE_RATE_FLOOR && p.genesisRate < ORACLE_RATE_CEILING, "genesis_rate range");
         p.guard = DataTypes.OracleGuardParams({
             bandBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.band_bps")),
             moveBudgetBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.move_budget_bps")),

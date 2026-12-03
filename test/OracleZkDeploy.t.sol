@@ -95,6 +95,31 @@ contract OracleZkDeployTest is Test {
         }
     }
 
+    /// @dev The config check refuses a genesis rate the gate would refuse, before broadcast. Both bounds are
+    /// exclusive, and every shipped file passes
+    function test_resolveZkOracle_refusesAGenesisRateOutsideTheAdmittedRange() public {
+        string memory toml = vm.readFile("config/kes.config.toml");
+        string memory shipped = 'genesis_rate = "129000000000000000000"';
+        string[4] memory refused =
+            ["1000000000000000000", "100000000000000000000000", "1000", "340000000000000000000000000000000000000"];
+        for (uint256 i = 0; i < refused.length; i++) {
+            vm.expectRevert(bytes("genesis_rate range"));
+            configWrapper.resolveZkOracle(vm.replace(toml, shipped, string.concat('genesis_rate = "', refused[i], '"')));
+        }
+        string memory above = vm.replace(toml, shipped, 'genesis_rate = "1000000000000000001"');
+        assertEq(configWrapper.resolveZkOracle(above).genesisRate, 1e18 + 1);
+        string memory below = vm.replace(toml, shipped, 'genesis_rate = "99999999999999999999999"');
+        assertEq(configWrapper.resolveZkOracle(below).genesisRate, 100_000e18 - 1);
+        string memory tenThousand = vm.replace(toml, shipped, 'genesis_rate = "10000000000000000000000"');
+        assertEq(configWrapper.resolveZkOracle(tenThousand).genesisRate, 10_000e18);
+
+        string[6] memory names = ["ars", "brl", "cop", "kes", "ngn", "ttd"];
+        for (uint256 i = 0; i < names.length; i++) {
+            string memory file = vm.readFile(string.concat("config/", names[i], ".config.toml"));
+            assertGt(configWrapper.resolveZkOracle(file).genesisRate, 1e18, "a shipped rate is inside the range");
+        }
+    }
+
     function test_OracleTimingChecks_refuseWindowsThatOutlastFreshness() public {
         OracleGate gate = _deploy();
         string memory toml = vm.readFile("config/kes.config.toml");

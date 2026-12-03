@@ -49,12 +49,12 @@ contract OracleGate is OracleGateStorage {
     {
         require(currencyId != bytes32(0), Errors.Oracle__ZeroCurrency());
         require(s_states[currencyId].acceptedRate == 0, Errors.OracleGate__CurrencyAlreadyRegistered(currencyId));
-        require(genesisRate != 0 && genesisRate <= type(uint128).max, Errors.OracleGate__BadGenesisRate());
+        require(_admitted(genesisRate), Errors.OracleGate__BadGenesisRate());
         _validateGuard(limits);
 
         s_states[currencyId] = DataTypes.OracleGateState({
             guard: limits,
-            // forge-lint: disable-next-line(unsafe-typecast) , genesisRate <= type(uint128).max was checked above
+            // forge-lint: disable-next-line(unsafe-typecast) , genesisRate is below RATE_CEILING, which fits uint128
             acceptedRate: uint128(genesisRate),
             // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
             acceptedAt: uint64(block.timestamp),
@@ -104,6 +104,9 @@ contract OracleGate is OracleGateStorage {
         if (block.timestamp - publishedAt > state.guard.tauO) {
             return _reject(currencyId, DataTypes.RejectReason.STALE_PUBLICATION, printRate);
         }
+        // A print outside the admitted rates is refused whole: it is never pending and never live, so the
+        // live rate ages as it does for any refused print.
+        if (!_admitted(printRate)) return _reject(currencyId, DataTypes.RejectReason.OUT_OF_RANGE, printRate);
         // A Curator reset waits out its own delay. This check sits before the unchanged-print branch, which
         // would otherwise clear it. The refused print stays stored and is judged once the reset is live.
         if (state.pendingReset) return _reject(currencyId, DataTypes.RejectReason.PENDING_RESET, printRate);
@@ -144,7 +147,7 @@ contract OracleGate is OracleGateStorage {
             // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + ACTIVATION_DELAY addition is checked uint64 arithmetic
             state.pendingDeadline = uint64(block.timestamp) + ACTIVATION_DELAY;
         }
-        // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
+        // forge-lint: disable-next-line(unsafe-typecast) , the print is below RATE_CEILING, which fits uint128
         state.pendingRate = uint128(printRate);
         state.pendingPublishedAt = publishedAt;
         state.pendingChargeWindowEnd = state.windowEnd;
@@ -159,6 +162,7 @@ contract OracleGate is OracleGateStorage {
         DataTypes.OracleGateState storage state = _registered(currencyId);
         (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
         require(printRate != 0, Errors.OracleGate__ResetNoPrint(currencyId));
+        require(_admitted(printRate), Errors.OracleGate__ResetPrintOutsideAdmittedRates(printRate));
         // The print's own signed time becomes the order key, so it must be newer than any accepted print.
         uint64 floor = _lastAcceptedPublishedAt(state);
         require(publishedAt > floor, Errors.OracleGate__ResetPrintNotNewer(publishedAt, floor));
@@ -185,7 +189,7 @@ contract OracleGate is OracleGateStorage {
         _rollWindow(state);
         // forge-lint: disable-next-line(unsafe-typecast) , both terms fit uint64: a stored total and a guard value
         state.moveAccumBps = uint64(Math.max(spent, state.guard.moveBudgetBps));
-        // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
+        // forge-lint: disable-next-line(unsafe-typecast) , the print is below RATE_CEILING, which fits uint128
         state.pendingRate = uint128(printRate);
         // A reset never inherits a replaced print's deadline: it waits a full delay of its own.
         // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + ACTIVATION_DELAY addition is checked uint64 arithmetic
@@ -353,6 +357,11 @@ contract OracleGate is OracleGateStorage {
     /// than the live one, so it sets the floor while it waits.
     function _lastAcceptedPublishedAt(DataTypes.OracleGateState storage state) internal view returns (uint64) {
         return state.pendingRate != 0 ? state.pendingPublishedAt : state.acceptedPublishedAt;
+    }
+
+    /// @dev True when the rate lies strictly between RATE_FLOOR and RATE_CEILING.
+    function _admitted(uint256 rateWad) internal pure returns (bool) {
+        return rateWad > RATE_FLOOR && rateWad < RATE_CEILING;
     }
 
     /// @dev Emits the rejection and returns poke's result for it: not accepted, zero rate.
