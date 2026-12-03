@@ -14,6 +14,7 @@ import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -5148,5 +5149,180 @@ contract TerminationTest is ForkFixture {
         assertApproxEqAbs(booked, gain, tolerance, "the mark books the whole gain");
         assertEq(meta.currency(live).sU - liveEscrow, booked, "to the new currency's escrow");
         assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
+    }
+}
+
+/// @notice The pending-termination gate against the whole grace window: it shuts when twice the recorded breach
+/// time reaches the window, so a short or odd window is neither held open too long nor shut on a sound currency.
+contract TerminationGraceWindowTest is ForkFixture {
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant SSAMM_A = 1_000;
+    uint256 internal constant GAMMA_20BPS = 0.002e18;
+    /// @dev An expansion large enough to take theta under the floor
+    uint256 internal constant DIP_IN = 1_000_000e6;
+
+    MetaVifi internal meta;
+    VifiUSDC internal vault;
+    TestSwapper internal router;
+    bytes32 internal id;
+    /// @dev The test's own clock: every warp goes through `_warpBy`, because a read of `block.timestamp`
+    /// inside one test call can be folded to its first value under via-IR
+    uint256 internal clock;
+    uint256 internal blk;
+
+    function _build(uint256 grace) internal {
+        governance = _deployGovernance(address(this));
+        meta = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            MetaVifi.TerminationParams({
+                thetaMinFloor: THETA_MIN_FLOOR,
+                thetaMinCeiling: THETA_MIN_CEILING,
+                graceWindow: grace,
+                graceWindowFloor: grace,
+                graceWindowCeiling: grace
+            }),
+            _rampParams()
+        );
+        governance.bindMetaVifi(address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
+        meta.setVault(address(vault));
+        governance.bindVault(address(vault));
+        ViFiFactory factory = _deployFactory(meta);
+        meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
+
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), GENESIS_FLOAT);
+        vault.deposit(GENESIS_FLOAT, lp);
+        vm.stopPrank();
+        vault.setFees(25, 25, 0, 0);
+
+        id = _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: "NGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: _gateFor("NGN"),
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: 0.5e18,
+                gamma: GAMMA_20BPS,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+        clock = block.timestamp;
+        blk = block.number;
+    }
+
+    function _warpBy(uint256 secondsElapsed) internal {
+        clock += secondsElapsed;
+        vm.warp(clock);
+        vm.roll(++blk);
+    }
+
+    /// @dev Holds theta under the floor for `below` seconds, then restores it, so the clock keeps `below`
+    /// seconds on record and each second of recovery takes half a second off, rounded up
+    function _dipAndRecover(uint256 grace, uint256 below) internal {
+        _build(grace);
+        fundUSDC(address(router), DIP_IN);
+        uint256 ftOut = router.expansion(id, DIP_IN, address(router));
+        assertLt(meta.theta(id), THETA_MIN, "the expansion opens a theta breach");
+        _warpBy(below);
+        router.contraction(id, ftOut, address(router));
+        assertGe(meta.theta(id), THETA_MIN, "the contraction restores theta");
+        assertEq(meta.cosignedAtOf(id), 0, "no co-sign holds the gate");
+    }
+
+    /// @dev A record of `ceil(grace / 2)` seconds holds the gate at the instant it is saved, and one second
+    /// of recovery runs it below half the window
+    function _assertGateOpensAtHalf(uint256 grace) internal {
+        _dipAndRecover(grace, (grace + 1) / 2);
+        assertTrue(meta.terminationPending(), "a record of half the window holds the gate");
+        _warpBy(1);
+        assertFalse(meta.terminationPending(), "one second of recovery runs the record below half the window");
+    }
+
+    function test_terminationPending_soundCurrencyIsOpenAtAOneSecondWindow() public {
+        _build(1);
+        assertGe(meta.theta(id), THETA_MIN, "the currency is sound");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "no breach is on record");
+        assertEq(meta.cosignedAtOf(id), 0, "no termination is co-signed");
+        assertFalse(meta.terminationPending(), "a sound currency does not hold the gate");
+
+        address depositor = makeAddr("graceDepositor");
+        assertGt(vault.maxDeposit(depositor), 0, "deposits read open");
+        assertGt(vault.maxMint(depositor), 0, "mints read open");
+        fundUSDC(depositor, 1e6);
+        vm.startPrank(depositor);
+        IERC20(Addresses.USDC).approve(address(vault), 1e6);
+        assertGt(vault.deposit(1e6, depositor), 0, "a deposit goes through");
+        vm.stopPrank();
+
+        uint256 shares = vault.balanceOf(lp) / 2;
+        vm.prank(lp);
+        assertEq(vault.requestRedeem(shares, lp, lp), 1, "a redemption queues");
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        _warpBy(uint256(eligible) + 1 - clock);
+        assertFalse(meta.terminationPending(), "time alone does not shut the gate");
+        vault.fulfillEpoch();
+        (,,, uint256 price,,) = vault.epochAt(1);
+        assertGt(price, 0, "the eligible epoch is priced");
+    }
+
+    function test_terminationPending_oddWindowOf3OpensAtTheWholeWindowHalf() public {
+        _assertGateOpensAtHalf(3);
+    }
+
+    function test_terminationPending_oddWindowOf5OpensAtTheWholeWindowHalf() public {
+        _assertGateOpensAtHalf(5);
+    }
+
+    function test_terminationPending_oddWindowOf7OpensAtTheWholeWindowHalf() public {
+        _assertGateOpensAtHalf(7);
+    }
+
+    function test_terminationPending_evenWindowOf4HoldsAtExactlyHalf() public {
+        _assertGateOpensAtHalf(4);
+    }
+
+    /// @dev One second under half the window never holds the gate, odd or even
+    function test_terminationPending_aRecordUnderHalfAnOddWindowDoesNotHold() public {
+        _dipAndRecover(3, 1);
+        assertFalse(meta.terminationPending(), "1 s of a 3 s window is under half");
+    }
+
+    function test_terminationPending_aRecordUnderHalfAnEvenWindowDoesNotHold() public {
+        _dipAndRecover(4, 1);
+        assertFalse(meta.terminationPending(), "1 s of a 4 s window is under half");
+    }
+
+    function test_terminationPending_shippedWindowBoundaryIsHalfAWeek() public {
+        assertEq(GRACE_WINDOW, 604_800, "the shipped window is seven days");
+        _dipAndRecover(GRACE_WINDOW, 302_400);
+        assertTrue(meta.terminationPending(), "302,400 s on record holds the gate");
+        _warpBy(1);
+        assertFalse(meta.terminationPending(), "one second of recovery opens it");
+    }
+
+    function test_terminationPending_shippedWindowOneSecondUnderHalfAWeekDoesNotHold() public {
+        _dipAndRecover(GRACE_WINDOW, 302_399);
+        assertFalse(meta.terminationPending(), "302,399 s on record does not");
     }
 }

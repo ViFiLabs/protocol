@@ -1205,7 +1205,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ITerminator
     function terminationPending() external view returns (bool pending) {
-        uint256 recordedBreachLimit = i_graceWindow / PENDING_GRACE_DIVISOR;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
@@ -1215,7 +1214,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             if (theta(id) < thetaMinOf[id]) return true;
             if (
                 ThetaClockLib.breachTime(thetaClockOf[id], block.timestamp, pausedUntilOf[id], pausedUntil)
-                    >= recordedBreachLimit
+                        * PENDING_GRACE_DIVISOR >= i_graceWindow
             ) return true;
         }
     }
