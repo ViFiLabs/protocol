@@ -11,7 +11,7 @@ import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
@@ -165,6 +165,7 @@ contract ViFiFactory {
     /// keep the fee arithmetic from underflowing. alphaBps may be anywhere from 0 to 10_000.
     /// @dev The ssAMM hook's amplification must equal ssammA, the value the Issuer signs, because the curve
     /// runs on the hook's own.
+    /// @dev The hook's commitment lock must lie between one day and 90 days, both inclusive.
     /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
@@ -178,9 +179,10 @@ contract ViFiFactory {
         _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
         _checkVARQHookCore(p.varqHook);
         uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
-        // The floor is this build's constant, never read off the hook: a hook reporting its own
-        // floor could report any floor.
+        // The bounds are this build's constants, never read off the hook: a hook reporting its own
+        // bounds could report any bounds.
         if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
+        require(tau <= SSAMM_MAX_COMMITMENT_LOCK, Errors.Factory__CommitmentLockTooLong(tau));
         _checkHookAmplification(p.ssammHook, p.ssammA);
 
         id = keccak256(bytes(p.currencyName));

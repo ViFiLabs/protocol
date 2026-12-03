@@ -12,7 +12,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
-import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -479,14 +479,15 @@ library Deploy {
     /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
     /// not a registration parameter: the mine needs it before the hook exists.
     /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
-    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) -- but only
+    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) and above the
+    /// 90-day ceiling (`Factory__CommitmentLockTooLong`) -- but only
     /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
     /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
     /// A missing or misspelled key parses to zero, which is exactly the value that would otherwise
     /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
     function resolveCommitmentLock(string memory toml) internal pure returns (uint256 v) {
         v = _tolerantUint(toml, ".currency.ssamm.commitment_lock");
-        require(v >= SSAMM_MIN_COMMITMENT_LOCK, "commitment_lock");
+        require(v >= SSAMM_MIN_COMMITMENT_LOCK && v <= SSAMM_MAX_COMMITMENT_LOCK, "commitment_lock");
     }
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,

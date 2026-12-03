@@ -67,6 +67,7 @@ library Errors {
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
+    error Factory__CommitmentLockTooLong(uint256 commitmentLock);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */

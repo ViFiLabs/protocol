@@ -534,6 +534,40 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         assertEq(_ssamm(ghs).commitmentLock(), floor, "canon's floor itself is admitted");
     }
 
+    /// @dev The ruled ceiling, written out here rather than imported, so the test pins the number.
+    uint256 internal constant LOCK_CEILING = 90 days;
+    /// @dev A bytes4 literal, not `Errors.Factory__CommitmentLockTooLong.selector`, so the expectation
+    /// names the exact error bytes the factory must revert with.
+    bytes4 internal constant LOCK_TOO_LONG = bytes4(keccak256("Factory__CommitmentLockTooLong(uint256)"));
+
+    function test_factoryRefusesAHookWithTauOneSecondAboveNinetyDays() public {
+        ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, LOCK_CEILING + 1));
+        vm.expectRevert(abi.encodeWithSelector(LOCK_TOO_LONG, LOCK_CEILING + 1));
+        _admit(p);
+    }
+
+    function test_factoryRefusesAHookWithTauOfMaxUint() public {
+        ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, type(uint256).max));
+        vm.expectRevert(abi.encodeWithSelector(LOCK_TOO_LONG, type(uint256).max));
+        _admit(p);
+    }
+
+    function test_factoryAdmitsAHookAtExactlyNinetyDays() public {
+        bytes32 ghs = _admit(_params("GHS", _deployHookFor(SSAMM_A, LOCK_CEILING)));
+        assertEq(_ssamm(ghs).commitmentLock(), LOCK_CEILING, "the ceiling itself is admitted");
+    }
+
+    /// @dev The unlock time a withdrawal request computes stays in range at the ceiling, so the
+    /// overflow a max lock caused cannot be reached through an admitted currency.
+    function test_requestRemoveLiquidity_worksAtTheCeilingLock() public {
+        bytes32 ghs = _admit(_params("GHS", _deployHookFor(SSAMM_A, LOCK_CEILING)));
+        uint256 held = _ssamm(ghs).shares(issuer);
+        assertGt(held, 0, "not vacuous: the Issuer holds the genesis book");
+        vm.prank(issuer);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(ghs, held);
+        assertEq(unlockAt, block.timestamp + LOCK_CEILING, "the request unlocks at the ceiling");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Seed at birth (D116)                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

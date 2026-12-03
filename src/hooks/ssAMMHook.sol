@@ -23,6 +23,10 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 // reports about itself.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
+// Ceiling on the ssAMM commitment lock, in seconds. ViFiFactory and Deploy.resolveCommitmentLock refuse a
+// lock above it. A lock near type(uint256).max overflows the unlock time a withdrawal request computes.
+uint256 constant SSAMM_MAX_COMMITMENT_LOCK = 90 days;
+
 // Shares locked at address(0) on the pool's first deposit, like UniswapV2's MINIMUM_LIQUIDITY. It keeps
 // totalShares from returning to zero, which would let the next deposit re-initialize the pool. CoreLib
 // subtracts it to count the shares Guarantors hold.
@@ -140,8 +144,8 @@ contract ssAMMHook is BaseCustomCurve {
     uint256 public totalPending;
 
     /// @dev BaseHook first checks that this address encodes getHookPermissions, so ZeroAmplification can
-    /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock below
-    /// SSAMM_MIN_COMMITMENT_LOCK at registration.
+    /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
+    /// SSAMM_MIN_COMMITMENT_LOCK and SSAMM_MAX_COMMITMENT_LOCK at registration.
     constructor(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
         if (_a == 0) revert ZeroAmplification();
         amplification = _a;
