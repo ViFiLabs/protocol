@@ -883,3 +883,314 @@ contract VifiUSDCPreviewTest is VifiUSDCFixture {
         assertGe(quotedAssets, paid, "previewMint >= mint");
     }
 }
+
+/// @notice One accrual never charges a management fee above the NAV it is charged on
+contract VifiUSDCManagementFeeCapTest is VifiUSDCFixture {
+    uint256 internal constant YEAR = 365 days;
+    uint256 internal constant DEPOSIT = 100_000 * ONE_USDC;
+    uint256 internal constant ENTRY_FEE = 250 * ONE_USDC; // 25 bps of DEPOSIT, in the purse after the deposit
+    uint256 internal constant FLOAT = DEPOSIT - ENTRY_FEE;
+
+    /// @dev One holder, 25 bps in and out, the 200 bps maximum management fee, every share queued to exit
+    function _queuedExit() internal {
+        vault.setFees(25, 25, 200, 0);
+        uint256 shares = _deposit(alice, DEPOSIT);
+        assertEq(metaVifi.aU(), FLOAT, "float after the entry fee");
+        _request(alice, shares);
+    }
+
+    function _assertVaultReopened() internal {
+        assertEq(vault.totalSupply(), 0, "every share burned");
+        assertEq(vault.pendingManagerFees(), 0, "no fee left pending");
+        assertEq(metaVifi.purse(), DEPOSIT, "the entry fee plus the whole float went to the manager");
+        assertGt(vault.maxDeposit(bob), 0, "deposits read open");
+        vm.prank(bob);
+        assertGt(vault.deposit(100 * ONE_USDC, bob), 0, "the next deposit prices");
+    }
+
+    function test_managementFee_dormant51YearsEndsWithNoPendingFee() public {
+        _queuedExit();
+        vm.warp(block.timestamp + 51 * YEAR);
+        _fulfilNext();
+        _assertVaultReopened();
+    }
+
+    function test_managementFee_dormant50YearsBoundaryEndsWithNoPendingFee() public {
+        _queuedExit();
+        vm.warp(block.timestamp + 50 * YEAR);
+        _fulfilNext();
+        _assertVaultReopened();
+    }
+
+    function test_managementFee_oneSecondPast50YearsEndsWithNoPendingFee() public {
+        _queuedExit();
+        vm.warp(block.timestamp + 50 * YEAR + 1);
+        _fulfilNext();
+        _assertVaultReopened();
+    }
+
+    /// @dev The Owner's setFees call books the same accrual, capped the same way
+    function test_managementFee_dormant51YearsThenSetFeesBooksAtMostTheNav() public {
+        _queuedExit();
+        vm.warp(block.timestamp + 51 * YEAR);
+        vault.setFees(25, 25, 200, 0);
+        assertEq(vault.pendingManagerFees(), 0, "nothing left pending");
+        assertEq(metaVifi.purse(), DEPOSIT, "the whole float was booked");
+        assertEq(vault.liveNav(), 0, "holders hold nothing");
+    }
+
+    /// @dev Below the cap the fee is untouched: one year at 200 bps on the float
+    function test_managementFee_oneYearIsNotCapped() public {
+        vault.setFees(25, 25, 200, 0);
+        _deposit(alice, DEPOSIT);
+        vm.warp(block.timestamp + YEAR);
+        vault.setFees(25, 25, 200, 0);
+        assertEq(metaVifi.purse(), ENTRY_FEE + (FLOAT * 200) / 10_000, "2 pct of the float");
+        assertEq(vault.pendingManagerFees(), 0);
+    }
+
+    function test_fuzz_managementFee_oneAccrualNeverExceedsTheNav(uint256 elapsed, uint256 mgmt) public {
+        elapsed = bound(elapsed, 1 days, 1_000 * YEAR);
+        mgmt = bound(mgmt, 1, 200);
+        // forge-lint: disable-next-line(unsafe-typecast) , bounded to 200 above
+        vault.setFees(25, 25, uint16(mgmt), 0);
+        _deposit(alice, DEPOSIT);
+        vm.warp(block.timestamp + elapsed);
+        // forge-lint: disable-next-line(unsafe-typecast) , bounded to 200 above
+        vault.setFees(25, 25, uint16(mgmt), 0);
+        assertLe(metaVifi.purse() - ENTRY_FEE + vault.pendingManagerFees(), FLOAT, "fee within the booked NAV");
+        assertEq(vault.pendingManagerFees(), 0, "the float covers it, so nothing waits");
+    }
+}
+
+/// @notice The vault is refused as the receiver of a payout or of new shares
+contract VifiUSDCReceiverTest is VifiUSDCFixture {
+    function _refused() internal view returns (bytes memory) {
+        return abi.encodeWithSelector(bytes4(keccak256("Vault__ReceiverIsVault(address)")), address(vault));
+    }
+
+    /// @dev A priced half-claim for alice
+    function _claimReady() internal returns (uint256 claim) {
+        uint256 shares = _deposit(alice, 10_000 * ONE_USDC);
+        _request(alice, shares / 2);
+        _fulfilNext();
+        claim = vault.maxRedeem(alice);
+        assertGt(claim, 0);
+    }
+
+    function test_redeem_revertsWhenTheReceiverIsTheVault() public {
+        uint256 claim = _claimReady();
+        vm.prank(alice);
+        vm.expectRevert(_refused());
+        vault.redeem(claim, address(vault), alice);
+        assertEq(vault.maxRedeem(alice), claim, "the claim is untouched");
+        assertEq(usdc.balanceOf(address(vault)), 0);
+    }
+
+    function test_withdraw_revertsWhenTheReceiverIsTheVault() public {
+        _claimReady();
+        uint256 assets = vault.maxWithdraw(alice);
+        vm.prank(alice);
+        vm.expectRevert(_refused());
+        vault.withdraw(assets, address(vault), alice);
+        assertEq(vault.maxWithdraw(alice), assets, "the claim is untouched");
+        assertEq(usdc.balanceOf(address(vault)), 0);
+    }
+
+    function test_deposit_revertsWhenTheReceiverIsTheVault() public {
+        vm.prank(alice);
+        vm.expectRevert(_refused());
+        vault.deposit(1_000 * ONE_USDC, address(vault));
+        assertEq(vault.totalSupply(), 0);
+        assertEq(usdc.balanceOf(alice), 1_000_000 * ONE_USDC, "nothing was taken");
+    }
+
+    function test_mint_revertsWhenTheReceiverIsTheVault() public {
+        _deposit(alice, 1_000 * ONE_USDC);
+        uint256 supply = vault.totalSupply();
+        vm.prank(bob);
+        vm.expectRevert(_refused());
+        vault.mint(10e18, address(vault));
+        assertEq(vault.totalSupply(), supply);
+        assertEq(usdc.balanceOf(bob), 1_000_000 * ONE_USDC, "nothing was taken");
+    }
+
+    /// @dev Another receiver, the controller's own or a third party's, still works on all four entry points
+    function test_otherReceivers_stillWork() public {
+        uint256 claim = _claimReady();
+        uint256 owed = vault.maxWithdraw(alice);
+        uint256 b0 = usdc.balanceOf(bob);
+
+        vm.prank(alice);
+        uint256 paid = vault.redeem(claim / 2, bob, alice);
+        assertGt(paid, 0);
+        assertEq(usdc.balanceOf(bob) - b0, paid, "a third party receives the payout");
+
+        uint256 left = vault.maxWithdraw(alice);
+        assertGt(left, 0);
+        vm.prank(alice);
+        vault.withdraw(left, carol, alice);
+        assertEq(usdc.balanceOf(carol) - 1_000_000 * ONE_USDC, left, "withdraw pays a third party");
+        assertEq(paid + left, owed);
+
+        vm.prank(alice);
+        uint256 minted = vault.deposit(100 * ONE_USDC, bob);
+        assertEq(vault.balanceOf(bob), minted, "deposit mints to a third party");
+        vm.prank(alice);
+        vault.mint(1e18, carol);
+        assertEq(vault.balanceOf(carol), 1e18, "mint mints to a third party");
+    }
+}
+
+/// @notice Claim rounding is bounded: a claim floors toward the protocol and the funded remainder returns to the
+/// float when the epoch closes. The share price is exactly 1e18 here, so S requested shares owe floor(S / 1e12) raw units.
+contract VifiUSDCClaimRoundingBoundTest is VifiUSDCFixture {
+    function _aliceDeposits() internal {
+        assertEq(_deposit(alice, 1_000 * ONE_USDC), 1_000e18);
+    }
+
+    function _requestFor(address controller, uint256 shares) internal {
+        vm.prank(alice);
+        vault.requestRedeem(shares, controller, alice);
+    }
+
+    function _claimAll(address who) internal {
+        uint256 shares = vault.maxRedeem(who);
+        if (shares != 0) {
+            vm.prank(who);
+            vault.redeem(shares, who, who);
+        }
+    }
+
+    /// @dev 1e12 shares split 5e11 / 5e11: one funded raw unit, neither half can claim it, two clearDust calls
+    function test_claimRounding_twoControllersHalfUnitEach_releaseTheFundedUnit() public {
+        _aliceDeposits();
+        _requestFor(bob, 5e11);
+        _requestFor(carol, 5e11);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 1, "one raw unit owed for 1e12 shares");
+        assertEq(paid, 1, "and funded");
+        assertEq(metaVifi.aResU(), 1, "reserved");
+        assertEq(vault.maxRedeem(bob), 0, "bob cannot claim a half unit");
+        assertEq(vault.maxRedeem(carol), 0);
+
+        vault.clearDust(bob);
+        assertEq(metaVifi.aResU(), 1, "the first discharge keeps the epoch open");
+        vault.clearDust(carol);
+        assertEq(metaVifi.aResU(), 0, "the second discharge closes it and releases the unit to the float");
+        assertEq(vault.outstandingObligationTotal(), 0);
+        assertEq(usdc.balanceOf(bob), 1_000_000 * ONE_USDC, "bob received nothing");
+        assertEq(usdc.balanceOf(carol), 1_000_000 * ONE_USDC, "carol received nothing");
+    }
+
+    /// @dev 3e12 + 1 shares owe 3 units. Funded 2 then 1: the first installment floors 2e12 shares to 1 unit
+    function test_claimRounding_oneControllerTwoInstallments_loseOneUnit() public {
+        _aliceDeposits();
+        _requestFor(bob, 3e12 + 1);
+        metaVifi.setDeliverableCap(2, true);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 3);
+        assertEq(paid, 2, "partially funded");
+
+        uint256 b0 = usdc.balanceOf(bob);
+        uint256 first = vault.maxRedeem(bob);
+        assertEq(first, 2e12, "entitled to 2/3 of the shares");
+        vm.prank(bob);
+        vault.redeem(first, bob, bob);
+        assertEq(usdc.balanceOf(bob) - b0, 1, "2e12 shares floor to 1 unit, not 2");
+
+        metaVifi.setDeliverableCap(0, false);
+        vault.fund();
+        (,,,,, paid) = vault.epochAt(1);
+        assertEq(paid, 3, "fully funded");
+        uint256 second = vault.maxRedeem(bob);
+        assertEq(second, 1e12 + 1);
+        vm.prank(bob);
+        vault.redeem(second, bob, bob);
+        assertEq(usdc.balanceOf(bob) - b0, 2, "two installments pay 2 of the 3 funded units");
+        assertEq(metaVifi.aResU(), 0, "the unpaid unit went to the float on closure");
+        assertEq(vault.outstandingObligationTotal(), 0);
+    }
+
+    /// @dev The same claimant waiting for full funding is paid the whole obligation in one claim
+    function test_claimRounding_oneControllerSingleClaim_isMadeWhole() public {
+        _aliceDeposits();
+        _requestFor(bob, 3e12 + 1);
+        _fulfilNext();
+        uint256 b0 = usdc.balanceOf(bob);
+        _claimAll(bob);
+        assertEq(usdc.balanceOf(bob) - b0, 3, "a single claim pays all 3 units");
+    }
+
+    /// @dev Cyfrin's numbers: 3_000_000_000_001 shares owe 5 units at a price near 1.6667e18. Funded 2 of 5, the
+    /// first 1_200_000_000_000 shares pay 1, after full funding the rest pay 3, and closure releases the fifth
+    function test_claimRounding_cyfrinExactNumbers_installments() public {
+        _aliceDeposits();
+        metaVifi.seedBook(666_670_000); // lifts NAV by 666.67 USDC, so the price is about 1.66667e18
+        _requestFor(bob, 3_000_000_000_001);
+        metaVifi.setDeliverableCap(2, true);
+        _fulfilNext();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 5, "five units owed");
+        assertEq(paid, 2, "two funded");
+
+        uint256 b0 = usdc.balanceOf(bob);
+        uint256 first = vault.maxRedeem(bob);
+        assertEq(first, 1_200_000_000_000);
+        vm.prank(bob);
+        vault.redeem(first, bob, bob);
+        assertEq(usdc.balanceOf(bob) - b0, 1, "the first installment pays 1");
+
+        metaVifi.setDeliverableCap(0, false);
+        vault.fund();
+        _claimAll(bob);
+        assertEq(usdc.balanceOf(bob) - b0, 4, "the rest pays 3, so 4 of the 5 funded units are delivered");
+        assertEq(metaVifi.aResU(), 0, "closure released the fifth unit to the float");
+    }
+
+    /// @dev Two controllers with any split lose at most one raw unit per epoch
+    function test_fuzz_claimRounding_twoControllers_loseAtMostOneUnit(uint256 s1, uint256 s2) public {
+        s1 = bound(s1, 1e11, 1e20);
+        s2 = bound(s2, 1e11, 1e20);
+        _aliceDeposits();
+        _requestFor(bob, s1);
+        _requestFor(carol, s2);
+        _fulfilNext();
+        (,,,, uint256 obligation,) = vault.epochAt(1);
+        uint256 b0 = usdc.balanceOf(bob);
+        uint256 c0 = usdc.balanceOf(carol);
+        _claimAll(bob);
+        vault.clearDust(bob);
+        _claimAll(carol);
+        vault.clearDust(carol);
+        uint256 delivered = (usdc.balanceOf(bob) - b0) + (usdc.balanceOf(carol) - c0);
+        assertLe(delivered, obligation);
+        assertLe(obligation - delivered, 1, "at most one raw unit per epoch");
+        assertEq(metaVifi.aResU(), 0, "the epoch closed and the remainder was released");
+        assertEq(vault.outstandingObligationTotal(), 0);
+    }
+
+    /// @dev One controller claiming in two installments loses at most one raw unit
+    function test_fuzz_claimRounding_twoInstallments_loseAtMostOneUnit(uint256 shares, uint256 firstCap) public {
+        shares = bound(shares, 2e12, 1e20);
+        uint256 owed = shares / 1e12;
+        firstCap = bound(firstCap, 1, owed - 1);
+        _aliceDeposits();
+        _requestFor(bob, shares);
+        metaVifi.setDeliverableCap(firstCap, true);
+        _fulfilNext();
+        uint256 b0 = usdc.balanceOf(bob);
+        _claimAll(bob);
+        metaVifi.setDeliverableCap(0, false);
+        vault.fund();
+        _claimAll(bob);
+        vault.clearDust(bob);
+        uint256 got = usdc.balanceOf(bob) - b0;
+        assertLe(got, owed);
+        assertLe(owed - got, 1, "at most one raw unit");
+        assertEq(metaVifi.aResU(), 0);
+        assertEq(vault.outstandingObligationTotal(), 0);
+    }
+}

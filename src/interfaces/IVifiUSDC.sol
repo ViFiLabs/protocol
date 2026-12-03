@@ -111,7 +111,7 @@ interface IVifiUSDC {
     /// Entry and exit fees together must be at least 50 bps, five times the depth NAV cap.
     /// @param entryFeeBps The fee on deposits, at most 100 bps
     /// @param exitFeeBps The fee on redemption proceeds, at most 100 bps
-    /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps
+    /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps; one accrual never charges more than the NAV
     /// @param perfFeeBps The fee on share-price gains, at most 2000 bps
     function setFees(uint16 entryFeeBps, uint16 exitFeeBps, uint16 mgmtFeeBps, uint16 perfFeeBps) external;
 
@@ -140,7 +140,7 @@ interface IVifiUSDC {
     /// exit value. The Deposit event records the gross assets. Reverts while termination is pending, while
     /// paused, while a silent AYC venue
     /// is frozen, while a loss awaits marking, when the price is undefined (see maxDeposit), on a first deposit
-    /// below 1 USDC, or when no shares would be minted
+    /// below 1 USDC, or when no shares would be minted. The vault itself is refused as receiver
     /// @param assets The gross payment, USDC 6 dp
     /// @param receiver The account that receives the shares
     /// @return shares The shares minted, 18 dp, rounded down
@@ -149,7 +149,8 @@ interface IVifiUSDC {
     /// @notice Mints exactly shares and charges their gross USDC cost
     /// @dev Marks and accrues first, with the same reverts as deposit, including the gas rule of the mark.
     /// The cost includes the entry fee and
-    /// rounds up. NAV uses circulating fiat's gross exit value; termination pending also blocks mint
+    /// rounds up. NAV uses circulating fiat's gross exit value; termination pending also blocks mint. The vault
+    /// itself is refused as receiver
     /// @param shares The shares to mint, 18 dp
     /// @param receiver The account that receives the shares
     /// @return assets The gross USDC paid, 6 dp
@@ -164,7 +165,8 @@ interface IVifiUSDC {
     /// When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less
     /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh. When idle USDC does not
     /// cover the payment, the AYC venues pay the rest, and before each venue it asks the call reverts as a
-    /// whole if the gas left is below what that venue's capped calls can use
+    /// whole if the gas left is below what that venue's capped calls can use. The vault itself is refused as
+    /// receiver
     /// @param shares The shares to claim, 18 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner
@@ -173,7 +175,7 @@ interface IVifiUSDC {
 
     /// @notice Claims exactly assets USDC from the controller's earliest payable request
     /// @dev As redeem, except the shares discharged are rounded up at the epoch's fixed rate. The same 10 raw
-    /// unit friction bound, ClaimFrictionTooHigh revert and gas rule apply
+    /// unit friction bound, ClaimFrictionTooHigh revert, gas rule and refusal of the vault as receiver apply
     /// @param assets The USDC to pay, 6 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner
