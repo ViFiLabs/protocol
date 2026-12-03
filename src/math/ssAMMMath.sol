@@ -136,14 +136,29 @@ library ssAMMMath {
         (ok, dP) = _tryMulDiv(dP, dInvariant, y2);
         if (!ok) return (false, 0);
 
-        (bool ok1, uint256 dP2) = Math.tryMul(dP, N);
-        (bool ok2, uint256 numerator) = Math.tryAdd(annS, dP2);
-        (bool ok3, uint256 annD) = Math.tryMul(ann - 1, dInvariant);
-        (bool ok4, uint256 dP3) = Math.tryMul(dP, N + 1);
-        (bool ok5, uint256 denominator) = Math.tryAdd(annD, dP3);
-        if (!ok1 || !ok2 || !ok3 || !ok4 || !ok5) return (false, 0);
+        uint256 numerator;
+        uint256 denominator;
+        (ok, numerator, denominator) = _tryStepTerms(dP, ann, annS, dInvariant);
+        if (!ok) return (false, 0);
 
         return _tryMulDiv(numerator, dInvariant, denominator);
+    }
+
+    /// @dev The numerator annS + dP*N and the denominator (ann - 1)*dInvariant + dP*(N + 1) of one Newton
+    /// step, with every product and sum checked. Kept apart from _tryStep so that neither function holds
+    /// more values than the stack can reach when the code is compiled without the IR pipeline.
+    function _tryStepTerms(uint256 dP, uint256 ann, uint256 annS, uint256 dInvariant)
+        private
+        pure
+        returns (bool ok, uint256 numerator, uint256 denominator)
+    {
+        (bool ok1, uint256 dP2) = Math.tryMul(dP, N);
+        (bool ok2, uint256 sumN) = Math.tryAdd(annS, dP2);
+        (bool ok3, uint256 annD) = Math.tryMul(ann - 1, dInvariant);
+        (bool ok4, uint256 dP3) = Math.tryMul(dP, N + 1);
+        (bool ok5, uint256 sumD) = Math.tryAdd(annD, dP3);
+        if (!ok1 || !ok2 || !ok3 || !ok4 || !ok5) return (false, 0, 0);
+        return (true, sumN, sumD);
     }
 
     /// @dev Math.mulDiv, but a zero divisor or a result beyond 256 bits returns ok false instead of reverting

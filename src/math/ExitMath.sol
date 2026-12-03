@@ -55,18 +55,29 @@ library ExitMath {
         uint256 e18 = exitF * 1e18;
         uint256 y18 = yF * 1e18;
         uint256 a18 = pR * xR;
+        (uint256 sum, uint256 shift) = _shiftedDenominator(e18, y18, a18);
+        uint256 x = Math.mulDiv(2 * e18, xR, sum * (1 << shift));
+        // The root lies strictly below xR; clamp a rounding excess to the largest reserve the exit can take.
+        return x < xR ? x : (xR == 0 ? 0 : xR - 1);
+    }
+
+    /// @dev The denominator exitF + yF + pR*xR + sqrt(D) at 1e18 scale, divided by 2^shift with every term and
+    /// the square root rounded up, and that shift. Kept apart from _root so that neither function holds more
+    /// values than the stack can reach when the code is compiled without the IR pipeline.
+    function _shiftedDenominator(uint256 e18, uint256 y18, uint256 a18)
+        private
+        pure
+        returns (uint256 sum, uint256 shift)
+    {
         uint256 largest = Math.max(e18, Math.max(y18, a18));
         // Each term must stay below 2^SQUARE_HEADROOM_BITS after the shift so that D below fits 256 bits.
-        uint256 shift = (largest >> SQUARE_HEADROOM_BITS) == 0 ? 0 : Math.log2(largest >> SQUARE_HEADROOM_BITS) + 1;
+        shift = (largest >> SQUARE_HEADROOM_BITS) == 0 ? 0 : Math.log2(largest >> SQUARE_HEADROOM_BITS) + 1;
         uint256 e = _shiftUp(e18, shift);
         uint256 y = _shiftUp(y18, shift);
         uint256 a = _shiftUp(a18, shift);
         uint256 diff = e > a ? e - a : a - e;
         uint256 d = diff * diff + y * (y + 2 * e + 2 * a);
-        uint256 s = Math.sqrt(d, Math.Rounding.Ceil);
-        uint256 x = Math.mulDiv(2 * e18, xR, (e + y + a + s) * (1 << shift));
-        // The root lies strictly below xR; clamp a rounding excess to the largest reserve the exit can take.
-        return x < xR ? x : (xR == 0 ? 0 : xR - 1);
+        sum = e + y + a + Math.sqrt(d, Math.Rounding.Ceil);
     }
 
     /// @dev value / 2^shift rounded up
