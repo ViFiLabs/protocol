@@ -24,6 +24,9 @@ library CoreLib {
     using StateLibrary for IPoolManager;
 
     uint256 private constant Q96 = 1 << 96;
+    /// @dev WAD times Q96: the numerator that turns a sqrt price into the vFiat-first reciprocal without first
+    /// flooring the price to a WAD
+    uint256 private constant WAD_Q96 = 1e18 * Q96;
 
     /// @dev priceFrame's six values held in memory, to keep reserves under the stack limit in the coverage
     /// build
@@ -131,12 +134,22 @@ library CoreLib {
     }
 
     /// @notice Returns the vpAMM's spot price, fiat per redemption token, WAD
-    /// @dev A swap moves it. The squared sqrt price can exceed 256 bits, so it goes through mulDiv
+    /// @dev A swap moves it
     function rho(IPoolManager poolManager, DataTypes.Currency storage c) internal view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
+        return rhoFromSqrtPrice(sqrtPriceX96, c.ftIsCurrency0);
+    }
+
+    /// @dev rho for a pool's sqrt price. A pool prices token1 per token0, so a currency whose fiat token sorts
+    /// first needs the reciprocal. It is taken from the sqrt price directly and rounded up, since flooring the
+    /// price to a WAD first would divide by zero once the price falls under one WAD quantum. Defined for any
+    /// sqrt price of at least one. The squared sqrt price can exceed 256 bits, so the first step goes through mulDiv
+    function rhoFromSqrtPrice(uint160 sqrtPriceX96, bool ftIsCurrency0) internal pure returns (uint256) {
+        if (ftIsCurrency0) {
+            return Math.ceilDiv(Math.mulDiv(WAD_Q96, Q96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        }
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
-        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        return Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
     }
 
     /// @dev Burns a contraction's exercised fiat and redemption tokens from the core. ftAmount must be the

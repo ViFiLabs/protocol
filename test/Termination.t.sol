@@ -429,7 +429,10 @@ contract TerminationTest is ForkFixture {
         assertGt(c.qU, 0, "not vacuous: Q_U is a real bucket for the partition to collapse");
         assertGt(c.bU, 0, "not vacuous: B_U is a real bucket for the partition to leave alone");
         assertEq(c.hU, HUB_PUSH, "not vacuous: H_U is non-empty BEFORE the call, not just during it");
-        assertEq(_idle(), idleFloorOf(meta), "only the buffer floor is idle, so the loss IS the residual");
+        // The venue deposit can lower the NAV by one USDC unit, and the floor is a hundredth of it, so the floor
+        // read now can sit one unit under the idle dollars the deposit left. Idle never sits under the floor.
+        assertGe(_idle(), idleFloorOf(meta), "the buffer floor is never deployed");
+        assertLe(_idle(), idleFloorOf(meta) + 1, "only the buffer floor is idle, so the loss IS the residual");
         assertEq(_mU(id), meta.aycMarked(address(adapter)) + _idle(), "M_U == the watermark plus the idle floor");
         assertGt(meta.aU(), 0, "not vacuous: A_U is non-empty, so the first stage of the claim is real");
     }
@@ -1022,8 +1025,8 @@ contract TerminationTest is ForkFixture {
     /// @dev THE FLOAT AND `navL` AGREE AFTER THE CLOSE: the closed entry's parked mark is released to the float
     /// at the touch, so both read 1,052.63 -- one raw unit under the old `navL`, which is what the user claim's
     /// ceiling costs the Vault.
-    uint256 internal constant AU_AFTER_FORCED_CLOSE = 1_052_631_578;
-    uint256 internal constant NAVL_AFTER_FORCED_CLOSE = 1_052_631_578;
+    uint256 internal constant AU_AFTER_FORCED_CLOSE = 1_052_631_579;
+    uint256 internal constant NAVL_AFTER_FORCED_CLOSE = 1_052_631_579;
     // The loss left unbooked at the close before the rent is cut: the part of the loss past the pool's capacity
     // that no stage had booked, USDC (6 decimals)
     uint256 internal constant GAP_AFTER_FORCED_CLOSE = 1_168_597_901;
@@ -1116,8 +1119,8 @@ contract TerminationTest is ForkFixture {
     /// which the next mark spends, and `unmet` reports zero because the holders' claims cover the loss.
     /// @dev THE FIGURES ARE THE ONES THE LIMITATION PINNED. The escalation and the floor did not move;
     /// the rent and the holders' share now come off both of them.
-    uint256 internal constant GAP_AFTER_ESCALATION = 3_947_368_422;
-    uint256 internal constant GAP_PAST_THE_VAULT_CLAIM = 2_894_736_844;
+    uint256 internal constant GAP_AFTER_ESCALATION = 3_947_368_421;
+    uint256 internal constant GAP_PAST_THE_VAULT_CLAIM = 2_894_736_843;
 
     function test_markYield_booksPastTheVaultClaimThroughTheRentThenTheHolders() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
@@ -2754,6 +2757,23 @@ contract TerminationTest is ForkFixture {
         uint256 want = _referenceNavL(_ids(dead, live));
 
         assertEq(meta.navL(), want, "navL matches the reference, across a terminated and a live entry");
+    }
+
+    /// @dev The same replica over a registry whose entries are all live, one of them fiat first. That is
+    /// the order whose `rho` is a reciprocal of the sqrt price, so this is the case that checks the
+    /// model's reciprocal against the core's. The other entry is fiat second, so both orders are marked.
+    function test_differential_navLMatchesTheReference_liveFiatFirst() public {
+        bytes32 first = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        assertTrue(meta.currency(first).ftIsCurrency0, "not vacuous: a live currency has its fiat token first");
+        assertFalse(meta.currency(first).terminated, "the fiat-first entry is live, so its mark is summed");
+        assertEq(meta.navL(), _referenceNavL(_ids(first)), "navL matches the reference over one fiat-first entry");
+
+        bytes32 second = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        assertFalse(meta.currency(second).ftIsCurrency0, "and a live sibling has it second");
+        assertEq(meta.navL(), _referenceNavL(_ids(first, second)), "and over both orders in one registry");
+
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        assertEq(meta.navL(), _referenceNavL(_ids(first, second)), "and after the idle dollars are deployed");
     }
 
     /// @dev One registered currency's reference input, read the same way

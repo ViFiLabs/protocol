@@ -500,9 +500,12 @@ abstract contract ForkFixture is Test {
     function _rho(MetaVifi core, bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = core.currency(id);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), c.vpammKey.toId());
+        if (c.ftIsCurrency0) {
+            // the reciprocal of the price, from the sqrt price directly, rounded up
+            return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        }
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96); // amount1 per amount0, WAD
-        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        return Math.mulDiv(priceX96, 1e18, 1 << 96); // amount1 per amount0, WAD
     }
 
     function _dMark(MetaVifi core, bytes32 id) internal view returns (uint256) {

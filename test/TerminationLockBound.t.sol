@@ -394,9 +394,9 @@ contract TerminationLockBoundTest is ForkFixture {
         Res[] memory out = _sweep(_fixture(GAMMA_30_BPS), _sizes(20_000e6, 60_000e6, 108_000e6, 200_000e6, 450_000e6));
         _assertPeak(out, 3);
         // The vault loses 1,473.81 USDC of a 100,498.78 take at a 200k expansion
-        assertEq(_loss(out[3]), 1_473_812_008, "loss at 200k");
-        assertEq(_loss(out[0]), 376_512_623, "loss at 20k");
-        assertEq(_loss(out[4]), 1_167_489_214, "loss at 450k");
+        assertEq(_loss(out[3]), 1_473_812_009, "loss at 200k");
+        assertEq(_loss(out[0]), 376_512_624, "loss at 20k");
+        assertEq(_loss(out[4]), 1_167_489_215, "loss at 450k");
         _assertTight(out[3]);
     }
 
@@ -413,8 +413,8 @@ contract TerminationLockBoundTest is ForkFixture {
         Res[] memory out = _sweep(s, _sizes(29_000e6, 60_000e6, 121_000e6, 20_000e6, 300_000e6));
         _assertPeak(out, 1);
         // The vault loses 750.76 USDC of a 3,498.50 take at a 60k expansion, and 593.20 at 20k
-        assertEq(_loss(out[1]), 750_758_990, "loss at 60k after a raise");
-        assertEq(_loss(out[3]), 593_199_004, "loss at 20k after a raise");
+        assertEq(_loss(out[1]), 750_758_991, "loss at 60k after a raise");
+        assertEq(_loss(out[3]), 593_199_005, "loss at 20k after a raise");
         _assertTight(out[1]);
     }
 

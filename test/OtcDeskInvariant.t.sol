@@ -112,9 +112,12 @@ contract OtcDeskHandler is Test {
     function _rho(uint256 i) internal view returns (uint256) {
         DataTypes.Currency memory c = w[i].core.currency(w[i].id);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(w[i].core.poolManager(), c.vpammKey.toId());
+        if (c.ftIsCurrency0) {
+            // the reciprocal of the price, from the sqrt price directly, rounded up
+            return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        }
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
-        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        return Math.mulDiv(priceX96, 1e18, 1 << 96);
     }
 
     function _street(uint256 i) internal view returns (uint256) {
@@ -633,9 +636,13 @@ contract OtcCapHandler is Test {
     function _street() internal view returns (uint256) {
         DataTypes.Currency memory c = i_core.currency(i_id);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_core.poolManager(), c.vpammKey.toId());
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
-        uint256 rho = c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        uint256 rho;
+        if (c.ftIsCurrency0) {
+            // the reciprocal of the price, from the sqrt price directly, rounded up
+            rho = Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        } else {
+            rho = Math.mulDiv(Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96), 1e18, 1 << 96);
+        }
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + rho;
     }
 

@@ -1,8 +1,8 @@
 {
-  "ViFiLens bytecode size": "9227",
+  "ViFiLens bytecode size": "9168",
   "ViFiLens.books": "78738",
   "ViFiLens.cU": "84120",
-  "ViFiLens.dMark": "97927",
+  "ViFiLens.dMark": "97835",
   "ViFiLens.eU": "79064",
   "ViFiLens.float": "6414",
   "ViFiLens.isPaused": "10844",
@@ -10,6 +10,6 @@
   "ViFiLens.lambda": "97912",
   "ViFiLens.oR": "86927",
   "ViFiLens.pR": "89255",
-  "ViFiLens.rho": "87256",
+  "ViFiLens.rho": "87173",
   "ViFiLens.rr": "84124"
 }
