@@ -72,6 +72,12 @@ contract UniversalRouterTest is ForkFixture {
     uint256 internal constant USDC_OUT = 100e6;
     uint256 internal constant VENUE_DRAW_IN = 20_000e6;
 
+    /// @dev What a settle-first buyer adds to the quote as `amountInMaximum`: 10 USDC (6 dp).
+    uint256 internal constant MAXIMUM_SLIPPAGE_USDC = 10e6;
+
+    /// @dev The revert string Circle's USDC gives a transfer above the sender's balance.
+    bytes internal constant USDC_EXCEEDS_BALANCE = bytes("ERC20: transfer amount exceeds balance");
+
     /// @dev The balances and books `_assertTrade` compares against, read before the trade.
     struct TradeSnapshot {
         address[] tokens;
@@ -281,6 +287,44 @@ contract UniversalRouterTest is ForkFixture {
         _executeOut(cIn, path, cOut, CNGN_OUT, quotedAgain - 1);
     }
 
+    /// @notice A USDC buy's input is taken out of the PoolManager inside the swap, so the router guide tells a
+    /// buyer to settle first. With the PoolManager one raw unit short of the input, the swap-first exact-out
+    /// route reverts and the stock quoter reverts with it, while the route the guide gives (settle
+    /// `amountInMaximum`, swap, take the output, take back the unused USDC) completes and charges the quote.
+    /// The swap-first route clears with the PoolManager holding exactly the input.
+    function test_swapExactOutUsdcBuy_revertsSwapFirstWhenThePoolManagerIsOneUnitShortAndSettleFirstWithRefundClears()
+        public
+    {
+        (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _forwardOut();
+        uint256 quoted = _quoteOut(cOut, path, CNGN_OUT);
+        assertGt(quoted, 0, "not vacuous");
+        uint256 usdcMaximum = quoted + MAXIMUM_SLIPPAGE_USDC;
+
+        // The PoolManager holds exactly the input: the swap-first route clears
+        uint256 snapshot = vm.snapshotState();
+        deal(Addresses.USDC, Addresses.POOL_MANAGER, quoted);
+        assertEq(_tradeOut(cIn, path, cOut, CNGN_OUT, quoted), quoted, "swap first clears with exactly the input");
+        vm.revertToState(snapshot);
+
+        // One raw unit less than the input: the swap-first route and the quote both revert on the token's balance
+        deal(Addresses.USDC, Addresses.POOL_MANAGER, quoted - 1);
+        (bool swapOk, bytes memory swapRefusal) =
+            address(this).call(abi.encodeCall(this.executeOutExternal, (cIn, path, cOut, CNGN_OUT, quoted)));
+        assertFalse(swapOk, "swap first reverts one unit short");
+        assertTrue(_containsBytes(swapRefusal, USDC_EXCEEDS_BALANCE), "on the token's balance check");
+        (bool quoteOk, bytes memory quoteRefusal) =
+            address(this).call(abi.encodeCall(this.quoteOutExternal, (cOut, path, CNGN_OUT)));
+        assertFalse(quoteOk, "the quote reverts in the same state");
+        assertTrue(_containsBytes(quoteRefusal, USDC_EXCEEDS_BALANCE), "on the token's balance check");
+
+        // Settle the maximum first, swap, take the output, take back the unused USDC: the same state clears
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(alice);
+        uint256 cngnBefore = IERC20(Addresses.CNGN).balanceOf(alice);
+        _executeOutSettleFirst(cIn, path, cOut, CNGN_OUT, usdcMaximum);
+        assertEq(IERC20(Addresses.CNGN).balanceOf(alice) - cngnBefore, CNGN_OUT, "exactly the output");
+        assertEq(usdcBefore - IERC20(Addresses.USDC).balanceOf(alice), quoted, "the unused USDC came back");
+    }
+
     function test_expansionExactOut_gas() public {
         (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _forwardOut();
         _executeOut(cIn, path, cOut, CNGN_OUT, type(uint128).max);
@@ -429,6 +473,62 @@ contract UniversalRouterTest is ForkFixture {
         inputs[0] = abi.encode(actions, params);
         vm.prank(alice);
         UR.execute(abi.encodePacked(V4_SWAP), inputs, block.timestamp);
+    }
+
+    /// @dev `[SETTLE(maxIn), SWAP_EXACT_OUT, TAKE_ALL(amountOut), TAKE_ALL(input)]`: alice pays `maxIn` into the
+    /// PoolManager first, so the hook's take draws on it, and the last action takes back what the swap left.
+    function _executeOutSettleFirst(
+        V4Currency cIn,
+        PathKey[] memory path,
+        V4Currency cOut,
+        uint256 amountOut,
+        uint256 maxIn
+    ) internal {
+        bytes[] memory params = new bytes[](4);
+        params[0] = abi.encode(cIn, maxIn, true);
+        params[1] = abi.encode(
+            ExactOutputParams({
+                currencyOut: cOut, path: path, amountOut: uint128(amountOut), amountInMaximum: uint128(maxIn)
+            })
+        );
+        params[2] = abi.encode(cOut, amountOut);
+        params[3] = abi.encode(cIn, uint256(0));
+        bytes memory actions = abi.encodePacked(
+            uint8(Actions.SETTLE), uint8(Actions.SWAP_EXACT_OUT), uint8(Actions.TAKE_ALL), uint8(Actions.TAKE_ALL)
+        );
+        bytes[] memory inputs = new bytes[](1);
+        inputs[0] = abi.encode(actions, params);
+        vm.prank(alice);
+        UR.execute(abi.encodePacked(V4_SWAP), inputs, block.timestamp);
+    }
+
+    /// @dev External wrapper, so a revert from the router can be caught.
+    function executeOutExternal(
+        V4Currency cIn,
+        PathKey[] memory path,
+        V4Currency cOut,
+        uint256 amountOut,
+        uint256 maxIn
+    ) external {
+        _executeOut(cIn, path, cOut, amountOut, maxIn);
+    }
+
+    /// @dev External wrapper, so a revert from the quoter can be caught.
+    function quoteOutExternal(V4Currency cOut, PathKey[] memory path, uint256 amountOut) external returns (uint256) {
+        return _quoteOut(cOut, path, amountOut);
+    }
+
+    /// @dev Whether `needle` appears anywhere in `data`: a revert from the PoolManager wraps the token's own.
+    function _containsBytes(bytes memory data, bytes memory needle) internal pure returns (bool) {
+        if (needle.length == 0 || data.length < needle.length) return false;
+        for (uint256 i = 0; i + needle.length <= data.length; i++) {
+            bool same = true;
+            for (uint256 j = 0; j < needle.length && same; j++) {
+                same = data[i + j] == needle[j];
+            }
+            if (same) return true;
+        }
+        return false;
     }
 
     /// @dev One `V4_SWAP` from alice, returning what she received.

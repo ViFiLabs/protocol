@@ -584,24 +584,36 @@ are wired for that currency, end to end.
   plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
   rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
-  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`, except for a direct FT sale, which settles
-  first; see the integrator notes below). `test/UniversalRouter.t.sol` has the exact encoding, including the
-  four-field `ExactInputParams` the deployed router decodes.
+  TAKE_ALL]`. The swap-first order `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]` is not safe for a USDC buy
+  or for a direct vFiat sale: settle first for both (see the integrator notes below).
+  `test/UniversalRouter.t.sol` has the exact encoding, including the four-field `ExactInputParams` the
+  deployed router decodes.
 
 Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
 `amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
-output is exact and the input is rounded up, at most a few raw units over the least (D120).
+output is exact and the input is rounded up, at most a few raw units over the least (D120). A USDC buy
+settles `amountInMaximum` first, then takes back the unused USDC (see the integrator notes below).
 
 ## Integrator notes
 
 - Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
   oracle rate. See the smoke test above.
-- Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the
-  PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
-  holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
-  Settling the FT by its explicit amount before the swap (v4 router `SETTLE` ahead of the swap
-  rather than `SETTLE_ALL` after it) has no such bound. The two-hop fiat to USDC route is
-  unaffected: its FT is the ssAMM hop's output, which the PoolManager already holds.
+- Settle first for a direct vFiat to USDC swap and for a USDC buy. `VARQHook` takes the swap's input
+  out of the PoolManager inside `beforeSwap`, before a swap-first router settles it.
+  - For vFiat the PoolManager holds only the vpAMM's `Y_F` plus the ssAMM's vFiat, so a swap-first
+    trade larger than that reverts. Settling the vFiat by its explicit amount before the swap (v4
+    router `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound. The
+    two-hop rwaFiat to USDC route is unaffected: its vFiat is the ssAMM hop's output, which the
+    PoolManager already holds.
+  - For a USDC buy, exact-in or exact-out, the input is USDC. A swap-first route reverts when the
+    PoolManager holds less USDC than the swap's USDC input. The PoolManager's USDC is the balance of
+    every pool on it, so no integrator can rely on it. The stock `V4Quoter` has the same limit: it
+    reverts in the same state for an exact-out quote. To price a buy then, quote exact-in, or quote
+    with a simulation of the settle-first route below. Exact-in: `SETTLE` the USDC amount, then `SWAP_EXACT_IN`, then `TAKE_ALL`
+    the output. Exact-out: `SETTLE` `amountInMaximum` first, then `SWAP_EXACT_OUT`, then `TAKE_ALL`
+    the output and `TAKE_ALL` the USDC to take back the unused part, all in the same unlock. The
+    trade then charges the quote, and the unused USDC returns to the buyer.
+    `test/UniversalRouter.t.sol` pins the exact-out route.
 
 ## Rented against mocked
 
