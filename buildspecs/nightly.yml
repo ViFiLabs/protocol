@@ -4,12 +4,38 @@
 # `protocol-nightly-fuzz`, started each night against main by an EventBridge
 # schedule.
 #
-# tooling/ci/nightly_fuzz.sh skips the run when main has not moved since the
-# last green nightly, and seeds each run with the build's timestamp. No
+# tooling/ci/nightly_fuzz.sh skips a shard when main has not moved since that
+# shard's last green nightly, and seeds each run with the build's timestamp. No
 # snapshot check: gas and size are the PR and merge gates' job, and fuzz depth
 # does not change them.
 
 version: 0.2
+
+# One batch of three LARGE builds, each running a third of the suite. Compiled
+# as one `via_ir` solc job the whole suite needs more memory than LARGE holds;
+# a third of it peaks near 7 GB. Outside a batch build this section is
+# ignored and the build runs the whole suite as one shard.
+batch:
+  fast-fail: false
+  build-list:
+    - identifier: shard_0
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "0"
+    - identifier: shard_1
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "1"
+    - identifier: shard_2
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "2"
 
 env:
   variables:
@@ -45,7 +71,8 @@ phases:
   post_build:
     commands:
       - export PATH="$HOME/.foundry/bin:$PATH"
-      - VIFI_FORK_LATEST=true forge test --isolate --match-path test/AYCGasMonitor.t.sol -vv
+      # Once per night, not once per shard.
+      - 'if [ "${SHARD_INDEX:-0}" = 0 ]; then VIFI_FORK_LATEST=true forge test --isolate --match-path test/AYCGasMonitor.t.sol -vv; fi'
 
 # Same cache scope as the gates; see pr.yml.
 cache:

@@ -8,6 +8,33 @@
 
 version: 0.2
 
+# One batch of three LARGE builds, each running a third of the suite. Compiled
+# as one `via_ir` solc job the whole suite needs more memory than LARGE holds;
+# a third of it peaks near 7 GB. The project reports one aggregated status for
+# the batch, so a merge is never green on one shard alone. Outside a batch build
+# this section is ignored and the build runs the whole suite as one shard.
+batch:
+  fast-fail: false
+  build-list:
+    - identifier: shard_0
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "0"
+    - identifier: shard_1
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "1"
+    - identifier: shard_2
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "2"
+
 env:
   variables:
     # Pinned in lockstep with pr.yml — gas snapshots are meaningless if the
@@ -57,7 +84,8 @@ phases:
       # casts): forge's own lint rule, scoped to this one rule, in lockstep
       # with pr.yml.
       - forge lint --only-lint=unsafe-typecast src
-      - forge test --isolate -vvv
+      # This build's shard of the suite; see pr.yml.
+      - forge test --isolate -vvv --match-path "$(python3 tooling/ci/shard_tests.py)"
 
 # Carried between builds through the project's S3 cache:
 # - fork state: forge caches it per chain and block under ~/.foundry/cache/rpc,
