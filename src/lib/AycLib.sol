@@ -745,9 +745,9 @@ library AycLib {
     ) private view returns (uint256 venueValue, DataTypes.VenueState state, uint256 updatedAt) {
         (venueValue, state, updatedAt) = readState(registry, marked, venue);
         if (state == DataTypes.VenueState.Trusted) return (venueValue, state, updatedAt);
-        try BaseAYCAdapter(venue).principal{gas: registry.params[venue].readGas}() returns (uint256 principal) {
-            if (principal == 0) return (0, DataTypes.VenueState.Trusted, block.timestamp);
-        } catch {}
+        (bool answered, uint256 principal) =
+            _readWord(venue, BaseAYCAdapter(venue).principal.selector, registry.params[venue].readGas);
+        if (answered && principal == 0) return (0, DataTypes.VenueState.Trusted, block.timestamp);
     }
 
     /// @dev The silence rule, stated once. A future price time is stale. updatedAt is zero when
@@ -760,17 +760,16 @@ library AycLib {
         (uint256 live, bool answered) = _answer(venue, registry.params[venue].readGas);
         if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
 
-        try BaseAYCAdapter(venue).priceUpdatedAt{gas: registry.params[venue].readGas}() returns (uint256 time) {
-            if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
-                // A zero-cap venue books losses and no gain. Governance closed it because its value
-                // is in doubt, so a donation of mispriced shares into it must not lift the price.
-                if (registry.params[venue].exposureCap == 0 && live > marked[venue]) live = marked[venue];
-                return (live, DataTypes.VenueState.Trusted, time);
-            }
-            return (marked[venue], DataTypes.VenueState.Stale, time);
-        } catch {
-            return (marked[venue], DataTypes.VenueState.Unreadable, 0);
+        uint256 time;
+        (answered, time) = _readWord(venue, BaseAYCAdapter.priceUpdatedAt.selector, registry.params[venue].readGas);
+        if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
+        if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
+            // A zero-cap venue books losses and no gain. Governance closed it because its value
+            // is in doubt, so a donation of mispriced shares into it must not lift the price.
+            if (registry.params[venue].exposureCap == 0 && live > marked[venue]) live = marked[venue];
+            return (live, DataTypes.VenueState.Trusted, time);
         }
+        return (marked[venue], DataTypes.VenueState.Stale, time);
     }
 
     function _value(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
@@ -809,21 +808,26 @@ library AycLib {
     }
 
     function _answer(address venue, uint256 readGas) private view returns (uint256 live, bool answered) {
-        try BaseAYCAdapter(venue).valuationInUSDC{gas: readGas}() returns (uint256 value) {
-            return (value, true);
-        } catch {
-            return (0, false);
-        }
+        (answered, live) = _readWord(venue, BaseAYCAdapter.valuationInUSDC.selector, readGas);
     }
 
     /// @dev A failed read is "unknown", the same as a reported zero; fund does not cap a pull on
     /// either. It returns type(uint256).max, so the caller's own cap at the venue's value is the
     /// only bound left
     function _withdrawableNow(address venue, uint256 readGas) private view returns (uint256 amount) {
-        try BaseAYCAdapter(venue).withdrawableNow{gas: readGas}() returns (uint256 reported) {
-            return reported;
-        } catch {
-            return type(uint256).max;
+        bool answered;
+        (answered, amount) = _readWord(venue, BaseAYCAdapter.withdrawableNow.selector, readGas);
+        if (!answered) return type(uint256).max;
+    }
+
+    /// @dev One uint256 read under the venue's read cap. A revert and a success with less than one word of
+    /// return data are both no answer, so no venue can revert its caller through the return decoder
+    function _readWord(address venue, bytes4 selector, uint256 readGas) private view returns (bool ok, uint256 word) {
+        assembly ("memory-safe") {
+            mstore(0, selector)
+            ok := staticcall(readGas, venue, 0, 4, 0, 0x20)
+            if lt(returndatasize(), 0x20) { ok := 0 }
+            if ok { word := mload(0) }
         }
     }
 }
