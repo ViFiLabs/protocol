@@ -1,5 +1,6 @@
 """Every test file must run in exactly one shard, and nothing forge would run may be left out."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,8 @@ class ShardTestsTest(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run(
             [sys.executable, str(ROOT / "tooling" / "ci" / "shard_tests.py"), "--root", str(self.root), *args],
-            capture_output=True, text=True)
+            capture_output=True, text=True,
+            env={k: v for k, v in os.environ.items() if k not in ("SHARD_COUNT", "SHARD_INDEX")})
 
     def test_everyFileLandsInExactlyOneShard(self):
         for i in range(17):
@@ -66,6 +68,22 @@ class ShardTestsTest(unittest.TestCase):
         out = self.run_tool()
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "{test/A.t.sol}")
+
+    def test_anEmptyShardFails(self):
+        self.write("test/A.t.sol")
+        out = self.run_tool("--shards", "2", "--index", "1")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("no test files", out.stderr)
+
+    def test_theShardComesFromTheEnvironment(self):
+        for name in ("A", "B"):
+            self.write(f"test/{name}.t.sol")
+        env = dict(os.environ, SHARD_COUNT="2", SHARD_INDEX="1")
+        out = subprocess.run(
+            [sys.executable, str(ROOT / "tooling" / "ci" / "shard_tests.py"), "--root", str(self.root)],
+            capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "{test/B.t.sol}")
 
     def test_anIndexOutsideTheShardsFails(self):
         self.write("test/A.t.sol")

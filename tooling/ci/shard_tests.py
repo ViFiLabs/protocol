@@ -66,6 +66,9 @@ def main(argv=None):
     if not 0 <= args.index < args.shards:
         raise SystemExit(f"shard_tests: index {args.index} is outside 0..{args.shards - 1}")
     files = shards(args.root, args.shards)[args.index]
+    if not files:
+        # `{}` would match nothing, and the shard would pass without running a test.
+        raise SystemExit(f"shard_tests: shard {args.index} of {args.shards} has no test files; use fewer shards")
     print(f"shard_tests: shard {args.index} of {args.shards} runs {len(files)} test files", file=sys.stderr)
     print(glob_for(files))
 
