@@ -627,12 +627,14 @@ settles `amountInMaximum` first, then takes back the unused USDC (see the integr
   - For a USDC buy, exact-in or exact-out, the input is USDC. A swap-first route reverts when the
     PoolManager holds less USDC than the swap's USDC input. The PoolManager's USDC is the balance of
     every pool on it, so no integrator can rely on it. The stock `V4Quoter` has the same limit: it
-    reverts in the same state for an exact-out quote. To price a buy then, quote exact-in, or quote
-    with a simulation of the settle-first route below. Exact-in: `SETTLE` the USDC amount, then `SWAP_EXACT_IN`, then `TAKE_ALL`
-    the output. Exact-out: `SETTLE` `amountInMaximum` first, then `SWAP_EXACT_OUT`, then `TAKE_ALL`
-    the output and `TAKE_ALL` the USDC to take back the unused part, all in the same unlock. The
-    trade then charges the quote, and the unused USDC returns to the buyer.
-    `test/UniversalRouter.t.sol` pins the exact-out route.
+    runs the swap without settling first, so an exact-in quote and an exact-out quote both revert in
+    the same state. No quoter avoids it. To price a buy then, simulate the settle-first route below
+    from an address that can pay the USDC it settles; for exact-out, that address settles an
+    `amountInMaximum` it can pay and reads the USDC taken back. Exact-in: `SETTLE` the USDC amount,
+    then `SWAP_EXACT_IN`, then `TAKE_ALL` the output. Exact-out: `SETTLE` `amountInMaximum` first,
+    then `SWAP_EXACT_OUT`, then `TAKE_ALL` the output and `TAKE_ALL` the USDC to take back the unused
+    part, all in the same unlock. The trade then charges the quote, and the unused USDC returns to
+    the buyer. `test/UniversalRouter.t.sol` pins both routes and both quote failures.
 
 ## Rented against mocked
 

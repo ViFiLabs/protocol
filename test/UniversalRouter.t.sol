@@ -325,6 +325,41 @@ contract UniversalRouterTest is ForkFixture {
         assertEq(usdcBefore - IERC20(Addresses.USDC).balanceOf(alice), quoted, "the unused USDC came back");
     }
 
+    /// @notice The stock quoter runs the swap before anything settles, so an exact-in USDC buy's quote takes its
+    /// input out of the PoolManager just as the swap-first route does. With the PoolManager one raw unit short
+    /// of the input, the exact-in quote and the swap-first route both revert, while settling the exact USDC
+    /// amount first completes in the same state and pays the quote read before. The quote clears with the
+    /// PoolManager holding exactly the input.
+    function test_quoteExactInUsdcBuy_revertsWhenThePoolManagerIsOneUnitShortAndSettleFirstClears() public {
+        (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _forward();
+        uint256 quoted = _quote(cIn, path, USDC_IN);
+        assertGt(quoted, 0, "not vacuous");
+
+        // The PoolManager holds exactly the input: the quote clears and reads the same output
+        uint256 snapshot = vm.snapshotState();
+        deal(Addresses.USDC, Addresses.POOL_MANAGER, USDC_IN);
+        assertEq(_quote(cIn, path, USDC_IN), quoted, "the quote clears with exactly the input");
+        vm.revertToState(snapshot);
+
+        // One raw unit less than the input: the quote and the swap-first route both revert on the token's balance
+        deal(Addresses.USDC, Addresses.POOL_MANAGER, USDC_IN - 1);
+        (bool quoteOk, bytes memory quoteRefusal) =
+            address(this).call(abi.encodeCall(this.quoteInExternal, (cIn, path, USDC_IN)));
+        assertFalse(quoteOk, "the exact-in quote reverts one unit short");
+        assertTrue(_containsBytes(quoteRefusal, USDC_EXCEEDS_BALANCE), "on the token's balance check");
+        (bool swapOk, bytes memory swapRefusal) =
+            address(this).call(abi.encodeCall(this.executeInExternal, (cIn, path, cOut, USDC_IN, quoted, false)));
+        assertFalse(swapOk, "swap first reverts one unit short");
+        assertTrue(_containsBytes(swapRefusal, USDC_EXCEEDS_BALANCE), "on the token's balance check");
+
+        // Settle the exact USDC amount first, swap, take the output: the same state clears at the earlier quote
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(alice);
+        uint256 cngnBefore = IERC20(Addresses.CNGN).balanceOf(alice);
+        _execute(cIn, path, cOut, USDC_IN, quoted, true);
+        assertEq(IERC20(Addresses.CNGN).balanceOf(alice) - cngnBefore, quoted, "the quoted output");
+        assertEq(usdcBefore - IERC20(Addresses.USDC).balanceOf(alice), USDC_IN, "exactly the input");
+    }
+
     function test_expansionExactOut_gas() public {
         (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _forwardOut();
         _executeOut(cIn, path, cOut, CNGN_OUT, type(uint128).max);
@@ -516,6 +551,23 @@ contract UniversalRouterTest is ForkFixture {
     /// @dev External wrapper, so a revert from the quoter can be caught.
     function quoteOutExternal(V4Currency cOut, PathKey[] memory path, uint256 amountOut) external returns (uint256) {
         return _quoteOut(cOut, path, amountOut);
+    }
+
+    /// @dev External wrapper, so a revert from the router can be caught.
+    function executeInExternal(
+        V4Currency cIn,
+        PathKey[] memory path,
+        V4Currency cOut,
+        uint256 amountIn,
+        uint256 minOut,
+        bool settleFirst
+    ) external {
+        _execute(cIn, path, cOut, amountIn, minOut, settleFirst);
+    }
+
+    /// @dev External wrapper, so a revert from the quoter can be caught.
+    function quoteInExternal(V4Currency cIn, PathKey[] memory path, uint256 amountIn) external returns (uint256) {
+        return _quote(cIn, path, amountIn);
     }
 
     /// @dev Whether `needle` appears anywhere in `data`: a revert from the PoolManager wraps the token's own.
