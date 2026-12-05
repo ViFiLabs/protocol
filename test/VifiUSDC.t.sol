@@ -831,6 +831,26 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
         _assertCharged(2, 100, "an epoch with no request at the change kept a stale rate");
     }
 
+    /// @dev The empty epoch that stands behind an unfulfilled settlement epoch is the open one, so it takes the
+    /// new rate while the settlement epoch keeps the old.
+    function test_exitFee_emptyOpenEpochBehindASettlementEpochTakesTheNewRate() public {
+        vault.setFees(0, 25, 0, 0);
+        _joinEpoch(alice);
+        (uint64 cutoff,,,,,) = _epochView(1);
+        vm.warp(cutoff + 1);
+        vault.rollOpenEpoch();
+        assertEq(vault.openEpochIndex(), 2, "the second epoch did not open");
+        assertEq(vault.settlementEpochIndex(), 1, "the first epoch is no longer awaiting fulfilment");
+
+        vault.setFees(0, 100, 0, 0);
+        _joinEpoch(bob);
+        _fulfilNext();
+        _fulfilNext();
+
+        _assertCharged(1, 25, "the settlement epoch was charged the new rate");
+        _assertCharged(2, 100, "the open epoch behind it kept a stale rate");
+    }
+
     /// @dev The epoch that stands behind a short settlement epoch is queued too, and keeps its rate.
     function test_exitFee_twoQueuedEpochs_eachKeepsItsOwnRate() public {
         vault.setFees(0, 25, 0, 0);
