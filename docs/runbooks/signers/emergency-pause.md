@@ -1,8 +1,10 @@
 # Emergency pause
 
+> The pause scope is under review in #378. This page states the current code on `main`.
+
 **For:** signers on the Guardian Safe.
 **You need:** a browser, your hardware wallet, and this page. You do not need an engineer: any Guardian signer can propose a pause and queue it, and the pause happens when the Guardian Safe's threshold of signers sign it.
-**Checked against:** `main` at `47de00c2`, Base Sepolia.
+**Checked against:** `main` at `9955d46`, Base Sepolia.
 
 This page is the fast path. Its checks are a shortened form of [How to check and sign a ViFi Safe transaction](how-to-sign.md); read that page first, before you ever need this one.
 
@@ -14,9 +16,10 @@ This page is the fast path. Its checks are a shortened form of [How to check and
 | Safe | Guardian, `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` on Base Sepolia. |
 | Contract and function | `MetaVifi`, `pause(isGlobal, ccy, duration)` |
 | Delay | None. The pause starts in the block that executes it. |
-| Longest pause | 7 days (604,800 seconds) per call. It ends by itself. |
+| Longest pause | `pauseMax()` on `MetaVifi`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `PauseDurationExceedsMax`. Read `pauseMax` on the explorer before you use the 7-day calldata. A pause ends by itself. |
 | Extend | Pause again before it ends. The new pause runs from that moment; it does not add to the old one. |
 | End early | Pause again with a duration of 0. This takes the full signing process, never this fast path. |
+| Who can end it | Only the Guardian Safe, with `pause` and a duration of 0. There is no `unpause` function. The Owner, the Curator and the Allocator hold no pause door. |
 
 ## When to use
 
@@ -27,6 +30,8 @@ Pause when funds or prices are at risk and every minute counts:
 - a yield venue or a currency's rwaFiat token is failing, frozen or behaving strangely,
 - a role key or a Safe signer may be compromised,
 - a security researcher reports a live vulnerability.
+
+A pause does not stop everything. The ssAMM swap, the Guarantor doors, the oracle feed and loss marking stay open. Read the table in Step 2 before you choose a scope.
 
 If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
 
@@ -39,23 +44,28 @@ Post in the signers' channel and call the other Guardian signers. You are propos
 The pause has two settings. Ask one question: **can the problem reach the vault's USDC?**
 
 - **Yes, or you cannot tell → global pause.** A venue failing, the float draining, a compromised role, an exploit you do not yet understand.
-- **No, it is one currency's problem → pause that currency.** Its oracle, its rwaFiat token, or swaps in its pools only.
+- **No, it is one currency's problem → pause that currency.** Its oracle, or swaps between USDC and its vFiat. A currency pause does not stop the ssAMM swap between its vFiat and its rwaFiat.
 
 Each column is one choice. Read down it to see what that choice stops. A global pause stops everything a currency pause stops, in every currency, and the vault as well.
 
 | What happens to… | If you pause **globally** | If you pause **one currency** (say NGN) |
 |---|---|---|
-| Swaps in and out of that currency (NGN) | stopped | stopped |
-| Allocator moves for that currency | stopped | stopped |
-| Rent claims and termination enforcement for that currency | stopped | stopped |
-| Swaps, Allocator moves and rent claims in every other currency (COP, TTD, ARS) | stopped | runs |
-| vifiUSDC deposits, redemption requests, claims and epoch fulfilment | **stopped** | runs |
-| Venue deposits, the vault's float, manager fee collection, admitting a currency | stopped | runs |
-| Curator parameters, yield and loss marking, oracle publishing, declaring a termination | **runs** | runs |
+| Swaps between USDC and that currency's vFiat (`expansion`, `contraction`) | stopped | stopped |
+| Allocator moves for that currency (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `addDepth`, `removeDepth`). A Curator's `deployHubToHeadroom` stops too. | stopped | stopped |
+| Rent claims (`claimRent`) and termination enforcement (`enforceTermination`) for that currency | stopped | stopped |
+| The same swaps, Allocator moves and rent claims in every other currency (COP, TTD, ARS) | stopped | runs |
+| vifiUSDC deposits, `requestRedeem`, `fulfillEpoch`, `fund`, redeem and withdraw | **stopped** | runs |
+| The vault's float (`putFloat`, `drawFloat`), venue deposits (`deployIdle`), manager fee collection (`collectManagerFee`), admitting a currency (`registerCurrency`) | stopped | runs |
+| The ssAMM swap between vFiat and rwaFiat, and the Guarantor doors (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | **runs** | **runs** |
+| Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination`, `claimFiat` | **runs** | runs |
+| Oracle publishing (`publishRate`, `poke`), and Curator and Allocator parameters (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setEpochTiming`, `setFees`, venue listing, capping and delisting) | **runs** | runs |
+| Token transfers | **runs** | runs |
 
 A global pause stops vifiUSDC holders from claiming their USDC. Use it when that is safer than letting the vault keep paying out. Only a global pause can stop the vault: it has no per-currency setting.
 
-No pause stops a Curator action. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.
+
+A pause does not stop a scheduled Curator action from executing, with one exception: a global pause stops a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
 
 ## Step 3: Queue the pause
 
@@ -69,7 +79,7 @@ Every pause is one call to `MetaVifi` with no ETH. Copy the calldata from this t
 | TTD only, 7 days | `0xf3facf420000000000000000000000000000000000000000000000000000000000000000f11541c94235fd9003ed727951efb7051aec66b906c8a76a4ede55d9b1d92e850000000000000000000000000000000000000000000000000000000000093a80` |
 | ARS only, 7 days | `0xf3facf4200000000000000000000000000000000000000000000000000000000000000008fd50654b7dd2dc839f7cab32800ba0c6f7f66e1ccf89b21c09405469c2175ec0000000000000000000000000000000000000000000000000000000000093a80` |
 
-Every row starts with `0xf3facf42` (the `pause` function) and ends with `093a80` (604,800 seconds).
+Every row starts with `0xf3facf42` (the `pause` function) and ends with `093a80` (604,800 seconds). A currency row works only for a currency that is admitted: `pause` reverts for an unknown currency id. A global row must carry an all-zero `ccy`.
 
 1. Open the Guardian Safe from your bookmark at <https://app.safe.global>, on the right network.
 2. **Apps → Transaction Builder.** Enter the `MetaVifi` address from the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0x2492B9EAeD6297b53B063924f3f79F2632304818`).
@@ -92,7 +102,7 @@ If a proposer or a technical signer can run `make safe-tx-hash` at once, have th
 
 Then sign. The last signer executes.
 
-**What this fast path does not catch.** Comparing message hashes between signers proves that everyone signs the same transaction. It does not prove that the transaction is the one in the table, if the Safe{Wallet} site itself is compromised and shows every signer the same wrong one. The checks of the decoded call above are what cover that. A pause can only stop the protocol for at most 7 days, which is why this path trades the independent hash check for speed. Ending a pause early, and every other Guardian action, takes the full process.
+**What this fast path does not catch.** Comparing message hashes between signers proves that everyone signs the same transaction. It does not prove that the transaction is the one in the table, if the Safe{Wallet} site itself is compromised and shows every signer the same wrong one. The checks of the decoded call above are what cover that. One pause call stops the protocol for at most `pauseMax()` (7 days or less), and the signers can end it at any time. That is why this path trades the independent hash check for speed. Ending a pause early, and every other Guardian action, takes the full process.
 
 ## Step 5: Confirm it took effect
 
@@ -106,7 +116,7 @@ Then sign. The last signer executes.
 - **Within the first hour:** write down what happened and when, with transaction hashes. Tell the team and the security contact. Decide who will speak publicly, and what they will say.
 - **Within a day:** find the cause, and plan the fix and how the protocol will resume.
 - **To extend:** queue the same pause again before `until`. Use the full signing process unless the threat is still active.
-- **To end early:** a proposer posts a request for a pause with duration 0, and the signers follow the full [signing process](how-to-sign.md). The calldata for ending a global pause is `0xf3facf42000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`.
+- **To end early:** a proposer posts a request for a pause with duration 0, and the signers follow the full [signing process](how-to-sign.md). The calldata for ending a global pause is `0xf3facf42000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`. To end one currency's pause, take its row from the table in Step 3 and replace `093a80` with `000000`. The pause then ends in the block that executes the transaction.
 - **To let it run out:** do nothing. Everything resumes at `until`. Check that the cause is fixed before then.
 
 ## If Safe{Wallet} is down, or you cannot reach enough signers
