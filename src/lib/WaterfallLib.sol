@@ -105,8 +105,7 @@ library WaterfallLib {
         DataTypes.AycRegistry storage registry,
         MarkContext memory ctx
     ) private returns (uint256 bookedPending) {
-        uint256 booked = ctx.aU + ctx.tU
-            + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
         uint256 fromPending = Math.min(registry.pendingGain, slack);
         bookedPending = _creditGain(currencies, currencyIds, fromPending);
@@ -156,9 +155,7 @@ library WaterfallLib {
         MarkContext memory ctx
     ) private returns (uint256 newAU, uint256 shortfall) {
         uint256 backing = ctx.backing;
-        // tU is a booked claim too; leaving it out would let a real loss pass as unrecognized gain.
-        uint256 booked =
-            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         // Backing slack absorbs the loss without a ledger write. An empty venue clears its
         // watermark because no future valuation can carry the remainder.
         bool empty;
@@ -191,9 +188,7 @@ library WaterfallLib {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
-        // tU counts here for the same reason as in _markLoss.
-        uint256 booked =
-            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         // gainBacking leaves out unreadable venues while booked counts every claim, so an unreadable
         // venue cannot fund a gain; what is deferred stays for a later pass.
         uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
@@ -305,7 +300,7 @@ library WaterfallLib {
         uint256 backing = usdc.balanceOf(address(this)) + AycLib.value(registry, aycMarked);
         // The same total as markYield's, or the two would disagree on whether a loss exists. tU counts
         // toward what must be backed, but no stage absorbs it.
-        uint256 booked = aU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 booked = _booked(currencies, currencyIds, aU, tU);
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal(currencies, currencyIds);
     }
@@ -325,6 +320,19 @@ library WaterfallLib {
             if (c.terminated) continue;
             total += c.hU + c.qU + CoreLib.headroom(c);
         }
+    }
+
+    /// @dev The booked total, USDC 6 dp: the float, the senior claims no stage absorbs, and every currency's
+    /// escrow, terminated ones included. Leaving tU out would let a real loss pass as unrecognized gain. One
+    /// definition, so the loss mark, the gain mark, the pending-gain credit and the impairment residual cannot
+    /// disagree on it
+    function _booked(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        uint256 tU
+    ) private view returns (uint256) {
+        return aU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
     }
 
     /// @dev The escrow summed over every currency, or over live ones only when liveOnly is set. The backing

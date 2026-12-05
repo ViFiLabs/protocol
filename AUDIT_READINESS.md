@@ -369,7 +369,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Latest Solidity, libraries, tests, fuzz | Solc `0.8.30`. OpenZeppelin and Uniswap v4. Tests, fuzz and invariants: section 4. |
 | Static analysis (Slither) | Run once, on 2026-10-19 at `5707ca6`: 121 results over `src/` without mocks. Each is accepted, tracked by an issue, or a follow-up in issue #322. See [docs/slither-triage.md](./docs/slither-triage.md). It is not a CI gate. Re-run it on the audit commit. |
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
-| NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan of the 406 external and public function declarations in `src/`, interfaces included, finds 10 with no NatSpec. Two need it: `SplitLeg.mint` and `burn`. The others are `vpAMMHook.getHookPermissions` and the small interfaces declared inline in `MetaVifi.sol` and `VifiUSDC.sol`. |
+| NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan of the 406 external and public function declarations in `src/`, interfaces included, finds 10 with no NatSpec. Two of them, `SplitLeg.mint` and `burn`, have it since issue #311. The others are `vpAMMHook.getHookPermissions` and the small interfaces declared inline in `MetaVifi.sol` and `VifiUSDC.sol`. |
 | Compiler warnings | 11: three in `src/`, three in `script/` (out of scope), five in vendored code (below). |
 | Assembly, `unchecked`, `public` | One memory-safe assembly block (`OracleZk.sol` line 132). No `unchecked`. Seven public non-view functions: six override inherited ones, and `VifiUSDC.rollOpenEpoch` is called internally. |
 | CEI and reentrancy review of the direct doors | Done as a plan on the branch `docs/reentrancy-cei-plan` (issue #56, section 8). It found no exploitable bug, and it is not a guarantee. Two paths are tested with a hostile rwaFiat token. The FREI-PI pattern is a rule in `AGENTS.md`. |
@@ -419,5 +419,5 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Medium | Merge the reentrancy and CEI plan from the branch `docs/reentrancy-cei-plan`, and write the hostile-token tests that it lists as still to do | issue #56 |
 | Before mainnet deploy | Create the mainnet Safes and set the role holders and delays: the Admin, the Owner, the Curator delay and the grant delay (section 6) | issue #307 |
 | Medium | Fix the three compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
-| Medium | Add NatSpec to `SplitLeg.mint` and `burn` (section 12), and decide on interfaces for `VifiKeeper` and `ViFiFactory` | issue #311, issue #221 |
+| Medium | Decide on interfaces for `VifiKeeper` and `ViFiFactory` (section 12) | issue #221 |
 | Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |

@@ -24,10 +24,20 @@ abstract contract SplitLeg is ERC20 {
         _;
     }
 
+    /// @notice Mints this leg to a recipient; only the core may call
+    /// @dev Reverts with the leg's NotMetaVifi for any other caller
+    /// @param to The account that receives the tokens
+    /// @param amount The tokens to mint, 18 dp
     function mint(address to, uint256 amount) external onlyMetaVifi {
         _mint(to, amount);
     }
 
+    /// @notice Burns this leg from a holder without an allowance; only the core may call
+    /// @dev Spends no allowance: the core burns from its own balance, or from a holder settling a
+    /// termination claim. Reverts with the leg's NotMetaVifi for any other caller, and when from holds less
+    /// than amount
+    /// @param from The account whose tokens are burned
+    /// @param amount The tokens to burn, 18 dp
     function burn(address from, uint256 amount) external onlyMetaVifi {
         _burn(from, amount);
     }

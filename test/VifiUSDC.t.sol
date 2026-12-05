@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
+import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -825,12 +826,19 @@ contract VifiUSDCIntrospectionTest is VifiUSDCFixture {
         assertTrue(vault.supportsInterface(type(IERC7540Redeem).interfaceId), "7540 async redeem not claimed");
     }
 
-    /// @dev A surface the vault does not implement must answer false. ERC-7575 is the live case:
-    /// `share()` answers the part of it this vault needs, and claiming the whole id on that basis
-    /// would route an integrator into a surface that is not there.
+    /// @dev ERC-7540 requires `true` for the ERC-7575 id. It is the ERC-4626 id plus `share()`, and the
+    /// literal is what an integrator checks.
+    function test_supportsInterface_claimsERC7575() public view {
+        assertEq(type(IERC4626).interfaceId ^ IVifiUSDC.share.selector, bytes4(0x2f0a18c5), "ERC-7575 id drifted");
+        assertTrue(vault.supportsInterface(0x2f0a18c5), "ERC-7575 not claimed");
+    }
+
+    /// @dev A surface the vault does not implement must answer false: the ERC-165 invalid sentinel and the
+    /// zero id, plus the asynchronous deposit id, since the deposit leg is synchronous.
     function test_supportsInterface_refusesWhatIsNotImplemented() public view {
         assertFalse(vault.supportsInterface(0xffffffff), "claimed the ERC-165 invalid sentinel");
         assertFalse(vault.supportsInterface(bytes4(0)), "claimed the zero id");
+        assertFalse(vault.supportsInterface(0xce3bbe50), "claimed the asynchronous deposit id");
     }
 
     function test_share_isTheVaultItself() public view {
