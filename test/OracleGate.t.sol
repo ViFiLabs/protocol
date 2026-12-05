@@ -40,7 +40,17 @@ contract OracleGateTest is OracleFixture {
     string internal constant NEW_REQUEST =
         '{"method":"GET","responseMatches":[],"url":"https://www.replacement-source.example/fx/kes"}';
 
+    uint256 internal constant REPLACEMENT_KEY = 0xB0B;
+
     uint64 internal delay;
+
+    // The ruled bounds as literals, so the regressions below compile and fail on a gate that has none.
+    uint256 internal constant RATE_FLOOR_WAD = 1e18;
+    uint256 internal constant RATE_CEILING_WAD = 100_000e18;
+    // RejectReason.OUT_OF_RANGE, the value appended after PENDING_RESET.
+    uint256 internal constant OUT_OF_RANGE_REASON = 7;
+    bytes4 internal constant RESET_OUTSIDE_SELECTOR =
+        bytes4(keccak256("OracleGate__ResetPrintOutsideAdmittedRates(uint256)"));
 
     function setUp() public {
         deployOracle();
@@ -86,6 +96,44 @@ contract OracleGateTest is OracleFixture {
         limits.tauStale = limits.tauO;
         vm.expectRevert(Errors.OracleGate__IncoherentTiming.selector);
         gate.registerCurrency(id, genesisRate, limits);
+    }
+
+    /// @dev Both bounds are exclusive. The floor, the ceiling, and Cyfrin's three witnesses (1,000 wei, the
+    /// 3.4e38 high rate, and a rate above uint128) are refused with the exact error; one wei inside each
+    /// bound registers
+    function test_registerCurrency_refusesRatesOutsideTheAdmittedRange() public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        bytes32 id = keccak256("EDGE");
+        uint256[5] memory refused =
+            [uint256(1_000), floor, ceiling, 340_000_000_000_000_000_000_000_000_000_000_000_000, type(uint256).max];
+        for (uint256 i = 0; i < refused.length; i++) {
+            vm.expectRevert(Errors.OracleGate__BadGenesisRate.selector);
+            gate.registerCurrency(id, refused[i], guard);
+        }
+        gate.registerCurrency(id, floor + 1, guard);
+        assertEq(gate.rate(id), floor + 1, "one wei above the floor registers");
+        gate.registerCurrency(keccak256("EDGE_HI"), ceiling - 1, guard);
+        assertEq(gate.rate(keccak256("EDGE_HI")), ceiling - 1, "one wei below the ceiling registers");
+        gate.registerCurrency(keccak256("EDGE_TENK"), 10_000e18, guard);
+        assertEq(gate.rate(keccak256("EDGE_TENK")), 10_000e18, "10,000 fiat per USD registers");
+    }
+
+    function test_rateBounds_areTheRuledConstants() public view {
+        assertEq(gate.RATE_FLOOR(), 1e18, "the floor is one fiat per USD");
+        assertEq(gate.RATE_CEILING(), 100_000e18, "the ceiling is 100,000 fiat per USD");
+        assertEq(uint256(DataTypes.RejectReason.OUT_OF_RANGE), OUT_OF_RANGE_REASON, "appended after PENDING_RESET");
+    }
+
+    function test_fuzz_registerCurrency_admitsExactlyTheOpenRange(uint256 rateWad) public {
+        bytes32 id = keccak256("FUZZ");
+        if (rateWad > RATE_FLOOR_WAD && rateWad < RATE_CEILING_WAD) {
+            gate.registerCurrency(id, rateWad, guard);
+            assertEq(gate.rate(id), rateWad);
+        } else {
+            vm.expectRevert(Errors.OracleGate__BadGenesisRate.selector);
+            gate.registerCurrency(id, rateWad, guard);
+        }
     }
 
     function test_registerCurrency_refusesBandAboveMoveBudget() public {
@@ -217,6 +265,12 @@ contract OracleGateTest is OracleFixture {
         vm.snapshotGasLastCall("OracleZk.latestPrint");
         oracle.proofRequests(CCY);
         vm.snapshotGasLastCall("OracleZk.proofRequests");
+    }
+
+    function test_latestPrint_storedPrint_gas() public {
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(at(10_500)), uint32(block.timestamp))));
+        oracle.latestPrint(CCY);
+        vm.snapshotGasLastCall("OracleZk.latestPrintStored");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -390,7 +444,8 @@ contract OracleGateTest is OracleFixture {
         limits.bandBps = uint64(bound(bandSeed, gate.BAND_BPS_MIN(), gate.BAND_BPS_MAX()));
         limits.moveBudgetBps =
             uint64(bound(budgetSeed, Math.max(limits.bandBps, gate.MOVE_BPS_MIN()), gate.MOVE_BPS_MAX()));
-        uint256 anchorRate = bound(rateSeed, 1e18, 10_000e18);
+        // Held far enough inside the admitted rates that the widest band edge is admitted too
+        uint256 anchorRate = bound(rateSeed, 2e18, 7_999e18);
         bytes32 id = keccak256("BAND");
         gate.registerCurrency(id, anchorRate, limits);
 
@@ -405,6 +460,167 @@ contract OracleGateTest is OracleFixture {
         assertTrue(accepted, "the band's edge fits in a fresh window");
         assertEq(observedRate, edgeRate);
         assertEq(gate.currencyState(id).moveAccumBps, Math.ceilDiv(deviation * 10_000, anchorRate));
+    }
+
+    /// @dev A print at or past either bound is refused with OUT_OF_RANGE even when the band and the budget
+    /// admit it. It is never pending and never live, the live rate does not move, and the live rate then
+    /// goes stale like any rate with no accepted print
+    function test_poke_refusesAPrintOutsideTheAdmittedRange() public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = gate.BAND_BPS_MAX();
+        limits.moveBudgetBps = gate.MOVE_BPS_MAX();
+        bytes32 hiId = keccak256("EDGE_HI");
+        bytes32 loId = keccak256("EDGE_LO");
+        gate.registerCurrency(hiId, ceiling - 1, limits);
+        gate.registerCurrency(loId, floor + 1, limits);
+        uint256[2] memory offered = [ceiling, floor];
+        bytes32[2] memory ids = [hiId, loId];
+        for (uint256 i = 0; i < 2; i++) {
+            vm.mockCall(
+                address(oracle),
+                abi.encodeCall(IOracleZk.latestPrint, (ids[i])),
+                abi.encode(offered[i], uint64(vm.getBlockTimestamp()))
+            );
+            vm.expectEmit(true, false, false, true, address(gate));
+            emit IOracleGate.PrintRejected(ids[i], DataTypes.RejectReason(OUT_OF_RANGE_REASON), offered[i]);
+            (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(ids[i]);
+            assertFalse(accepted, "an out-of-range print is refused");
+            assertEq(newRate, 0);
+            assertEq(uint256(reason), OUT_OF_RANGE_REASON);
+            assertFalse(gate.isPending(ids[i]), "and never pending");
+            assertEq(gate.currencyState(ids[i]).pendingRate, 0);
+        }
+        vm.warp(vm.getBlockTimestamp() + delay + 1);
+        assertEq(gate.rate(hiId), ceiling - 1, "the live rate did not move");
+        assertEq(gate.rate(loId), floor + 1, "the live rate did not move");
+        vm.warp(vm.getBlockTimestamp() + limits.tauStale);
+        assertTrue(gate.isStale(hiId), "the live rate ages like any rate with no accepted print");
+    }
+
+    /// @dev The two rates just inside the bounds are judged by the band like any print
+    function test_poke_admitsAPrintOneWeiInsideEitherBound() public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = gate.BAND_BPS_MAX();
+        limits.moveBudgetBps = gate.MOVE_BPS_MAX();
+        bytes32 hiId = keccak256("EDGE_HI");
+        bytes32 loId = keccak256("EDGE_LO");
+        gate.registerCurrency(hiId, ceiling - 1_000, limits);
+        gate.registerCurrency(loId, floor + 1_000, limits);
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (hiId)),
+            abi.encode(ceiling - 1, uint64(vm.getBlockTimestamp()))
+        );
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (loId)),
+            abi.encode(floor + 1, uint64(vm.getBlockTimestamp()))
+        );
+        (bool hiOk, uint256 hiRate,) = gate.poke(hiId);
+        (bool loOk, uint256 loRate,) = gate.poke(loId);
+        assertTrue(hiOk && loOk, "a print inside the bounds is judged by the band");
+        assertEq(hiRate, ceiling - 1);
+        assertEq(loRate, floor + 1);
+    }
+
+    /// @dev Whatever the print, the gate serves it only when it lies inside the admitted rates
+    function test_fuzz_poke_neverServesAPrintOutsideTheAdmittedRange(uint256 printSeed, bool high) public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = gate.BAND_BPS_MAX();
+        limits.moveBudgetBps = gate.MOVE_BPS_MAX();
+        bytes32 id = keccak256("FUZZ");
+        uint256 anchorRate = high ? ceiling - 1 : floor + 1;
+        gate.registerCurrency(id, anchorRate, limits);
+        uint256 printRate = high ? bound(printSeed, ceiling - 1, type(uint256).max) : bound(printSeed, 1, floor + 1);
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (id)),
+            abi.encode(printRate, uint64(vm.getBlockTimestamp()))
+        );
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(id);
+        if (printRate <= floor || printRate >= ceiling) {
+            assertFalse(accepted);
+            assertEq(uint256(reason), OUT_OF_RANGE_REASON);
+        }
+        vm.warp(vm.getBlockTimestamp() + delay);
+        uint256 served = gate.rate(id);
+        assertTrue(served > floor && served < ceiling, "the served rate is always inside the admitted range");
+    }
+
+    /// @dev The Curator's reset adopts only a print inside the admitted rates, even when its own range
+    /// would cover it. The floor, the ceiling and a rate above uint128 revert; one wei inside each adopts
+    function test_resetAnchor_refusesAPrintOutsideTheAdmittedRange() public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        bytes32 id = keccak256("RESET");
+        gate.registerCurrency(id, 5_000e18, guard);
+        uint256[3] memory refused = [ceiling, uint256(type(uint128).max) + 1, floor];
+        for (uint256 i = 0; i < refused.length; i++) {
+            if (i == 2) {
+                // The floor side is judged from a low live rate.
+                id = keccak256("RESET_LOW");
+                gate.registerCurrency(id, 2e18, guard);
+            }
+            vm.mockCall(
+                address(oracle),
+                abi.encodeCall(IOracleZk.latestPrint, (id)),
+                abi.encode(refused[i], uint64(vm.getBlockTimestamp()))
+            );
+            vm.expectRevert(abi.encodeWithSelector(RESET_OUTSIDE_SELECTOR, refused[i]));
+            gate.resetAnchor(id, 0, type(uint256).max);
+        }
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (id)),
+            abi.encode(floor + 1, uint64(vm.getBlockTimestamp()))
+        );
+        gate.resetAnchor(id, 0, type(uint256).max);
+        assertEq(gate.currencyState(id).pendingRate, floor + 1, "one wei above the floor is adopted");
+        bytes32 hiId = keccak256("RESET_HIGH");
+        gate.registerCurrency(hiId, 5_000e18, guard);
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (hiId)),
+            abi.encode(ceiling - 1, uint64(vm.getBlockTimestamp()))
+        );
+        gate.resetAnchor(hiId, 0, type(uint256).max);
+        assertEq(gate.currencyState(hiId).pendingRate, ceiling - 1, "one wei below the ceiling is adopted");
+    }
+
+    /// @dev A print outside the admitted rates that arrives while a reset is pending is refused with
+    /// OUT_OF_RANGE, not PENDING_RESET. After the reset goes live the same stored print is refused again,
+    /// so it never becomes pending or live
+    function test_poke_namesTheRangeNotThePendingResetForAnOutOfRangePrint() public {
+        bytes32 id = keccak256("RANGE_DURING_RESET");
+        gate.registerCurrency(id, 2e18, guard);
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (id)),
+            abi.encode(3e18, uint64(vm.getBlockTimestamp()))
+        );
+        gate.resetAnchor(id, 0, type(uint256).max);
+        assertTrue(gate.isPending(id), "a reset is pending");
+        vm.warp(vm.getBlockTimestamp() + 10);
+        vm.mockCall(
+            address(oracle),
+            abi.encodeCall(IOracleZk.latestPrint, (id)),
+            abi.encode(RATE_FLOOR_WAD - 1, uint64(vm.getBlockTimestamp()))
+        );
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(id);
+        assertFalse(accepted);
+        assertEq(uint256(reason), OUT_OF_RANGE_REASON, "the range is named first");
+        vm.warp(vm.getBlockTimestamp() + delay + 1);
+        (accepted,, reason) = gate.poke(id);
+        assertFalse(accepted);
+        assertEq(uint256(reason), OUT_OF_RANGE_REASON, "and again once the reset is live");
+        assertEq(gate.rate(id), 3e18, "the reset is live, the out-of-range print never is");
+        assertEq(gate.currencyState(id).pendingRate, 0);
     }
 
     function test_poke_gas() public {
@@ -1224,7 +1440,8 @@ contract OracleGateTest is OracleFixture {
     ) public {
         DataTypes.OracleGuardParams memory limits = _fuzzGuard(guardSeed);
         bytes32 id = keccak256("RESET");
-        uint256 anchorRate = bound(stateSeed, 1e18, 100_000e18);
+        // Held so that the largest step, +900% or -90%, lands inside the admitted rates
+        uint256 anchorRate = bound(stateSeed, 11e18, 999e18);
         gate.registerCurrency(id, anchorRate, limits);
         gate.bindProofRequest(id, source(address(verifier)));
         vm.warp(vm.getBlockTimestamp() + uint256(keccak256(abi.encode(stateSeed, 1))) % limits.tauM);
@@ -1264,6 +1481,125 @@ contract OracleGateTest is OracleFixture {
         _storeAStep(at(13_000));
         gate.resetAnchor(CCY, at(13_000), at(13_000));
         vm.snapshotGasLastCall("OracleGate.resetAnchor");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Witness rotation                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A print stored and refused for the move budget while the old epoch was current is not judged
+    /// after the verifier rotates, even once the window rolls and the print is still younger than tauO.
+    function test_poke_doesNotJudgeAPrintOfARetiredEpochAfterTheWindowRolls() public {
+        (uint64 windowEnd,, uint256 before, uint256 offered, bytes memory oldProof, uint32 oldEpoch) =
+            _storeABudgetRefusedPrint();
+        uint32 newEpoch = _rotate();
+        assertEq(newEpoch, oldEpoch + 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ClaimEpochNotCurrent.selector, oldEpoch, newEpoch));
+        oracle.publishRate(CCY, oldProof);
+
+        vm.warp(windowEnd);
+        vm.prank(makeAddr("permissionless poker"));
+        (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted, "a print of a retired epoch must not be accepted");
+        assertEq(newRate, 0);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(_state().pendingRate, 0, "nothing is pending");
+        vm.warp(windowEnd + delay);
+        assertEq(gate.rate(CCY), before, "the rate stays");
+        assertTrue(offered != before);
+    }
+
+    /// @dev The rotation costs an honest feed one publication: a print signed under the new epoch is judged at
+    /// once, against the window as it stands.
+    function test_poke_judgesAPrintPublishedAgainUnderTheNewEpoch() public {
+        (uint64 windowEnd,, uint256 before,,,) = _storeABudgetRefusedPrint();
+        _rotate();
+        vm.warp(windowEnd);
+
+        uint256 honest = before * 10_500 / 10_000;
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, honest, uint32(vm.getBlockTimestamp()))));
+        assertEq(_state().pendingRate, honest, "a new-epoch print is judged in the publishing call");
+        assertEq(gate.rate(CCY), before);
+        activate(CCY);
+        assertEq(gate.rate(CCY), honest);
+    }
+
+    /// @dev A print refused out of band stays stored for a later retune. After a rotation that retune finds
+    /// no print to judge.
+    function test_poke_aRetunedBandDoesNotRevivePrintOfARetiredEpoch() public {
+        assertFalse(publish(CCY, at(11_500), uint64(vm.getBlockTimestamp())));
+        _rotate();
+        gate.setBandBps(CCY, 2_000);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(_state().pendingRate, 0);
+    }
+
+    /// @dev The Curator cannot adopt a print of a retired epoch as a reset: the call refuses it as no print.
+    /// A print published again under the new epoch can be adopted.
+    function test_resetAnchor_cannotAdoptAPrintOfARetiredEpoch() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        uint256 step = at(15_000); // outside the band of the live rate: refused and stored
+        assertFalse(publish(CCY, step, signedAt));
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, step, "stored before the rotation");
+
+        _rotate();
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetNoPrint.selector, CCY));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, 0);
+
+        vm.warp(signedAt + 1);
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, step, uint32(signedAt + 1))));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, step);
+        assertTrue(_state().pendingReset);
+    }
+
+    /// @dev The accepted bound: a print the gate already accepted as pending goes live after the delay even
+    /// if its epoch retires inside the delay. It needed a witness key held before its retirement, moves the
+    /// rate by at most one band step, and a Curator rebind inside the delay drops it.
+    function test_poke_aPrintPendingAtTheRotationStillGoesLiveAfterTheDelay() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        uint256 offered = at(10_500);
+        assertTrue(publish(CCY, offered, signedAt));
+        uint64 deadline = _state().pendingDeadline;
+        assertEq(deadline, signedAt + delay);
+
+        _rotate();
+        assertEq(_state().pendingRate, offered, "still pending after the rotation");
+
+        vm.warp(deadline - 1);
+        assertEq(gate.rate(CCY), genesisRate, "the delay still holds");
+        vm.warp(deadline);
+        assertEq(gate.rate(CCY), offered, "a pending print of a retired epoch goes live at its deadline");
+        gate.poke(CCY);
+        assertEq(_state().acceptedRate, offered, "and the next poke commits it");
+        assertLe(_state().acceptedRate - genesisRate, genesisRate * guard.bandBps / 10_000, "by at most one band step");
+    }
+
+    /// @dev An honest print under the new epoch, published inside the delay, replaces the pending print of the
+    /// retired epoch and keeps its deadline, so the retired print never goes live.
+    function test_poke_anHonestNewEpochPrintReplacesAPendingPrintOfARetiredEpoch() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        assertTrue(publish(CCY, at(11_000), signedAt));
+        uint64 deadline = _state().pendingDeadline;
+
+        _rotate();
+        vm.warp(signedAt + 60);
+        uint256 honest = at(10_100);
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, honest, uint32(signedAt + 60))));
+        assertEq(_state().pendingRate, honest, "the new-epoch print replaces the pending print");
+        assertEq(_state().pendingDeadline, deadline, "and keeps the first deadline");
+
+        vm.warp(deadline - 1);
+        assertEq(gate.rate(CCY), genesisRate, "the delay still holds");
+        vm.warp(deadline);
+        assertEq(gate.rate(CCY), honest, "the honest print goes live, not the retired one");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1420,6 +1756,58 @@ contract OracleGateTest is OracleFixture {
         gate.bindProofRequest(
             CCY, DataTypes.RateProofRequestParams(address(verifier), NEW_PREFIX, keccak256(bytes(NEW_REQUEST)))
         );
+    }
+
+    /// @dev Rotates the verifier to a fresh epoch whose witness is `REPLACEMENT_KEY`.
+    function _rotate() internal returns (uint32 newEpoch) {
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(REPLACEMENT_KEY), "replacement");
+        verifier.addNewEpoch(witnesses, 1);
+        return verifier.currentEpoch();
+    }
+
+    /// @dev A proof of the bound request for the verifier's current epoch, signed by `key`.
+    function _proofSignedBy(uint256 key, uint256 rate, uint32 timestamp)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        proof = proofFor(rateText(rate), timestamp);
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, s, v);
+    }
+
+    /// @dev Two accepted 10% moves spend 2,000 of the 2,500 bps budget, then a third 10% print signed just
+    /// before the window ends is stored and refused for the budget. Returns the window end, the third
+    /// print's signed time, the live rate, the offered rate, its encoded proof and the epoch it names.
+    function _storeABudgetRefusedPrint()
+        internal
+        returns (uint64 windowEnd, uint64 signedAt, uint256 before, uint256 offered, bytes memory proof, uint32 epoch)
+    {
+        windowEnd = _state().windowEnd;
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        epoch = verifier.currentEpoch();
+        vm.warp(t0 + 1);
+        assertTrue(publishLive(CCY, at(11_000), t0 + 1));
+        uint256 first = gate.rate(CCY);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        assertTrue(publishLive(CCY, first * 11_000 / 10_000, uint64(vm.getBlockTimestamp())));
+        before = gate.rate(CCY);
+        assertEq(_state().moveAccumBps, 2_000);
+
+        vm.warp(windowEnd - 100);
+        signedAt = uint64(vm.getBlockTimestamp());
+        offered = before * 11_000 / 10_000;
+        proof = abi.encode(proofFor(rateText(offered), uint32(signedAt)));
+        oracle.publishRate(CCY, proof);
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, offered, "stored before the rotation");
+        assertEq(_state().pendingRate, 0, "refused, so nothing is pending");
+        assertTrue(gate.lastAcceptedPublishedAt(CCY) != signedAt, "and it is not the accepted ordering key");
     }
 }
 

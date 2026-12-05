@@ -207,7 +207,7 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     using TransientStateLibrary for IPoolManager;
 
     uint256 internal constant WHOLE_OUTPUT = 2_000_000e6;
-    uint256 internal constant ONE_USDC_RATE = 1e18;
+    uint256 internal constant ONE_USDC_RATE = 1e18 + 1; // the lowest rate the gate admits
     uint256 internal constant ONE_USDC_RATE_PREMIUM = 0.05e18;
 
     function setUp() public override(LowRateExitFixture, ForkFixture) {
@@ -261,7 +261,7 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     }
 
     /// @notice The same sweep at a rate of 2, 5 and the shipped TTD rate of 6.8, in both token orders, with
-    /// a 1,000,000 and a 2,000,000 USDC expansion.
+    /// a 1,000,000 (1,100,000 at a rate of 5) and a 2,000,000 USDC expansion.
     function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf2With1MUsdc() public {
         _sweepRate(2e18, 1_000_000e6, "TWA");
     }
@@ -270,8 +270,10 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         _sweepRate(2e18, WHOLE_OUTPUT, "TWB");
     }
 
+    /// @dev A 1,100,000 USDC expansion: at exactly 1,000,000 no root in the band reaches the fallback once the
+    /// root is exact, so the sweep would clear every exit without exercising it
     function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf5With1MUsdc() public {
-        _sweepRate(5e18, 1_000_000e6, "FVA");
+        _sweepRate(5e18, 1_100_000e6, "FVA");
     }
 
     function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf5With2MUsdc() public {
@@ -443,8 +445,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         uint256 sizeSeed,
         bool ftIsCurrency0
     ) public {
-        uint256[4] memory base = [uint256(1e18), 5e18, 50e18, 500e18];
-        uint256[4] memory span = [uint256(4e18), 45e18, 450e18, 4_500e18];
+        uint256[4] memory base = [uint256(1e18 + 1), 5e18, 50e18, 500e18];
+        uint256[4] memory span = [uint256(4e18 - 1), 45e18, 450e18, 4_500e18];
         decade = bound(decade, 0, 3);
         uint256 rate = base[decade] + bound(rateSeed, 0, span[decade]);
         uint256 usdcIn = bound(usdcSeed, 100_000e6, WHOLE_OUTPUT);

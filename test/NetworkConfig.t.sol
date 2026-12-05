@@ -221,7 +221,7 @@ contract NetworkConfigTest is Test {
             "[currency]\n",
             "currency_name = \"TST\"\n",
             "issuer = \"0x0000000000000000000000000000000000000001\"\n",
-            "theta_min = \"50000000000000000\"\n",
+            "theta_min = \"100000000000000000\"\n",
             "[currency.genesis]\n",
             "provision = \"100000000000\"\n",
             "buffer = \"0\"\n",
@@ -257,6 +257,24 @@ contract NetworkConfigTest is Test {
         string memory badToml = "[currency.ssamm]\ncommitment_lock = 3600\n";
         vm.expectRevert(bytes("commitment_lock"));
         wrapper.resolveCommitmentLock(badToml);
+    }
+
+    /// @dev The ceiling is guarded at the same frame, for the same reason as the floor: a lock above
+    /// 90 days would mine and deploy a hook the factory then refuses.
+    function test_resolveCommitmentLock_refusesAboveNinetyDays() public {
+        vm.expectRevert(bytes("commitment_lock"));
+        wrapper.resolveCommitmentLock("[currency.ssamm]\ncommitment_lock = 7_776_001\n");
+        vm.expectRevert(bytes("commitment_lock"));
+        wrapper.resolveCommitmentLock(
+            "[currency.ssamm]\ncommitment_lock = \"115792089237316195423570985008687907853269984665640564039457584007913129639935\"\n"
+        );
+    }
+
+    function test_resolveCommitmentLock_admitsBothEdges() public view {
+        assertEq(wrapper.resolveCommitmentLock("[currency.ssamm]\ncommitment_lock = 86_400\n"), 1 days, "the floor");
+        assertEq(
+            wrapper.resolveCommitmentLock("[currency.ssamm]\ncommitment_lock = 7_776_000\n"), 90 days, "the ceiling"
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

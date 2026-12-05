@@ -36,10 +36,12 @@ __      __             _    _             _
 /// balance and no open delta.
 /// @dev Serves one pool. Only the core's bound factory may initialize a key naming it, only the first
 /// key binds, and the factory binds the currency id once through bind.
-/// @dev Routers should settle the FT of a direct FT sell before the swap (SETTLE ahead of the swap, not
-/// SETTLE_ALL after it). The hook takes the swap's input out of the PoolManager inside beforeSwap, so if
-/// the FT is settled afterwards the take can draw only on FT the PoolManager already holds, and a large
-/// sell reverts.
+/// @dev Routers should settle the swap's input before the swap (SETTLE ahead of the swap, not SETTLE_ALL
+/// after it), for a direct FT sell and for a USDC buy. The hook takes the swap's input out of the
+/// PoolManager inside beforeSwap, so if the input is settled afterwards the take can draw only on what the
+/// PoolManager already holds: a large FT sell reverts, and so does a USDC buy, exact-in or exact-out, when
+/// the PoolManager holds less USDC than the input. An exact-out buy that settles its maximum input first takes
+/// the unused USDC back in the same unlock.
 /// @dev Supports exact-in and exact-out. On exact-out the core delivers exactly the requested output and
 /// rounds the input it charges up.
 contract VARQHook is BaseHook, IVARQCallback {

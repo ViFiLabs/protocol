@@ -368,12 +368,12 @@ contract ExitValueNavEpochTest is ExitValueNavFixture {
 }
 
 contract TerminationPendingShareGateTest is ExitValueNavFixture {
-    function test_largeExpansionHoldsDepositUntilThetaRecovers() public {
+    /// @dev A Guarantor withdrawal that takes theta under its floor shuts the gate, and the backfill that lifts
+    /// it reopens the gate: the stretch below lasted no time, so no record is left on the clock
+    function test_aGuarantorWithdrawalHoldsDepositUntilABackfillRestoresTheta() public {
         bytes32 id = _createCurrency("NGN", 0);
-        uint256 amount = 1_000_000e6;
-        fundUSDC(address(router), amount);
-        uint256 ftOut = router.expansion(id, amount, address(router));
-        assertTrue(meta.terminationPending(), "the issued fiat drove theta below its floor");
+        (uint256 ftOut, uint256 fiatOut) = _withdrawIssuerShare(meta, id, 9_500);
+        assertTrue(meta.terminationPending(), "the withdrawal drove theta below its floor");
 
         fundUSDC(depositor, DEPOSIT_IN);
         vm.startPrank(depositor);
@@ -382,29 +382,56 @@ contract TerminationPendingShareGateTest is ExitValueNavFixture {
         vault.deposit(DEPOSIT_IN, depositor);
         vm.stopPrank();
 
+        _backfill(id, ftOut, fiatOut);
+        assertFalse(meta.terminationPending(), "the backfill restores the gate");
+    }
+
+    /// @dev What used to shut the gate, a million dollars of fiat issued, moves no theta now: the gate stays open
+    /// and a deposit lands, and a contraction changes nothing either
+    function test_largeExpansionDoesNotHoldTheGate() public {
+        bytes32 id = _createCurrency("NGN", 0);
+        uint256 amount = 1_000_000e6;
+        fundUSDC(address(router), amount);
+        uint256 ftOut = router.expansion(id, amount, address(router));
+        assertFalse(meta.terminationPending(), "the issued fiat moved no theta");
+
+        fundUSDC(depositor, DEPOSIT_IN);
+        vm.startPrank(depositor);
+        IERC20(Addresses.USDC).approve(address(vault), DEPOSIT_IN);
+        assertGt(vault.deposit(DEPOSIT_IN, depositor), 0, "a deposit lands");
+        vm.stopPrank();
+
         router.contraction(id, ftOut, address(router));
-        assertFalse(meta.terminationPending(), "the reverse swap restores the gate");
+        assertFalse(meta.terminationPending(), "and the reverse swap changes nothing");
     }
 
     /// @dev ERC-4626 limits report zero whenever a deposit or mint would revert, so the pending-termination
-    /// gate closes `maxDeposit` and `maxMint` with it and the reverse swap reopens them.
+    /// gate closes `maxDeposit` and `maxMint` with it and the backfill reopens them.
     function test_maxDepositAndMaxMint_areZeroWhileTerminationIsPending() public {
         bytes32 id = _createCurrency("NGN", 0);
         assertFalse(meta.terminationPending());
         assertEq(vault.maxDeposit(depositor), type(uint256).max, "open before the gate trips");
         assertEq(vault.maxMint(depositor), type(uint256).max, "open before the gate trips");
 
-        uint256 amount = 1_000_000e6;
-        fundUSDC(address(router), amount);
-        uint256 ftOut = router.expansion(id, amount, address(router));
-        assertTrue(meta.terminationPending(), "the issued fiat drove theta below its floor");
+        (uint256 ftOut, uint256 fiatOut) = _withdrawIssuerShare(meta, id, 9_500);
+        assertTrue(meta.terminationPending(), "the withdrawal drove theta below its floor");
         assertEq(vault.maxDeposit(depositor), 0, "no deposit can land");
         assertEq(vault.maxMint(depositor), 0, "no mint can land");
 
-        router.contraction(id, ftOut, address(router));
+        _backfill(id, ftOut, fiatOut);
         assertFalse(meta.terminationPending());
         assertEq(vault.maxDeposit(depositor), type(uint256).max, "reopened with the gate");
         assertEq(vault.maxMint(depositor), type(uint256).max, "reopened with the gate");
+    }
+
+    /// @dev The Issuer puts the withdrawn tokens back
+    function _backfill(bytes32 id, uint256 ftAmount, uint256 fiatAmount) internal {
+        DataTypes.Currency memory c = meta.currency(id);
+        vm.startPrank(issuer);
+        IERC20(address(c.ft)).approve(address(keeper), ftAmount);
+        IERC20(c.rwaFiat).approve(address(keeper), fiatAmount);
+        keeper.addLiquidity(id, ftAmount, fiatAmount, 1);
+        vm.stopPrank();
     }
 
     function test_maxDepositAndMaxMint_areZeroWhileATerminationIsCosigned() public {

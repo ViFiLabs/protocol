@@ -59,23 +59,18 @@ currency_name = "NGN"
 # out of the box. Replace it with the real Issuer before any broadcast.
 issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
-# `theta_min`, THIS currency's exit-depth floor, WAD: the rwa depth its ssAMM
-# book must keep against its circulating claim `W_F` before the promise counts as
-# broken. `MetaVifi.enforceTermination` reads it per VFE.
+# `theta_min`, THIS currency's initial theta floor, WAD, as a fraction of the genesis
+# invariant D of its ssAMM pool: a close falls due when the pool's D stays below
+# this share of the D it was seeded with, through the grace window. 0.1e18 is 10%
+# of genesis, the default for every currency. A swap, an expansion or a contraction
+# does not move theta; only a Guarantor withdrawal, or the sweep that empties the
+# pool, lowers it.
 #
-# IT IS PER-CURRENCY BECAUSE THETA IS NOT SCALE-INVARIANT. Canon's scaling remark:
-# genesis sits at `theta = 1` by construction, one reference-scale expansion
-# already takes it to about 0.16, and the floor "must be chosen against growth
-# dynamics - small, single-digit-percent scale - never against the genesis
-# reading of 1" (core-maths.md:540). A currency that grows fast and one that
-# barely moves cannot share a number, which is why this is not in config.toml.
-#
-# 0.05e18 is 5%, the figure the sim exercises, and it is PROVISIONAL: the
-# addendum is unratified pending the contracts sitting. It must sit inside
-# `[termination]`'s `theta_min_floor`/`theta_min_ceiling` in config.toml, and
-# `registerCurrency` refuses it by name otherwise - a currency admitted outside
-# the band is one whose rule door is either dead or standing open from birth.
-theta_min = "50000000000000000"
+# It must sit inside `[termination]`'s `theta_min_floor`/`theta_min_ceiling` in
+# config.toml (1% to 50%), and `registerCurrency` refuses it by name otherwise. The
+# Issuer signs this value as the starting floor; the Curator can move it later with
+# `MetaVifi.setThetaMin`, behind the Curator's execution delay.
+theta_min = "100000000000000000"
 
 # The rwaFiat leg's own ERC-20 metadata, read by the testnet mock deploys
 # (`PrepareSepoliaFiat`). A real chain's token carries its own name, symbol and

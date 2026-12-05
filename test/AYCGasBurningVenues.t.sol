@@ -137,14 +137,9 @@ abstract contract GasVenueFixture is ForkFixture {
             meta.deployIdle(venues[i], 4_000e6);
         }
 
-        // The currency becomes due for termination through user flows: a trader buys rwaFiat until the
-        // ssAMM is thin, and the grace window passes.
-        address trader = makeAddr("trader");
-        fundUSDC(trader, 9_500e6);
-        vm.startPrank(trader);
-        IERC20(Addresses.USDC).approve(address(router), 9_500e6);
-        router.usdcToFiat(id, 9_500e6, 0, trader);
-        vm.stopPrank();
+        // The currency becomes due for termination through a Guarantor's own flow: the Issuer takes 95% of its
+        // book out once the cooldown has run, and the grace window passes.
+        _withdrawIssuerShare(meta, id, 9_500);
         assertLt(meta.theta(id), THETA_MIN, "theta is under its floor");
         vm.warp(vm.getBlockTimestamp() + GRACE_WINDOW);
     }

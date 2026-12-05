@@ -284,13 +284,17 @@ make propose-delist-adapter      CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 ```
 
 `propose-delist-adapter` simulates `delistAdapter` as the configured `[governance].curator` and
-refuses a venue that still holds principal, a watermark or value, or whose valuation read fails.
-It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
+refuses a venue that still holds value or a watermark, or whose valuation read fails, and an open venue
+that still has a basis. A closed venue that answers zero with a basis left (its watermark at most the core's rounding
+reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter, nothing
+recovers them, and the address can never be listed again, so the proposal prints a `WARNING:` line when the adapter's
+`principal()` is not zero. It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
 The Curator moves a listed venue's exposure cap and raises its gas caps with `stepAdapterCap` (issue #113). A cut
 always passes, but a step to zero closes the venue for good: it reopens only after the venue is emptied, delisted and
-listed again, and the proposal prints a warning for it. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
+listed again, and the proposal prints a warning for it. A closed venue that is delisted with a basis left is retired
+and never reopens. A raise must fit the `[ayc.ramp]` bounds. Each venue's read and
 withdrawal gas caps are set at listing from that venue's own row, `[ayc.gas.<chainId>.<venue>]` in `config.toml` (the
 venue address in lowercase hex, the contract the adapter wraps); a venue with no row is refused by name. Each cap is
 about twice the heaviest call measured for that venue at the pinned block and at the chain head, rounded up to the next
@@ -320,6 +324,21 @@ or out-of-range gas cap, or a venue set that would not fit one transaction. It w
 `step-adapter-cap.<adapter>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json` pair for a
 delayed Curator, and sends no transaction. The gas bound is checked again when the call runs, so a listing that lands
 between scheduling and execution can make a scheduled raise revert.
+
+The Curator moves a live currency's theta floor with `setThetaMin`. Theta is the currency's ssAMM pool invariant over its
+invariant at genesis, and the floor is a fraction of that genesis invariant: 10% by default (`theta_min` in the currency
+file), inside the 1% to 50% band in `[termination]`. The change waits the Curator delay and the Guardian can cancel it
+while it waits. The core refuses an unknown or terminated currency and a floor outside the band. A floor above the
+currency's theta now starts a breach when the call lands and shuts the vault's share gate while it stands; a close still
+needs a full grace window of net breach. The proposal prints a warning for it:
+
+```
+make propose-set-theta-min    CORE=<MetaVifi> CHAIN_ID=8453 CURRENCY_NAME=NGN THETA_MIN=<wad>
+```
+
+`propose-set-theta-min` simulates the change as the configured Curator, prints the old floor, the new floor and theta
+now, and writes `set-theta-min.<currency>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json`
+pair for a delayed Curator. It sends no transaction, so it has no broadcast twin.
 
 The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
 the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
@@ -547,7 +566,7 @@ currency turns stale after `tau_stale`. The Curator Safe then adopts the proven 
    transaction is the print the reset adopts.
 4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
    desk stays shut until someone calls `poke(id)`. A newer fresh print in that hour is refused with
-   `PENDING_RESET` and stays stored. The reset charges the window's whole move budget for ordinary
+   `PENDING_RESET` (`OUT_OF_RANGE` if it lies outside the admitted rates) and stays stored. The reset charges the window's whole move budget for ordinary
    prints; another Curator reset can move the rate in that window after its own delay. If the reset
    executes in the window's last hour, the charge expires before the reset goes live. Do not rebind
    the proof request in that hour: a rebind deletes the reset and keeps its charge.
@@ -584,24 +603,38 @@ are wired for that currency, end to end.
   plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
   rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
 - `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
-  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`, except for a direct FT sale, which settles
-  first; see the integrator notes below). `test/UniversalRouter.t.sol` has the exact encoding, including the
-  four-field `ExactInputParams` the deployed router decodes.
+  TAKE_ALL]`. The swap-first order `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]` is not safe for a USDC buy
+  or for a direct vFiat sale: settle first for both (see the integrator notes below).
+  `test/UniversalRouter.t.sol` has the exact encoding, including the four-field `ExactInputParams` the
+  deployed router decodes.
 
 Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
 `amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
-output is exact and the input is rounded up, at most a few raw units over the least (D120).
+output is exact and the input is rounded up, at most a few raw units over the least (D120). A USDC buy
+settles `amountInMaximum` first, then takes back the unused USDC (see the integrator notes below).
 
 ## Integrator notes
 
 - Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
   oracle rate. See the smoke test above.
-- Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the
-  PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
-  holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
-  Settling the FT by its explicit amount before the swap (v4 router `SETTLE` ahead of the swap
-  rather than `SETTLE_ALL` after it) has no such bound. The two-hop fiat to USDC route is
-  unaffected: its FT is the ssAMM hop's output, which the PoolManager already holds.
+- Settle first for a direct vFiat to USDC swap and for a USDC buy. `VARQHook` takes the swap's input
+  out of the PoolManager inside `beforeSwap`, before a swap-first router settles it.
+  - For vFiat the PoolManager holds only the vpAMM's `Y_F` plus the ssAMM's vFiat, so a swap-first
+    trade larger than that reverts. Settling the vFiat by its explicit amount before the swap (v4
+    router `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound. The
+    two-hop rwaFiat to USDC route is unaffected: its vFiat is the ssAMM hop's output, which the
+    PoolManager already holds.
+  - For a USDC buy, exact-in or exact-out, the input is USDC. A swap-first route reverts when the
+    PoolManager holds less USDC than the swap's USDC input. The PoolManager's USDC is the balance of
+    every pool on it, so no integrator can rely on it. The stock `V4Quoter` has the same limit: it
+    runs the swap without settling first, so an exact-in quote and an exact-out quote both revert in
+    the same state. No quoter avoids it. To price a buy then, simulate the settle-first route below
+    from an address that can pay the USDC it settles; for exact-out, that address settles an
+    `amountInMaximum` it can pay and reads the USDC taken back. Exact-in: `SETTLE` the USDC amount,
+    then `SWAP_EXACT_IN`, then `TAKE_ALL` the output. Exact-out: `SETTLE` `amountInMaximum` first,
+    then `SWAP_EXACT_OUT`, then `TAKE_ALL` the output and `TAKE_ALL` the USDC to take back the unused
+    part, all in the same unlock. The trade then charges the quote, and the unused USDC returns to
+    the buyer. `test/UniversalRouter.t.sol` pins both routes and both quote failures.
 
 ## Rented against mocked
 
@@ -645,11 +678,11 @@ which is why their hashes are recorded there.
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
-| `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
+| `config.toml` | `[termination]` | step 1 | the theta floor's band (1% to 50% of genesis) and the grace window |
 | `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
+| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain; `theta_min` is its first theta floor, a WAD fraction of the genesis invariant |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
 | `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |
 | `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |

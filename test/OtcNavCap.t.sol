@@ -12,6 +12,7 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
@@ -45,6 +46,22 @@ contract OtcNavCapTest is OtcDeskFixture {
     uint256 internal constant STRESS_CURRENCIES = 8;
     /// @dev The most gas one more live currency may add to a desk fill; it adds about 60,700
     uint256 internal constant GAS_PER_CURRENCY_MAX = 65_000;
+    /// @dev The top-edge state: USDC a seller buys its first fiat with, the USDC of the first touch that records
+    /// the block's price, and the depth the second currency's pool gets once its genesis fiat is out
+    uint256 internal constant SELLER_BUY = 500e6;
+    uint256 internal constant FIRST_TOUCH = 1e6;
+    uint256 internal constant TOP_EDGE_DEPTH = 1_000_000e6;
+    /// @dev The pusher lowers the street price by under this many bps, inside the door's 10 bps band
+    uint256 internal constant PUSH_BPS = 9;
+    /// @dev The fiat value, in USDC, under which the second currency's genesis circulation counts as removed
+    uint256 internal constant GENESIS_DUST = 10e6;
+    /// @dev The USDC an exact-out sale asks for: a little under what the seller's whole balance fetches
+    uint256 internal constant EXACT_OUT_TARGET = 6_900e6;
+    /// @dev The most a seller's payout through the desk and VARQ may fall short of its payout through VARQ alone,
+    /// in bps of the second: the door's own price gap, not the clip's
+    uint256 internal constant SELLER_SHORTFALL_BPS = 1;
+    /// @dev How close the clip must stay to the largest in-band fill, in parts of it per ten thousand
+    uint256 internal constant CLIP_TOLERANCE_BPS = 1;
 
     bytes32[] internal live;
 
@@ -376,8 +393,13 @@ contract OtcNavCapTest is OtcDeskFixture {
         }
     }
 
-    /// @dev The test-side effect after a reverse fill of `fiat` at the price the desk will use
+    /// @dev The test-side effect after a reverse fill of `fiat` at the live street price
     function _afterReverse(bytes32 ccy, uint256 fiat) internal view returns (int256) {
+        return _afterReverseAt(ccy, fiat, _street(ccy));
+    }
+
+    /// @dev The test-side effect after a reverse fill of `fiat` at the clearing price `price`
+    function _afterReverseAt(bytes32 ccy, uint256 fiat, uint256 price) internal view returns (int256) {
         int256 fiatNet;
         int256 usdcNet;
         uint256 xR;
@@ -391,7 +413,7 @@ contract OtcNavCapTest is OtcDeskFixture {
             circ = c.ft.totalSupply() - pooledF - c.zF;
         }
         uint256 pr = _pR(meta, ccy);
-        uint256 gross = Math.mulDiv(fiat, 1e18, _street(ccy)) / WAD_TO_USDC;
+        uint256 gross = Math.mulDiv(fiat, 1e18, price) / WAD_TO_USDC;
         // forge-lint: disable-next-line(unsafe-typecast) , the figures are far inside int256
         uint256 eBase = _exitV(uint256(int256(circ) - fiatNet), xR, yF, pr);
         // forge-lint: disable-next-line(unsafe-typecast) , the figures are far inside int256
@@ -897,5 +919,254 @@ contract OtcNavCapTest is OtcDeskFixture {
         Vm.Gas memory g3 = vm.lastCallGas();
         emit log_named_uint("GAS|desk-only forward fill, three currencies", g3.gasTotalUsed);
         assertGt(g3.gasTotalUsed, g1.gasTotalUsed, "each live currency adds reads");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             The top of the band, a reverse fill            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A seller of the second currency's fiat, the fiat it offers the desk, and the second currency
+    struct TopEdgeSale {
+        bytes32 ccy;
+        TestSwapper seller;
+        uint256 offered;
+    }
+
+    /// @dev The state a reverse sale reaches the top of the band from. The first currency's forward fill has used
+    /// the sum's room, the second currency has no effect of its own, and the live street price sits under the
+    /// block's, so the reverse door clears at the block's price. With `pushed` the seller holds the fiat of a push
+    /// that lowered the street price as well as its own; without it the pusher keeps its fiat and the seller offers
+    /// only the fiat it bought before
+    function _topEdgeSale(bool pushed) internal returns (TopEdgeSale memory t) {
+        t.ccy = _prepareSecondForSale();
+        t.seller = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        TestSwapper pusher = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        _prepareSeller(t.ccy, t.seller);
+        _pushStreetDown(t.ccy, pusher, pushed ? address(t.seller) : address(pusher));
+        t.offered = meta.currency(t.ccy).ft.balanceOf(address(t.seller));
+        _fillFirstAtTheTop();
+    }
+
+    /// @dev The second currency, with its genesis circulation bought out and a deep pool, and its desk shut
+    function _prepareSecondForSale() internal returns (bytes32 b) {
+        b = _second();
+        _shut(b);
+        (, uint256 rwaSeed) = factory.seedAmounts(b);
+        fundCNGN(address(this), 100 * rwaSeed);
+        IERC20(Addresses.CNGN).approve(address(router), type(uint256).max);
+        for (uint256 i = 0; i < 100; i++) {
+            if (_circulationUsd(b) < GENESIS_DUST) break;
+            router.fiatToUsdc(b, rwaSeed, 0, address(router));
+        }
+        assertLt(_circulationUsd(b), GENESIS_DUST, "the genesis circulation is out");
+        _fillFloat(TOP_EDGE_DEPTH);
+        meta.pushToHub(b, TOP_EDGE_DEPTH);
+        keeper.addDepth(b, TOP_EDGE_DEPTH, 1, type(uint160).max);
+    }
+
+    function _circulationUsd(bytes32 b) internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(b);
+        (,, uint256 pooledF) = _curve(c);
+        return (c.ft.totalSupply() - pooledF - c.zF) * 1e6 / _street(b);
+    }
+
+    /// @dev The seller buys fiat through VARQ, and the reverse door opens for the second currency
+    function _prepareSeller(bytes32 b, TestSwapper seller) internal {
+        meta.setOtcPrices(b, 0, _street(b) / 2);
+        fundUSDC(address(seller), SELLER_BUY);
+        seller.expansion(b, SELLER_BUY, address(seller));
+        assertGt(meta.currency(b).ft.balanceOf(address(seller)), 0, "the seller holds fiat");
+    }
+
+    /// @dev A new block's first touch records the street price; the pusher then buys fiat to the largest push that
+    /// leaves the live price under PUSH_BPS below it, and keeps the fiat it bought at `to`
+    function _pushStreetDown(bytes32 b, TestSwapper pusher, address to) internal {
+        _open(id);
+        _nextBlock();
+        uint256 firstStreet = _street(b);
+        _buy(b, FIRST_TOUCH);
+        assertEq(meta.otcSnapshot(b).sBlock, firstStreet, "the block's price is the one before the push");
+        uint256 checkpoint = vm.snapshotState();
+        uint256 low = 1e6;
+        uint256 high = 20_000e6;
+        for (uint256 i = 0; i < 12; i++) {
+            uint256 mid = (low + high) / 2;
+            fundUSDC(address(pusher), mid);
+            pusher.expansion(b, mid, to);
+            uint256 observed = _street(b);
+            vm.revertToState(checkpoint);
+            if (observed < firstStreet && (firstStreet - observed) * BPS < firstStreet * PUSH_BPS) low = mid;
+            else high = mid;
+        }
+        fundUSDC(address(pusher), low);
+        pusher.expansion(b, low, to);
+        uint256 liveStreet = _street(b);
+        assertLt(liveStreet, firstStreet, "the pusher lowered the street price");
+        assertLe((firstStreet - liveStreet) * BPS, firstStreet * TAU_BPS, "and the reverse door is still open");
+    }
+
+    /// @dev The first currency's forward fill, sized to the room, so the sum has almost none left
+    function _fillFirstAtTheTop() internal {
+        int256 cap0 = _cap();
+        uint256 request = _bisectForward(id, cap0, LARGE);
+        Fill memory a = _fillForward(id, request);
+        assertEq(a.filled, request, "the first currency's forward fill was whole");
+        assertGt(a.filled, 0, "and not empty");
+        assertLe(_sumEffect(), _cap() + UNITS, "the desk started inside the band");
+        assertGe(_sumEffect(), cap0 - 100_000, "with almost no room left");
+        assertEq(_effect(live[1]), 0, "the second currency had no desk effect");
+    }
+
+    /// @dev The highest effect a fill of this currency may leave: the cap on it, and on the sum of all of them
+    function _topOf(bytes32 ccy) internal view returns (int256) {
+        int256 cap = _cap();
+        int256 own = _effect(ccy);
+        int256 others = _sumEffect() - own;
+        return _min(_max(cap, own), _max(cap, own + others) - others);
+    }
+
+    /// @dev The price a reverse fill clears at, as the library takes it: the higher of the block's and the live
+    function _reversePrice(bytes32 ccy) internal view returns (uint256) {
+        uint256 block_ = meta.otcSnapshot(ccy).sBlock;
+        uint256 live_ = _street(ccy);
+        return block_ > live_ ? block_ : live_;
+    }
+
+    /// @dev The largest fiat at or under `top` whose effect, by the test's own reading, is at or under `hi`
+    function _bisectTop(bytes32 ccy, int256 hi, uint256 top) internal view returns (uint256 best) {
+        uint256 price = _reversePrice(ccy);
+        uint256 up = top;
+        while (up - best > 1) {
+            uint256 mid = (best + up) / 2;
+            if (_afterReverseAt(ccy, mid, price) <= hi) best = mid;
+            else up = mid;
+        }
+    }
+
+    /// @dev The seller's payout when the whole offer goes through VARQ with the desk shut
+    function _varqOnlyPayout(TopEdgeSale memory t) internal returns (uint256 out) {
+        uint256 checkpoint = vm.snapshotState();
+        meta.setOtcPrices(t.ccy, 0, 0);
+        out = t.seller.contraction(t.ccy, t.offered, address(t.seller));
+        vm.revertToState(checkpoint);
+    }
+
+    /// @dev A reverse sale of all the seller's fiat, where the whole sale would leave the effect above the top of
+    /// the band, ends at the top: the desk fills the part that stays in the band, the rest runs through VARQ, and
+    /// the seller loses no more than the reverse door's own price gap against the all-VARQ payout
+    function test_topEdge_aReverseSaleThatWouldCrossTheTopIsClippedToIt() public {
+        TopEdgeSale memory t = _topEdgeSale(true);
+        int256 hi = _topOf(t.ccy);
+        int256 sum0 = _sumEffect();
+        int256 cap0 = _cap();
+        uint256 varqOut = _varqOnlyPayout(t);
+        assertGt(_afterReverseAt(t.ccy, t.offered, _reversePrice(t.ccy)), hi, "not vacuous: the whole sale crosses");
+        uint256 largest = _bisectTop(t.ccy, hi, t.offered);
+
+        vm.recordLogs();
+        uint256 out = t.seller.contraction(t.ccy, t.offered, address(t.seller));
+        (uint256 filled,,) = _readFill(false);
+        assertGt(filled, 0, "the desk filled a part");
+        assertLt(filled, t.offered, "and not the whole sale");
+        assertLe(_effect(t.ccy), hi + UNITS, "the effect ends at the top or under it, to the unit");
+        assertLe(_sumEffect(), _max(cap0, sum0) + UNITS, "and so does the sum");
+
+        assertGe(filled + largest * CLIP_TOLERANCE_BPS / BPS, largest, "the clip is within a part in ten thousand");
+        assertLe(filled, largest + largest * CLIP_TOLERANCE_BPS / BPS, "of the largest in-band fill");
+        assertGe(out * BPS, varqOut * (BPS - SELLER_SHORTFALL_BPS), "the seller is paid within a bp of all-VARQ");
+        emit log_named_uint("offered, FT wei", t.offered);
+        emit log_named_uint("desk filled, FT wei", filled);
+        emit log_named_int("the second currency's effect after", _effect(t.ccy));
+        emit log_named_int("its top", hi);
+        emit log_named_uint("seller payout through desk and VARQ, raw USDC", out);
+        emit log_named_uint("seller payout through VARQ alone, raw USDC", varqOut);
+    }
+
+    /// @dev The control: a seller that offers only the fiat it bought before the push is filled whole and ends in
+    /// the band, as before
+    function test_topEdge_aSellerOfOnlyItsOwnFiatIsFilledWhole() public {
+        TopEdgeSale memory t = _topEdgeSale(false);
+        int256 hi = _topOf(t.ccy);
+        vm.recordLogs();
+        t.seller.contraction(t.ccy, t.offered, address(t.seller));
+        (uint256 filled,,) = _readFill(false);
+        assertEq(filled, t.offered, "the seller's own fiat is filled whole");
+        assertLe(_effect(t.ccy), hi + UNITS, "and the effect is at the top or under it, to the unit");
+    }
+
+    /// @dev An offer under the clip is filled whole, and two offers over it are cut to the same size: the clip is
+    /// the room, not the offer. This holds in Cyfrin's state, where the effect rises from the first unit filled;
+    /// where it first falls and then crosses the top, the clip depends on the search's bracket and so on the offer
+    function test_topEdge_theClipSizeDoesNotDependOnTheOfferAboveIt() public {
+        TopEdgeSale memory t = _topEdgeSale(true);
+        int256 hi = _topOf(t.ccy);
+        uint256 small = t.offered / 20;
+        assertLe(_afterReverseAt(t.ccy, small, _reversePrice(t.ccy)), hi, "not vacuous: the small offer is in band");
+        uint256 checkpoint = vm.snapshotState();
+        vm.recordLogs();
+        t.seller.contraction(t.ccy, small, address(t.seller));
+        (uint256 filledSmall,,) = _readFill(false);
+        assertEq(filledSmall, small, "an offer under the clip is filled whole");
+        vm.revertToState(checkpoint);
+
+        vm.recordLogs();
+        t.seller.contraction(t.ccy, t.offered, address(t.seller));
+        (uint256 filledAll,,) = _readFill(false);
+        vm.revertToState(checkpoint);
+        vm.recordLogs();
+        t.seller.contraction(t.ccy, t.offered / 2, address(t.seller));
+        (uint256 filledHalf,,) = _readFill(false);
+        assertLt(filledAll, t.offered / 2, "not vacuous: half the balance is still over the clip");
+        assertApproxEqAbs(
+            filledHalf, filledAll, filledAll * CLIP_TOLERANCE_BPS / BPS, "the same clip, within the search's reach"
+        );
+    }
+
+    /// @dev The exact-out entry takes the same clip: asking for more USDC than the room pays leaves the effect at
+    /// or under the top
+    function test_topEdge_anExactOutReverseEndsInBand() public {
+        TopEdgeSale memory t = _topEdgeSale(true);
+        int256 hi = _topOf(t.ccy);
+        vm.recordLogs();
+        t.seller.contract_(t.ccy, int256(EXACT_OUT_TARGET), address(t.seller));
+        (uint256 filled,,) = _readFill(false);
+        assertGt(filled, 0, "the desk filled a part");
+        assertLe(_effect(t.ccy), hi + UNITS, "the effect ends at the top or under it, to the unit");
+    }
+
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 1_000
+    /// @dev Any offer from the seller, from one fiat unit to its whole balance, ends with the second currency's
+    /// effect and the sum at or under the top of the band. Each case pushes a currency and sells through the desk
+    /// and VARQ: 69.0 million gas on average, 256 cases in 17.3 seconds, so the profile's 10,000 (pr) and 25,000
+    /// (ci) cases would take about 11 and 28 minutes, and nightly's 100,000 about 1.9 hours
+    function test_fuzz_topEdge_anyOfferEndsInBand(uint256 offer) public {
+        TopEdgeSale memory t = _topEdgeSale(true);
+        int256 hi = _topOf(t.ccy);
+        int256 sum0 = _sumEffect();
+        int256 cap0 = _cap();
+        offer = bound(offer, 1e18, t.offered);
+        t.seller.contraction(t.ccy, offer, address(t.seller));
+        assertLe(_effect(t.ccy), hi + UNITS, "the effect ends at the top or under it, to the unit");
+        assertLe(_sumEffect(), _max(cap0, sum0) + UNITS, "and so does the sum");
+    }
+
+    /// @dev Gas of a reverse fill the clip cuts at the top, for the record
+    function test_gas_aReverseFillClippedAtTheTop() public {
+        TopEdgeSale memory t = _topEdgeSale(true);
+        t.seller.contraction(t.ccy, t.offered, address(t.seller));
+        Vm.Gas memory g = vm.lastCallGas();
+        emit log_named_uint("GAS|reverse sale clipped at the top", g.gasTotalUsed);
+    }
+
+    /// @dev Gas of a reverse fill inside the band, for the record
+    function test_gas_aReverseFillInBand() public {
+        _holderWithFiat(id, HOLDER_BUY);
+        _nextBlock();
+        router.contraction(id, _held(id) / 20, address(router));
+        Vm.Gas memory g = vm.lastCallGas();
+        emit log_named_uint("GAS|reverse fill inside the band", g.gasTotalUsed);
     }
 }

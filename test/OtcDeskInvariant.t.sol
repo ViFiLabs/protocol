@@ -17,7 +17,6 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
-import {Errors} from "src/utils/Errors.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -112,9 +111,12 @@ contract OtcDeskHandler is Test {
     function _rho(uint256 i) internal view returns (uint256) {
         DataTypes.Currency memory c = w[i].core.currency(w[i].id);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(w[i].core.poolManager(), c.vpammKey.toId());
+        if (c.ftIsCurrency0) {
+            // the reciprocal of the price, from the sqrt price directly, rounded up
+            return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        }
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
-        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        return Math.mulDiv(priceX96, 1e18, 1 << 96);
     }
 
     function _street(uint256 i) internal view returns (uint256) {
@@ -560,7 +562,7 @@ contract OtcCapHandler is Test {
     bool public bandBroken;
     bool public navMismatch;
     uint256 public reverts;
-    uint256 public vaultClosed; // vault entries refused while theta is under its floor
+    uint256 public vaultClosed; // settlements refused because a short epoch is still the settlement epoch
     uint256 public deskFills;
     uint256 public clippedForward;
     uint256 public clippedReverse;
@@ -633,9 +635,13 @@ contract OtcCapHandler is Test {
     function _street() internal view returns (uint256) {
         DataTypes.Currency memory c = i_core.currency(i_id);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_core.poolManager(), c.vpammKey.toId());
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
-        uint256 rho = c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        uint256 rho;
+        if (c.ftIsCurrency0) {
+            // the reciprocal of the price, from the sqrt price directly, rounded up
+            rho = Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        } else {
+            rho = Math.mulDiv(Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96), 1e18, 1 << 96);
+        }
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + rho;
     }
 
@@ -789,12 +795,12 @@ contract OtcCapHandler is Test {
         while (i_vault.settlementEpochIndex() <= epoch) i_vault.fulfillEpoch();
     }
 
-    /// @dev The vault closes its entries while a currency's theta is under its floor, which a large purchase can cause,
-    /// and it keeps a short epoch as its settlement epoch until the epoch is whole. Both refusals are the vault's own
-    /// rules and not a failure of the desk; any other revert counts
+    /// @dev The vault keeps a short epoch as its settlement epoch until the epoch is whole, which is the vault's own
+    /// rule and not a failure of the desk. A purchase moves no theta, so it cannot shut the vault's entries: a
+    /// pending-termination refusal here would be a failure, and counts like any other revert
     function _vaultRefusal(bytes memory reason) internal {
         bytes4 sel = bytes4(reason);
-        if (sel == Errors.Vault__TerminationPending.selector || sel == VifiUSDC.AlreadyFulfilled.selector) {
+        if (sel == VifiUSDC.AlreadyFulfilled.selector) {
             vaultClosed++;
         } else {
             reverts++;

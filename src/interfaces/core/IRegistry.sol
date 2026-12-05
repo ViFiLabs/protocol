@@ -14,7 +14,8 @@ interface IRegistry {
     /// @param id The new currency's id
     /// @param c The registry entry the factory built
     /// @param g The genesis amounts, already checked feasible by GenesisMath
-    /// @param thetaMin The currency's theta floor, WAD, within the bounds set at construction
+    /// @param thetaMin The currency's initial theta floor, WAD, as a fraction of the genesis D, within the bounds
+    /// set at construction. The Curator can move it later
     function registerCurrency(bytes32 id, DataTypes.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external;
 

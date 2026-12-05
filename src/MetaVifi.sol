@@ -68,6 +68,7 @@ interface IssAMMHook {
     function settleRent(address holder) external returns (uint256 owed);
     function reserves() external view returns (uint256 r0, uint256 r1);
     function wadScales() external view returns (uint256 s0, uint256 s1);
+    function amplification() external view returns (uint256);
 }
 
 // Converts USDC's 6 dp to the 18 dp of the token legs and every protocol quantity. File level so
@@ -215,8 +216,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// ALLOCATOR_DEFEND_CAP_BPS
     uint256 internal immutable i_defendCapBps;
 
-    /// @notice The range each currency's own theta floor must sit inside, WAD
-    /// @dev The floor itself is set per currency, because theta depends on a currency's scale
+    /// @notice The range each currency's own theta floor must sit inside, WAD, as a fraction of its genesis D
+    /// @dev The floor is per currency: the Issuer signs its first value, and the Curator moves it inside this
+    /// range
     uint256 internal immutable i_thetaMinFloor;
     uint256 internal immutable i_thetaMinCeiling;
 
@@ -320,7 +322,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     mapping(bytes32 => uint256) internal rentPerShare;
 
     /// @inheritdoc ITerminator
-    /// @dev Zero only for an unregistered id: registration refuses a floor outside its positive bounds
+    /// @dev Zero only for an unregistered id: registration and setThetaMin refuse a floor outside the positive
+    /// bounds
     mapping(bytes32 => uint256) public thetaMinOf;
 
     /// @dev Retired, replaced by thetaClockOf. The slots stay so the slots after them keep their positions
@@ -342,6 +345,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IDepth
     uint256 public depthNextAt;
+
+    /// @inheritdoc ITerminator
+    /// @dev Appended after every earlier slot: the layout is append-only. Written once, from the Issuer's seed
+    /// deposit in addLiquidity, and never again; zero until then
+    mapping(bytes32 => uint256) public genesisDOf;
 
     modifier onlyVault() {
         _onlyVault();
@@ -540,9 +548,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev Brings id's theta breach clock up to now. Called at the end of every write that can move theta
     function _syncTheta(bytes32 id) internal returns (DataTypes.ThetaOutcome) {
         return
-            TerminationLib.syncTheta(
-                currencies, thetaClockOf, thetaMinOf, pausedUntilOf, poolManager, id, i_graceWindow
-            );
+            TerminationLib.syncTheta(currencies, thetaClockOf, thetaMinOf, genesisDOf, pausedUntilOf, id, i_graceWindow);
     }
 
     /// @inheritdoc ICircuitBreaker
@@ -963,6 +969,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 shares)
     {
         shares = GuarantorLib.addLiquidity(currencies, id, owner, ftAmount, fiatAmount, minShares);
+        // The first deposit a pool takes is the Issuer's seed; it fixes the genesis D the theta reads against.
+        if (genesisDOf[id] == 0) TerminationLib.recordGenesisD(currencies, genesisDOf, id);
         _syncTheta(id);
     }
 
@@ -1020,6 +1028,23 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function syncTheta(bytes32 id) external {
         if (msg.sender != address(_currency(id).ssammKey.hooks)) revert NotAuthorized(msg.sender, msg.sig);
         _syncTheta(id);
+    }
+
+    /// @inheritdoc ITerminator
+    /// @dev The breach clock is measured at the old floor before the write and at the new floor after it. The
+    /// first measure changes nothing in any reachable state, since every write that moves the pool already syncs
+    /// the clock; it is kept so the old floor is always read before it is replaced. A raise over a record that is
+    /// still running down resumes the time saved on it, less the recovery already earned
+    function setThetaMin(bytes32 id, uint256 thetaMin) external onlyGovernance notTerminated(id) {
+        _currency(id); // existence check only; the floor lives in thetaMinOf
+        if (thetaMin < i_thetaMinFloor || thetaMin > i_thetaMinCeiling) {
+            revert ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
+        }
+        _syncTheta(id);
+        uint256 oldFloor = thetaMinOf[id];
+        thetaMinOf[id] = thetaMin;
+        _syncTheta(id);
+        emit ITerminator.ThetaMinSet(id, oldFloor, thetaMin);
     }
 
     /// @notice Terminates id: marks the ledger, locks the rate, unwinds the vpAMM position, exercises the parked
@@ -1195,7 +1220,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ITerminator
     function theta(bytes32 id) public view returns (uint256) {
-        return TerminationLib.theta(currencies, poolManager, id);
+        return TerminationLib.theta(currencies, genesisDOf, id);
     }
 
     /// @inheritdoc ITerminator
@@ -1205,7 +1230,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ITerminator
     function terminationPending() external view returns (bool pending) {
-        uint256 recordedBreachLimit = i_graceWindow / PENDING_GRACE_DIVISOR;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
@@ -1215,7 +1239,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             if (theta(id) < thetaMinOf[id]) return true;
             if (
                 ThetaClockLib.breachTime(thetaClockOf[id], block.timestamp, pausedUntilOf[id], pausedUntil)
-                    >= recordedBreachLimit
+                        * PENDING_GRACE_DIVISOR >= i_graceWindow
             ) return true;
         }
     }

@@ -395,7 +395,8 @@ contract VifiUSDC is
         uint256 mgmtOwed; // WAD
 
         if (mgmt != 0 && present != last) {
-            mgmtOwed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
+            // One accrual never charges more than the NAV it is charged on, however long the gap.
+            mgmtOwed = Math.min(Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days), booked);
         }
         uint256 owed = mgmtOwed;
         // The performance check runs on every call, not once per block, so a fulfilment in the same
@@ -541,6 +542,7 @@ contract VifiUSDC is
     /// @dev Effects before interactions: the claim is written down before the float is released and drawn
     /// and the USDC sent, so a re-entrant call sees the money already counted as paid
     function _deliver(uint64 epoch, address controller, address receiver, uint256 shares, uint256 assets) internal {
+        if (receiver == address(this)) revert Errors.Vault__ReceiverIsVault(receiver);
         if (shares == 0 || assets == 0) revert ZeroAssets();
 
         claimed[epoch][controller] += shares;
@@ -634,6 +636,7 @@ contract VifiUSDC is
     }
 
     function _settleDeposit(uint256 assets, uint256 fee, uint256 shares, address receiver) internal {
+        if (receiver == address(this)) revert Errors.Vault__ReceiverIsVault(receiver);
         if (totalSupply() == 0) {
             // Keep the old peak, and raise it to a higher entry price so new money is not billed as gain.
             uint256 baseline = Math.mulDiv(

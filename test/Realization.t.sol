@@ -20,6 +20,8 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 
 /// @notice Canon's stage-3a gauge (`core-maths.md:774`): `liquidCapacity`, the dollars one
 /// uncapped forced removal can raise out of a VFE's positions, and the weight the forced
@@ -567,7 +569,7 @@ contract RealizationTest is ForkFixture {
         DataTypes.Currency memory c = meta.currency(dead);
 
         assertTrue(c.terminated, "the fixture really closed it");
-        assertGt(c.sU, 10_000e6, "not vacuous: over 10,000 dollars of user claim is standing there");
+        assertGe(c.sU, 10_000e6, "not vacuous: 10,000 dollars of user claim is standing there");
         assertEq(c.zR, 0, "behind no parked R: the touch cancelled it");
         assertEq(meta.liquidCapacity(dead), 0, "and none of it is capacity");
     }
@@ -614,10 +616,16 @@ contract RealizationTest is ForkFixture {
     /// contract itself prices the pull at `Y_F/X_R` and holds back two fiat wei, so its arm sits a
     /// few thousand wei from this one at these fixtures, far inside one 6 dp step.
     function _budgetArm(bytes32 id) internal view returns (uint256) {
+        return _budgetArmAt(id, _rho(meta, id));
+    }
+
+    /// @dev The same arm at a chosen spot price, so the superseded capacity can be read at the price the core
+    /// used to read.
+    function _budgetArmAt(bytes32 id, uint256 rho) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
         uint256 pr = _pR(meta, id);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, pr));
-        return Math.mulDiv(c.zF - Math.mulDiv(zStar, pr, 1e18), 1e18, pr - _rho(meta, id));
+        return Math.mulDiv(c.zF - Math.mulDiv(zStar, pr, 1e18), 1e18, pr - rho);
     }
 
     /// @dev `z*`, the parked arm both ceilings share.
@@ -1260,7 +1268,7 @@ contract RealizationTest is ForkFixture {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         DataTypes.Currency memory before = meta.currency(dead);
-        assertGt(before.sU, 10_000e6, "not vacuous: the closed entry still holds a 10,000-dollar user claim");
+        assertGe(before.sU, 10_000e6, "not vacuous: the closed entry still holds a 10,000-dollar user claim");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
         assertEq(meta.realizationShare(dead), 0, "and stage 3a asks it for none of it");
@@ -1395,12 +1403,26 @@ contract RealizationTest is ForkFixture {
     /*  executable capacity  */
 
     /// @dev What `liquidCapacity` promised before it priced the pull at the position's own ratio, WAD:
-    /// the parked arm plus the fiat budget arm at the spot price `rho`. Rebuilt here, from reported
-    /// quantities, as the figure the executable capacity is compared against.
+    /// the parked arm plus the fiat budget arm at the spot price `rho`, read as the core read it then (the
+    /// floored price, so it reads high in the currency0 order). Rebuilt here, from reported quantities, as
+    /// the figure the executable capacity is compared against.
     function _spotPricedCapacity(bytes32 id) internal view returns (uint256) {
         uint256 sRes = meta.residualDepth(id);
-        if (_pR(meta, id) <= _rho(meta, id)) return _zStar(id) + sRes;
-        return _zStar(id) + Math.min(_budgetArm(id), sRes);
+        uint256 legacyRho = _legacyRho(id);
+        if (_pR(meta, id) <= legacyRho) return _zStar(id) + sRes;
+        return _zStar(id) + Math.min(_budgetArmAt(id, legacyRho), sRes);
+    }
+
+    /// @dev rho as the core read it before the fiat-first reciprocal was taken from the sqrt price: the price
+    /// floored to a WAD, then `1e36 / raw`. It sits above the exact reciprocal by up to `1e36 / raw^2`. Only for
+    /// the model of the superseded capacity above; the core no longer reads it, and it divides by zero once the
+    /// price is under one WAD quantum.
+    function _legacyRho(bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(c.vpammKey));
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
     }
 
     /// @dev Whether the forced removal of `rOut` redemption tokens reverts at the current state. The

@@ -170,7 +170,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         console.log("  premium: %s", c.params.premium);
         console.log("  buffer: %s", c.params.buffer);
         console.log("  gamma: %s", c.params.gamma);
-        console.log("  theta min: %s", c.params.thetaMin);
+        console.log("  theta min (initial floor, fraction of genesis D): %s", c.params.thetaMin);
         console.log("  alpha bps: %s", c.params.alphaBps);
         console.log("  ssAMM A: %s", c.params.ssammA);
         console.log("  ssAMM fee: %s", c.params.ssammFee);

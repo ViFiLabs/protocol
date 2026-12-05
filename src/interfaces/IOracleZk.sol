@@ -50,9 +50,14 @@ interface IOracleZk {
 
     /// @notice Returns the latest stored publication, including a print the gate rejected
     /// @dev Never use this value for settlement or pricing; read the gate's rate instead. It can move back in
-    /// time: an older proof that is still newer than the gate's last accepted print replaces it
+    /// time: an older proof that is still newer than the gate's last accepted print replaces it. A print
+    /// signed under a verifier epoch other than the verifier's current one reads as no print, so after a
+    /// witness rotation a proof signed under the new epoch is needed before the gate judges a print again.
+    /// Reads the verifier, so a verifier that reverts on currentEpoch makes this revert while a print is
+    /// stored
     /// @param currencyId The currency
-    /// @return rate Fiat per USD, WAD; zero before the first publication
+    /// @return rate Fiat per USD, WAD; zero before the first publication, after a rebind, and for a print of
+    /// a retired epoch
     /// @return publishedAt The signed claim time, Unix seconds; not the date printed on the page
     function latestPrint(bytes32 currencyId) external view returns (uint256 rate, uint64 publishedAt);
 

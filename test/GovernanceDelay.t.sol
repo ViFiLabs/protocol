@@ -355,6 +355,65 @@ contract GovernanceDelayTest is ForkFixture {
         assertEq(meta.admissionParams(venue).exposureCap, 10_000e6);
     }
 
+    /// @dev The theta floor setter takes the Curator's delay like the other Curator calls: the Curator, the Owner,
+    /// the Admin, the Allocator, the Guardian and a stranger are all refused when they call it directly
+    function test_setThetaMin_noOneCanCallItDirectly() public {
+        address[6] memory callers = [curator, owner, admin, allocator, guardian, makeAddr("stranger")];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(
+                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.setThetaMin.selector)
+            );
+            meta.setThetaMin(keccak256("NGN"), 0.2e18);
+        }
+    }
+
+    function test_setThetaMin_onlyTheCuratorCanScheduleIt() public {
+        SafeBatch.Call[] memory calls = Deploy.setThetaMinCall(meta, keccak256("NGN"), 0.2e18);
+        address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert();
+            governance.schedule(calls[0].to, calls[0].data, 0);
+        }
+        vm.prank(curator);
+        governance.schedule(calls[0].to, calls[0].data, 0);
+    }
+
+    /// @dev A scheduled change is refused one second early, and after the delay it reaches the core, which names the
+    /// currency it does not know: the queue got through and the core's own check was what stopped it
+    function test_setThetaMin_aScheduledCallReachesTheCoreAfterTheDelay() public {
+        bytes32 id = keccak256("NGN");
+        SafeBatch.Call[] memory calls = Deploy.setThetaMinCall(meta, id, 0.2e18);
+        vm.prank(curator);
+        governance.schedule(calls[0].to, calls[0].data, 0);
+
+        vm.warp(block.timestamp + CURATOR_DELAY - 1);
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(calls[0].to, calls[0].data);
+
+        vm.warp(block.timestamp + 1);
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        governance.execute(calls[0].to, calls[0].data);
+    }
+
+    /// @dev The Guardian cancels the scheduled change inside the Curator's delay, and it can no longer run
+    function test_setThetaMin_theGuardianVetoCancelsIt() public {
+        SafeBatch.Call[] memory calls = Deploy.setThetaMinCall(meta, keccak256("NGN"), 0.2e18);
+        vm.prank(curator);
+        governance.schedule(calls[0].to, calls[0].data, 0);
+
+        vm.prank(guardian);
+        governance.cancel(curator, calls[0].to, calls[0].data);
+
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(calls[0].to, calls[0].data);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             The venue gas caps on stepAdapterCap           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

@@ -58,9 +58,11 @@ def _reserves(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0):
 
 
 def _rho(sqrt_price, ft_is_currency0):
+    if ft_is_currency0:
+        # Fiat first: the reciprocal from the sqrt price directly, rounded up (the core's exact value).
+        return -(-(WAD << 192) // (sqrt_price * sqrt_price))
     price_x96 = _floor(sqrt_price * sqrt_price, Q96)
-    raw = _floor(price_x96 * WAD, Q96)  # amount1 per amount0, WAD
-    return _floor(10**36, raw) if ft_is_currency0 else raw
+    return _floor(price_x96 * WAD, Q96)  # amount1 per amount0, WAD
 
 
 def _marks(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r):

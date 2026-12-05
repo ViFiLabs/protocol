@@ -6,12 +6,16 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 
 /// @notice Checks a listed AYC venue and writes the Curator Safe batch that delists it.
 /// @dev This script sends no transaction. The simulation runs `delistAdapter` as the configured
-/// Curator Safe, so a venue that still holds principal, a watermark or value, or whose valuation
-/// read fails, stops the run before any batch is written. Batch shapes match `ProposeListAdapter`.
+/// Curator Safe, so a venue that still holds value or a watermark, or whose valuation read fails, stops the run
+/// before any batch is written. An open venue with a basis left stops it too. A closed venue that answers zero with
+/// a basis left does not: the batch retires it for good, its shares and basis stay in the adapter, nothing recovers
+/// them and the address can never be listed again, and the run prints a warning for it. Batch shapes match
+/// `ProposeListAdapter`.
 contract ProposeDelistAdapter is ScriptUtils {
     function run(address core, address adapter) external {
         _requireCode(core, "core");
@@ -23,6 +27,14 @@ contract ProposeDelistAdapter is ScriptUtils {
         uint32 delay = Deploy.curatorDelay(gov, curator, calls);
         _simulateCuratorBatch(gov, curator, calls, delay);
         console.log("simulated as the Curator: delistAdapter succeeds");
+        // The simulation passed, so a nonzero principal here means the delisting retires the adapter.
+        uint256 principal = IBaseAYCAdapter(adapter).principal();
+        if (principal != 0) {
+            console.log(
+                "WARNING: this delisting retires the adapter for good. Its principal %s stays in it,", principal
+            );
+            console.log("with its shares. Nothing recovers them, and the address can never be listed again.");
+        }
 
         string memory fileStem = string.concat("delist-adapter.", vm.toLowercase(vm.toString(adapter)));
         string memory path;

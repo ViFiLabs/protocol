@@ -17,7 +17,8 @@ interface IGuarantor {
 
     /// @notice Deposits both legs into id's ssAMM for shares credited to owner
     /// @dev Reverts for a terminated currency. Not pause-gated: a deposit adds depth and moves no custodied
-    /// dollar out
+    /// dollar out. The first deposit a pool takes, the Issuer's seed, fixes the pool's genesis D for the theta
+    /// reading; no later deposit changes it, and a deposit raises theta
     /// @param id The currency whose ssAMM receives the deposit
     /// @param owner The account the shares are credited to
     /// @param ftAmount The FT leg, WAD
@@ -38,7 +39,10 @@ interface IGuarantor {
 
     /// @notice Pays owner their pro-rata share of both ssAMM reserves for their pending shares, once the
     /// cooldown has run
-    /// @dev The hook pays owner directly. No pause or lifecycle gate
+    /// @dev The hook pays owner directly. No pause or lifecycle gate. The payout lowers the pool's invariant,
+    /// and so theta, by the share it takes. A withdrawal that takes theta below its floor is allowed: the
+    /// breach clock starts, and a deposit that lifts theta back above the floor inside the grace window stops
+    /// the close from falling due
     /// @param id The currency whose ssAMM the shares are in
     /// @param owner The Guarantor being paid
     /// @param minFt The least FT the payout may carry, WAD
@@ -61,7 +65,8 @@ interface IGuarantor {
     /// @notice Sweeps id's ssAMM of the value no Guarantor share owns: the FT goes to the core's parked FT book
     /// and the rwaFiat to the Issuer
     /// @dev Permissionless through VifiKeeper. Not pause-gated: the FT leg flows into custody, and the rwaFiat
-    /// leg was never the protocol's
+    /// leg was never the protocol's. When only the locked minimum-liquidity shares are left, the pool's reserves
+    /// are paid out with the rest and the pool reads empty, so theta reads zero and the breach clock starts
     /// @param id The currency whose ssAMM is swept
     /// @return ftToZF The FT credited to the parked FT book, WAD
     /// @return fiatToIssuer The rwaFiat paid to the Issuer, in the token's own decimals

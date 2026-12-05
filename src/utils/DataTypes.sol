@@ -72,6 +72,7 @@ library DataTypes {
     struct OraclePrint {
         uint128 rate; // Fiat per USD, 18 decimals.
         uint64 publishedAt; // Signed observation time, Unix seconds.
+        uint32 epoch; // The verifier epoch the claim named when the print was stored.
     }
 
     /// @notice The Curator-tunable guard for one currency.
@@ -113,7 +114,8 @@ library DataTypes {
         STALE_PUBLICATION,
         DEVIATION,
         MOVE_BUDGET,
-        PENDING_RESET
+        PENDING_RESET,
+        OUT_OF_RANGE
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

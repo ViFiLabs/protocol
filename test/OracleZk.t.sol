@@ -68,6 +68,27 @@ contract EpochlessVerifier {
     function verifyProof(Reclaim.Proof calldata) external {}
 }
 
+// A verifier that accepts every proof and can stop answering its epoch, as an upgrade gone wrong would.
+contract SwitchableVerifier {
+    uint32 internal immutable epoch;
+    bool public broken;
+
+    constructor(uint32 _epoch) {
+        epoch = _epoch;
+    }
+
+    function setBroken(bool _broken) external {
+        broken = _broken;
+    }
+
+    function currentEpoch() external view returns (uint32) {
+        require(!broken, "SwitchableVerifier: broken");
+        return epoch;
+    }
+
+    function verifyProof(Reclaim.Proof calldata) external {}
+}
+
 contract OracleZkTest is OracleFixture {
     uint256 internal constant REPLACEMENT_KEY = 0xB0B;
 
@@ -330,6 +351,99 @@ contract OracleZkTest is OracleFixture {
         assertEq(rate, 0);
     }
 
+    /// @dev A stored print is served only under the epoch that signed it: once the verifier rotates, the same
+    /// storage reads as no print, and no ordering or gate state changes.
+    function test_latestPrint_readsAsNoPrintOnceTheEpochRotates() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, at(11_500), signedAt), "out of band: stored and refused");
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, at(11_500));
+        assertEq(storedAt, signedAt);
+        bytes32 stateBefore = keccak256(abi.encode(gate.currencyState(CCY)));
+
+        _rotate();
+
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(CCY);
+        assertEq(rate, 0, "a retired-epoch print reads as no print");
+        assertEq(publishedAt, 0);
+        assertEq(keccak256(abi.encode(gate.currencyState(CCY))), stateBefore, "the gate state is untouched");
+    }
+
+    /// @dev One publication under the new epoch restores the path, and the retired print is replaced.
+    function test_latestPrint_servesAPrintPublishedAgainUnderTheNewEpoch() public {
+        uint32 signedAt = uint32(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, at(11_500), signedAt));
+        uint32 newEpoch = _rotate();
+
+        vm.warp(signedAt + 1);
+        uint256 honest = at(10_500);
+        oracle.publishRate(CCY, abi.encode(_proofAtEpoch(rateText(honest), signedAt + 1, newEpoch, REPLACEMENT_KEY)));
+
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(CCY);
+        assertEq(rate, honest);
+        assertEq(publishedAt, signedAt + 1);
+    }
+
+    /// @dev Over any number of rotations on either side of the publication, a print is served exactly when no
+    /// rotation followed it.
+    function test_fuzz_latestPrint_isServedOnlyUnderTheEpochThatSignedIt(uint8 rotationsBefore, uint8 rotationsAfter)
+        public
+    {
+        rotationsBefore = uint8(bound(rotationsBefore, 0, 3));
+        rotationsAfter = uint8(bound(rotationsAfter, 0, 3));
+        uint32 firstEpoch = verifier.currentEpoch();
+        for (uint256 i = 0; i < rotationsBefore; i++) {
+            _rotate();
+        }
+        uint32 epoch = verifier.currentEpoch();
+        uint256 key = epoch == firstEpoch ? WITNESS_KEY : REPLACEMENT_KEY;
+        uint32 signedAt = uint32(vm.getBlockTimestamp());
+        oracle.publishRate(CCY, abi.encode(_proofAtEpoch(rateText(at(10_500)), signedAt, epoch, key)));
+        for (uint256 i = 0; i < rotationsAfter; i++) {
+            _rotate();
+        }
+
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(CCY);
+        if (rotationsAfter == 0) {
+            assertEq(rate, at(10_500));
+            assertEq(publishedAt, signedAt);
+        } else {
+            assertEq(rate, 0);
+            assertEq(publishedAt, 0);
+        }
+    }
+
+    /// @dev With no stored print the verifier is not read, so a currency that never published, or one bound to
+    /// a verifier that has since broken, reads as no print instead of reverting.
+    function test_latestPrint_readsZeroWithoutReadingTheVerifierWhenNothingIsStored() public {
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(keccak256("NGN"));
+        assertEq(rate, 0);
+        assertEq(publishedAt, 0);
+
+        SwitchableVerifier switchable = new SwitchableVerifier(verifier.currentEpoch());
+        bytes32 id = _sourceWithVerifier(address(switchable));
+        switchable.setBroken(true);
+        (rate, publishedAt) = oracle.latestPrint(id);
+        assertEq(rate, 0);
+        assertEq(publishedAt, 0);
+    }
+
+    /// @dev A stored print is judged against the verifier's live epoch, so a verifier that stops answering
+    /// makes the read revert with its own error, and the print is served again when it answers.
+    function test_latestPrint_followsTheVerifiersEpochReadWhileAPrintIsStored() public {
+        SwitchableVerifier switchable = new SwitchableVerifier(verifier.currentEpoch());
+        bytes32 id = _sourceWithVerifier(address(switchable));
+        oracle.publishRate(id, abi.encode(proofFor("129", uint32(vm.getBlockTimestamp()))));
+
+        switchable.setBroken(true);
+        vm.expectRevert(bytes("SwitchableVerifier: broken"));
+        oracle.latestPrint(id);
+
+        switchable.setBroken(false);
+        (uint256 rate,) = oracle.latestPrint(id);
+        assertEq(rate, 129e18);
+    }
+
     /// @dev A print the gate rejects is stored, but it does not order the next proof. An older proof that
     /// is newer than the last accepted print still publishes, and the gate walks to the source in two steps.
     function test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof() public {
@@ -436,6 +550,14 @@ contract OracleZkTest is OracleFixture {
         );
         (uint8 v, bytes32 r, bytes32 sig) = vm.sign(key, digest);
         proof.signedClaim.signatures[0] = abi.encodePacked(r, sig, v);
+    }
+
+    /// @dev Rotates the verifier to a fresh epoch whose witness is `REPLACEMENT_KEY`.
+    function _rotate() internal returns (uint32 newEpoch) {
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(REPLACEMENT_KEY), "replacement");
+        verifier.addNewEpoch(witnesses, 1);
+        return verifier.currentEpoch();
     }
 
     function _sourceWithVerifier(address v) internal returns (bytes32 id) {

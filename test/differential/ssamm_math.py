@@ -2,7 +2,7 @@
 """Differential reference for src/math/ssAMMMath.sol.
 
 Solves the two-coin stableswap invariant directly with a general-purpose root finder
-(mpmath.findroot) at 50-digit precision, rather than replaying the on-chain Newton
+(bisection over the bracket for D, mpmath.findroot for y) at 100-digit precision, rather than replaying the on-chain Newton
 recurrence. This is deliberate: replaying the same recurrence at higher precision only
 catches fixed-point / rounding drift, and agrees with a mis-derived recurrence just as
 readily as with a correct one, since both sides would be wrong together. Solving the
@@ -26,7 +26,7 @@ import sys
 
 import mpmath
 
-mpmath.mp.dps = 50
+mpmath.mp.dps = 100
 WAD = mpmath.mpf(10) ** 18
 
 
@@ -35,11 +35,21 @@ def _residual(dd: mpmath.mpf, x: mpmath.mpf, y: mpmath.mpf, ann: mpmath.mpf) -> 
 
 
 def solve_d(x: mpmath.mpf, y: mpmath.mpf, a: mpmath.mpf) -> mpmath.mpf:
-    if x + y == 0:
+    if x == 0 or y == 0:
         return mpmath.mpf(0)
     ann = a * 4
-    guess = x + y  # exact at balance; a fine starting point off it too
-    return mpmath.findroot(lambda dd: _residual(dd, x, y, ann), guess)
+    # The residual is positive at D = 0 and not positive at D = x + y, and has one positive root, so
+    # bisection over that bracket reaches it at any skew. A root finder started at x + y can leave the
+    # bracket where the reserves are far apart, which is where the on-chain solver stops converging.
+    lo = mpmath.mpf(0)
+    hi = x + y
+    for _ in range(600):
+        mid = (lo + hi) / 2
+        if _residual(mid, x, y, ann) > 0:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
 
 
 def solve_y(x: mpmath.mpf, dd: mpmath.mpf, a: mpmath.mpf) -> mpmath.mpf:

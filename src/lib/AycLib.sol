@@ -11,6 +11,7 @@ import {
     AYC_READ_GAS_MAX,
     AYC_READ_GAS_MIN,
     AYC_ROUNDING_UNIT,
+    AYC_WITHDRAW_FRICTION_MAX,
     AYC_WRITE_GAS_MAX,
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
@@ -123,6 +124,16 @@ library AycLib {
         bytes reason;
     }
 
+    // A linked library has no storage base to hold its state, so the namespaced struct sits here. The registry
+    // struct sits in the middle of the core's storage, so a member added to it would move the slots after it.
+    /// @custom:storage-location erc7201:vifi.storage.AycLib
+    struct AycStorage {
+        mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
+    }
+
+    // keccak256(abi.encode(uint256(keccak256("vifi.storage.AycLib")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 internal constant AYC_STORAGE_LOCATION = 0xae3e783c6dfcafec82203db0b844b9ab5176768ab4cfc0531347f54e475ecb00;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -141,6 +152,7 @@ library AycLib {
         IERC20 usdc = _usdc();
         require(venue != address(0), Errors.AYC__ZeroAdapter());
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
+        require(!_aycStore().retired[venue], Errors.AYC__VenueRetired(venue));
         require(registry.venues.length < AYC_MAX_VENUES, Errors.AYC__VenueLimitReached(AYC_MAX_VENUES));
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
         require(params.maxGainBps <= 10_000, Errors.AYC__GainCeilingOutOfRange(params.maxGainBps));
@@ -241,7 +253,9 @@ library AycLib {
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
     /// order. The venue's watermark is zero here, so a later relisting starts with none. Whatever the
     /// venue still holds is swept to the core after the removal. A sweep that fails with revert data does not stop
-    /// the delisting, and the sweep is asked only when the gas left covers the venue's write cap
+    /// the delisting, and the sweep is asked only when the gas left covers the venue's write cap.
+    /// A closed venue that answers zero keeps its row's basis through the delisting: it is retired, nothing is
+    /// swept, its shares stay in the adapter, and the address is never listed again
     function delistAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -253,11 +267,19 @@ library AycLib {
         require(answered, Errors.AYC__UnreadableVenue(venue));
         uint256 principal = BaseAYCAdapter(venue).principal{gas: registry.params[venue].readGas}();
         uint256 watermark = marked[venue];
+        // A basis blocks the delisting unless the venue is closed and reads zero. Then at most the rounding reserve
+        // of unbooked loss may remain, which the reserve already covers, and the row retires with the basis.
+        bool retiring = principal != 0;
         require(
-            principal == 0 && watermark == 0 && live == 0, Errors.AYC__VenueNotEmpty(venue, principal, watermark, live)
+            live == 0 && (retiring ? registry.closed[venue] && watermark <= registry.roundingReserve : watermark == 0),
+            Errors.AYC__VenueNotEmpty(venue, principal, watermark, live)
         );
         // The row is deleted below, so the cap the sweep is held to is read first.
         uint256 sweepGas = registry.params[venue].writeGas;
+        if (retiring) {
+            _aycStore().retired[venue] = true;
+            delete marked[venue];
+        }
 
         if (registry.roundingCovered[venue]) {
             registry.roundingLiability -= registry.roundingBound[venue];
@@ -277,6 +299,11 @@ library AycLib {
         }
         registry.venues.pop();
         emit IAYCRegistry.AdapterDelisted(venue);
+        // No sweep: the adapter's value reads zero, and a sweep is refused while the adapter still has a basis.
+        if (retiring) {
+            emit IAYCRegistry.AdapterRetired(venue, principal);
+            return;
+        }
 
         // The sweep lands as idle USDC with no basis and no watermark, so it renews no gain allowance.
         IERC20 usdc = _usdc();
@@ -494,7 +521,9 @@ library AycLib {
 
     /// @dev A successful pull moves the watermark by the value consumed. A remaining watermark
     /// records an unmarked loss even if the venue is empty; the next mark settles it. Paid value
-    /// above the old watermark is carried until the mark can credit live currencies.
+    /// above the old watermark is carried until the mark can credit live currencies. So is a payment above the value
+    /// the venue's valuation fell by, beyond the friction a pull may show: the venue recognised that gain inside
+    /// the withdrawal, so the watermark never sees it. A pull that empties the venue leaves nothing to carry
     function _settlePull(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -506,7 +535,9 @@ library AycLib {
         marked[venue] = consumed >= prior ? 0 : prior - consumed;
         if (registry.params[venue].exposureCap == 0) return;
         uint256 paidFromValue = Math.min(consumed, pull);
-        if (paidFromValue > prior) registry.pendingGain += paidFromValue - prior;
+        uint256 gain = paidFromValue > prior ? paidFromValue - prior : 0;
+        if (pull > consumed && pull - consumed > AYC_WITHDRAW_FRICTION_MAX) gain += pull - consumed;
+        if (gain != 0) registry.pendingGain += gain;
     }
 
     /// @dev Warns while a trusted venue's price age is at least 70% of maxAge. The caller passes
@@ -783,6 +814,13 @@ library AycLib {
             address venue = registry.venues[i];
             (uint256 live,) = read(registry, marked, venue);
             total += live;
+        }
+    }
+
+    function _aycStore() private pure returns (AycStorage storage $) {
+        bytes32 location = AYC_STORAGE_LOCATION;
+        assembly {
+            $.slot := location
         }
     }
 

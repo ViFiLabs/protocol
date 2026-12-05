@@ -12,7 +12,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
-import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -27,6 +27,7 @@ import {
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {MintLib} from "src/lib/MintLib.sol";
@@ -44,7 +45,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
-import {ORACLE_ACTIVATION_DELAY} from "src/oracle/OracleGateStorage.sol";
+import {ORACLE_ACTIVATION_DELAY, ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -372,8 +373,8 @@ library Deploy {
     /// cannot tell them apart -- they are the same type. Named fields make a swap a build error at
     /// the literal instead of a bound nobody notices until a currency is refused.
     /// @dev `theta_min` ITSELF IS NOT HERE. It is per-VFE and lives in the currency's own file
-    /// beside `gamma`: theta is not scale-invariant, so the floor has to be chosen against one
-    /// currency's growth dynamics (`core-maths.md:540`).
+    /// beside `gamma`: it is the currency's first floor, a fraction of its genesis invariant, which
+    /// the Curator can later move inside this band with `setThetaMin`.
     struct TerminationBounds {
         uint256 thetaMinFloor;
         uint256 thetaMinCeiling;
@@ -382,9 +383,7 @@ library Deploy {
         uint256 graceWindowCeiling;
     }
 
-    /// @notice Reads that block. PROVISIONAL values, recorded as provisional in the file itself:
-    /// the theta floor's band and the cure window are unratified addenda awaiting the contracts
-    /// sitting (`core-maths.md:540`, `overview:534`).
+    /// @notice Reads that block: the band a theta floor must sit inside and the grace window.
     /// @dev Unguarded here for `resolveMaxGamma`'s reason: `MetaVifi`'s constructor refuses a
     /// non-range and a window outside it by name, and forge runs that constructor in simulation
     /// before broadcasting.
@@ -440,12 +439,9 @@ library Deploy {
         p.premium = _tolerantUint(toml, string.concat(chain, ".premium"));
         p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
         p.gamma = _tolerantUint(toml, ".currency.fee.gamma");
-        // PER-VFE, BESIDE `gamma`, BECAUSE THETA IS NOT SCALE-INVARIANT. Canon: genesis sits at
-        // `theta = 1` by construction, one reference-scale expansion already takes it to about 0.16,
-        // and the floor "must be chosen against growth dynamics -- small, single-digit-percent scale
-        // -- never against the genesis reading of 1" (`core-maths.md:540`). Growth dynamics belong
-        // to one currency, so the number does too. `MetaVifi.registerCurrency` refuses one outside
-        // `[termination]`'s band by name.
+        // Per currency, beside `gamma`: the first value of a floor the Curator can move later. It is a
+        // WAD fraction of the genesis invariant of the currency's ssAMM pool, 10% by default.
+        // `MetaVifi.registerCurrency` refuses one outside `[termination]`'s band by name.
         p.thetaMin = _tolerantUint(toml, ".currency.theta_min");
         p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
         p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
@@ -479,14 +475,15 @@ library Deploy {
     /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
     /// not a registration parameter: the mine needs it before the hook exists.
     /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
-    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) -- but only
+    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) and above the
+    /// 90-day ceiling (`Factory__CommitmentLockTooLong`) -- but only
     /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
     /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
     /// A missing or misspelled key parses to zero, which is exactly the value that would otherwise
     /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
     function resolveCommitmentLock(string memory toml) internal pure returns (uint256 v) {
         v = _tolerantUint(toml, ".currency.ssamm.commitment_lock");
-        require(v >= SSAMM_MIN_COMMITMENT_LOCK, "commitment_lock");
+        require(v >= SSAMM_MIN_COMMITMENT_LOCK && v <= SSAMM_MAX_COMMITMENT_LOCK, "commitment_lock");
     }
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
@@ -1182,6 +1179,21 @@ library Deploy {
         });
     }
 
+    /// @notice The Curator's move of one live currency's theta floor, as one call for one Safe transaction.
+    /// @dev The floor is a WAD fraction of the currency's genesis invariant and must sit inside the core's band
+    /// (`[termination]` `theta_min_floor` to `theta_min_ceiling`). The core refuses an unknown or terminated
+    /// currency and a floor outside the band, so the proposal simulates the call first.
+    function setThetaMinCall(MetaVifi meta, bytes32 id, uint256 thetaMin)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(meta), value: 0, data: abi.encodeCall(ITerminator.setThetaMin, (id, thetaMin))
+        });
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -1396,6 +1408,8 @@ library Deploy {
     function resolveZkOracle(string memory toml) internal view returns (ZkOracleParams memory p) {
         p.currencyId = _currencyId(toml);
         p.genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
+        // The gate refuses a genesis rate outside these bounds at registration, so refuse it before broadcast.
+        require(p.genesisRate > ORACLE_RATE_FLOOR && p.genesisRate < ORACLE_RATE_CEILING, "genesis_rate range");
         p.guard = DataTypes.OracleGuardParams({
             bandBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.band_bps")),
             moveBudgetBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.move_budget_bps")),

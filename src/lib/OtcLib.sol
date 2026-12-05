@@ -67,8 +67,12 @@ library OtcLib {
     uint256 private constant QUADRATIC_TWO = 2;
 
     /// @dev The most times a clipped fill is re-measured against the exact booking maths before the desk gives
-    /// the fill up. The closed-form size sits under the edge in every state tried, so the passes are a safety net
+    /// the fill up. The closed-form size sits under the edge in every state tried, so the passes are a safety net.
+    /// The reverse top-edge search has no closed form and measures at most this many fills
     uint256 private constant REFINE_PASSES = 8;
+
+    /// @dev What the top-edge search divides the far end's excess by after each step that moves the near end
+    int256 private constant CHORD_EXCESS_DIVISOR = 2;
 
     // A linked library has no storage base to hold its state, so the namespaced struct sits here.
     /// @custom:storage-location erc7201:vifi.storage.OtcLib
@@ -154,7 +158,7 @@ library OtcLib {
         uint256 yF; // its vpAMM virtual fiat reserve, WAD
         uint256 pRate; // its protocol rate, WAD
         uint256 eBase; // the exit value of its circulating fiat without the desk's net sale, WAD
-        int256 hi; // the highest effect a forward fill may leave, USDC 6 dp
+        int256 hi; // the highest effect a fill may leave, USDC 6 dp
         int256 lo; // the lowest effect a reverse fill may leave, USDC 6 dp
     }
 
@@ -641,7 +645,7 @@ library OtcLib {
 
     /// @dev The currency's effect after a reverse fill of filled fiat at price p. A reverse fill pays the gross
     /// out of the hub and takes the fiat out of circulation
-    function _afterReverse(Standing memory s, uint256 p, uint256 filled) private pure returns (bool ok, int256 d) {
+    function _afterReverse(Standing memory s, uint256 p, uint256 filled) internal pure returns (bool ok, int256 d) {
         if (filled > s.circ) return (false, 0);
         uint256 gross = Math.mulDiv(filled, 1e18, p) / USDC_TO_WAD;
         uint256 eAfter;
@@ -673,12 +677,13 @@ library OtcLib {
         return 0;
     }
 
-    /// @dev The largest reverse fill, at most filled0 fiat, that leaves the effect at or above the band's
-    /// bottom. Zero when none can be sized
-    function _clipReverse(Standing memory s, uint256 p, uint256 filled0) private pure returns (uint256 filled) {
+    /// @dev The largest reverse fill, at most filled0 fiat, that leaves the effect inside the band, at or above
+    /// its bottom and at or below its top. Zero when none can be sized
+    function _clipReverse(Standing memory s, uint256 p, uint256 filled0) internal pure returns (uint256 filled) {
         if (filled0 == 0) return 0;
         (bool ok, int256 d) = _afterReverse(s, p, filled0);
         if (!ok) return 0;
+        if (d > s.hi) return _topReverse(s, p, filled0, d);
         if (d >= s.lo) return filled0;
         filled = _closedReverse(s, p, filled0);
         for (uint256 k = 0; k < REFINE_PASSES; k++) {
@@ -689,6 +694,43 @@ library OtcLib {
             filled -= _cut(filled, s.lo - d, s.effect - d);
         }
         return 0;
+    }
+
+    /// @dev The largest reverse fill under fHigh whose effect is measured at or below the band's top, for a fill
+    /// fHigh that leaves the effect at dHigh, above it. The effect is convex in the fill and starts at or below the
+    /// top, so the chord from a fill at or below the top to one above it meets the top at or before the fill that
+    /// does. Each step measures the chord's meeting point with the exact booking maths and keeps it only when the
+    /// measurement is inside the band; the meeting point rounds down. Where the chord cannot move off the near end,
+    /// as when the effect sits on the top, the middle of the bracket is measured instead. Each step that moves the
+    /// near end halves the excess at the far end, so the bracket closes from both sides. Zero when no step lands
+    /// inside the band
+    function _topReverse(Standing memory s, uint256 p, uint256 fHigh, int256 dHigh)
+        private
+        pure
+        returns (uint256 best)
+    {
+        uint256 fLow = 0;
+        int256 dLow = s.effect;
+        int256 excess = dHigh - s.hi;
+        for (uint256 k = 0; k < REFINE_PASSES; k++) {
+            uint256 room = SafeCast.toUint256(s.hi - dLow);
+            uint256 f = fLow + Math.mulDiv(fHigh - fLow, room, room + SafeCast.toUint256(excess));
+            // with no room at the near end the chord stays on it, while a fill past the effect's dip can be in band
+            if (f <= fLow) f = fLow + (fHigh - fLow) / 2;
+            if (f <= fLow) break;
+            (, int256 d) = _afterReverse(s, p, f);
+            if (d <= s.hi) {
+                if (d >= s.lo) best = f;
+                fLow = f;
+                dLow = d;
+                // the far end stays put, so its excess is cut to bring the next meeting point closer to the top
+                int256 halved = excess / CHORD_EXCESS_DIVISOR;
+                excess = halved == 0 ? int256(1) : halved;
+            } else {
+                fHigh = f;
+                excess = d - s.hi;
+            }
+        }
     }
 
     /// @dev How much to take off a fill x that overshot the band by excess, when the effect moved by moved over

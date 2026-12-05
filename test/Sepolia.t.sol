@@ -75,9 +75,12 @@ contract SepoliaDeploymentTest is Test {
     function _rhoAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
         DataTypes.Currency memory c = core.currency(ccy);
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), PoolIdLibrary.toId(c.vpammKey));
+        if (c.ftIsCurrency0) {
+            // the reciprocal of the price, from the sqrt price directly, rounded up
+            return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
+        }
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
-        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+        return Math.mulDiv(priceX96, 1e18, 1 << 96);
     }
 
     uint256 internal constant RR_MAX = 1.5e18;
@@ -85,11 +88,11 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal constant DEFEND_WINDOW = 1 days; // canon's defend window, and its compiled floor
     uint256 internal constant DEFEND_CAP_BPS = 2_500;
 
-    /// @dev The committed `[termination]` figures, PROVISIONAL while the addenda await the
-    /// contracts sitting -- this suite deploys what `config.toml` deploys.
-    uint256 internal constant THETA_MIN = 0.05e18;
+    /// @dev The committed `[termination]` figures and the currency configs' default floor -- this suite
+    /// deploys what `config.toml` deploys.
+    uint256 internal constant THETA_MIN = 0.1e18;
     uint256 internal constant THETA_MIN_FLOOR = 0.01e18;
-    uint256 internal constant THETA_MIN_CEILING = 0.1e18;
+    uint256 internal constant THETA_MIN_CEILING = 0.5e18;
     uint256 internal constant GRACE_WINDOW = 7 days;
     uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
     uint256 internal constant GRACE_WINDOW_CEILING = 30 days; // canon's 25%, and its compiled ceiling

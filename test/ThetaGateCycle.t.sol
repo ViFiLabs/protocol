@@ -14,9 +14,12 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @notice Pins an accepted state: a holder cycling one thin currency's theta keeps the vault's gate shut
-/// with no termination due, so `deposit`, `mint` and `fulfillEpoch` are refused (liveness loss only).
-/// Governance ends it by terminating that currency. These tests pass on purpose
+/// @notice Pins an accepted state, now reachable by a Guarantor and by nobody else: a Guarantor cycling one thin
+/// currency's theta, withdrawing most of the book and putting it back, keeps the vault's gate shut with no
+/// termination due, so `deposit`, `mint` and `fulfillEpoch` are refused (liveness loss only). Each dip needs a
+/// withdrawal that has served its cooldown, so the cycle is rate-limited by the Guarantors' commitment lock.
+/// Governance ends it by terminating that currency. An outsider holding fiat, expanding and contracting through
+/// VARQ or swapping in the ssAMM, moves no theta and cannot shut the gate. These tests pass on purpose
 contract ThetaGateCycleTest is ForkFixture {
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 100_000e6;
@@ -25,16 +28,20 @@ contract ThetaGateCycleTest is ForkFixture {
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant GAMMA_20BPS = 0.002e18;
 
-    /// @dev The actor's USDC: enough circulating FT to take theta under the 5% floor
-    uint256 internal constant DIP_IN = 1_000_000e6;
+    /// @dev The outsider's USDC, enough to expand a multiple of the whole book
+    uint256 internal constant OUTSIDER_IN = 1_000_000e6;
     /// @dev A trade far too small to move theta, used to show VARQ stays open under the gate
     uint256 internal constant SMALL_TRADE = 1_000e6;
+
+    /// @dev The share of its book the Guarantor takes out in a dip, bps. The book left is 5%, under the 10% floor
+    uint256 internal constant DIP_BPS = 9_500;
 
     /// @dev Timeline, seconds, with a 7-day grace window (604,800 s, half = 302,400 s).
     /// The first stretch below ends one hour short of the window, so the saved total is 601,200
     uint256 internal constant FIRST_BELOW = 7 days - 1 hours;
     /// @dev A stretch above runs the saved total down by ceil(594,000 / 2) = 297,000 to 304,200,
-    /// still at or above half the window, so the record alone holds the gate
+    /// still at or above half the window, so the record alone holds the gate. It is also longer than the
+    /// one-day cooldown the next withdrawal has to serve
     uint256 internal constant ABOVE = 7 days - 3 hours;
     /// @dev A later stretch below adds 297,000 and takes the total back to 601,200, under the window
     uint256 internal constant REPEAT_BELOW = 297_000;
@@ -47,12 +54,17 @@ contract ThetaGateCycleTest is ForkFixture {
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
-    TestSwapper internal router; // the actor's wallet and router
+    TestSwapper internal router; // the outsider's wallet and router
+    ssAMMHook internal hook;
     bytes32 internal id;
     uint64 internal eligible;
+    /// @dev What the Guarantor's last withdrawal paid out, which it puts back to lift theta
+    uint256 internal heldFt;
+    uint256 internal heldFiat;
 
     function setUp() public override {
         super.setUp();
+        hookTau = 1 days;
         meta = _deployGovernedCore(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
@@ -75,16 +87,18 @@ contract ThetaGateCycleTest is ForkFixture {
         vault.setFees(25, 25, 0, 0);
 
         id = _createCurrency("NGN", GAMMA_20BPS);
-        clock = block.timestamp;
-        blk = block.number;
+        hook = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
+        // The Guarantor's first withdrawal is requested now and has served its cooldown when the test starts.
+        _requestDip();
+        _warpTo(vm.getBlockTimestamp() + 1 days);
         assertFalse(meta.terminationPending(), "setup: the gate is open before the actor acts");
     }
 
-    /// @notice The actor dips, lifts before the window, and re-dips while the saved record still holds
+    /// @notice The Guarantor dips, lifts before the window, and re-dips while the saved record still holds
     /// the gate. The gate stays shut for more than five grace windows, theta sits above the floor for
     /// two thirds of that time, and the permissionless door never closes the currency. A redemption
     /// request and a VARQ trade still work under the gate
-    function test_terminationPending_staysShutWhileThetaIsCycled() public {
+    function test_terminationPending_staysShutWhileAGuarantorCyclesTheBook() public {
         uint256 start = clock;
         _dip();
         _queueRedemption();
@@ -106,10 +120,34 @@ contract ThetaGateCycleTest is ForkFixture {
         vm.prank(lp);
         assertGt(vault.requestRedeem(shares, lp, lp), 0, "a redemption request was refused under the gate");
 
+        fundUSDC(address(router), SMALL_TRADE);
         uint256 ftOut = router.expansion(id, SMALL_TRADE, address(router));
         assertGt(ftOut, 0, "VARQ expansion was refused under the gate");
         assertGt(router.contraction(id, ftOut, address(router)), 0, "VARQ contraction was refused under the gate");
         assertTrue(meta.terminationPending(), "the gate opened on a small VARQ round trip");
+    }
+
+    /// @notice Each dip of the cycle needed a withdrawal that had served the cooldown, so no two dips are closer
+    /// than the commitment lock. A request made when the book is put back cannot pay out a second earlier
+    function test_cycle_isRateLimitedByTheCommitmentLock() public {
+        _dip();
+        _queueRedemption();
+        _hold(FIRST_BELOW, true);
+        _lift();
+
+        uint256 liftedAt = clock;
+        // The request made at the lift matures one lock later and not before.
+        vm.expectRevert();
+        vm.prank(issuer);
+        keeper.removeLiquidity(id, 0, 0);
+        _warpBy(1 days - 1);
+        vm.expectRevert();
+        vm.prank(issuer);
+        keeper.removeLiquidity(id, 0, 0);
+        _warpBy(1);
+        assertEq(clock, liftedAt + 1 days, "the lock has run");
+        _dip();
+        assertLt(meta.theta(id), THETA_MIN, "the next dip landed only once the lock had served");
     }
 
     /// @notice Control: the same first dip and lift with no re-dip. The record runs under half the
@@ -131,6 +169,27 @@ contract ThetaGateCycleTest is ForkFixture {
         (,,, uint256 price,,) = vault.epochAt(1);
         assertGt(price, 0, "control: the queued epoch was not priced once the gate reopened");
         assertFalse(meta.currency(id).terminated, "control: the currency was terminated");
+    }
+
+    /// @notice An outsider cannot cycle: a million dollars expanded into vFiat and contracted back, and the
+    /// vFiat sold through the ssAMM and bought back, move no theta and leave the gate open throughout. This is
+    /// the lever the old rule gave every holder, and it is gone
+    function test_terminationPending_anOutsiderCannotShutTheGate() public {
+        uint256 thetaBefore = meta.theta(id);
+        fundUSDC(address(router), OUTSIDER_IN);
+        uint256 ftOut = router.expansion(id, OUTSIDER_IN, address(router));
+        assertEq(meta.theta(id), thetaBefore, "an expansion moves no theta");
+        assertFalse(meta.terminationPending(), "and the gate is open with the fiat outstanding");
+        assertEq(vault.maxDeposit(makeAddr("depositor")) > 0, true, "a deposit could land");
+
+        router.contraction(id, ftOut, address(router));
+        assertEq(meta.theta(id), thetaBefore, "a contraction moves none");
+        assertFalse(meta.terminationPending(), "and the gate stays open");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "no breach was ever opened");
+
+        vm.warp(vm.getBlockTimestamp() + GRACE_WINDOW + 1);
+        (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Sound), "a window later the door finds it sound");
     }
 
     /// @notice A Guardian co-sign and a Curator `declareTermination` close the cycled currency, which
@@ -166,7 +225,7 @@ contract ThetaGateCycleTest is ForkFixture {
 
     function _createCurrency(string memory name, uint256 gamma) internal returns (bytes32) {
         address rateSource = _gateFor(name);
-        ssAMMHook hook = _deployHookFor(SSAMM_A);
+        ssAMMHook h = _deployHookFor(SSAMM_A);
         return _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: name,
@@ -181,7 +240,7 @@ contract ThetaGateCycleTest is ForkFixture {
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: 0,
-                ssammHook: address(hook),
+                ssammHook: address(h),
                 varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
@@ -199,25 +258,33 @@ contract ThetaGateCycleTest is ForkFixture {
         }
     }
 
-    /// @dev The actor expands its whole USDC balance and holds the FT, taking theta under the floor
+    /// @dev The Guarantor asks to withdraw most of its book. The withdrawal pays out once the cooldown has run
+    function _requestDip() internal {
+        uint256 shares = hook.shares(issuer) * DIP_BPS / 10_000;
+        vm.prank(issuer);
+        keeper.requestRemoveLiquidity(id, shares);
+    }
+
+    /// @dev The Guarantor's matured withdrawal pays out, taking theta under the floor
     function _dip() internal {
-        uint256 bal = IERC20(Addresses.USDC).balanceOf(address(router));
-        if (bal == 0) {
-            fundUSDC(address(router), DIP_IN);
-            bal = DIP_IN;
-        }
-        router.expansion(id, bal, address(router));
+        vm.prank(issuer);
+        (heldFt, heldFiat) = keeper.removeLiquidity(id, 0, 0);
         assertLt(meta.theta(id), THETA_MIN, "the dip did not take theta under the floor");
         assertTrue(meta.terminationPending(), "the dip did not shut the gate");
         assertEq(vault.maxDeposit(makeAddr("depositor")), 0, "a deposit could land during the dip");
     }
 
-    /// @dev The actor contracts all of its FT back to USDC, lifting theta over the floor
+    /// @dev The Guarantor puts the tokens back, lifting theta over the floor, and asks to withdraw the same share
+    /// again, which is what the next dip waits on
     function _lift() internal {
-        uint256 ft = IERC20(address(meta.currency(id).ft)).balanceOf(address(router));
-        router.contraction(id, ft, address(router));
+        vm.startPrank(issuer);
+        IERC20(address(meta.currency(id).ft)).approve(address(keeper), heldFt);
+        IERC20(Addresses.CNGN).approve(address(keeper), heldFiat);
+        keeper.addLiquidity(id, heldFt, heldFiat, 1);
+        vm.stopPrank();
         assertGe(meta.theta(id), THETA_MIN, "the lift did not restore theta above the floor");
         assertTrue(meta.terminationPending(), "the saved record did not hold the gate after the lift");
+        _requestDip();
     }
 
     /// @dev A holder queues half its shares; requests stay open under the gate
@@ -228,11 +295,15 @@ contract ThetaGateCycleTest is ForkFixture {
         (, eligible,,,,) = vault.epochAt(1);
     }
 
-    function _warpBy(uint256 dt) internal {
-        clock += dt;
+    function _warpTo(uint256 t) internal {
+        clock = t;
         vm.warp(clock);
-        blk += 1;
+        blk = vm.getBlockNumber() + 1;
         vm.roll(blk);
+    }
+
+    function _warpBy(uint256 dt) internal {
+        _warpTo(clock + dt);
     }
 
     /// @dev Advances `duration` in three steps: one hour in, the midpoint and the end of the phase.

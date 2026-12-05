@@ -23,6 +23,10 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 // reports about itself.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
+// Ceiling on the ssAMM commitment lock, in seconds. ViFiFactory and Deploy.resolveCommitmentLock refuse a
+// lock above it. A lock near type(uint256).max overflows the unlock time a withdrawal request computes.
+uint256 constant SSAMM_MAX_COMMITMENT_LOCK = 90 days;
+
 // Shares locked at address(0) on the pool's first deposit, like UniswapV2's MINIMUM_LIQUIDITY. It keeps
 // totalShares from returning to zero, which would let the next deposit re-initialize the pool. CoreLib
 // subtracts it to count the shares Guarantors hold.
@@ -140,8 +144,8 @@ contract ssAMMHook is BaseCustomCurve {
     uint256 public totalPending;
 
     /// @dev BaseHook first checks that this address encodes getHookPermissions, so ZeroAmplification can
-    /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock below
-    /// SSAMM_MIN_COMMITMENT_LOCK at registration.
+    /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
+    /// SSAMM_MIN_COMMITMENT_LOCK and SSAMM_MAX_COMMITMENT_LOCK at registration.
     constructor(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
         if (_a == 0) revert ZeroAmplification();
         amplification = _a;
@@ -532,9 +536,10 @@ contract ssAMMHook is BaseCustomCurve {
     /// swapper's slippage protection must come from the router's minimum output.
     /// @dev An exact input too small to price settles with zero output rather than reverting, so the
     /// router's minimum output is the swapper's guard. An exact output too small to charge for is refused.
-    /// @dev A trade the curve cannot price reverts with ssAMMMath's own error, DidNotConverge or
-    /// OutOfDomain, inside v4's WrappedError. The hook itself refuses an empty pool, a trade that would
-    /// empty a leg, an amount above v4's int128 settlement, and a swap on a terminated currency.
+    /// @dev A trade the curve cannot price, or that would leave reserves whose invariant cannot be solved,
+    /// reverts with ssAMMMath's own error, DidNotConverge or OutOfDomain, inside v4's WrappedError. The hook
+    /// itself refuses an empty pool, a trade that would empty a leg, an amount above v4's int128 settlement,
+    /// and a swap on a terminated currency.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
@@ -548,7 +553,10 @@ contract ssAMMHook is BaseCustomCurve {
         // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
         uint128 newOut = uint128(rOut - amountOut);
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
-        // The core's theta reads this pool's rwaFiat reserve, so the core re-measures it after every swap.
+        // The core's theta solves D on the stored reserves in key order first, so a swap whose stored state that
+        // solve cannot settle reverts here.
+        ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
+        // The core's theta reads this pool's invariant, so the core re-measures it after every swap.
         IThetaSync(core).syncTheta(currencyId);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;

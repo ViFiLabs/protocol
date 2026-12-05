@@ -12,6 +12,9 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
 /// @notice Differential suite for the read lens: every getter is asserted
 /// against the core's own answer for the same quantity, over a real genesis
@@ -182,6 +185,45 @@ contract ViFiLensTest is ForkFixture {
         assertEq(lens.rr(ccy), _rr(metaVifi, ccy), "rr");
         assertFalse(lens.isPausedGlobal(), "the singleton is not stopped");
         assertFalse(lens.isPaused(ccy), "and neither is the VFE");
+    }
+
+    /// @dev Writes the sqrt price of the currency's vpAMM pool, leaving the rest of the pool's first word alone.
+    function _setSqrtPrice(uint160 sqrtPriceX96) internal {
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
+        bytes32 slot = StateLibrary._getPoolStateSlot(PoolIdLibrary.toId(c.vpammKey));
+        uint256 word = uint256(vm.load(Addresses.POOL_MANAGER, slot));
+        vm.store(Addresses.POOL_MANAGER, slot, bytes32((word >> 160 << 160) | sqrtPriceX96));
+    }
+
+    /// @dev Answers the registry read with the entry's token order set to `ftIsCurrency0`. The lens takes the
+    /// order and the pool price from those two reads only, so this puts both orders on the one pool.
+    function _withTokenOrder(bool ftIsCurrency0) internal {
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
+        c.ftIsCurrency0 = ftIsCurrency0;
+        vm.mockCall(address(metaVifi), abi.encodeCall(metaVifi.currency, (ccy)), abi.encode(c));
+    }
+
+    /// @dev At the pool's lowest sqrt price the price is under one WAD quantum. With the fiat token first the
+    /// lens reads the reciprocal from the sqrt price and so answers a number, where the floored price used to be a
+    /// zero divisor; with it second the lens reads the floored price and answers zero. The values are fixed
+    /// literals, so the test does not restate the formula.
+    function test_rho_atTheLowestSqrtPriceIsNeverAZeroDivision_ftFirst() public {
+        _setSqrtPrice(TickMath.MIN_SQRT_PRICE);
+        _withTokenOrder(true);
+        uint256 expected = 340_256_786_698_763_678_858_396_856_460_488_307_819_979_090_561_464_864_776;
+
+        assertEq(lens.rho(ccy), expected, "rho");
+        assertEq(lens.dMark(ccy), lens.pR(ccy) + expected, "dMark");
+        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy) + expected, "otcDesk reads the same street price");
+    }
+
+    function test_rho_atTheLowestSqrtPriceIsZeroWhenTheFiatTokenIsSecond() public {
+        _setSqrtPrice(TickMath.MIN_SQRT_PRICE);
+        _withTokenOrder(false);
+
+        assertEq(lens.rho(ccy), 0, "rho");
+        assertEq(lens.dMark(ccy), lens.pR(ccy), "dMark");
+        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy), "otcDesk reads the same street price");
     }
 
     /// @dev A closed currency, through canon's governance door: a Guardian co-sign on record, then

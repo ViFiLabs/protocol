@@ -9,6 +9,11 @@ import {OracleZk} from "src/oracle/OracleZk.sol";
 /// @dev The gate's activation delay, declared once here so deploy scripts can read it as well.
 uint64 constant ORACLE_ACTIVATION_DELAY = 1 hours;
 
+/// @dev The admitted rate range, fiat per USD in WAD, both bounds exclusive. Declared once here so deploy
+/// scripts can read it as well.
+uint256 constant ORACLE_RATE_FLOOR = 1e18;
+uint256 constant ORACLE_RATE_CEILING = 100_000e18;
+
 abstract contract OracleGateStorage is IOracleGate {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Constant Variables                    */
@@ -35,6 +40,11 @@ abstract contract OracleGateStorage is IOracleGate {
 
     /// @notice How long an accepted print waits before the gate serves it as the live rate
     uint64 public constant ACTIVATION_DELAY = ORACLE_ACTIVATION_DELAY;
+
+    /// @notice The rates the gate admits, fiat per USD in WAD. Both bounds are exclusive: a rate must lie
+    /// strictly between them
+    uint256 public constant RATE_FLOOR = ORACLE_RATE_FLOOR;
+    uint256 public constant RATE_CEILING = ORACLE_RATE_CEILING;
 
     uint256 internal constant BPS = 10_000;
 

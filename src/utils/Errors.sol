@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 library Errors {
     error Vault__InvalidController(address controller);
+    error Vault__ReceiverIsVault(address receiver);
     error Vault__LossNotMarked();
     error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
     error Vault__TerminationPending();
@@ -55,6 +56,7 @@ library Errors {
     error AYC__NoRaiseRoom(uint256 required, uint256 limit);
     error AYC__VenueLimitReached(uint256 limit);
     error AYC__SweepFailedSilently(address venue);
+    error AYC__VenueRetired(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();
@@ -67,6 +69,7 @@ library Errors {
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
+    error Factory__CommitmentLockTooLong(uint256 commitmentLock);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */
@@ -88,6 +91,7 @@ library Errors {
     error OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId);
     error OracleGate__CurrencyNotRegistered(bytes32 currencyId);
     error OracleGate__BadGenesisRate();
+    error OracleGate__ResetPrintOutsideAdmittedRates(uint256 printRate);
     error OracleGate__BandOutOfRange();
     error OracleGate__MoveBudgetOutOfRange();
     error OracleGate__TauOOutOfRange();
