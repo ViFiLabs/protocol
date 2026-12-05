@@ -2,9 +2,9 @@
 
 **For:** signers on the Guardian Safe.
 **You need:** a browser, your hardware wallet, and the details of the scheduled action from the block explorer. You do not need an engineer.
-**Checked against:** `main` at `47de00c2`, Base Sepolia.
+**Checked against:** `main` at `9955d46`, Base Sepolia.
 
-The Curator's actions are delayed: the Curator Safe schedules an action, waits, and then executes it. Between the two, the Guardian can cancel it. This is the Guardian's only way to stop a Curator action. A pause does not stop one.
+The Curator's actions are delayed: the Curator Safe schedules an action, waits, and then executes it. Between the two, the Guardian can cancel it. This is the Guardian's way to stop a scheduled Curator action. A pause does not replace it: a pause leaves the Curator's parameter calls running.
 
 ## Quick reference
 
@@ -12,9 +12,10 @@ The Curator's actions are delayed: the Curator Safe schedules an action, waits, 
 |---|---|
 | Who decides | The Guardian signers, by signing. Any one of them can propose a cancel and queue it; it runs once the Guardian Safe's threshold of signers have signed. |
 | Contract and function | `VifiGovernance`, `cancel(caller, target, data)` |
-| What you can cancel | A Curator action that has been scheduled and not yet executed. |
-| What you cannot cancel | Anything the Admin, the Owner, the Allocator or the Guardian does: those act at once, with nothing scheduled. An action already executed. |
-| Deadline | The action's scheduled time. After that, the Curator Safe can execute it at any moment, for up to 1 day (86,400 seconds), after which it expires. Cancel well before the scheduled time. |
+| What you can cancel | A call that a Curator Safe has scheduled and not yet executed, to a function the Curator role holds. The Guardian is also the guardian of the Allocator role, so it can cancel a call an Allocator scheduled. The Allocator has no delay at genesis, so it schedules nothing. |
+| What you cannot cancel | Anything the Admin, the Owner, the Allocator or the Guardian does: those act at once, with nothing scheduled. A Curator's `declareTermination` and its `deployHubToHeadroom` above the Allocator's cap also act at once. For a termination, the Guardian's control is the co-sign: do not co-sign. An action already executed. |
+| Deadline | The action's scheduled time. After that, the Curator Safe can execute it at any moment until the execution window ends. The window is `VifiGovernance.expiration()`: 1 day (86,400 seconds) in `config.toml`, and at most 7 days. After that the action expires. Cancel well before the scheduled time. |
+| Other canceller | The Admin Safe can also cancel any scheduled call. The Curator Safe can cancel its own. |
 | Base Sepolia | The Curator delay is 0, so nothing is ever scheduled and nothing can be cancelled. This page is for chains with a Curator delay, such as mainnet. |
 
 ## When to use
@@ -35,6 +36,7 @@ You need three values from the scheduling: the **caller**, the **target** and th
 1. On the block explorer ([Base Sepolia](https://sepolia.basescan.org)), open `VifiGovernance` at the address in the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0xDe7f8FE400bb7D6A1B853C866acC02b4cfc571B6`), and go to its **Events** or **Logs** tab.
 2. Find the `OperationScheduled` event for the action. It holds:
    - `operationId`: the action's id,
+   - `nonce`: how many times this same call has been scheduled,
    - `schedule`: the earliest time it can execute, in seconds since 1970 (UTC),
    - `caller`: the Safe that scheduled it. It must be the Curator Safe,
    - `target`: the contract the action changes,
@@ -66,11 +68,11 @@ Then sign. The last signer executes.
 
 ## Step 4: Confirm it took effect
 
-1. On the explorer, the transaction shows **Success**, and an `OperationCanceled` event from `VifiGovernance` with the action's `operationId`.
+1. On the explorer, the transaction shows **Success**, and an `OperationCanceled` event from `VifiGovernance` with the action's `operationId` and `nonce`.
 2. `getSchedule` with the `operationId` returns 0.
 3. Post the transaction hash in the channel, and tell the Curator's signers that the action was cancelled and why.
 
-If the cancel reverts with `AccessManagerNotScheduled`, the action is no longer pending: it executed, was already cancelled, or expired. Check which on the explorer. If it executed, follow the runbook for what it changed, and escalate.
+If the cancel reverts with `AccessManagerNotScheduled`, the action is no longer pending: it executed, or it was already cancelled. Check which on the explorer. If it executed, follow the runbook for what it changed, and escalate. An action that only expired does not revert the cancel: the cancel clears its record, and `getSchedule` already reads 0 for it.
 
 ## After cancelling
 
