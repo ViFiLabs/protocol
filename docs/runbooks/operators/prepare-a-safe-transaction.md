@@ -2,7 +2,7 @@
 
 **For:** proposers, the engineers who build every ViFi Safe transaction. A signer who builds their own follows this page too, at their own risk.
 **You need:** a checkout of this repository, Foundry at the version `buildspecs/` pins, an RPC for the chain, and proposer or owner access to the Safe in Safe{Wallet}.
-**Checked against:** `main` at `47de00c2`, Base Sepolia.
+**Checked against:** `main` at `9955d46`, Base Sepolia.
 
 The signers' side of every transaction is [How to check and sign a ViFi Safe transaction](../signers/how-to-sign.md). Your job is to hand them a transaction they can check against a request, with nothing left for them to work out.
 
@@ -13,7 +13,7 @@ The signers' side of every transaction is [How to check and sign a ViFi Safe tra
 | What you produce | A transaction queued in the right Safe, and one request message in the signers' channel that matches it exactly. |
 | What you never do | Sign for the signers, post a request whose hashes you have not computed, or queue a call you have not simulated. |
 | Hashes | `make safe-tx-hash` gives the domain hash, message hash and safeTxHash. Signers compare these with their hardware wallets. |
-| Delays | Only the Curator is delayed. A delayed Curator action is two transactions, schedule then execute, each with its own request. Base Sepolia sets the delay to 0. |
+| Delays | Only the Curator is delayed. A delayed Curator action is two transactions, schedule then execute, each with its own request. Base Sepolia sets the delay to 0. The Curator's `declareTermination` is not delayed. |
 | Record | Every executed transaction goes into `deployments/<chainId>.md`. |
 
 ## Scripted and hand-built transactions
@@ -22,13 +22,17 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 
 | Action | Safe | Command | Runbook |
 |---|---|---|---|
-| Admit a currency | Curator | `make propose-currency-admission` | [`script/README.md`](../../../script/README.md), steps 5 to 7 |
+| Admit a currency | Curator | `make propose-currency-admission KEEPER=… CURRENCY=… SSAMM_HOOK=… VARQ_HOOK=… SSAMM_SALT=… VARQ_SALT=…` | [`script/README.md`](../../../script/README.md), steps 5 to 7 |
 | List a yield venue | Curator | `make propose-list-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
-| Step a venue's exposure cap | Curator | `make propose-step-adapter-cap CORE=… ADAPTER=… CAP=…` | [`script/README.md`](../../../script/README.md), step 3 |
+| Step a venue's exposure cap or raise its gas caps | Curator | `make propose-step-adapter-cap CORE=… ADAPTER=… CAP=…` (or `READ_GAS=… WRITE_GAS=…`) | [`script/README.md`](../../../script/README.md), step 3 |
 | Delist a venue | Curator | `make propose-delist-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
-| Rebind an oracle proof request | Curator | `make propose-rebind-proof-request …` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
+| Move a currency's theta floor | Curator | `make propose-set-theta-min CORE=… CURRENCY_NAME=… THETA_MIN=…` | [`script/README.md`](../../../script/README.md), step 3 |
+| Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
+| Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
 
-Every other action has no script yet: the Guardian's pause and cancel, the Allocator's capital moves, the Owner's fees and appointments, the Admin's role changes, and the Curator's other parameters. Build those by hand ([Step 2b](#2b-hand-built-batch)).
+The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises.
+
+Every other action has no script yet: the Guardian's pause, cancel and termination co-sign, the Allocator's capital moves and OTC door prices, the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). For `resetAnchor`, follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md).
 
 ## Step 1: Prepare the checkout
 
@@ -44,7 +48,7 @@ Run the command from the table, with `CHAIN_ID=<id>`. The script sends nothing. 
 - the Safe in `config.toml` does not hold the role,
 - the simulation as that Safe reverts.
 
-Read its output. It prints the Safe, the chain, the arguments and the path of each batch. A delayed Curator gets two files, `….schedule.curator.json` and `….execute.curator.json`. An immediate Curator gets one, `….curator.json`. Read any `WARNING:` line before you go on: for example, stepping a venue's cap to 0 closes it for good.
+Read its output. It prints the Safe, the chain, the arguments and the path of each batch. A delayed Curator gets two files, `….schedule.curator.json` and `….execute.curator.json`. An immediate Curator gets one, `….curator.json`. Read any `WARNING:` line before you go on: for example, stepping a venue's cap to 0 closes it until the venue is emptied, delisted and listed again.
 
 ## Step 2b: Hand-built batch
 
@@ -61,8 +65,9 @@ Read its output. It prints the Safe, the chain, the arguments and the path of ea
    ```
 
    A revert prints its error. Do not queue a call that reverts. For a batch whose calls depend on each other, simulate the whole Safe transaction in Safe{Wallet} as well ([Step 3](#step-3-queue-it-in-the-safe)).
-3. In Safe{Wallet}, open the Safe → **Apps** → **Transaction Builder**. For each call, enter the target address, turn on **Custom data**, and paste the calldata. Use custom data, not the ABI form: the hash tool reads the raw calldata in the batch file, and the ABI form leaves it empty.
-4. Save the batch, then download its JSON into `output/safe/<chainId>/`. The hash tool needs this file.
+3. A Curator call on a chain with a Curator delay is not sent to its target. Wrap it. The schedule transaction calls `schedule(target, data, 0)` on `VifiGovernance`, where a `when` of 0 means the earliest time. The execute transaction calls `execute(target, data)` after the delay. Build one `schedule` call for each inner call.
+4. In Safe{Wallet}, open the Safe → **Apps** → **Transaction Builder**. For each call, enter the target address, turn on **Custom data**, and paste the calldata. Use custom data, not the ABI form: the hash tool reads the raw calldata in the batch file, and the ABI form leaves it empty.
+5. Save the batch, then download its JSON into `output/safe/<chainId>/`. The hash tool needs this file.
 
 ## Step 3: Queue it in the Safe
 
@@ -92,13 +97,13 @@ Post one message per transaction in the signers' channel, in this shape. Signers
 Safe:      Curator, 0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0
 Network:   Base Sepolia (84532)
 Nonce:     9
-What:      Step the Morpho venue's exposure cap to 250,000 USDC.
+What:      Step the venue's exposure cap to 250,000 USDC.
 Runbook:   docs/runbooks/… (or script/README.md step 3)
 Delay:     none (or: schedule; execute no earlier than <UTC time>)
 
 Calls:
   1. MetaVifi 0x2492B9EAeD6297b53B063924f3f79F2632304818
-     stepAdapterCap(adapter 0x…, newCap 250000000000)
+     stepAdapterCap(venue 0x…, newCap 250000000000, readGas 0, writeGas 0)
 
 Domain hash:  0x…
 Message hash: 0x…
@@ -107,7 +112,7 @@ safeTxHash:   0x…
 Built from: <commit or release tag>, simulated OK at block <n>.
 ```
 
-Write amounts in raw units and in words, as above (250,000 USDC is `250000000000` at 6 decimals). Name each contract the way the deployment record names it.
+Write amounts in raw units and in words, as above (250,000 USDC is `250000000000` at 6 decimals). A gas cap of 0 leaves that cap as it is. Name each contract the way the deployment record names it.
 
 ## Step 6: A delayed Curator action
 
@@ -115,7 +120,7 @@ Write amounts in raw units and in words, as above (250,000 USDC is `250000000000
 2. The delay is the Guardian's window to cancel. Tell the Guardian's signers what was scheduled.
 3. When the delay has passed, check again that the action is still right. An input that was correct at schedule time can be stale days later: for a currency admission, the opening rate must still match the oracle source.
 4. Queue the execute batch and repeat Steps 4 and 5 for it. Its inner calls must be the same as the scheduled ones, or it reverts.
-5. A scheduled operation expires if no one executes it within the execution window that `VifiGovernance` was deployed with. After that, it has to be scheduled again.
+5. A scheduled operation expires if no one executes it within the execution window that `VifiGovernance` was deployed with. The window is `admission_execution` in `config.toml` (86,400 seconds, 1 day) and the contract allows at most 7 days. After that, it has to be scheduled again. Read the window from `VifiGovernance.expiration()`.
 
 ## Step 7: After execution
 
@@ -129,4 +134,4 @@ Write amounts in raw units and in words, as above (250,000 USDC is `250000000000
 - **The hashes do not match (Step 4).** Do not post. Reject the queued transaction in Safe{Wallet} and start again from Step 3.
 - **A signer reports a mismatch.** Stop. Treat it as a possible compromise of the Safe{Wallet} site or a machine until you know otherwise. Tell the other signers not to sign, then reject the transaction: a rejection is an empty transaction at the same nonce, and once it executes the original can never run.
 - **Execution reverts.** With the gas fields at 0, a Safe transaction whose call fails reverts as a whole. The nonce is not used and the transaction stays queued. Find the cause with `cast run <tx hash>`, or simulate it again. Then either fix the state or reject the transaction and propose a new one.
-- **The wrong transaction executed.** Follow the runbook for the action it took. For an action that needs to be stopped, the Guardian can pause the core or one currency. Escalate to the security contact.
+- **The wrong transaction executed.** Follow the runbook for the action it took. For an action that needs to be stopped, the Guardian can pause the core or one currency, but a pause stops only the doors listed in [Emergency pause](../signers/emergency-pause.md). The Owner Safe can remove a Curator or Allocator at once. Escalate to the security contact.
