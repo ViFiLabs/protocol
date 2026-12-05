@@ -43,6 +43,15 @@ interface IAYCRegistry {
     /// @param principal The adapter's principal left behind, in USDC 6 dp
     event AdapterRetired(address indexed adapter, uint256 principal);
 
+    /// @notice Emitted when the Curator writes a silent venue down
+    /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
+    /// did not absorb: it went to the Vault's claim, and what the claim could not take went to forced realization
+    /// @param adapter The venue's adapter
+    /// @param w The venue's new watermark, the Curator's estimate of its value, in USDC 6 dp
+    /// @param lossBooked The fall booked as a loss, in USDC 6 dp
+    /// @param evidence A hash of the off-chain basis for w
+    event AdapterWrittenDown(address indexed adapter, uint256 w, uint256 lossBooked, bytes32 evidence);
+
     /// @notice Emitted when a venue's principal cap is stepped
     /// @param adapter The venue's adapter
     /// @param newCap The new principal cap, in USDC 6 dp
@@ -137,6 +146,24 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     function delistAdapter(address venue) external;
 
+    /// @notice Writes a silent venue down to the Curator's estimate of its value and books the fall as a loss
+    /// @dev Keeper only: the Curator calls VifiKeeper.writeDown, which runs it in a fresh lock, so it waits the
+    /// Curator delay and the Guardian can cancel it. Reverts unless the venue is listed, w is at most its
+    /// watermark, a mark has seen it silent and its freeze window has ended since, and its read is not trusted
+    /// when the call runs. The fall goes against unrecognized gain first, which books nothing, then against the
+    /// Vault's claim in the order a mark's loss takes it. A loss past the Vault's claim escalates into forced
+    /// realization in the same call. The watermark becomes w, even when unrecognized gain covered the whole fall,
+    /// and the fall adds to the venue's written-down amount. The venue stays listed and open and its silence stays
+    /// stamped. No token moves: whatever the venue holds stays in it
+    /// @dev w is a judgment the core cannot check. A value too high keeps value that may not exist in the NAV, and
+    /// nothing on chain corrects it. A value too low comes back as a gain at a later mark. When the venue's
+    /// watermark sits above its last trusted read, write it down to at most that read, or a later loss on another
+    /// venue can be netted against value that is gone. When unsure, choose the lower value
+    /// @param venue The venue's adapter
+    /// @param w The venue's value, in USDC 6 dp, from zero to its watermark
+    /// @param evidence A hash of the off-chain basis for w, emitted and not checked
+    function writeDown(address venue, uint256 w, bytes32 evidence) external;
+
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the
     /// venue is silent. The Guardian pause does not stop it. The cap is checked against the principal deposited,
@@ -154,6 +181,11 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @return params The admission row; zero if not listed
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
+
+    /// @notice Returns how much of a venue's write-downs a later gain has not yet booked back
+    /// @param venue The venue's adapter
+    /// @return amount The outstanding written-down amount, in USDC 6 dp; zero if none
+    function writtenDown(address venue) external view returns (uint256 amount);
 
     /// @notice Returns the number of listed venues
     /// @return count The number of venues

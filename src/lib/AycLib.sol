@@ -134,6 +134,7 @@ library AycLib {
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
         mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
+        mapping(address venue => uint256 amount) writtenDown; // Curator write-downs a later gain has not booked back.
     }
 
     // keccak256(abi.encode(uint256(keccak256("vifi.storage.AycLib")) - 1)) & ~bytes32(uint256(0xff))
@@ -157,7 +158,7 @@ library AycLib {
         IERC20 usdc = _usdc();
         require(venue != address(0), Errors.AYC__ZeroAdapter());
         require(!registry.listed[venue], Errors.AYC__AlreadyListed(venue));
-        require(!_aycStore().retired[venue], Errors.AYC__VenueRetired(venue));
+        require(!aycStore().retired[venue], Errors.AYC__VenueRetired(venue));
         require(registry.venues.length < AYC_MAX_VENUES, Errors.AYC__VenueLimitReached(AYC_MAX_VENUES));
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
         require(params.maxGainBps <= 10_000, Errors.AYC__GainCeilingOutOfRange(params.maxGainBps));
@@ -286,7 +287,7 @@ library AycLib {
         // The row is deleted below, so the cap the sweep is held to is read first.
         uint256 sweepGas = registry.params[venue].writeGas;
         if (retiring) {
-            _aycStore().retired[venue] = true;
+            aycStore().retired[venue] = true;
             delete marked[venue];
         }
 
@@ -706,6 +707,37 @@ library AycLib {
         _requireGas(_withFrames(AYC_VALUE_READS * reads, AYC_RESIDUAL_FRAMES));
     }
 
+    /// @dev Checks a write-down of venue to w and returns the AYC total with the venue counted at w, which is what
+    /// the caller's loss test needs. The silence must have been stamped by a mark, its freeze window must have run
+    /// out since, and the venue's own read must not be trusted now. Reads every venue once under the mark's gas
+    /// floor: the caller then makes at most one more capped read of the venue, the same four a mark counts
+    function writeDownTotal(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue,
+        uint256 w
+    ) external view returns (uint256 total) {
+        require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        uint256 watermark = marked[venue];
+        require(w <= watermark, Errors.AYC__WriteDownAboveWatermark(venue, w, watermark));
+        uint256 since = registry.silentSince[venue];
+        require(since != 0, Errors.AYC__SilenceNotMarked(venue));
+        uint256 endsAt = since + registry.params[venue].freezeWindow;
+        require(block.timestamp >= endsAt, Errors.AYC__FreezeNotOver(venue, endsAt));
+        _requireGas(_gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).mark);
+        uint256 n = registry.venues.length;
+        for (uint256 i = 0; i < n; i++) {
+            address other = registry.venues[i];
+            (uint256 live, bool trusted) = read(registry, marked, other);
+            if (other != venue) {
+                total += live;
+                continue;
+            }
+            require(!trusted, Errors.AYC__VenueNotSilent(venue));
+            total += w;
+        }
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Valuation Functions                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -824,7 +856,9 @@ library AycLib {
         }
     }
 
-    function _aycStore() private pure returns (AycStorage storage $) {
+    /// @dev The library's own namespace. Internal, so the other libraries that book against the same per-venue
+    /// amounts reach it without a call
+    function aycStore() internal pure returns (AycStorage storage $) {
         bytes32 location = AYC_STORAGE_LOCATION;
         assembly {
             $.slot := location

@@ -14,6 +14,12 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Vm} from "@forge-std/Vm.sol";
 
+/// @notice The Curator's write-down door on the keeper, written as an interface so that the suite compiles against
+/// the code before it
+interface IKeeperWriteDown {
+    function writeDown(address venue, uint256 w, bytes32 evidence) external;
+}
+
 contract SilentVenueTest is AycFixture {
     struct StaleSourceSnapshot {
         uint256 held;
@@ -429,5 +435,54 @@ contract SilentVenueTest is AycFixture {
             DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         assertEq(meta.admissionParams(address(venue)).freezeWindow, 7 days);
+    }
+
+    /// @dev A fall that unrecognized gain covers keeps the venue's watermark above its last trusted read. While the
+    /// venue is silent that gap counts as backing, so a later loss on another venue, up to the gap, is absorbed
+    /// and never booked. A write-down to the last trusted read removes the gap: the same later loss then books
+    /// at once, past the slack the donation really leaves.
+    function test_writeDown_toTheLastTrustedRead_makesALaterLossOnAnotherVenueBookAtOnce() public {
+        _createNgn();
+        // The venue set stays at two, so one mark fits the transaction with either venue's caps doubled.
+        meta.delistAdapter(address(adapter));
+        FaultyAYCAdapter other = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        _listAboveTheRamp(
+            meta,
+            address(other),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        meta.deployIdle(address(silent), VENUE_DEPOSIT);
+        meta.deployIdle(address(other), VENUE_DEPOSIT);
+        uint256 donation = 3_000e6;
+        uint256 gap = 1_000e6;
+        uint256 laterLoss = 2_500e6;
+        fundUSDC(address(meta), IERC20(Addresses.USDC).balanceOf(address(meta)) + donation);
+
+        // The fall is inside the donation, so it books nothing and the watermark stays where it was.
+        silent.lose(gap);
+        assertEq(keeper.markYield(), 0);
+        assertEq(meta.aycMarked(address(silent)), VENUE_DEPOSIT, "the watermark is above the last trusted read");
+        silent.setUnreadable(true);
+        keeper.markYield();
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        _refreshSusdsRho();
+        uint256 lastTrustedRead = VENUE_DEPOSIT - gap;
+
+        uint256 snapshot = vm.snapshotState();
+        uint256 floatBefore = meta.aU();
+
+        // Without the write-down the gap hides the later loss.
+        other.lose(laterLoss);
+        keeper.markYield();
+        assertEq(meta.aU(), floatBefore, "the later loss is absorbed by the gap and the donation");
+        assertTrue(vm.revertToState(snapshot));
+
+        IKeeperWriteDown(address(keeper)).writeDown(address(silent), lastTrustedRead, bytes32(0));
+        assertEq(meta.aU(), floatBefore, "the write-down itself books nothing, the donation covers the gap");
+        assertEq(meta.aycMarked(address(silent)), lastTrustedRead);
+
+        other.lose(laterLoss);
+        keeper.markYield();
+        assertEq(floatBefore - meta.aU(), laterLoss - (donation - gap), "the later loss books at once, past the slack");
     }
 }

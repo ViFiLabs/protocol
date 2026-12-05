@@ -224,8 +224,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, guardianSelectors, GUARDIAN_ROLE);
     }
 
-    /// @notice Maps VifiKeeper's gated entries to roles: createCurrency to the Curator, addDepth and
-    /// removeDepth to the Allocator. Runs once; see bindMetaVifi for why that does not freeze the mapping.
+    /// @notice Maps VifiKeeper's gated entries to roles: createCurrency and writeDown to the Curator, addDepth
+    /// and removeDepth to the Allocator. Runs once; see bindMetaVifi for why that does not freeze the mapping.
     /// @dev Grants the keeper nothing. The core and the factory admit it by the address MetaVifi.setKeeper
     /// binds once, so no lever here can take its functions away.
     /// @dev The keeper's other entries stay unmapped. realizeForLoss, markYield, enforceTermination and the
@@ -237,8 +237,11 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         if (keeper.code.length == 0) revert TargetHasNoCode(keeper);
         keeperBound = true;
 
-        bytes4[] memory curatorSelectors = new bytes4[](1);
+        // writeDown takes the Curator's delay, so the Guardian can cancel it. It sits on the keeper and not on the
+        // core because a write-down past the vault's claim raises, which needs a lock.
+        bytes4[] memory curatorSelectors = new bytes4[](2);
         curatorSelectors[0] = VifiKeeper.createCurrency.selector;
+        curatorSelectors[1] = VifiKeeper.writeDown.selector;
         _bind(keeper, curatorSelectors, CURATOR_ROLE);
 
         bytes4[] memory allocatorSelectors = new bytes4[](2);

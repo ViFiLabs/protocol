@@ -85,7 +85,7 @@ library WaterfallLib {
             ctx.live = snapshot.values[i];
             if (ctx.live < ctx.marked) {
                 uint256 unmet;
-                (ctx.aU, unmet) = _markLoss(currencies, currencyIds, aycMarked, ctx);
+                (ctx.aU, unmet,) = _markLoss(currencies, currencyIds, aycMarked, ctx);
                 shortfall += unmet;
             } else {
                 uint256 bookedGain;
@@ -95,6 +95,41 @@ library WaterfallLib {
         }
         if (registry.pendingGain != 0) y += _bookPendingGain(currencies, currencyIds, registry, ctx);
         newAU = ctx.aU;
+    }
+
+    /// @notice Books the Curator's write-down of one silent venue to w through the mark's loss branch
+    /// @dev The venue counts at w in the backing, so unrecognized gain absorbs first, then the vault's claim. The
+    /// watermark becomes w even when unrecognized gain covers the whole fall, and the fall adds to the venue's
+    /// written-down amount, which a later gain books back. The float arrives and returns as in markYield
+    /// @return newAU The loss-absorbing float after the write-down, USDC 6 dp
+    /// @return shortfall The loss the vault's claim could not absorb, USDC 6 dp
+    function writeDown(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(address => uint256) storage aycMarked,
+        uint256 aU,
+        uint256 tU,
+        IERC20 usdc,
+        DataTypes.AycRegistry storage registry,
+        address venue,
+        uint256 w,
+        bytes32 evidence
+    ) external returns (uint256 newAU, uint256 shortfall) {
+        MarkContext memory ctx;
+        ctx.venue = venue;
+        ctx.marked = aycMarked[venue];
+        ctx.live = w;
+        ctx.aU = aU;
+        ctx.tU = tU;
+        ctx.readGas = registry.params[venue].readGas;
+        ctx.backing = usdc.balanceOf(address(this)) + AycLib.writeDownTotal(registry, aycMarked, venue, w);
+        uint256 booked;
+        (newAU, shortfall, booked) = _markLoss(currencies, currencyIds, aycMarked, ctx);
+        // A write-down states what the venue is worth, so the watermark moves to w whatever absorbed the fall. A
+        // shortfall escalates into the raise, which reads the venue at w.
+        aycMarked[venue] = w;
+        AycLib.aycStore().writtenDown[venue] += ctx.marked - w;
+        emit IAYCRegistry.AdapterWrittenDown(venue, w, booked, evidence);
     }
 
     /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from
@@ -147,13 +182,14 @@ library WaterfallLib {
     }
 
     /// @dev markYield's loss branch for one venue: the unrecognized-gain check, then the vault's claim.
-    /// Returns the new float and what the claim could not absorb. Split out for the stack limit
+    /// Returns the new float, what the claim could not absorb, and the loss past unrecognized gain. Split out for
+    /// the stack limit
     function _markLoss(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
-    ) private returns (uint256 newAU, uint256 shortfall) {
+    ) private returns (uint256 newAU, uint256 shortfall, uint256 residual) {
         uint256 backing = ctx.backing;
         uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         // Backing slack absorbs the loss without a ledger write. An empty venue clears its
@@ -166,11 +202,11 @@ library WaterfallLib {
         }
         if (backing >= booked) {
             if (empty) aycMarked[ctx.venue] = 0;
-            return (ctx.aU, 0);
+            return (ctx.aU, 0, 0);
         }
 
         // Otherwise the vault's claim absorbs the uncovered part, capped at this venue's own fall in value.
-        uint256 residual = Math.min(booked - backing, ctx.marked - ctx.live);
+        residual = Math.min(booked - backing, ctx.marked - ctx.live);
         (shortfall, newAU) = _vaultClaim(currencies, currencyIds, residual, ctx.aU);
 
         // Past the vault's claim only position equity can meet the loss, which MetaVifi realizes, so the

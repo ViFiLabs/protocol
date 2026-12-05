@@ -608,6 +608,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    /// @dev Keeper only, as markYield: a loss past the vault's claim escalates into the raise, which unwinds depth
+    /// and so needs the keeper's lock. The float moves as in _markLedger
+    function writeDown(address venue, uint256 w, bytes32 evidence) external nonReentrant onlyKeeper {
+        uint256 reserved = aResU;
+        (uint256 free, uint256 shortfall) = WaterfallLib.writeDown(
+            currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, w, evidence
+        );
+        aU = free + reserved;
+        // A revert here would throw the absorption away and leave the loss unbooked.
+        if (shortfall != 0) _raise();
+    }
+
+    /// @inheritdoc IAYCRegistry
     function delistAdapter(address venue) external onlyGovernance {
         AycLib.delistAdapter(ayc, aycMarked, venue);
     }
@@ -1245,6 +1258,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return ayc.params[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function writtenDown(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenDown[venue];
     }
 
     /// @inheritdoc IAYCRegistry
