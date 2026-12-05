@@ -9,6 +9,33 @@
 
 version: 0.2
 
+# One batch of three LARGE builds, each running a third of the suite. Compiled
+# as one `via_ir` solc job the whole suite needs more memory than LARGE holds;
+# a third of it peaks near 7 GB. The project reports one aggregated status for
+# the batch, so a PR is never green on one shard alone. Outside a batch build
+# this section is ignored and the build runs the whole suite as one shard.
+batch:
+  fast-fail: false
+  build-list:
+    - identifier: shard_0
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "0"
+    - identifier: shard_1
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "1"
+    - identifier: shard_2
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "3"
+          SHARD_INDEX: "2"
+
 env:
   variables:
     # Pinned, never `stable`: gas snapshots are meaningless if the toolchain
@@ -74,8 +101,12 @@ phases:
       # comment with a reason, same convention as the existing disables.
       - forge lint --only-lint=unsafe-typecast src
       # --isolate runs each top-level call as its own transaction: required
-      # for the gas accounting behind the snapshots to be accurate.
-      - forge test --isolate -vvv
+      # for the gas accounting behind the snapshots to be accurate. The match
+      # path is this build's shard (tooling/ci/shard_tests.py); forge compiles
+      # only those test files and what they import. Each snapshot file belongs
+      # to one test contract, so each shard checks the snapshots its own tests
+      # write.
+      - forge test --isolate -vvv --match-path "$(python3 tooling/ci/shard_tests.py)"
 
 # Carried between builds through the project's S3 cache:
 # - fork state: forge caches it per chain and block under ~/.foundry/cache/rpc,
