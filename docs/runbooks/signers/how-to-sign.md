@@ -2,7 +2,7 @@
 
 **For:** every signer on a ViFi Safe (Admin, Owner, Curator, Allocator, Guardian).
 **You need:** a browser, your hardware wallet, and the request message from the proposer. You do not need this repository, a terminal, or any code.
-**Checked against:** `main` at `47de00c2`, Base Sepolia.
+**Checked against:** `main` at `9955d46`, Base Sepolia.
 
 Read this page once in full. After that, each time you sign, work down [the checklist](#the-checklist).
 
@@ -14,7 +14,7 @@ Read this page once in full. After that, each time you sign, work down [the chec
 | Where you sign | Safe{Wallet}, <https://app.safe.global>, on the network named in the request |
 | What you compare | The hashes in the request against the hashes on your hardware wallet. If any one differs, do not sign. |
 | Who executes | Any signer, once enough signers have signed. The executing signer pays the gas. |
-| Delays | Only the Curator is delayed. A Curator action is signed twice: once to schedule it, and once to execute it after the delay. Base Sepolia sets the delay to 0. The mainnet delay is not set yet. |
+| Delays | Only the Curator is delayed. A delayed Curator action is signed twice: once to schedule it, and once to execute it after the delay. Base Sepolia sets the delay to 0. The mainnet delay is not set yet. Two Curator calls are never delayed: `declareTermination`, which needs the Guardian's co-sign first, and `deployHubToHeadroom` above the Allocator's cap. |
 
 ### The Safes
 
@@ -22,15 +22,15 @@ Open a Safe from these addresses, never from a link in a message. Check the netw
 
 | Safe | Base Sepolia (`basesep:`) | What it does |
 |---|---|---|
-| Admin | `0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4` | The role table. Appoints the Owner and the Guardian. Acts with no delay. |
-| Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. |
-| Curator | `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0` | Admits currencies, lists and caps yield venues, sets OTC floors, oracle settings and vault epoch timing, declares a termination. |
-| Allocator | `0x22e42fBB99C07375360c015978c3d0817e59F3D3` | Moves capital between idle, the hub and the venues. Adds and removes pool depth. |
-| Guardian | `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination. |
+| Admin | `0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4` | The role table and the one-time wiring of the core. Appoints the Owner and the Guardian. Acts with no delay. |
+| Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. Acts with no delay. |
+| Curator | `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0` | Admits currencies, lists, caps and delists yield venues (at most five), sets OTC floors, a currency's theta floor, oracle settings and vault epoch timing, declares a termination. |
+| Allocator | `0x22e42fBB99C07375360c015978c3d0817e59F3D3` | Moves capital between idle, the hub and the venues. Adds and removes pool depth. Sets the OTC desk's door prices: a price of zero turns a door off. Acts with no delay. |
+| Guardian | `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination. Acts with no delay. |
 
 The Safe's home screen shows how many signatures it needs, for example "2/3". Read it there, since the Safe's signers can change it.
 
-The ViFi contracts each Safe calls are listed in the deployment record for the network: [Base Sepolia](../../../deployments/84532.md). Keep it open while you sign.
+The ViFi contracts each Safe calls are listed in the deployment record for the network: [Base Sepolia](../../../deployments/84532.md). Keep it open while you sign. The Base Sepolia record is from an earlier genesis, and its header says so.
 
 ## Before you start
 
@@ -75,14 +75,14 @@ Expand the transaction. For each call, check three things against the request:
   | 1.4.1 | `0x9641d764fc13c8B624c04430C7356C1C7C8102e2` |
   | 1.3.0 | `0x40A2aCCbd92BCA938b02010E17A5b8929b49130D` or `0xA1dabEF33b3B82c7814B6D82A79e50F4AC44102B` |
 
-- **A delayed Curator action calls `VifiGovernance`, not the contract it changes.** The first transaction calls `schedule` and the second calls `execute`, each with the real call inside it: a target address and its calldata. Check that inner target and call the same way as a direct one. The two transactions must carry the same inner call.
+- **A delayed Curator action calls `VifiGovernance`, not the contract it changes.** The first transaction calls `schedule(target, data, when)` and the second calls `execute(target, data)`, each with the real call inside it: a target address and its calldata. Check that inner target and call the same way as a direct one. The two transactions must carry the same inner call. A batch of several Curator calls schedules each call on its own.
 
 ### Stop and do not sign if
 
 - the transaction makes a delegatecall to anything other than the MultiSendCallOnly in the table above,
 - a contract is not in the deployment record, or it is not the contract the request names,
 - the batch has more calls, fewer calls, or calls in a different order than the request,
-- any call sends ETH (a value above 0). No ViFi transaction does,
+- any call sends ETH (a value above 0). No transaction in these runbooks does,
 - the transaction changes the Safe itself (adds or removes a signer, changes the threshold, enables a module, sets a guard or a fallback handler) and the request does not say so,
 - the Safe{Wallet} screen shows a warning you do not understand.
 
