@@ -570,6 +570,50 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         assertEq(liveAfter.bU, liveBefore.bU, "and its rent was left alone");
     }
 
+    /// @dev Two live currencies beside a closed one that still holds escrow: the closed one pays nothing and is not
+    /// in the base the live ones share by, so each live hub pays its own share of the escrow of the two live
+    /// currencies alone
+    function test_bookFriction_aClosedCurrencysEscrowIsNotInTheProRataBase() public {
+        _two(1_000e6, 1_000e6, GAMMA_30BPS);
+        _fillFloat(PROVISION_2);
+        bytes32 c = _currency("KES", PROVISION_2, GAMMA_30BPS, ALPHA_60PCT);
+        meta.pushToHub(c, 1_000e6);
+        _expand(c, EXPAND_B, holder);
+        _terminate(c);
+        vm.prank(lp);
+        meta.reserveFloat(type(uint256).max);
+        assertEq(_freeFloat(), 0);
+
+        Cur memory closedBefore = _cur(c);
+        Cur memory beforeA = _cur(a);
+        Cur memory beforeB = _cur(b);
+        uint256 eA = _escrow(a);
+        uint256 eB = _escrow(b);
+        uint256 eC = _escrow(c);
+        uint256 need = 300e6;
+        (uint256 xA, uint256 xB) = _shares(need, eA, eB, beforeA.hU, beforeB.hU);
+        assertGt(eC, 0, "not vacuous: the closed currency holds escrow");
+        assertGt(closedBefore.sU, 0, "in its holders' claim");
+        assertLt(xA + xB, beforeA.hU + beforeB.hU, "no hub is drained, so the split is the pro rata one");
+        assertNotEq(
+            xB, Math.mulDiv(need, eB, eA + eB + eC), "not vacuous: counting the closed escrow would change the split"
+        );
+
+        _book(need);
+
+        assertEq(beforeA.hU - _cur(a).hU, xA, "first live hub");
+        assertEq(beforeB.hU - _cur(b).hU, xB, "second live hub");
+        assertEq(xA + xB, need);
+        Cur memory closedAfter = _cur(c);
+        assertEq(closedAfter.hU, closedBefore.hU, "closed hub");
+        assertEq(closedAfter.qU, closedBefore.qU, "closed fee book");
+        assertEq(closedAfter.sU, closedBefore.sU, "closed escrow");
+        assertEq(closedAfter.bU, closedBefore.bU, "closed rent");
+        assertEq(closedAfter.sLossU, closedBefore.sLossU, "closed cut");
+        assertEq(_cur(a).qU, beforeA.qU);
+        assertEq(_cur(b).qU, beforeB.qU);
+    }
+
     /// @dev A friction past the float and every live stage refuses with its exact error, and one unit less than all
     /// of it is booked, leaving the reservation, the rent, a closed currency's claims and the purse where they were
     function test_bookFriction_pastEveryStageRefusesAndTheCapacityIsBookedWhole() public {
