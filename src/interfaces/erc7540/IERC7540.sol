@@ -10,6 +10,7 @@ pragma solidity 0.8.30;
 /// claims
 interface IERC7540Operator {
     /// @notice Grants or revokes operator's authority over the caller's requests and claims
+    /// @dev Reverts while the protocol is paused
     /// @param operator The account to authorize; cannot be the caller
     /// @param approved True to grant, false to revoke
     /// @return success True on success

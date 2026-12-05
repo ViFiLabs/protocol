@@ -72,7 +72,8 @@ interface IVifiUSDC {
 
     /// @notice Opens the next epoch if the open one's request window has closed
     /// @dev Permissionless; deposits, requests, fulfilment and timing changes call it first. Opens at most one
-    /// epoch per call, at the next cutoff on a fixed grid, however long the vault sat idle
+    /// epoch per call, at the next cutoff on a fixed grid, however long the vault sat idle. Reverts while the
+    /// protocol is paused
     /// @return epoch The open epoch after the call
     function rollOpenEpoch() external returns (uint64 epoch);
 
@@ -114,7 +115,7 @@ interface IVifiUSDC {
     /// Vault__ExitFeeBelowDepthFloor.
     /// A new exit fee reaches the open epoch only while it holds no request, and every epoch that opens after
     /// the call. An epoch that holds a request, and every epoch awaiting fulfilment, is charged the exit fee it
-    /// opened with, whether the new rate is higher or lower.
+    /// opened with, whether the new rate is higher or lower. Reverts while the protocol is paused
     /// @param entryFeeBps The fee on deposits, at most 100 bps
     /// @param exitFeeBps The fee on redemption proceeds, at most 100 bps
     /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps; one accrual never charges more than the NAV
@@ -248,7 +249,8 @@ interface IVifiUSDC {
 
     /// @notice Discharges up to 32 of the controller's earliest requests that can no longer pay one USDC unit
     /// @dev Permissionless. Stops at the first request that can still pay, priced or not. Once every request
-    /// in an epoch is settled, what was reserved for it and never paid returns to the float
+    /// in an epoch is settled, what was reserved for it and never paid returns to the float. Reverts while the
+    /// protocol is paused
     /// @param controller The claim owner
     function clearDust(address controller) external;
 
