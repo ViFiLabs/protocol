@@ -423,8 +423,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Admits only a terminated currency: its claims settle at the rate locked at termination
-    /// @dev No pause gate: a pause stops the protocol's own movement of dollars, not a holder's settled claim.
-    /// Resolves the entry first, so an unknown id reverts UnknownCurrency
+    /// @dev Resolves the entry first, so an unknown id reverts UnknownCurrency
     modifier whenTerminated(bytes32 id) {
         if (!_currency(id).terminated) revert NotTerminated(id);
         _;
@@ -945,6 +944,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         nonReentrant
         whenTerminated(id)
+        whenNotPaused(id)
         returns (uint256 usdcOut)
     {
         usdcOut = TerminationLib.claimFiat(currencies, currencyIds, ayc, aycMarked, _coreContext(), id, fiatAmount);
