@@ -183,6 +183,9 @@ interface IAYCRegistry {
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
 
     /// @notice Returns how much of a venue's write-downs a later gain has not yet booked back
+    /// @dev A mark that reads the venue trusted and books a gain for it lowers this amount by what it booked, so a
+    /// recovery books back at once. A write-down adds to it, and a venue that leaves the registry takes it along
+    /// as its written-off amount
     /// @param venue The venue's adapter
     /// @return amount The outstanding written-down amount, in USDC 6 dp; zero if none
     function writtenDown(address venue) external view returns (uint256 amount);
