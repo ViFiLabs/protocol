@@ -129,7 +129,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 - **`amount`:** in USDC with 6 decimals (`1000000` = 1 USDC). It can be at most the fees booked so far: read `MetaVifi` → **Read Contract** → `tU`. A larger amount reverts with `FeeExceedsPurse`.
 - It fails during a global pause.
 - It waits behind the USDC reserved for fulfilled redemptions. While a reservation stands, the call reverts with `Core__ManagerFeeWaitsForReservation` if the float cannot cover it in full.
-- If the USDC sits in a yield venue, the venue may keep a little when it pays out. The float bears that, not the fee.
+- If the USDC sits in a yield venue, the venue may keep a little when it pays out. The Vault bears that, not the fee: the float first, then the Vault's per-currency books. If those cannot bear it, the call reverts with `FrictionExceedsFloat`. Collect a smaller amount, up to the core's own USDC balance (`ViFiLens` → **Read Contract** → `idleUSDC`), which pulls nothing from a venue, and collect the rest later.
 
 **Confirm:** a `ManagerFeeCollected` event (its third value is the venue's friction), `tU` lower by `amount`, and the USDC in `to`.
 

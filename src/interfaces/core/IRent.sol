@@ -15,7 +15,9 @@ interface IRent {
     /// Vault's books is not written off yet: realizeForLoss or markYield writes it off, and until then the claim
     /// waits for a later mark to place the loss or for the venue to recover. Before it reads the venues for that
     /// check, and before each venue it pays from when idle USDC does not cover the payment, the call reverts as a
-    /// whole if the gas left is below what that read or that venue's capped calls can use
+    /// whole if the gas left is below what that read or that venue's capped calls can use. A venue's rounding on the
+    /// payout is borne by the Vault, not the rent; the call reverts with FrictionExceedsFloat when the Vault's
+    /// books cannot bear it
     /// @param id The currency the rent accrued in
     /// @param holder The Guarantor to pay
     /// @return usdcOut The amount paid, in USDC 6 dp

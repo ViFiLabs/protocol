@@ -56,6 +56,11 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @inheritdoc IViFiLens
+    function idleUSDC() external view returns (uint256) {
+        return i_core.usdc().balanceOf(address(i_core));
+    }
+
+    /// @inheritdoc IViFiLens
     function bufferFloor() external view returns (uint256) {
         return floatBufferFloor();
     }

@@ -119,6 +119,22 @@ contract ViFiLensTest is ForkFixture {
         assertEq(lens.float(), metaVifi.maxDraw(), "the float IS the draw ceiling");
     }
 
+    function test_idleUSDC_isTheCoresOwnUSDCBalance() public view {
+        assertEq(lens.idleUSDC(), IERC20(Addresses.USDC).balanceOf(address(metaVifi)), "idle is the core's balance");
+        assertGt(lens.idleUSDC(), 0, "genesis leaves idle USDC in the core");
+    }
+
+    /// @dev The read is a balance, not a ledger: a donation moves it and leaves the float where it was.
+    function test_idleUSDC_aDonationRaisesItAndNotTheFloat() public {
+        uint256 idleBefore = lens.idleUSDC();
+        uint256 floatBefore = lens.float();
+        fundUSDC(address(this), 1_000e6);
+        IERC20(Addresses.USDC).transfer(address(metaVifi), 1_000e6);
+
+        assertEq(lens.idleUSDC(), idleBefore + 1_000e6, "the donation shows in idle");
+        assertEq(lens.float(), floatBefore, "and not in the float");
+    }
+
     function test_books_matchTheRegistryEntry() public view {
         DataTypes.Currency memory c = metaVifi.currency(ccy);
         (uint256 sU, uint256 hU, uint256 qU, uint256 bU, uint256 zF, uint256 zR) = lens.books(ccy);
@@ -271,6 +287,8 @@ contract ViFiLensTest is ForkFixture {
     function test_getters_gas() public {
         lens.float();
         vm.snapshotGasLastCall("ViFiLens.float");
+        lens.idleUSDC();
+        vm.snapshotGasLastCall("ViFiLens.idleUSDC");
         lens.books(ccy);
         vm.snapshotGasLastCall("ViFiLens.books");
         lens.eU(ccy);

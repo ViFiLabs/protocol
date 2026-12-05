@@ -884,7 +884,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
         // The free float bears deposit rounding and the first-use buffer for a new valuation source.
-        _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount, floatBufferFloor()));
+        _bookDeployFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount, floatBufferFloor()));
     }
 
     /// @inheritdoc IRegistry
@@ -948,7 +948,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 usdcOut)
     {
         usdcOut = TerminationLib.claimFiat(currencies, currencyIds, ayc, aycMarked, _coreContext(), id, fiatAmount);
-        // The dollars may sit at the AYC venue, so top up from it as drawFloat does; the float bears
+        // The dollars may sit at the AYC venue, so top up from it as drawFloat does; the Vault bears
         // the friction.
         _bookFriction(_makeDeliverable(usdcOut));
         usdc.safeTransfer(msg.sender, usdcOut);
@@ -1065,11 +1065,25 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         CoreLib.assertLocations(c);
     }
 
-    /// @dev Books a venue's rounding or its first-use buffer against the unreserved float. Reverts
-    /// rather than reach past a reservation or a currency's escrow. drawFloat
-    /// does not use it: it withholds the shortfall from its payout instead. A buffer charge leaves
-    /// its raw USDC as unbooked backing
+    /// @dev Books a payout's venue rounding against the Vault: the unreserved float first, then each live
+    /// currency's hub, vault fee book and headroom in the mark's stage order. Reverts when those cannot cover it,
+    /// since the reservation, the rent, the holders' claims and the purse never pay. drawFloat does not use it:
+    /// it withholds the shortfall from its payout instead
     function _bookFriction(uint256 friction) internal {
+        if (friction == 0) return;
+        uint256 free = _freeFloat();
+        uint256 fromFloat = friction < free ? friction : free;
+        aU -= fromFloat;
+        uint256 rest = friction - fromFloat;
+        if (rest != 0 && WaterfallLib.absorbFriction(currencies, currencyIds, rest) != 0) {
+            revert FrictionExceedsFloat(friction, free);
+        }
+    }
+
+    /// @dev Books a deposit's venue rounding or its first-use buffer against the unreserved float alone. A
+    /// deployment is optional, so it refuses rather than spend a currency's books. A buffer charge leaves its raw
+    /// USDC as unbooked backing
+    function _bookDeployFriction(uint256 friction) internal {
         if (friction == 0) return;
         uint256 free = _freeFloat();
         if (friction > free) revert FrictionExceedsFloat(friction, free);
