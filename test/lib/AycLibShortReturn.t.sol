@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {Test} from "@forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {ShortReturnVenue} from "test/utils/ShortReturnVenue.sol";
+
+/// @notice A venue that answers a call successfully with less than one word of return data is treated as a
+/// venue that reverted its read: silent, and never able to revert the caller through that read.
+contract AycLibShortReturnTest is Test {
+    AdapterAssetMock internal asset;
+    AycLibHarness internal core;
+    ShortReturnVenue internal short;
+    BaseAYCAdapter internal first;
+    FaultyAYCAdapter internal second;
+    uint256 internal constant CAP = 100e6;
+
+    function setUp() public {
+        asset = new AdapterAssetMock();
+        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        short = new ShortReturnVenue(address(new FaultyAYCAdapter(address(core), address(asset))));
+        first = BaseAYCAdapter(address(short));
+        // The implementation's storage defaults do not reach the forwarding venue's own storage.
+        FaultyAYCAdapter(address(short)).setSynchronous(true);
+        FaultyAYCAdapter(address(short)).setLiquidityCap(type(uint256).max);
+        second = new FaultyAYCAdapter(address(core), address(asset));
+        asset.mint(address(core), 200e6);
+    }
+
+    function _list(address venue) internal {
+        core.listAdapter(venue, DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS));
+    }
+
+    function _fundBoth() internal {
+        _list(address(first));
+        _list(address(second));
+        core.deployIdle(address(first), CAP);
+        core.deployIdle(address(second), CAP);
+    }
+
+    /// @dev Every length below one word, 0 and 31 included.
+    function _length(uint256 seed) internal pure returns (uint256) {
+        return bound(seed, 0, 31);
+    }
+
+    function _assertSilentAtItsWatermark() internal view {
+        assertEq(core.aycValue(), 2 * CAP, "the silent venue counts at its watermark");
+        (uint256 total, address[] memory unreadable) = core.aycStatus();
+        assertEq(total, 2 * CAP);
+        assertEq(unreadable.length, 1);
+        assertEq(unreadable[0], address(first));
+        (, uint256[] memory values, bool[] memory readable) = core.snapshot();
+        assertEq(values[0], CAP);
+        assertFalse(readable[0]);
+        assertTrue(readable[1]);
+    }
+
+    function test_fuzz_shortValuation_isSilentOnEveryRead(uint256 seed) public {
+        _fundBoth();
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
+
+        _assertSilentAtItsWatermark();
+        core.markYield();
+        assertEq(core.aycMarked(address(first)), CAP, "the mark skips the silent venue");
+        assertGt(core.silentSince(address(first)), 0, "and starts its silence");
+    }
+
+    function test_fuzz_shortPriceTime_isSilentOnEveryRead(uint256 seed) public {
+        _fundBoth();
+        short.setShort(BaseAYCAdapter.priceUpdatedAt.selector, _length(seed), true);
+
+        _assertSilentAtItsWatermark();
+        core.markYield();
+        assertEq(core.aycMarked(address(first)), CAP);
+    }
+
+    /// @dev An empty venue whose valuation is silent counts as zero only when its principal read answers.
+    function test_fuzz_shortPrincipal_doesNotProveAnEmptyVenue(uint256 seed) public {
+        _list(address(first));
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
+        (, address[] memory unreadable) = core.aycStatus();
+        assertEq(unreadable.length, 0, "principal answers zero, so the venue is empty");
+
+        short.setShort(first.principal.selector, _length(seed), true);
+        (, unreadable) = core.aycStatus();
+        assertEq(unreadable.length, 1, "no principal answer, so the venue stays silent");
+        assertEq(unreadable[0], address(first));
+    }
+
+    function test_fuzz_shortValuation_refusesDeployAndDelist(uint256 seed) public {
+        _list(address(first));
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        core.deployIdle(address(first), CAP);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        core.delistAdapter(address(first));
+
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, 0, false);
+        core.delistAdapter(address(first));
+        assertEq(core.adapterCount(), 0);
+    }
+
+    function test_fuzz_fund_skipsAVenueWithAShortValuation(uint256 seed) public {
+        _fundBoth();
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
+
+        vm.expectEmit(true, false, false, true, address(core));
+        emit IAYCRegistry.AdapterUnreadable(address(first), CAP);
+        core.fund(80e6);
+        assertEq(first.principal(), CAP);
+        assertEq(second.principal(), 20e6);
+    }
+
+    /// @dev A short liquidity report is unknown, so the pull is not capped by it and still pays.
+    function test_fuzz_fund_pullsDespiteAShortLiquidityReport(uint256 seed) public {
+        _fundBoth();
+        short.setShort(BaseAYCAdapter.withdrawableNow.selector, _length(seed), true);
+
+        core.fund(80e6);
+        assertEq(asset.balanceOf(address(core)), 80e6);
+        assertEq(first.principal(), 20e6);
+        assertEq(second.principal(), CAP);
+    }
+}
