@@ -712,23 +712,38 @@ contract HeadroomTest is ForkFixture {
         assertEq(meta.defendSpentOf(id), 0, "uncharged");
     }
 
-    /// @dev THE PAUSE BLOCKS BOTH BRANCHES. `whenNotPaused` runs before the defend gate, so a stopped
-    /// venue refuses the Curator's escalation exactly as it refuses the Allocator's routine spend.
-    function test_deployHubToHeadroom_thePauseBlocksBothBranches() public {
+    /// @dev THE PAUSE BLOCKS NEITHER BRANCH. Only a Curator or an Allocator can reach the defend door, so it reads no
+    /// pause: both branches run under a pause of the currency and under a global pause, and the Allocator's spend is
+    /// still charged against the cap.
+    /// @dev Killed by: the currency or the global pause gate put back on `deployHubToHeadroom`.
+    function test_deployHubToHeadroom_thePauseBlocksNeitherBranch() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
         address curator = _appointCurator();
         address allocator = _appointAllocator();
+        uint256 hub = meta.currency(id).hU;
+        uint256 step = DEPLOY / 4; // four spends in all, which the hub and the cap both cover
 
         meta.pause(false, id, 1 days);
+        assertTrue(_isPaused(meta, id), "not vacuous: the currency is stopped");
 
         vm.prank(curator);
-        vm.expectPartialRevert(MetaVifi.CurrencyPaused.selector);
-        meta.deployHubToHeadroom(id, DEPLOY);
-
+        meta.deployHubToHeadroom(id, step);
         vm.prank(allocator);
-        vm.expectPartialRevert(MetaVifi.CurrencyPaused.selector);
-        meta.deployHubToHeadroom(id, DEPLOY);
+        meta.deployHubToHeadroom(id, step);
+        assertEq(meta.currency(id).hU, hub - 2 * step, "both branches spent the hub under the currency pause");
+        assertEq(meta.defendSpentOf(id), step, "and only the Allocator's spend was charged");
+
+        meta.pause(false, id, 0);
+        meta.pause(true, bytes32(0), 1 days);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
+
+        vm.prank(curator);
+        meta.deployHubToHeadroom(id, step);
+        vm.prank(allocator);
+        meta.deployHubToHeadroom(id, step);
+        assertEq(meta.currency(id).hU, hub - 4 * step, "both branches spent the hub under the global pause");
+        assertEq(meta.defendSpentOf(id), 2 * step, "the Allocator's spend was charged again");
     }
 
     /*  defend-cap fixture  */

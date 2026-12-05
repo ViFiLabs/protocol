@@ -385,23 +385,16 @@ contract ssAMMPauseTest is ForkFixture {
         assertGt(ssAMMHook(address(meta.currency(idC).ssammKey.hooks)).shares(issuer), 0, "the Issuer holds the seed");
     }
 
-    /// @dev `createCurrency` under a global pause either seeds the currency or stops at the core's own registration
-    /// gate. It never stops at a deposit refusal: the seed's deposit raises no `ssAMM__ProtocolPaused`.
-    function test_createCurrency_underAGlobalPauseNeverStopsAtTheDeposit() public {
-        fundUSDC(lp, GENESIS_FLOAT);
-        vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(meta), GENESIS_FLOAT);
-        meta.putFloat(GENESIS_FLOAT);
-        vm.stopPrank();
-        ViFiFactory.CurrencyParams memory p = _params("NGN3", address(_deployHookFor(SSAMM_A)));
-        VifiKeeper.IssuerPermit memory permit = _seedPermit(keeper, p, type(uint256).max, type(uint256).max);
-
+    /// @dev `createCurrency` under a global pause seeds the currency: the genesis is open, the float deposit, the
+    /// registration and the seed deposit read no pause. The user doors of the new pool are refused all the same.
+    /// @dev Killed by: a pause gate put back on `registerCurrency`, `putFloat` or the deposit in the hook.
+    function test_createCurrency_underAGlobalPauseSeedsTheCurrency() public {
         meta.pause(true, bytes32(0), PAUSE_FOR);
-        try keeper.createCurrency(p, permit) returns (bytes32 idC) {
-            assertGt(hookOf(idC).shares(issuer), 0, "the seed went in under the pause");
-        } catch (bytes memory reason) {
-            assertEq(bytes4(reason), MetaVifi.ProtocolPaused.selector, "it stopped at the core's registration gate");
-        }
+        bytes32 idC = _openCurrency("NGN3");
+
+        assertGt(hookOf(idC).shares(issuer), 0, "the Issuer holds the seed, taken inside the pause");
+        _prepare(Door.Request, idC);
+        _expectDoorRefused(Door.Request, idC, _protocolPaused(block.timestamp + PAUSE_FOR));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

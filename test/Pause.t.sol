@@ -412,44 +412,106 @@ contract PauseTest is ForkFixture {
         assertGt(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "the sibling's claim pays");
     }
 
-    /// @dev The float pair is singleton-scoped: it moves dollars that belong to no VFE, so a
-    /// per-VFE pause must not touch it and a global one must.
-    function test_floatPair_refusedOnlyByTheGlobalPause() public {
+    /// @dev The float pair is the vault's role door: neither a currency pause nor the global pause stops it, and
+    /// the vault's own entries carry the stop on what users do.
+    /// @dev Killed by: the global pause gate put back on `putFloat` or `drawFloat`.
+    function test_floatPair_runsUnderACurrencyPauseAndTheGlobalPause() public {
         bytes32 id = _createNgn();
-
         _pauseCurrency(id, 1 days);
-        fundUSDC(lp, 1_000e6);
-        vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(meta), 1_000e6);
-        meta.putFloat(1_000e6); // a VFE pause does not reach the float
-        vm.stopPrank();
+        fundUSDC(lp, 2_000e6);
+        vm.prank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), 2_000e6);
+
+        uint256 floatBefore = meta.aU();
+        vm.prank(lp);
+        meta.putFloat(1_000e6);
+        assertEq(meta.aU(), floatBefore + 1_000e6, "the float took the deposit inside a currency pause");
 
         vm.prank(guardian);
         meta.pause(true, bytes32(0), 1 days);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
 
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
-        meta.drawFloat(1);
+        meta.putFloat(1_000e6);
+        assertEq(meta.aU(), floatBefore + 2_000e6, "and inside the global pause");
+
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(lp);
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(1e6);
+        assertGt(delivered, 0, "the float paid the vault inside the global pause");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp) - usdcBefore, delivered, "and the vault received it");
     }
 
-    /// @dev The Allocator surface stops too: a pause is a stop on discretionary movement of
-    /// custodied dollars, which is exactly what these are.
-    function test_allocatorSurface_refusedWhilePaused() public {
+    /// @dev The hub doors are role-only, so a pause of the currency and the global pause leave them running.
+    /// @dev Killed by: a pause gate put back on `pushToHub`, `pullFromHub` or `deployHubToHeadroom`.
+    function test_hubDoors_runWhileTheCurrencyOrTheProtocolIsPaused() public {
         bytes32 id = _createNgn();
+        _fillFloat(100_000e6);
         _pauseCurrency(id, 1 days);
-        bytes memory expected = abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days);
 
-        vm.expectRevert(expected);
-        meta.pushToHub(id, 1e6);
+        uint256 hub = meta.currency(id).hU;
+        meta.pushToHub(id, 50_000e6);
+        assertEq(meta.currency(id).hU, hub + 50_000e6, "pushToHub ran inside a currency pause");
+        meta.pullFromHub(id, 1_000e6);
+        assertEq(meta.currency(id).hU, hub + 49_000e6, "pullFromHub ran inside a currency pause");
+        meta.deployHubToHeadroom(id, 1_000e6);
+        assertEq(meta.currency(id).hU, hub + 48_000e6, "deployHubToHeadroom ran inside a currency pause");
 
-        vm.expectRevert(expected);
-        meta.pullFromHub(id, 1e6);
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
 
-        vm.expectRevert(expected);
-        keeper.addDepth(id, 1e6, 1, type(uint160).max);
+        meta.pushToHub(id, 1_000e6);
+        assertEq(meta.currency(id).hU, hub + 49_000e6, "pushToHub ran inside the global pause");
+        meta.pullFromHub(id, 1_000e6);
+        assertEq(meta.currency(id).hU, hub + 48_000e6, "pullFromHub ran inside the global pause");
+        meta.deployHubToHeadroom(id, 1_000e6);
+        assertEq(meta.currency(id).hU, hub + 47_000e6, "deployHubToHeadroom ran inside the global pause");
+    }
 
-        vm.expectRevert(expected);
-        meta.deployHubToHeadroom(id, 1e6);
+    /// @dev Adding depth is the Allocator's through the keeper: a pause of the currency does not stop it.
+    /// @dev Killed by: a pause gate put back on `addDepth`.
+    function test_addDepth_runsWhileTheCurrencyIsPaused() public {
+        bytes32 id = _createNgn();
+        _fillFloat(100_000e6);
+        meta.pushToHub(id, 50_000e6);
+        _pauseCurrency(id, 1 days);
+        uint256 before = meta.currency(id).sU;
+
+        keeper.addDepth(id, 10_000e6, 1, type(uint160).max);
+
+        assertEq(meta.currency(id).sU, before + 10_000e6, "the hub dollars entered the pool inside the pause");
+    }
+
+    /// @dev Removing depth is the Allocator's too: the global pause does not stop it.
+    /// @dev Killed by: a pause gate put back on `removeDepth`.
+    function test_removeDepth_runsWhileTheProtocolIsPaused() public {
+        bytes32 id = _createNgn();
+        _fillFloat(100_000e6);
+        meta.pushToHub(id, 50_000e6);
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
+        uint256 before = meta.currency(id).sU;
+
+        (, uint256 usdcToHub) = keeper.removeDepth(id, 5_000e6 * 1e12);
+
+        assertGt(usdcToHub, 0, "the pool paid the hub inside the pause");
+        assertEq(meta.currency(id).sU, before - usdcToHub, "and the pool fell by it");
+    }
+
+    /// @dev The genesis is open: a global pause does not stop a new currency from being admitted, funded or
+    /// registered.
+    /// @dev Killed by: the global pause gate put back on `registerCurrency` or `putFloat`.
+    function test_createCurrency_runsUnderAGlobalPause() public {
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
+
+        bytes32 id = _createNgn();
+
+        assertTrue(address(meta.currency(id).ft) != address(0), "the currency was registered inside the pause");
+        assertGt(meta.currency(id).sU, 0, "and funded");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
