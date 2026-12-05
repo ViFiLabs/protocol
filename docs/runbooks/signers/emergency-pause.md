@@ -1,6 +1,6 @@
 # Emergency pause
 
-> The pause scope is under review in #378. This page states the current code on `main`.
+> The pause scope is the rule of #378: every user door is paused, and a door only a role can call is not.
 
 **For:** signers on the Guardian Safe.
 **You need:** a browser, your hardware wallet, and this page. You do not need an engineer: any Guardian signer can propose a pause and queue it, and the pause happens when the Guardian Safe's threshold of signers sign it.
@@ -31,7 +31,7 @@ Pause when funds or prices are at risk and every minute counts:
 - a role key or a Safe signer may be compromised,
 - a security researcher reports a live vulnerability.
 
-A pause does not stop everything. The ssAMM swap, the Guarantor doors, the oracle feed and loss marking stay open. Read the table in Step 2 before you choose a scope.
+A pause stops every door a user can call, including the ssAMM swap and every exit. It does not stop a door only a role can call, the oracle feed, loss marking or token transfers. Read the table in Step 2 before you choose a scope.
 
 If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
 
@@ -44,28 +44,28 @@ Post in the signers' channel and call the other Guardian signers. You are propos
 The pause has two settings. Ask one question: **can the problem reach the vault's USDC?**
 
 - **Yes, or you cannot tell → global pause.** A venue failing, the float draining, a compromised role, an exploit you do not yet understand.
-- **No, it is one currency's problem → pause that currency.** Its oracle, or swaps between USDC and its vFiat. A currency pause does not stop the ssAMM swap between its vFiat and its rwaFiat.
+- **No, it is one currency's problem → pause that currency.** Its oracle, its swaps, or its ssAMM pool. A currency pause stops that currency's user doors only, and leaves the vault and every other currency running.
 
 Each column is one choice. Read down it to see what that choice stops. A global pause stops everything a currency pause stops, in every currency, and the vault as well.
 
 | What happens to… | If you pause **globally** | If you pause **one currency** (say NGN) |
 |---|---|---|
 | Swaps between USDC and that currency's vFiat (`expansion`, `contraction`) | stopped | stopped |
-| Allocator moves for that currency (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `addDepth`, `removeDepth`). A Curator's `deployHubToHeadroom` stops too. | stopped | stopped |
-| Rent claims (`claimRent`) and termination enforcement (`enforceTermination`) for that currency | stopped | stopped |
-| The same swaps, Allocator moves and rent claims in every other currency (COP, TTD, ARS) | stopped | runs |
-| vifiUSDC deposits, `requestRedeem`, `fulfillEpoch`, `fund`, redeem and withdraw | **stopped** | runs |
-| The vault's float (`putFloat`, `drawFloat`), venue deposits (`deployIdle`), manager fee collection (`collectManagerFee`), admitting a currency (`registerCurrency`) | stopped | runs |
-| The ssAMM swap between vFiat and rwaFiat, and the Guarantor doors (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | **runs** | **runs** |
-| Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination`, `claimFiat` | **runs** | runs |
-| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator, the Allocator and the Owner (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setEpochTiming`, `setFees`, venue listing, capping and delisting) | **runs** | runs |
+| The ssAMM swap between that currency's vFiat and its rwaFiat | stopped | stopped |
+| Guarantor doors of that currency (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | stopped | stopped |
+| Rent claims (`claimRent`), termination enforcement (`enforceTermination`) and holder claims after a termination (`claimFiat`) for that currency | stopped | stopped |
+| The same doors in every other currency (COP, TTD, ARS) | stopped | runs |
+| vifiUSDC deposits, `mint`, `requestRedeem`, `rollOpenEpoch`, `fulfillEpoch`, `fund`, `clearDust`, `setOperator`, `setFees`, redeem and withdraw | **stopped** | runs |
+| Allocator and role moves (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `addDepth`, `removeDepth`, `deployIdle`, `collectManagerFee`, the vault's `putFloat` and `drawFloat`, admitting a currency) | **runs** | runs |
+| Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination` | **runs** | runs |
+| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator, the Allocator and the Owner (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setEpochTiming`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
-A global pause stops vifiUSDC holders from claiming their USDC. Use it when that is safer than letting the vault keep paying out. Only a global pause can stop the vault: it has no per-currency setting.
+A pause freezes user exits: a global pause stops vifiUSDC holders from claiming their USDC, and any pause stops the ssAMM exit, the Guarantor doors and `claimFiat` for its scope. Use it when that is safer than letting the money leave. Only a global pause can stop the vault: it has no per-currency setting. A pause lasts at most `pauseMax()`, and the Guardian can pause again when it ends.
 
 While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.
 
-A pause does not stop a scheduled Curator action from executing, with one exception: a global pause stops a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+A pause does not stop a scheduled Curator action from executing, and it does not stop a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
 
 ## Step 3: Queue the pause
 
