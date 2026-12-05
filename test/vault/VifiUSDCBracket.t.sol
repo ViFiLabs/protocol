@@ -91,8 +91,8 @@ contract VifiUSDCBracketTest is ContractionFixture {
     enum Mode {
         Honest, // waits for the strike
         Forward, // expands, strikes, contracts: the bracket the audit describes
-        Mirror, // buys fiat, contracts it, strikes, expands back: the bracket if an expansion raised the strike
-        Borrowed // the same, with the fiat another holder already has, returned in kind
+        OwnFiat, // buys fiat before queueing, holds it across the strike, contracts it after
+        Borrowed // contracts the fiat another holder already has, strikes, buys it back for that holder
     }
 
     /// @dev One run, USDC 6 dp unless noted. total is every dollar the redeemer ends with, its claim at the
@@ -112,7 +112,7 @@ contract VifiUSDCBracketTest is ContractionFixture {
     /// not on the price.
     function _run(uint256 capital, Mode mode) internal returns (Outcome memory o) {
         uint256 held;
-        if (mode == Mode.Mirror) held = _expansion(id, capital, redeemer);
+        if (mode == Mode.OwnFiat) held = _expansion(id, capital, redeemer);
 
         vm.prank(redeemer);
         vault.requestRedeem(redeemerShares, redeemer, redeemer);
@@ -128,11 +128,9 @@ contract VifiUSDCBracketTest is ContractionFixture {
             uint256 ft = _expansion(id, capital, redeemer);
             vault.fulfillEpoch();
             (usdc,) = _contractAll(ft);
-        } else if (mode == Mode.Mirror) {
-            (usdc,) = _contractAll(held);
+        } else if (mode == Mode.OwnFiat) {
             vault.fulfillEpoch();
-            uint256 back = _expansion(id, usdc, redeemer);
-            (usdc,) = _contractAll(back);
+            (usdc,) = _contractAll(held);
         } else {
             IERC20 fiat = IERC20(address(meta.currency(id).ft));
             vm.prank(holder);
@@ -157,7 +155,7 @@ contract VifiUSDCBracketTest is ContractionFixture {
         o.stayerValue = Math.mulDiv(stayerShares, vault.sharePrice(), 1e30);
     }
 
-    /// @dev Plays all three modes from the same state, restoring it after each.
+    /// @dev Plays every mode from the same state, restoring it after each.
     function _measure(uint256 capital) internal returns (Outcome[4] memory out) {
         for (uint256 m = 0; m < 4; m++) {
             if (Mode(m) == Mode.Borrowed && holderFt == 0) continue; // nothing to borrow
@@ -213,15 +211,17 @@ contract VifiUSDCBracketTest is ContractionFixture {
         }
     }
 
-    /// @dev With fiat the redeemer bought itself, a contraction before the strike and an expansion after it
-    /// only returns the pool to where it opened.
+    /// @dev Fiat the redeemer bought before queueing and holds across the strike, so the pool sits displaced
+    /// when the epoch is struck. The strike price still does not move, and the contraction after it returns the
+    /// capital to within rounding.
     function test_bracket_ownFiat_paysNothing() public {
         _world(100_000e6, 100_000e6, 0);
         Outcome[4] memory o = _measure(20_000e6);
-        _row("mirror 20000", o[0], o[2]);
-        assertGe(int256(o[2].legs), int256(20_000e6) - 2 * DUST, "the bracket's legs did not run at size");
-        assertApproxEqAbs(o[2].pE, o[0].pE, PRICE_TOLERANCE, "the contraction moved the strike price");
-        assertLe(_gain(o[0], o[2]), DUST, "the mirror bracket paid");
+        _row("own fiat 20000", o[0], o[2]);
+        assertGe(int256(o[2].legs), int256(20_000e6) - DUST, "the bracket's legs did not run at size");
+        assertApproxEqAbs(o[2].pE, o[0].pE, PRICE_TOLERANCE, "holding fiat across the strike moved the strike price");
+        assertLe(_gain(o[0], o[2]), DUST, "the own-fiat bracket paid");
+        assertLe(_stayersLoss(o[0], o[2]), DUST, "the stayers lost to the own-fiat bracket");
     }
 
     /// @dev The mirror bracket on fiat another holder left outstanding: the redeemer contracts that holder's
@@ -259,7 +259,7 @@ contract VifiUSDCBracketTest is ContractionFixture {
 
         Outcome[4] memory o = _measure(expandUsdc);
         assertLe(_gain(o[0], o[1]), DUST, "the audit's bracket paid");
-        assertLe(_gain(o[0], o[2]), DUST, "the own-fiat mirror paid");
+        assertLe(_gain(o[0], o[2]), DUST, "the own-fiat bracket paid");
         assertLe(_gain(o[0], o[3]), DUST, "the borrowed-fiat mirror paid");
         assertLe(_gain(o[0], o[3]), _stayersLoss(o[0], o[3]) + DUST, "the redeemer took more than the stayers lost");
     }
