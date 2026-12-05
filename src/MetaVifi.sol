@@ -398,7 +398,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// and is charged against the defend cap
     /// @dev A Curator's spend never counts against the cap. A scheduled call arrives from VifiGovernance, which
     /// is not a Curator, so it is capped and charged like a direct Allocator call. Runs after notTerminated
-    /// and whenNotPaused
     modifier onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) {
         _onlyAllocatorWithinCapOrCurator(id, amount);
         _;
@@ -429,34 +428,22 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _;
     }
 
-    /// @notice Refuses a function while the protocol or this currency is paused
-    /// @dev Runs after notTerminated and before the caller gate. markYield, realizeForLoss, convertExcessHeadroom
-    /// and declareTermination carry no pause gate, so a pause cannot stop a wind-down. Holders' token transfers
-    /// are never paused
+    /// @notice Refuses a user door while the protocol or this currency is paused
+    /// @dev Runs after notTerminated. A door only a role or a core contract can call carries no pause gate, and
+    /// neither do markYield, realizeForLoss, convertExcessHeadroom and declareTermination, so a pause cannot
+    /// stop a wind-down. Holders' token transfers are never paused
     modifier whenNotPaused(bytes32 id) {
         _whenNotPaused(id);
         _;
     }
 
-    /// @notice Refuses a function while the whole protocol is paused, for functions that name no currency
-    /// @dev A separate modifier rather than whenNotPaused(bytes32(0)), which would spend a cold read on an
-    /// always-empty slot
-    modifier whenNotPausedGlobally() {
-        _whenNotPausedGlobally();
-        _;
-    }
-
-    /// @dev Checks the protocol-wide pause first, then the currency's
+    /// @dev Checks the protocol-wide pause first, then the currency's. Exclusive at the deadline: pausedUntil is
+    /// the first live instant, so pause(..., 0) releases at once
     function _whenNotPaused(bytes32 id) internal view {
-        _whenNotPausedGlobally();
-        uint256 until = pausedUntilOf[id];
-        if (block.timestamp < until) revert CurrencyPaused(id, until);
-    }
-
-    /// @dev Exclusive at the deadline: pausedUntil is the first live instant, so pause(..., 0) releases at once
-    function _whenNotPausedGlobally() internal view {
         uint256 until = pausedUntil;
         if (block.timestamp < until) revert ProtocolPaused(until);
+        until = pausedUntilOf[id];
+        if (block.timestamp < until) revert CurrencyPaused(id, until);
     }
 
     /// @notice Refuses expansion and contraction unless the caller already holds a v4 lock
@@ -665,19 +652,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc ICustodian
-    function putFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
+    function putFloat(uint256 amount) external nonReentrant onlyVault {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
     /// @inheritdoc ICustodian
-    function drawFloat(uint256 amount)
-        external
-        nonReentrant
-        onlyVault
-        whenNotPausedGlobally
-        returns (uint256 delivered)
-    {
+    function drawFloat(uint256 amount) external nonReentrant onlyVault returns (uint256 delivered) {
         uint256 max = maxDraw();
         (uint256 residual,) = _impairmentResidual();
         uint256 tolerated = amount > max && residual <= AYC_ROUNDING_DUST && amount <= aU ? amount - max : 0;
@@ -708,7 +689,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IManagerFees
-    function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
+    function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance {
         if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
         // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable venue
@@ -740,12 +721,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAirlock
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
     }
 
     /// @inheritdoc IAirlock
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
@@ -754,7 +735,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         nonReentrant
         notTerminated(id)
-        whenNotPaused(id)
         onlyKeeper
         returns (uint256 rPooled, uint256 fPooled)
     {
@@ -777,7 +757,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         nonReentrant
         notTerminated(id)
-        whenNotPaused(id)
         onlyKeeper
         returns (uint256 rExercised, uint256 usdcToHub)
     {
@@ -819,7 +798,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function deployHubToHeadroom(bytes32 id, uint256 d)
         external
         notTerminated(id)
-        whenNotPaused(id)
         onlyAllocatorWithinCapOrCurator(id, d)
     {
         AirlockLib.deployHubToHeadroom(_currency(id), d);
@@ -881,7 +859,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
+    function deployIdle(address venue, uint256 amount) external nonReentrant onlyGovernance {
         // The free float bears deposit rounding and the first-use buffer for a new valuation source.
         _bookDeployFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount, floatBufferFloor()));
     }
@@ -891,7 +869,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function registerCurrency(bytes32 id, DataTypes.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external
         onlyFactory
-        whenNotPausedGlobally
     {
         // The inverse of _currency(id): re-registering would orphan the first entry's pools and list
         // id twice in currencyIds, which navL() would then double-count.

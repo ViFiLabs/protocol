@@ -27,7 +27,7 @@ interface IDepth {
     /// What the pool does not take stays in the parked books. A call cannot move vault NAV by
     /// more than 10 bps, and both depth directions share a seven-day cooldown. An eligible,
     /// unpriced redemption batch also holds both directions. Reverts above the hub balance,
-    /// or while id is paused or terminated
+    /// or while id is terminated. The Guardian pause does not stop it
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
     /// @return rPooled The redemption tokens added to the pool, WAD
@@ -41,7 +41,8 @@ interface IDepth {
     /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch.
     /// Forced loss realization uses a separate path and is exempt from this limit.
     /// Reverts if the pull would take the pool below
-    /// residualDepth, if the parked fiat cannot cover the exercise, or while id is paused or terminated.
+    /// residualDepth, if the parked fiat cannot cover the exercise, or while id is terminated. The Guardian
+    /// pause does not stop it.
     /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut
     /// @param id The currency
     /// @param rOut The redemption tokens to exercise, WAD

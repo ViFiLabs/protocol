@@ -135,8 +135,8 @@ interface IAYCRegistry {
     function delistAdapter(address venue) external;
 
     /// @notice Deposits idle USDC into a listed venue
-    /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap, while the
-    /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
+    /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the
+    /// venue is silent. The Guardian pause does not stop it. The cap is checked against the principal deposited,
     /// never the venue's valuation, so a donation to the venue cannot loosen it. The first deposit into
     /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer.
     /// Reverts when the deposit would leave idle USDC below floatBufferFloor. That floor binds idle USDC,

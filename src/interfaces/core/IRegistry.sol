@@ -7,7 +7,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 /// @notice Interface for the core's registry of currencies
 interface IRegistry {
     /// @notice Registers a new currency and books its genesis
-    /// @dev Factory only. Reverts while the core is globally paused. Takes the vault's part of the genesis
+    /// @dev Factory only. The Guardian pause does not stop it. Takes the vault's part of the genesis
     /// provision out of the float, mints the opening supply into the core's vpAMM position and parked books,
     /// and holds the Issuer's genesis fiat on the core until VifiKeeper seeds it into the ssAMM in the same
     /// transaction. Reverts if id is already registered or the float cannot fund the provision
