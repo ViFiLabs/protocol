@@ -178,8 +178,8 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
     }
 
     /// @dev A pause refuses a deposit, and the deposit mints shares again once the pause is released.
-    /// @dev Re-pinned: this test asserted that a pause did not refuse a deposit. The ssAMM now follows the pause, so
-    /// the hook refuses it with the currency's own error.
+    /// @dev Re-pinned: this test asserted that a pause did not refuse a deposit. The ssAMM user doors now follow the
+    /// pause, so the keeper refuses it with the currency's own error.
     function test_addLiquidity_isRefusedWhilePaused() public {
         core.pause(false, id, 1 days); // this test holds the Guardian
         assertTrue(_isPaused(core, id), "not vacuous: the currency is stopped");

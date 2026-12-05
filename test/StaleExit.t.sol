@@ -488,27 +488,32 @@ contract StaleExitTest is ForkFixture {
         assertGt(out, EXAMPLE_SPEND, "once the pause has ended the pass pays more than it cost");
     }
 
-    /// @dev Under a global pause the Guarantors can still sweep and request removal, the Guardian's co-sign and the
-    /// Curator's declaration still go through, and after the close `claimBook` and `claimFiat` pay. A refill is refused,
-    /// as is a swap. `claimRent` and `enforceTermination` are the doors that stay paused. Once the pause is released, a
-    /// terminated currency still refuses the ssAMM, and the pause is set again for the claims.
-    /// @dev Re-pinned: the refill used to go through the pause and the terminated swap used to read the termination
-    /// refusal under it. The refill is now refused, and under the pause the swap reads the pause first; the termination
-    /// refusal is checked after the release.
-    function test_pause_guarantorDoorsAndTheTerminationClaimsStayOpen() public {
+    /// @dev Under a global pause the ssAMM user doors are refused: the sweep, a removal request, a refill and, after the
+    /// close, `claimBook`. The Guardian's co-sign and the Curator's declaration still go through, and `claimFiat` still
+    /// pays. `claimRent` and `enforceTermination` stay paused. Once the pause is released, a terminated currency still
+    /// refuses the ssAMM and `claimBook` pays.
+    /// @dev Re-pinned (name and body). The test asserted that the Guarantor doors and the termination claims stay open
+    /// under a pause. The sweep, the request, the refill and `claimBook` are now refused with the protocol error, and
+    /// `claimBook` is shown to pay once the pause is released. The terminated swap reads the pause first under the
+    /// pause and the termination refusal after the release. `claimFiat` is not one of the ssAMM doors and keeps paying.
+    function test_pause_guarantorDoorsAndTheBookClaimAreRefusedButClaimFiatPays() public {
         uint256 vfiat = _swapToVfiat(2_000e6, EXAMPLE_GAP_BPS);
         meta.pause(true, bytes32(0), 1 days);
-        bytes memory refused = abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days);
+        uint256 until = block.timestamp + 1 days;
+        bytes memory refused = abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, until);
+        bytes memory ssammRefused = abi.encodeWithSelector(SSAMM_PROTOCOL_PAUSED, until);
         vm.expectRevert(refused);
         meta.claimRent(id, issuer);
         vm.expectRevert(refused);
         keeper.enforceTermination(id);
 
+        vm.expectRevert(ssammRefused);
         keeper.sweepssAMM(id);
 
         uint256 shares = hook.shares(issuer);
         assertGt(shares, 0, "the Issuer holds the genesis shares");
         vm.prank(issuer);
+        vm.expectRevert(ssammRefused);
         keeper.requestRemoveLiquidity(id, shares / 10);
 
         uint256 refillFiat = 1_000e6;
@@ -516,7 +521,7 @@ contract StaleExitTest is ForkFixture {
         vm.startPrank(trader);
         vfiatToken.approve(address(keeper), vfiat / 4);
         IERC20(Addresses.CNGN).approve(address(keeper), refillFiat);
-        vm.expectRevert(abi.encodeWithSelector(SSAMM_PROTOCOL_PAUSED, block.timestamp + 1 days));
+        vm.expectRevert(ssammRefused);
         keeper.addLiquidity(id, vfiat / 4, refillFiat, 0);
         vm.stopPrank();
 
@@ -526,25 +531,28 @@ contract StaleExitTest is ForkFixture {
         keeper.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "the currency closed inside the pause");
 
-        bytes memory swapRefused = _viaSsamm(abi.encodeWithSelector(SSAMM_PROTOCOL_PAUSED, block.timestamp + 1 days));
+        bytes memory swapRefused = _viaSsamm(ssammRefused);
         vm.prank(trader);
         vm.expectRevert(swapRefused);
         ssammOnly.fiatToVfiat(id, rwaIn, trader);
 
-        // Released, the pool's own refusal of a terminated currency is what the swap reads. Checked before the
-        // book is claimed, which empties the pool.
+        vm.prank(issuer);
+        vm.expectRevert(ssammRefused);
+        keeper.claimBook(id);
+        uint256 before = IERC20(Addresses.USDC).balanceOf(trader);
+        vm.prank(trader);
+        meta.claimFiat(id, vfiat / 2);
+        assertGt(IERC20(Addresses.USDC).balanceOf(trader) - before, 0, "claimFiat pays inside the pause");
+
+        // Released, the pool's own refusal of a terminated currency is what the swap reads, and the book pays.
         meta.pause(true, bytes32(0), 0);
         bytes memory terminated = _viaSsamm(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
         vm.prank(trader);
         vm.expectRevert(terminated);
         ssammOnly.fiatToVfiat(id, rwaIn, trader);
 
-        meta.pause(true, bytes32(0), 1 days);
         vm.prank(issuer);
-        keeper.claimBook(id);
-        uint256 before = IERC20(Addresses.USDC).balanceOf(trader);
-        vm.prank(trader);
-        meta.claimFiat(id, vfiat / 2);
-        assertGt(IERC20(Addresses.USDC).balanceOf(trader) - before, 0, "claimFiat pays inside the pause");
+        (uint256 ftOut, uint256 fiatOut) = keeper.claimBook(id);
+        assertGt(ftOut + fiatOut, 0, "released, claimBook pays the Guarantor's book");
     }
 }

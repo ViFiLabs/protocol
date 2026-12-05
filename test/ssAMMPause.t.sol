@@ -8,6 +8,7 @@ import {SsammOnlySwapper} from "test/StaleExit.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -16,12 +17,20 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 
-/// @notice The Guardian pause on the ssAMM: a swap and a new deposit are refused while the protocol or the pool's
-/// currency is paused, and every Guarantor and termination door stays open.
+/// @notice The Guardian pause on the ssAMM: all six user doors (swap, deposit, request, removal, book claim and sweep)
+/// are refused while the protocol or the pool's currency is paused, and the genesis deposit is not.
 /// @dev Two currencies stand on one core, so a currency pause can be told apart from a global one and from a sibling.
 /// Swaps go through `SsammOnlySwapper`, which calls the pool and nothing in the core, so the hook's own refusal is what
-/// each swap test sees. The refusals are matched as exact bytes.
+/// each swap test sees. The other five doors are `VifiKeeper`'s. The refusals are matched as exact bytes.
 contract ssAMMPauseTest is ForkFixture {
+    /// @dev The four Guarantor doors `VifiKeeper` gates, in the order a Guarantor uses them.
+    enum Door {
+        Request,
+        Remove,
+        ClaimBook,
+        Sweep
+    }
+
     MetaVifi internal meta;
     ViFiFactory internal factory;
     SsammOnlySwapper internal swapper;
@@ -48,7 +57,10 @@ contract ssAMMPauseTest is ForkFixture {
 
     uint256 internal constant PAUSE_FOR = 1 days;
 
-    /// @dev The exact bytes of the hook's refusals. Spelled out rather than read off `Errors`, so the test pins the
+    /// @dev The shares a `Door.Request` asks to move, set by `_prepare` so the door call itself is the next call.
+    uint256 internal requestShares;
+
+    /// @dev The exact bytes of the refusals, the hook's for a swap and `VifiKeeper`'s for the other doors. Spelled out rather than read off `Errors`, so the test pins the
     /// ABI and not just the name.
     bytes4 internal constant PROTOCOL_PAUSED = bytes4(keccak256("ssAMM__ProtocolPaused(uint256)"));
     bytes4 internal constant CURRENCY_PAUSED = bytes4(keccak256("ssAMM__CurrencyPaused(bytes32,uint256)"));
@@ -234,32 +246,162 @@ contract ssAMMPauseTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   The doors that stay open                 */
+    /*                  The Guarantor doors                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Under a global pause a Guarantor can ask to leave, collect once the lock has run, and the excess above the
-    /// ledger can be swept. The claims after a termination are pinned in `StaleExit.t.sol`.
-    function test_pause_guarantorExitDoorsStayOpen() public {
-        uint256 held = hookA.shares(issuer);
-        vm.prank(issuer);
-        uint256 unlocksAt = keeper.requestRemoveLiquidity(idA, held / 2);
-        vm.warp(unlocksAt);
+    /// @dev Each door is refused under a currency pause, one second before the deadline, and works at the deadline with
+    /// no call between, and works at once after `pause(..., 0)`. The shared body is `_checkDoor`.
+    /// @dev Killed by: the door's gate removed; the currency scope not read; a deadline test of `<=`.
+    function test_requestRemoveLiquidity_followsACurrencyPause() public {
+        _checkDoor(Door.Request, false);
+    }
 
+    function test_removeLiquidity_followsACurrencyPause() public {
+        _checkDoor(Door.Remove, false);
+    }
+
+    function test_claimBook_followsACurrencyPause() public {
+        _checkDoor(Door.ClaimBook, false);
+    }
+
+    function test_sweepssAMM_followsACurrencyPause() public {
+        _checkDoor(Door.Sweep, false);
+    }
+
+    /// @dev The same under a global pause, which is read first and names the protocol.
+    /// @dev Killed by: the door's gate removed; the global scope not read; a deadline test of `<=`.
+    function test_requestRemoveLiquidity_followsAGlobalPause() public {
+        _checkDoor(Door.Request, true);
+    }
+
+    function test_removeLiquidity_followsAGlobalPause() public {
+        _checkDoor(Door.Remove, true);
+    }
+
+    function test_claimBook_followsAGlobalPause() public {
+        _checkDoor(Door.ClaimBook, true);
+    }
+
+    function test_sweepssAMM_followsAGlobalPause() public {
+        _checkDoor(Door.Sweep, true);
+    }
+
+    /// @dev A pause on one currency leaves its sibling's four doors open.
+    /// @dev Killed by: a gate that reads another currency's pause, or that reads only the global one for a sibling.
+    function test_doors_aCurrencyPauseLeavesTheSiblingsDoorsOpen() public {
+        for (uint256 d = 0; d < 4; d++) {
+            uint256 snap = vm.snapshotState();
+            _prepare(Door(d), idB);
+            meta.pause(false, idA, PAUSE_FOR);
+            _doorCall(Door(d), idB);
+            vm.revertToState(snap);
+        }
+    }
+
+    /// @dev The doors of a paused currency refuse only that currency: the pause on the sibling does not reach it.
+    function test_doors_aCurrencyPauseStillRefusesItsOwnDoorsWhileTheSiblingPaysOut() public {
+        _prepare(Door.Request, idA);
+        meta.pause(false, idA, PAUSE_FOR);
+        _expectDoorRefused(Door.Request, idA, _currencyPaused(idA, block.timestamp + PAUSE_FOR));
+        _prepare(Door.Request, idB);
+        _doorCall(Door.Request, idB);
+        assertGt(hookB.pendingShares(issuer), 0, "the sibling's request is taken");
+        assertEq(hookA.pendingShares(issuer), 0, "and the paused currency's is not");
+    }
+
+    /// @dev A termination claim is the same under a pause: `claimBook` of a closed currency is refused while the pause
+    /// is on and pays the same after it, and so does the sweep of a closed currency.
+    /// @dev Killed by: the `claimBook` or `sweepssAMM` gate removed.
+    function test_claimBookAndSweep_afterATerminationFollowAPause() public {
+        _prepare(Door.ClaimBook, idA);
+        assertTrue(meta.currency(idA).terminated, "not vacuous: the currency is closed");
+        meta.pause(true, bytes32(0), PAUSE_FOR);
+        bytes memory refused = _protocolPaused(block.timestamp + PAUSE_FOR);
+        _expectDoorRefused(Door.ClaimBook, idA, refused);
+        _expectDoorRefused(Door.Sweep, idA, refused);
+
+        vm.warp(block.timestamp + PAUSE_FOR);
+        _doorCall(Door.Sweep, idA);
+        uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(issuer);
+        _doorCall(Door.ClaimBook, idA);
+        assertGt(IERC20(Addresses.CNGN).balanceOf(issuer) - fiatBefore, 0, "the claim pays once the pause has ended");
+    }
+
+    /// @dev Under a global pause all four Guarantor doors are refused together, and a swap and a deposit with them.
+    /// Released, the same sequence runs.
+    function test_pause_guarantorDoorsAreRefusedUnderAGlobalPause() public {
+        _prepare(Door.Remove, idA);
         meta.pause(true, bytes32(0), PAUSE_FOR);
         assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is paused");
-        _expectSwapRefused(idA, _protocolPaused(block.timestamp + PAUSE_FOR));
+        bytes memory refused = _protocolPaused(block.timestamp + PAUSE_FOR);
+        _expectSwapRefused(idA, refused);
+        _expectDoorRefused(Door.Sweep, idA, refused);
+        _expectDoorRefused(Door.Remove, idA, refused);
+        requestShares = hookA.shares(issuer) / 2;
+        _expectDoorRefused(Door.Request, idA, refused);
 
-        keeper.sweepssAMM(idA);
+        meta.pause(true, bytes32(0), 0);
+        _doorCall(Door.Sweep, idA);
+        _doorCall(Door.Remove, idA);
+        _doorCall(Door.Request, idA);
+        assertGt(hookA.pendingShares(issuer), 0, "released, a new request is taken");
+    }
 
+    /// @dev A request made before a pause is not lost by it. The commitment lock is not moved by a pause: the unlock
+    /// time stays where the request put it, and nothing restarts. A request that matures inside a pause waits for the
+    /// pause to end and is paid at once after it.
+    function test_requestRemoveLiquidity_aRequestMaturingInsideAPauseIsPaidAtOnceAfterIt() public {
+        uint256 shares = hookA.shares(issuer) / 2;
         vm.prank(issuer);
-        (uint256 ftOut, uint256 fiatOut) = keeper.removeLiquidity(idA, 0, 0);
-        assertGt(ftOut, 0, "removeLiquidity pays the vFiat leg inside the pause");
-        assertGt(fiatOut, 0, "and the rwaFiat leg");
+        uint256 unlocksAt = keeper.requestRemoveLiquidity(idA, shares);
+        assertEq(hookA.unlockAt(issuer), unlocksAt, "the request set the unlock time");
 
-        uint256 again = hookA.shares(issuer) / 2;
-        vm.prank(issuer);
-        keeper.requestRemoveLiquidity(idA, again);
-        assertGt(hookA.pendingShares(issuer), 0, "and a new request is taken");
+        vm.warp(unlocksAt - PAUSE_FOR / 2);
+        meta.pause(true, bytes32(0), PAUSE_FOR);
+        uint256 until = block.timestamp + PAUSE_FOR;
+        assertGt(until, unlocksAt, "not vacuous: the cooldown matures inside the pause");
+
+        vm.warp(unlocksAt);
+        _expectDoorRefused(Door.Remove, idA, _protocolPaused(until));
+        assertEq(hookA.unlockAt(issuer), unlocksAt, "the pause did not move the unlock time");
+        assertEq(hookA.pendingShares(issuer), shares, "and the pending shares are where they were");
+
+        vm.warp(until);
+        _doorCall(Door.Remove, idA);
+        assertEq(hookA.pendingShares(issuer), 0, "paid at once when the pause has ended, with no new wait");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       The genesis                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A currency can still be admitted while a sibling is paused: the genesis deposit does not come through the
+    /// keeper's user door. The new currency's Issuer holds the genesis shares.
+    /// @dev Killed by: the deposit gate put back in the hook, or in the core's `addLiquidity`, reading a pause that
+    /// belongs to the sibling.
+    function test_createCurrency_underASiblingsPauseSeeds() public {
+        meta.pause(false, idA, PAUSE_FOR);
+        bytes32 idC = _openCurrency("NGN3");
+        assertGt(ssAMMHook(address(meta.currency(idC).ssammKey.hooks)).shares(issuer), 0, "the Issuer holds the seed");
+    }
+
+    /// @dev `createCurrency` under a global pause either seeds the currency or stops at the core's own registration
+    /// gate. It never stops at a deposit refusal: the seed's deposit raises no `ssAMM__ProtocolPaused`.
+    function test_createCurrency_underAGlobalPauseNeverStopsAtTheDeposit() public {
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), GENESIS_FLOAT);
+        meta.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
+        ViFiFactory.CurrencyParams memory p = _params("NGN3", address(_deployHookFor(SSAMM_A)));
+        VifiKeeper.IssuerPermit memory permit = _seedPermit(keeper, p, type(uint256).max, type(uint256).max);
+
+        meta.pause(true, bytes32(0), PAUSE_FOR);
+        try keeper.createCurrency(p, permit) returns (bytes32 idC) {
+            assertGt(hookOf(idC).shares(issuer), 0, "the seed went in under the pause");
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), MetaVifi.ProtocolPaused.selector, "it stopped at the core's registration gate");
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -307,6 +449,25 @@ contract ssAMMPauseTest is ForkFixture {
         console.log("ssAMM deposit, call gas", depositGas.gasTotalUsed);
     }
 
+    /// @dev Logs the gas of each of the four Guarantor doors through the keeper, so the cost of the keeper's pause read
+    /// is the difference between two runs of this test.
+    function test_doors_gas() public {
+        _prepare(Door.Request, idA);
+        _doorCall(Door.Request, idA);
+        console.log("requestRemoveLiquidity, call gas", vm.lastCallGas().gasTotalUsed);
+
+        vm.warp(hookA.unlockAt(issuer));
+        _doorCall(Door.Remove, idA);
+        console.log("removeLiquidity, call gas", vm.lastCallGas().gasTotalUsed);
+
+        _doorCall(Door.Sweep, idA);
+        console.log("sweepssAMM, call gas", vm.lastCallGas().gasTotalUsed);
+
+        _prepare(Door.ClaimBook, idB);
+        _doorCall(Door.ClaimBook, idB);
+        console.log("claimBook, call gas", vm.lastCallGas().gasTotalUsed);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Helpers                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -317,28 +478,116 @@ contract ssAMMPauseTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(meta), GENESIS_FLOAT);
         meta.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
-        ssAMMHook hook = _deployHookFor(SSAMM_A);
-        id = _admit(
-            ViFiFactory.CurrencyParams({
-                currencyName: currencyName,
-                rwaFiat: Addresses.CNGN,
-                rateSource: _gateFor(currencyName),
-                issuer: issuer,
-                provision: PROVISION,
-                premium: PREMIUM,
-                buffer: BUFFER,
-                gamma: GAMMA,
-                thetaMin: THETA_MIN,
-                alphaBps: ALPHA_BPS,
-                ssammA: SSAMM_A,
-                ssammFee: 0,
-                ssammHook: address(hook),
-                varqHook: address(_deployVARQHookFor()),
-                vpammFee: 0,
-                vpammTickSpacing: VPAMM_TICK_SPACING
-            })
-        );
+        id = _admit(_params(currencyName, address(_deployHookFor(SSAMM_A))));
         meta.pushToHub(id, GENESIS_HUB);
+    }
+
+    function _params(string memory currencyName, address hook) internal returns (ViFiFactory.CurrencyParams memory) {
+        return ViFiFactory.CurrencyParams({
+            currencyName: currencyName,
+            rwaFiat: Addresses.CNGN,
+            rateSource: _gateFor(currencyName),
+            issuer: issuer,
+            provision: PROVISION,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: hook,
+            varqHook: address(_deployVARQHookFor()),
+            vpammFee: 0,
+            vpammTickSpacing: VPAMM_TICK_SPACING
+        });
+    }
+
+    function hookOf(bytes32 id) internal view returns (ssAMMHook) {
+        return ssAMMHook(address(meta.currency(id).ssammKey.hooks));
+    }
+
+    /// @dev Puts `id` in the state where `door` would pay, before any pause: a matured request for `Remove`, a closed
+    /// currency for `ClaimBook`, the share count for `Request`. A `Sweep` needs nothing.
+    function _prepare(Door door, bytes32 id) internal {
+        if (door == Door.Request) {
+            requestShares = hookOf(id).shares(issuer) / 10;
+        } else if (door == Door.Remove) {
+            uint256 held = hookOf(id).shares(issuer);
+            vm.prank(issuer);
+            vm.warp(keeper.requestRemoveLiquidity(id, held / 2));
+        } else if (door == Door.ClaimBook) {
+            meta.cosignTermination(id);
+            keeper.declareTermination(id);
+        }
+    }
+
+    /// @dev Calls `door` as the account it is made for. It makes no other external call, so a `vm.expectRevert` set
+    /// just before it lands on the door.
+    function _doorCall(Door door, bytes32 id) internal {
+        if (door == Door.Request) {
+            vm.prank(issuer);
+            keeper.requestRemoveLiquidity(id, requestShares);
+        } else if (door == Door.Remove) {
+            vm.prank(issuer);
+            keeper.removeLiquidity(id, 0, 0);
+        } else if (door == Door.ClaimBook) {
+            vm.prank(issuer);
+            keeper.claimBook(id);
+        } else {
+            keeper.sweepssAMM(id);
+        }
+    }
+
+    function _expectDoorRefused(Door door, bytes32 id, bytes memory inner) internal {
+        vm.expectRevert(inner);
+        _doorCall(door, id);
+    }
+
+    /// @dev Everything a door could move for `id`: the book, the pool and the Issuer's position and balances.
+    function _stateOf(bytes32 id) internal view returns (bytes32) {
+        ssAMMHook hook = hookOf(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        return keccak256(
+            abi.encode(
+                meta.currency(id),
+                r0,
+                r1,
+                hook.totalShares(),
+                hook.totalPending(),
+                hook.shares(issuer),
+                hook.pendingShares(issuer),
+                hook.unlockAt(issuer),
+                IERC20(address(meta.currency(id).ft)).balanceOf(issuer),
+                IERC20(Addresses.CNGN).balanceOf(issuer)
+            )
+        );
+    }
+
+    /// @dev The whole life of one door under one scope: refused with the scope's error and no state change, refused one
+    /// second before the deadline, open at the deadline with no call in between, and open at once after `pause(..., 0)`.
+    function _checkDoor(Door door, bool isGlobal) internal {
+        _prepare(door, idA);
+        bytes32 scope = isGlobal ? bytes32(0) : idA;
+        meta.pause(isGlobal, scope, PAUSE_FOR);
+        uint256 until = block.timestamp + PAUSE_FOR;
+        bytes memory refused = isGlobal ? _protocolPaused(until) : _currencyPaused(idA, until);
+
+        bytes32 before = _stateOf(idA);
+        _expectDoorRefused(door, idA, refused);
+        assertEq(_stateOf(idA), before, "a refused call changes no state");
+
+        vm.warp(until - 1);
+        _expectDoorRefused(door, idA, refused);
+
+        uint256 snap = vm.snapshotState();
+        vm.warp(until);
+        _doorCall(door, idA);
+        vm.revertToState(snap);
+
+        vm.warp(until - 1);
+        meta.pause(isGlobal, scope, 0);
+        _doorCall(door, idA);
     }
 
     /// @dev Gives the trader `fiat` rwaFiat and approves the swapper and the keeper for it.
@@ -378,7 +627,7 @@ contract ssAMMPauseTest is ForkFixture {
         swapper.fiatToVfiat(id, SWAP_FIAT_IN, trader);
     }
 
-    /// @dev A deposit reverts in the hook, and the core and the keeper pass the revert on unchanged.
+    /// @dev The keeper refuses a deposit before any leg moves, so the revert comes out of the keeper unchanged.
     function _expectDepositRefused(bytes32 id, uint256 vfiat, bytes memory inner) internal {
         uint256 fiat = vfiat / FIAT_SCALE;
         deal(Addresses.CNGN, trader, fiat);
