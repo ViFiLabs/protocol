@@ -37,8 +37,8 @@ __      ___  __ _ _  __
 /// @dev The Issuer consents by a Permit2 signature over the currency's parameters and genesis rate, so naming
 /// an address as Issuer moves nothing it did not sign for. The only allowance this contract spends is a
 /// Guarantor's, from that Guarantor's own addLiquidity call.
-/// @dev The Guarantor entries are ungated and pass msg.sender to the core as the owner, so an account can
-/// move only its own shares.
+/// @dev The Guarantor entries carry no role gate, only the Guardian pause, and pass msg.sender to the core as
+/// the owner, so an account can move only its own shares.
 /// @dev The core admits this contract by the address MetaVifi.setKeeper binds once, not by a role, and the
 /// factory's createCurrency admits that address alone. VifiGovernance.bindKeeper gives createCurrency to the
 /// Curator and addDepth and removeDepth to the Allocator.
@@ -130,6 +130,12 @@ contract VifiKeeper is IUnlockCallback {
 
     modifier onlyGovernance() {
         _onlyGovernance();
+        _;
+    }
+
+    /// @dev Refuses a Guarantor door while the protocol or id is paused. Runs before the door's first statement.
+    modifier whenNotPaused(bytes32 id) {
+        _whenNotPaused(id);
         _;
     }
 
@@ -230,9 +236,12 @@ contract VifiKeeper is IUnlockCallback {
     /// caller onto the core, then makes the deposit inside one lock. The caller approves this contract for
     /// ftAmount FT and fiatAmount rwaFiat beforehand. Permissionless.
     /// @dev The legs go straight to the core before the lock opens, so this contract never holds them.
+    /// @dev Reverts ssAMM__ProtocolPaused or ssAMM__CurrencyPaused while the protocol or id is paused, before any
+    /// leg moves. The genesis deposit of createCurrency does not come through here, so a pause does not stop it.
     /// @return shares The shares minted to the caller.
     function addLiquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
         external
+        whenNotPaused(id)
         returns (uint256 shares)
     {
         DataTypes.Currency memory c = metaVifi.currency(id);
@@ -244,17 +253,21 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Starts the caller's exit: settles their rent and moves shares to pending, which starts the
     /// cooldown. Permissionless.
+    /// @dev Reverts while the protocol or id is paused, as addLiquidity does.
     /// @return unlockAt When removeLiquidity can pay the caller's pending shares.
-    function requestRemoveLiquidity(bytes32 id, uint256 shares) external returns (uint256 unlockAt) {
+    function requestRemoveLiquidity(bytes32 id, uint256 shares) external whenNotPaused(id) returns (uint256 unlockAt) {
         unlockAt = abi.decode(_run(Op.RequestRemoveLiquidity, abi.encode(id, msg.sender, shares)), (uint256));
     }
 
     /// @notice Pays the caller their pro-rata share of both ssAMM reserves for their pending shares, once the
     /// cooldown has run. The hook pays the caller directly. Permissionless.
+    /// @dev Reverts while the protocol or id is paused. A request made before the pause keeps its unlock time:
+    /// the pause does not move it, and the caller is paid once the pause has ended and the cooldown has run.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
     function removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)
         external
+        whenNotPaused(id)
         returns (uint256 ftOut, uint256 fiatOut)
     {
         (ftOut, fiatOut) = abi.decode(
@@ -264,17 +277,19 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Pays the caller their pro-rata share of a terminated currency's ssAMM reserves, for all their
     /// shares, active and pending, with no cooldown. Permissionless.
+    /// @dev Reverts while the protocol or id is paused. The claim is the same after the pause.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
-    function claimBook(bytes32 id) external returns (uint256 ftOut, uint256 fiatOut) {
+    function claimBook(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
     /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the core's parked
     /// FT book, the rwaFiat to the Issuer. Permissionless.
+    /// @dev Reverts while the protocol or id is paused.
     /// @return ftToZF The FT credited to the parked FT book, WAD.
     /// @return fiatToIssuer The rwaFiat paid to the Issuer.
-    function sweepssAMM(bytes32 id) external returns (uint256 ftToZF, uint256 fiatToIssuer) {
+    function sweepssAMM(bytes32 id) external whenNotPaused(id) returns (uint256 ftToZF, uint256 fiatToIssuer) {
         (ftToZF, fiatToIssuer) = abi.decode(_run(Op.SweepssAMM, abi.encode(id)), (uint256, uint256));
     }
 
@@ -410,6 +425,16 @@ contract VifiKeeper is IUnlockCallback {
 
     function _run(Op op, bytes memory args) internal returns (bytes memory) {
         return poolManager.unlock(abi.encode(op, args));
+    }
+
+    /// @dev Reads the core's two pause deadlines, the protocol's first, as the core does. Exclusive at the
+    /// deadline: the pause deadline is the first live second. The errors are the ones the ssAMM hook uses for a
+    /// refused swap, so a caller sees one set of pause errors.
+    function _whenNotPaused(bytes32 id) internal view {
+        uint256 until = metaVifi.pausedUntil();
+        if (block.timestamp < until) revert Errors.ssAMM__ProtocolPaused(until);
+        until = metaVifi.pausedUntilOf(id);
+        if (block.timestamp < until) revert Errors.ssAMM__CurrencyPaused(id, until);
     }
 
     /// @dev The same gate as the core's: one canCall with immediate required, which a scheduled call

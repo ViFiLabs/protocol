@@ -49,9 +49,9 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// pool shares nothing with this one.
 /// @dev Anyone can initialize a mined but unbound hook first, with a key of their choosing. That only
 /// strands the hook: the factory's initialize then reverts, and the currency opens on a freshly mined one.
-/// @dev A swap and a deposit are refused while the Guardian has paused the protocol or this pool's currency.
-/// The Guarantors' exits, the claims after a termination and the sweep are not paused. The hook reads the
-/// two pause deadlines from its core on every swap and deposit, so a pause ends on its own at its deadline.
+/// @dev A swap is refused while the Guardian has paused the protocol or this pool's currency. The hook reads
+/// the two pause deadlines from its core on every swap, so a pause ends on its own at its deadline. The
+/// liquidity doors are gated by VifiKeeper, the contract users call, so the genesis deposit is not paused.
 contract ssAMMHook is BaseCustomCurve {
     using CurrencySettler for V4Currency;
     using SafeCast for uint256;
@@ -306,9 +306,9 @@ contract ssAMMHook is BaseCustomCurve {
         if (msg.sender != core) revert NotCore();
     }
 
-    /// @dev Refuses while the protocol or this pool's currency is paused, the protocol first, as the core does.
-    /// Exclusive at the deadline: the pause deadline is the first live second. Two view calls to the core, which
-    /// writes nothing and calls nothing back.
+    /// @dev Refuses a swap while the protocol or this pool's currency is paused, the protocol first, as the core
+    /// does. Exclusive at the deadline: the pause deadline is the first live second. Two view calls to the core,
+    /// which writes nothing and calls nothing back.
     function _whenNotPaused() internal view {
         ICircuitBreaker breaker = ICircuitBreaker(core);
         uint256 until = breaker.pausedUntil();
@@ -323,13 +323,11 @@ contract ssAMMHook is BaseCustomCurve {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice Deposits both legs for shares credited to the owner in userInputSalt. Core only, inside a
-    /// lock that is already open. Reverts ssAMM__ProtocolPaused or ssAMM__CurrencyPaused while the protocol or
-    /// this pool's currency is paused
-    /// @dev Runs the base body unchanged behind the gates, deadline and slippage check included. The core
+    /// lock that is already open
+    /// @dev Runs the base body unchanged behind the gate, deadline and slippage check included. The core
     /// pays, approving this hook for the exact legs first. The owner is checked before either leg is pulled.
     function addLiquidity(AddLiquidityParams calldata params) public payable override returns (BalanceDelta delta) {
         _onlyCore();
-        _whenNotPaused();
         _shareRecipient(params.userInputSalt);
         return super.addLiquidity(params);
     }

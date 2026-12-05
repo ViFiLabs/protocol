@@ -16,10 +16,10 @@ interface IGuarantor {
     event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
 
     /// @notice Deposits both legs into id's ssAMM for shares credited to owner
-    /// @dev Reverts for a terminated currency. The core has no pause gate on it, but the ssAMM hook refuses the
-    /// deposit while the protocol or id is paused: it reverts ssAMM__ProtocolPaused or ssAMM__CurrencyPaused.
-    /// The first deposit a pool takes, the Issuer's seed, fixes the pool's genesis D for the theta reading; no
-    /// later deposit changes it, and a deposit raises theta
+    /// @dev Reverts for a terminated currency. The core has no pause gate on it: VifiKeeper refuses a user deposit
+    /// while the protocol or id is paused, and the genesis deposit is not refused. The first deposit a pool takes,
+    /// the Issuer's seed, fixes the pool's genesis D for the theta reading; no later deposit changes it, and a
+    /// deposit raises theta
     /// @param id The currency whose ssAMM receives the deposit
     /// @param owner The account the shares are credited to
     /// @param ftAmount The FT leg, WAD
@@ -31,7 +31,8 @@ interface IGuarantor {
         returns (uint256 shares);
 
     /// @notice Starts owner's exit: settles their rent and moves shares to pending, which starts the cooldown
-    /// @dev Exit is always open: no pause or lifecycle gate
+    /// @dev No lifecycle gate. The core has no pause gate on it: VifiKeeper refuses it while the protocol or id
+    /// is paused
     /// @param id The currency whose ssAMM the shares are in
     /// @param owner The Guarantor leaving
     /// @param shares The active shares to move to pending
@@ -40,8 +41,9 @@ interface IGuarantor {
 
     /// @notice Pays owner their pro-rata share of both ssAMM reserves for their pending shares, once the
     /// cooldown has run
-    /// @dev The hook pays owner directly. No pause or lifecycle gate. The payout lowers the pool's invariant,
-    /// and so theta, by the share it takes. A withdrawal that takes theta below its floor is allowed: the
+    /// @dev The hook pays owner directly. No lifecycle gate. The core has no pause gate on it: VifiKeeper refuses
+    /// it while the protocol or id is paused. The payout lowers the pool's invariant, and so theta, by the share
+    /// it takes. A withdrawal that takes theta below its floor is allowed: the
     /// breach clock starts, and a deposit that lifts theta back above the floor inside the grace window stops
     /// the close from falling due
     /// @param id The currency whose ssAMM the shares are in
@@ -56,7 +58,8 @@ interface IGuarantor {
 
     /// @notice Pays owner their pro-rata share of both reserves of a terminated currency's ssAMM, for all their
     /// shares, active and pending, with no cooldown
-    /// @dev Reverts on a live currency, where it would bypass the cooldown
+    /// @dev Reverts on a live currency, where it would bypass the cooldown. The core has no pause gate on it:
+    /// VifiKeeper refuses it while the protocol or id is paused
     /// @param id The terminated currency
     /// @param owner The Guarantor being paid
     /// @return ftOut The FT paid, WAD
@@ -65,8 +68,8 @@ interface IGuarantor {
 
     /// @notice Sweeps id's ssAMM of the value no Guarantor share owns: the FT goes to the core's parked FT book
     /// and the rwaFiat to the Issuer
-    /// @dev Permissionless through VifiKeeper. Not pause-gated: the FT leg flows into custody, and the rwaFiat
-    /// leg was never the protocol's. When only the locked minimum-liquidity shares are left, the pool's reserves
+    /// @dev Permissionless through VifiKeeper. The core has no pause gate on it: VifiKeeper refuses it while the
+    /// protocol or id is paused. When only the locked minimum-liquidity shares are left, the pool's reserves
     /// are paid out with the rest and the pool reads empty, so theta reads zero and the breach clock starts
     /// @param id The currency whose ssAMM is swept
     /// @return ftToZF The FT credited to the parked FT book, WAD
