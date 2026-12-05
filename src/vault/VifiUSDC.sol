@@ -149,6 +149,10 @@ contract VifiUSDC is
         }
         entryFeeBps = _entryFeeBps;
         exitFeeBps = _exitFeeBps;
+        // An open epoch nobody has joined has no queued request to protect, so it takes the new rate. An
+        // epoch holding a request, open or past its cutoff, keeps the rate it opened with.
+        uint64 open = epochIndex;
+        if (epochs[open].sharesRequested == 0) epochs[open].exitFeeBps = _exitFeeBps;
         mgmtFeeBps = _mgmtFeeBps;
         perfFeeBps = _perfFeeBps;
         _settleFees();
@@ -181,6 +185,7 @@ contract VifiUSDC is
         index += 1;
         epochs[index].cutoffTime = cutoff;
         epochs[index].eligibleTime = eligible;
+        epochs[index].exitFeeBps = exitFeeBps;
         epochIndex = index;
         emit EpochOpened(index, cutoff, eligible);
         return index;
@@ -267,7 +272,7 @@ contract VifiUSDC is
         uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 
         uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
-        uint256 fee = Math.mulDiv(grossObligations, exitFeeBps, BPS, Math.Rounding.Ceil);
+        uint256 fee = Math.mulDiv(grossObligations, current.exitFeeBps, BPS, Math.Rounding.Ceil);
 
         current.pE = price;
         current.obligation = grossObligations - fee;

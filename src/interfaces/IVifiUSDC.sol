@@ -54,7 +54,8 @@ interface IVifiUSDC {
 
     /// @notice Emitted when the Owner changes the fees
     /// @param entryFeeBps The fee on deposits, bps
-    /// @param exitFeeBps The fee on redemption proceeds, charged at fulfilment, bps
+    /// @param exitFeeBps The fee on redemption proceeds, charged at fulfilment, bps; epochs already holding a
+    /// request keep the rate they opened with
     /// @param mgmtFeeBps The yearly fee on NAV, bps
     /// @param perfFeeBps The fee on share-price gains above the high-water mark, bps
     event FeesSet(uint16 entryFeeBps, uint16 exitFeeBps, uint16 mgmtFeeBps, uint16 perfFeeBps);
@@ -109,6 +110,9 @@ interface IVifiUSDC {
     /// Turning the performance fee on starts it from the higher of the high-water mark and the marked share
     /// price. The high-water mark never falls, and a first deposit into an empty vault at a higher price raises it.
     /// Entry and exit fees together must be at least 50 bps, five times the depth NAV cap.
+    /// A new exit fee reaches the open epoch only while it holds no request, and every epoch that opens after
+    /// the call. An epoch that holds a request, and every epoch awaiting fulfilment, is charged the exit fee it
+    /// opened with, whether the new rate is higher or lower.
     /// @param entryFeeBps The fee on deposits, at most 100 bps
     /// @param exitFeeBps The fee on redemption proceeds, at most 100 bps
     /// @param mgmtFeeBps The yearly fee on NAV, at most 200 bps; one accrual never charges more than the NAV
@@ -277,7 +281,7 @@ interface IVifiUSDC {
 
     /// @notice Returns the four fee rates
     /// @return entry The entry fee, bps
-    /// @return exit The exit fee, bps
+    /// @return exit The exit fee in force now, bps; an epoch holding a request keeps the rate it opened with
     /// @return management The yearly management fee, bps
     /// @return performance The performance fee, bps
     function fees() external view returns (uint16 entry, uint16 exit, uint16 management, uint16 performance);

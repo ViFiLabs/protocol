@@ -10,7 +10,8 @@ import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {VifiUSDCStorage} from "src/vault/VifiUSDCStorage.sol";
+import {VifiUSDCStorage, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -726,6 +727,142 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         uint256 expectedFee = assets / 100;
         assertEq(metaVifi.purse(), expectedFee, "entry fee did not reach the purse");
         assertEq(metaVifi.aU(), assets - expectedFee, "float did not receive the net");
+    }
+}
+
+/// @notice An exit-fee change never reaches a request already queued: each epoch is charged the rate it opened with.
+contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
+    uint256 internal constant BPS = 10_000;
+
+    /// @dev The batch's gross proceeds at the epoch's price, USDC 6 dp, as `fulfillEpoch` computes them.
+    function _gross(uint64 index) internal view returns (uint256) {
+        (,, uint256 shares, uint256 pE,,) = _epochView(index);
+        return Math.mulDiv(shares, pE, SHARE_PRICE_TO_USDC);
+    }
+
+    /// @dev The epoch's obligation is its gross proceeds less the exit fee at `bps`, rounded up to a raw unit.
+    function _assertCharged(uint64 index, uint256 bps, string memory err) internal view {
+        (,,,, uint256 obligation,) = _epochView(index);
+        uint256 gross = _gross(index);
+        assertEq(obligation, gross - Math.mulDiv(gross, bps, BPS, Math.Rounding.Ceil), err);
+    }
+
+    function _joinEpoch(address who) internal returns (uint256 shares) {
+        shares = _deposit(who, 10_000 * ONE_USDC);
+        _request(who, shares);
+    }
+
+    function test_exitFee_raiseAfterRequest_queuedEpochKeepsTheOldRate() public {
+        vault.setFees(0, 25, 0, 0);
+        _joinEpoch(alice);
+
+        vault.setFees(0, 100, 0, 0);
+        _fulfilNext();
+
+        _assertCharged(1, 25, "the queued epoch was charged the rate set after it joined");
+    }
+
+    function test_exitFee_lowerAfterRequest_queuedEpochKeepsTheOldRate() public {
+        vault.setFees(0, 100, 0, 0);
+        _joinEpoch(alice);
+
+        vault.setFees(0, 0, 0, 0);
+        _fulfilNext();
+
+        _assertCharged(1, 100, "the queued epoch was refunded a fee it was told it would pay");
+    }
+
+    function test_exitFee_nextEpochPaysTheNewRate() public {
+        vault.setFees(0, 25, 0, 0);
+        _joinEpoch(alice);
+        vault.setFees(0, 100, 0, 0);
+        _fulfilNext();
+
+        _joinEpoch(bob);
+        _fulfilNext();
+
+        _assertCharged(1, 25, "first epoch");
+        _assertCharged(2, 100, "second epoch opened after the change");
+    }
+
+    /// @dev An epoch past its cutoff but not yet rolled is awaiting fulfilment, so the change must not reach it.
+    function test_exitFee_epochPastItsCutoffKeepsTheRateItOpenedWith() public {
+        vault.setFees(0, 25, 0, 0);
+        _joinEpoch(alice);
+        (uint64 cutoff,,,,,) = _epochView(1);
+        vm.warp(cutoff + 1);
+
+        vault.setFees(0, 100, 0, 0);
+        _fulfilNext();
+
+        _assertCharged(1, 25, "the lapsed epoch was charged the new rate");
+    }
+
+    /// @dev A lapsed epoch with no request is not rolled by the change; the request that rolls it opens the
+    /// next epoch at the rate then in force.
+    function test_exitFee_lapsedEmptyEpoch_nextRequestOpensAtTheCurrentRate() public {
+        vault.setFees(0, 25, 0, 0);
+        (uint64 cutoff,,,,,) = _epochView(1);
+        vm.warp(cutoff + 1);
+
+        vault.setFees(0, 100, 0, 0);
+        _joinEpoch(alice);
+        assertEq(vault.openEpochIndex(), 2, "the request did not join the next epoch");
+        _fulfilNext();
+        _fulfilNext();
+
+        _assertCharged(2, 100, "the epoch opened after the change was charged a stale rate");
+    }
+
+    /// @dev Nobody is queued in an open epoch that holds no request, so it opens at the new rate. The first
+    /// epoch after deployment is such an epoch: it must not stay at the constructor's zero.
+    function test_exitFee_emptyOpenEpochTakesTheNewRate() public {
+        vault.setFees(0, 25, 0, 0);
+        _joinEpoch(alice);
+        _fulfilNext();
+        (uint64 cutoff,,,,,) = _epochView(1);
+        vm.warp(cutoff + 1);
+        vault.rollOpenEpoch();
+
+        vault.setFees(0, 100, 0, 0);
+        _joinEpoch(bob);
+        _fulfilNext();
+
+        _assertCharged(2, 100, "an epoch with no request at the change kept a stale rate");
+    }
+
+    /// @dev The epoch that stands behind a short settlement epoch is queued too, and keeps its rate.
+    function test_exitFee_twoQueuedEpochs_eachKeepsItsOwnRate() public {
+        vault.setFees(0, 25, 0, 0);
+        _joinEpoch(alice);
+        (uint64 cutoff,,,,,) = _epochView(1);
+        vm.warp(cutoff + 1);
+        vault.setFees(0, 50, 0, 0);
+        _joinEpoch(bob);
+        vault.setFees(0, 100, 0, 0);
+
+        _fulfilNext();
+        _fulfilNext();
+
+        _assertCharged(1, 25, "first epoch");
+        _assertCharged(2, 50, "second epoch");
+    }
+
+    /// @dev Both directions across the whole legal range: the epoch queued before the change pays the old
+    /// rate and the epoch opened after it pays the new one.
+    function testFuzz_exitFee_eachEpochPaysTheRateItOpenedWith(uint16 oldRate, uint16 newRate) public {
+        oldRate = uint16(bound(oldRate, 0, 100));
+        newRate = uint16(bound(newRate, 0, 100));
+        vault.setFees(0, oldRate, 0, 0);
+        _joinEpoch(alice);
+
+        vault.setFees(0, newRate, 0, 0);
+        _fulfilNext();
+        _joinEpoch(bob);
+        _fulfilNext();
+
+        _assertCharged(1, oldRate, "queued epoch");
+        _assertCharged(2, newRate, "next epoch");
     }
 }
 
