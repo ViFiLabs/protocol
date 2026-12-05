@@ -91,6 +91,8 @@ contract CurrencyAdmissionTest is Test {
     uint256 internal constant TOTAL_PROVISIONS = 635_000e6;
     uint256 internal constant TOTAL_FLOAT_LEGS = 571_500e6;
     uint256 internal constant TOTAL_ISSUER_STAKES = 63_500e6;
+    /// @dev The launch fee rate, 20 bps in WAD.
+    uint256 internal constant LAUNCH_GAMMA = 0.002e18;
 
     MockUSDC internal usdc;
     Deploy.Genesis internal g;
@@ -255,6 +257,22 @@ contract CurrencyAdmissionTest is Test {
         assertEq(
             usdc.balanceOf(address(g.metaVifi)) - custodyBefore, TOTAL_ISSUER_STAKES, "and the Issuers paid the rest"
         );
+    }
+
+    /// @dev Each currency file's fee block resolves to the launch rate, 20 bps in WAD, and the factory
+    /// built from `[fees].max_gamma` admits the currency at that rate: the core records it unchanged.
+    function test_admission_everyConfigAdmitsAtTheLaunchGamma() public {
+        string[4] memory files =
+            ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
+        uint256 maxGamma = Deploy.resolveMaxGamma(vm.readFile("config.toml"));
+        assertLt(LAUNCH_GAMMA, maxGamma, "the launch rate sits under the ceiling");
+        for (uint256 i = 0; i < files.length; i++) {
+            ViFiFactory.CurrencyParams memory p =
+                Deploy.resolveCurrency(vm.readFile(files[i]), block.chainid, address(0), address(0), address(0));
+            assertEq(p.gamma, LAUNCH_GAMMA, files[i]);
+            (bytes32 id,) = _admit(files[i]);
+            assertEq(g.metaVifi.currency(id).gamma, LAUNCH_GAMMA, "the core holds the launch rate");
+        }
     }
 
     /// @dev Review focus 1: a second prepare after hooks already exist mines past them.
