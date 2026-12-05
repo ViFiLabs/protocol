@@ -1,0 +1,147 @@
+# Owner Safe: roles and fees
+
+**For:** signers on the Owner Safe.
+**You need:** a browser, your hardware wallet, and a request from a proposer, or this page for an urgent revoke.
+**Checked against:** `main` at `9955d46`, Base Sepolia. The Base Sepolia record is from an earlier genesis with no `VifiUSDC`: [Set the vifiUSDC fees](#set-the-vifiusdc-fees) and [Collect the manager fee](#collect-the-manager-fee) apply from the next genesis.
+
+The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC fees and collects the manager fee. Each Owner action takes effect with no delay, and the Guardian cannot cancel it. Sign each one with that in mind.
+
+## Quick reference
+
+| Job | Contract | Function | Takes effect | Signing |
+|---|---|---|---|---|
+| [Remove a Curator or Allocator](#remove-a-curator-or-allocator) | `VifiGovernance` | `revokeRole(roleId, account)` | at once | fast path allowed |
+| [Appoint a Curator or Allocator](#appoint-a-curator-or-allocator) | `VifiGovernance` | `grantRole(roleId, account, executionDelay)` | after the grant delay | full process |
+| [Change the Curator's delay](#change-the-curators-delay) | `VifiGovernance` | `grantRole(1, curator, newDelay)` | a rise at once; a cut after the difference | full process |
+| [Set the vifiUSDC fees](#set-the-vifiusdc-fees) | `VifiUSDC` | `setFees(entry, exit, mgmt, perf)` | at once | full process |
+| [Collect the manager fee](#collect-the-manager-fee) | `MetaVifi` | `collectManagerFee(to, amount)` | at once | full process |
+
+| Role | `roleId` | Appointed by |
+|---|---|---|
+| Curator | `1` | Owner |
+| Allocator | `2` | Owner |
+| Guardian | `3` | Admin, not the Owner |
+| Owner | `4` | Admin |
+| Admin | `0` | Admin |
+
+The Owner cannot appoint or remove the Guardian, the Owner or the Admin. A request that asks the Owner Safe to change roles `0`, `3` or `4` is wrong: stop.
+
+| Safe | Base Sepolia | Domain hash on your device |
+|---|---|---|
+| Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | `0xc08a720cd5b103d1a6b856b6a8be8932645c733d66b223644e6d1df16fc9a558` |
+
+"Full process" means [How to check and sign a ViFi Safe transaction](how-to-sign.md), with the hashes posted by a proposer.
+
+## Remove a Curator or Allocator
+
+**Use when** the Curator or Allocator Safe, or enough of its signers, may be compromised, or a holder must stop acting at once. Removing takes effect in the block that executes it.
+
+**Who decides:** the Owner signers, by signing. Any Owner signer can propose a removal and queue it; it runs once the Owner Safe's threshold has signed. Engineers raise the problem with the Owner signers.
+
+**What stops when the role is gone.** Check this before you remove the only holder of a role.
+
+- **Without a Curator:** no venue listing, cap change or delisting, no currency admission, no change to OTC floors, a currency's theta floor, oracle settings or vault epoch timing, and no termination can be declared. Actions the removed Curator scheduled can no longer be executed by it.
+- **Without an Allocator:** no capital moves between idle USDC, the hub and the venues, no pool depth changes, and no change to the OTC desk's door prices. A Curator can still defend a currency above the Allocator's cap.
+
+Appoint a replacement afterwards ([Appoint a Curator or Allocator](#appoint-a-curator-or-allocator)).
+
+### Steps
+
+1. Post in the signers' channel: which role, which Safe, and why.
+2. Open the Owner Safe from your bookmark at <https://app.safe.global>. **Apps → Transaction Builder.** Enter the `VifiGovernance` address from the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0xDe7f8FE400bb7D6A1B853C866acC02b4cfc571B6`).
+3. Turn on **Custom data**, set the value to 0, and paste the calldata:
+
+   | Remove | Calldata (Base Sepolia) |
+   |---|---|
+   | Curator Safe `0xeaD4…45F0` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000ead4bb08fad2b3891e955f7ea9cf60f1e25145f0` |
+   | Allocator Safe `0x22e4…F3D3` | `0xb7d2b162000000000000000000000000000000000000000000000000000000000000000200000000000000000000000022e42fbb99c07375360c015978c3d0817e59f3d3` |
+
+   The calldata names the Safe being removed, so it differs on each network. Each row starts with `0xb7d2b162` (`revokeRole`), then the role id, then the Safe's address.
+4. **Create batch → Send batch**, after checking the device as below. Post the nonce and the hashes your device showed.
+
+### Check and sign (fast path)
+
+- [ ] The Safe is the Owner Safe, on the right network, opened from your own bookmark.
+- [ ] One call, to `VifiGovernance`, value 0, no delegatecall.
+- [ ] It decodes as `revokeRole`, with `roleId` 1 (Curator) or 2 (Allocator) and `account` the Safe you agreed to remove.
+- [ ] Your device shows the Owner Safe's domain hash from the table above, and the same message hash as the signer who queued it.
+
+As with the pause, the fast path does not catch a compromised Safe{Wallet} site that shows every signer the same wrong transaction. The decoded-call checks are what cover that.
+
+### Confirm
+
+1. The transaction shows **Success** and a `RoleRevoked` event from `VifiGovernance`, with the role and the Safe.
+2. On the explorer, `VifiGovernance` → **Read Contract** → `hasRole` with the role id and the Safe returns `false`.
+3. Tell the removed Safe's signers, the Guardian signers and the proposers.
+
+## Appoint a Curator or Allocator
+
+**Use when** replacing a removed holder, or moving a role to a new Safe. A proposer posts the request; follow the full signing process.
+
+The call is `grantRole(roleId, account, executionDelay)`. Check each argument:
+
+- **`roleId`:** `1` for a Curator, `2` for an Allocator. Nothing else.
+- **`account`:** the new Safe. Before signing, open it in Safe{Wallet} and check its signers and threshold against what the team agreed. An address that is not that Safe gets the role's full powers.
+- **`executionDelay`:** seconds the holder must wait between scheduling and executing.
+  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: not set yet). **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
+  - **Allocator:** `0`. The Allocator acts at once by design.
+
+The new holder can act only after the role's grant delay (Base Sepolia: 0). A grant delay above 0 takes effect five days after `VifiGovernance` is deployed, and every grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
+
+**To move a role to a new Safe**, appoint the new one first, wait until its `since` has passed, check it can act, then remove the old one. In an emergency, remove first and appoint after.
+
+**Confirm:** a `RoleGranted` event with the role, the Safe and the delay, and `hasRole` returns `true` with that delay once `since` has passed.
+
+## Change the Curator's delay
+
+The Curator's delay is the time the Guardian has to cancel a Curator action. To change it, call `grantRole` again for the existing Curator, with the new delay:
+
+- **A longer delay** takes effect at once.
+- **A shorter delay** takes effect only after the difference: cutting 7 days to 2 days takes 5 days to apply.
+
+Removing the Curator and appointing it again with a shorter delay skips that wait: the new delay applies after the grant delay alone. So the Curator's delay holds only as long as the grant delay does: the grant delay should be at least as long as the Curator's delay. **Stop if a request removes and re-appoints the Curator in one batch**, unless the request says that is the purpose.
+
+## Set the vifiUSDC fees
+
+`setFees(entryFeeBps, exitFeeBps, mgmtFeeBps, perfFeeBps)` on `VifiUSDC`. All four are in basis points: 100 bps = 1%.
+
+| Fee | Charged on | Largest allowed |
+|---|---|---|
+| Entry | each deposit | 100 (1%) |
+| Exit | each redemption payout, at fulfilment | 100 (1%) |
+| Management | the vault's value, per year | 200 (2%) |
+| Performance | share-price gains above the high-water mark | 2000 (20%) |
+
+- All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` → **Read Contract** → `fees`. It returns entry, exit, management and performance, in that order.
+- Entry and exit together must be at least 50 bps. A lower sum reverts with `Vault__DepthFeeFloor`. Management and performance can be 0.
+- A value above its cap reverts with `FeeAboveCap`.
+- Fees earned before the change are charged at the old rates. The new rates apply from the block that executes it.
+- Turning the performance fee on starts it from the higher of the high-water mark and the marked share price.
+- With shares outstanding, the call marks venue yield first. It reverts with `Vault__LossNotMarked` while a venue loss waits to be marked: ask a proposer to run `realizeForLoss` on `VifiKeeper` first. Anyone can call it. The call also reverts if the gas left is too low for every venue read of the mark. After that revert, the executing signer sends it again with more gas.
+
+**Confirm:** `fees` returns the four values as set.
+
+## Collect the manager fee
+
+`collectManagerFee(to, amount)` on `MetaVifi` pays out fees the vault has earned.
+
+- **`to`:** who receives the USDC, normally the Owner Safe itself. It cannot be the zero address. **Stop if it is any other address** and the request does not explain why.
+- **`amount`:** in USDC with 6 decimals (`1000000` = 1 USDC). It can be at most the fees booked so far: read `MetaVifi` → **Read Contract** → `tU`. A larger amount reverts with `FeeExceedsPurse`.
+- It fails during a global pause.
+- It waits behind the USDC reserved for fulfilled redemptions. While a reservation stands, the call reverts with `Core__ManagerFeeWaitsForReservation` if the float cannot cover it in full.
+- If the USDC sits in a yield venue, the venue may keep a little when it pays out. The float bears that, not the fee.
+
+**Confirm:** a `ManagerFeeCollected` event (its third value is the venue's friction), `tU` lower by `amount`, and the USDC in `to`.
+
+## After every role change
+
+A proposer updates `[governance.<chainId>]` in `config.toml` and the Governance table in `deployments/<chainId>.md`, through a PR. Until then, the propose scripts build batches for the old Safe, and `make verify-genesis` reports the new holder as holding a role the config does not give it.
+
+### Contacts
+
+| Who | How to reach them |
+|---|---|
+| Owner signers | TBD |
+| Guardian signers | TBD |
+| Security contact | TBD |
+| Signers' channel | TBD |

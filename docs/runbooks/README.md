@@ -1,0 +1,21 @@
+# Runbooks
+
+Step-by-step procedures for running the ViFi protocol, one page per job. The pages are split by who reads them:
+
+- **`signers/`**: for the signers on the Admin, Owner, Curator, Allocator and Guardian Safes. Each page needs only a browser, Safe{Wallet} and a hardware wallet: no repository checkout, terminal or code.
+- **`operators/`**: for the engineers (proposers) who build Safe transactions, simulate them and run upkeep. These pages use the `make` targets and scripts in this repository. A signer who wants to build their own transaction follows these, at their own risk.
+
+The lifecycle events these jobs belong to (what happens, in what order and why) are described in the [design docs runbooks](https://github.com/ViFiLabs/protocol_design_docs/tree/main/runbook). Official deployments follow [`script/README.md`](../../script/README.md).
+
+Each page states the commit and network it was checked against. Contract addresses are read from the [deployment record](../../deployments/) for the network, not copied into a runbook. The exception is the addresses a signer types in by hand: the Safe addresses, and the `MetaVifi` or `VifiGovernance` address in the Transaction Builder. A signer page shows the Base Sepolia value next to a link to the record, and the record is the source. The Safe addresses must match the record's Governance table.
+
+The pages state what the code on `main` does. The Base Sepolia record is from an earlier genesis (see the note at its top), so the deployed contracts there can differ from `main` until the next genesis.
+
+## By role
+
+| Role | Start with |
+|---|---|
+| Any signer | [How to check and sign a ViFi Safe transaction](signers/how-to-sign.md) |
+| Guardian signer | [Emergency pause](signers/emergency-pause.md), [Cancel a scheduled Curator action](signers/cancel-a-scheduled-action.md) |
+| Owner signer | [Owner Safe: roles and fees](signers/owner.md) |
+| Proposer (engineer) | [Prepare and post a ViFi Safe transaction](operators/prepare-a-safe-transaction.md) |
