@@ -46,6 +46,9 @@ contract PayoutFrictionHandler is Test {
     /// @dev The most a venue's part pull may burn above its payment, by the adapters' own bound
     uint256 internal constant MAX_LOSS = 2;
     uint256 internal constant MIN_FIAT = 1e22;
+    uint256 internal constant PRELUDE_PURSE = 1_000e6; // 6d
+    uint256 internal constant PRELUDE_COLLECT = 200e6; // 6d
+    uint256 internal constant PRELUDE_REFILL = 3_000e6; // 6d
     bytes4 internal constant FRICTION_EXCEEDS = bytes4(keccak256("FrictionExceedsFloat(uint256,uint256)"));
 
     FrictionHarness internal meta;
@@ -77,6 +80,7 @@ contract PayoutFrictionHandler is Test {
     uint256 public feeHits;
     uint256 public headroomHits;
     uint256[4] public doorRuns;
+    uint256[4] public paidByDoor;
 
     constructor(
         FrictionHarness _meta,
@@ -236,6 +240,7 @@ contract PayoutFrictionHandler is Test {
             return;
         }
         paid += paidRun;
+        paidByDoor[uint256(door)] += paidRun;
         if (paidRun != paidCtl) frictionUnbooked = true;
         _compare(ctl, run, l);
     }
@@ -485,21 +490,23 @@ contract PayoutFrictionHandler is Test {
     /// draws: the float pays, then the hub, the fee book and the headroom, through all four doors
     function prelude() external {
         _setLoss(1);
+        // A funded purse, so each collect below pays a real amount.
+        _accrue(PRELUDE_PURSE);
         _deploy();
         // Idle is gone but the float is whole: the float pays the friction.
         _draw(usdc.balanceOf(address(meta)));
-        _collect(1_000e6);
+        _collect(PRELUDE_COLLECT);
         this.claimRent(0);
         _contraction(0, _fiatOf(0) / 4);
         // The float is gone: a hub pays.
         _draw(meta.maxDraw());
-        _collect(1_000e6);
+        _collect(PRELUDE_COLLECT);
         this.claimRent(0);
         _contraction(0, _fiatOf(0) / 4);
         _contraction(1, _fiatOf(1) / 4);
         // The hubs are drained, so the fee books pay.
         _bookLarge(_hubs() + 1);
-        _collect(1_000e6);
+        _collect(PRELUDE_COLLECT);
         this.claimRent(1);
         _contraction(1, _fiatOf(1) / 4);
         // A closed currency's holder claims, and the live sibling pays.
@@ -508,13 +515,35 @@ contract PayoutFrictionHandler is Test {
         _claimAll(0);
         // The fee books are drained, so the headroom pays.
         _bookLarge(_fees() + 1);
-        _collect(1_000e6);
+        _collect(PRELUDE_COLLECT);
         this.claimRent(1);
         _contraction(1, _fiatOf(1) / 4);
         _setLoss(2);
-        _collect(1_000e6);
+        _collect(PRELUDE_COLLECT);
+        this.expand(1);
+        _exhaust();
+        // The reach is refilled, so the campaign opens on a state where every stage can pay again.
+        this.put(PRELUDE_REFILL);
         this.expand(1);
         this.accrue(1);
+    }
+
+    /// @dev Drains everything a friction can reach, then makes a payout meet one: the collect needs a venue pull, the
+    /// venue burns a unit on it, and nothing is left to bear it, so the door refuses
+    function _exhaust() internal {
+        // The float is empty by now, so the vault puts some back for the purse to be booked on.
+        this.put(PRELUDE_REFILL);
+        _setLoss(1);
+        _accrue(PRELUDE_PURSE);
+        _deploy();
+        _draw(usdc.balanceOf(address(meta)));
+        _bookLarge(_capacity());
+        _collect(PRELUDE_COLLECT);
+    }
+
+    function _accrue(uint256 amount) internal {
+        vm.prank(vault);
+        meta.accrueManagerFee(amount);
     }
 
     function _hubs() internal view returns (uint256 total) {
@@ -576,6 +605,8 @@ contract PayoutFrictionInvariantTest is PayoutFrictionBase {
     /// @dev The opening script drove every door and every stage, so no seed leaves one of them unexercised
     function test_prelude_drivesEveryDoorAndEveryStage() public view {
         assertGt(handler.doorRuns(0), 0, "collectManagerFee ran");
+        assertGt(handler.paidByDoor(0), 0, "collectManagerFee paid");
+        assertGt(handler.refusals(), 0, "a payout refused with nothing in reach");
         assertGt(handler.doorRuns(1), 0, "claimRent ran");
         assertGt(handler.doorRuns(2), 0, "contraction ran");
         assertGt(handler.doorRuns(3), 0, "claimFiat ran");
