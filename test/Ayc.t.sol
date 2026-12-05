@@ -582,11 +582,10 @@ contract AycTest is AycFixture {
         _assertBackingCoversBuckets(_ids(id), "after a purse collection that paid friction");
     }
 
-    /// @dev THE LIVENESS EDGE THIS SHARES WITH EVERY PAYOUT. With the float wholly reserved for a
-    /// redeemer, a 1-unit friction has no unreserved float to book against. It books on the
-    /// Vault's per-currency stages instead: hub, then vault fee book, then headroom. The
-    /// reservation never pays. This currency charges no fee and has no hub, so its headroom pays
-    /// the unit.
+    /// @dev With the float wholly reserved for a redeemer, a 1-unit friction has no unreserved float to book
+    /// against. It books on the Vault's per-currency stages instead: hub, then vault fee book, then
+    /// headroom. The reservation never pays. This currency charges no fee and has no hub, so its headroom
+    /// pays the unit.
     function test_collectManagerFee_theHeadroomBearsTheFrictionWhenNoUnreservedFloatCanAbsorbIt() public {
         bytes32 id = _createNgn();
         vm.prank(lp);
