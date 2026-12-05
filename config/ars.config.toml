@@ -41,8 +41,9 @@ provision = 100_000_000_000
 buffer = "500000000000000000"
 
 [currency.fee]
-# `gamma` and the vault's share `alpha`, as `config/ngn.config.toml`: fee-free, inert split.
-gamma = "0"
+# `gamma`, WAD: 20 bps (2e15), as `config/ngn.config.toml`. `alpha` in bps is the vault's share; at
+# 10_000 the whole fee goes to the vault and the Guarantors' rent stays zero.
+gamma = "2000000000000000"
 alpha_bps = 10_000
 
 [currency.ssamm]

@@ -14,7 +14,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice What a redeemer gains by bracketing fulfillEpoch with an expansion and a contraction, at the
-/// launch configuration: NGN with gamma = 0, the committed vault fees and the committed epoch timings
+/// committed vault configuration: NGN registered at gamma = 0 (the launch gamma is 20 bps), the committed vault
+/// fees and the committed epoch timings
 /// @dev fulfillEpoch is permissionless, so the redeemer picks the block the epoch is struck in. The core's NAV
 /// prices circulating fiat at its gross exit value, which is what a contraction pays for it, so moving the pool
 /// before the strike moves no share price. These tests measure that on a Base fork, for the audit's bracket and
@@ -32,7 +33,7 @@ contract VifiUSDCBracketTest is ContractionFixture {
     uint256 internal holderFt;
 
     /// @dev The fixture's setUp with the real vault in place of the lp stand-in. The vault takes its epoch
-    /// timings and fees from config.toml, so the run is at the launch configuration.
+    /// timings and fees from config.toml.
     function setUp() public override {
         ForkFixture.setUp();
         rateSource = _gateFor("NGN");
