@@ -857,9 +857,10 @@ contract FeesTest is RouteTest {
     /// `alpha_bps` a shipped currency file carries, hand back less USDC than went in, by at least the two fees.
     /// @dev THE BOUND. The entry fee is `ceil(usdcIn * gamma / 1e18)` on the gross input (`MintLib.mint`) and the
     /// exit fee `ceil(redeemed * gamma / 1e18)` on the redeemed dollars, with `usdcOut = redeemed - exitFee`
-    /// (`VARQLib._bookExit`). The user pays `usdcIn - usdcOut = (usdcIn - redeemed) + exitFee`, and `redeemed`
-    /// cannot exceed the net `usdcIn - entryFee` that the entry escrowed, so the cost is at least
-    /// `entryFee + exitFee`. The vpAMM's own path adds to that and is not asserted here.
+    /// (`VARQLib._bookExit`). The user pays `usdcIn - usdcOut = (usdcIn - redeemed) + exitFee`. With no rate change
+    /// between the two legs, `redeemed` does not exceed the net `usdcIn - entryFee` that the entry escrowed, so the
+    /// cost is at least `entryFee + exitFee`. The vpAMM's own path adds to that and is not asserted here. A rate
+    /// change between the legs moves the exit price, so this is not a bound on every round trip.
     /// @dev The currency is the suite's NGN with only `gamma` and `alpha_bps` taken from the file, so each file
     /// is one arm from one snapshot.
     /// @dev Production change this catches: a file back at `gamma = 0` or off by one wei fails the rate line and
@@ -874,6 +875,7 @@ contract FeesTest is RouteTest {
             uint256 gamma = vm.parseUint(vm.parseTomlString(toml, ".currency.fee.gamma"));
             uint256 alphaBps = vm.parseTomlUint(toml, ".currency.fee.alpha_bps");
             assertEq(gamma, LAUNCH_GAMMA, files[i]);
+            assertEq(alphaBps, 10_000, files[i]);
 
             bytes32 id = _createFeeNgn("NGN", gamma, alphaBps);
             uint256 paid = IERC20(Addresses.USDC).balanceOf(payee);
@@ -894,7 +896,7 @@ contract FeesTest is RouteTest {
 
             DataTypes.Currency memory c = meta.currency(id);
             assertEq(c.qU + c.bU, entryFee + exitFee, "both legs booked their fee");
-            if (alphaBps == 10_000) assertEq(c.bU, 0, "the whole fee is the vault's, so the Guarantors' rent is zero");
+            assertEq(c.bU, 0, "the whole fee is the vault's, so the Guarantors' rent is zero");
             vm.revertToState(snap);
         }
     }

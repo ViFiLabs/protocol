@@ -67,7 +67,7 @@ contract SsammOnlySwapper is IUnlockCallback {
 /// pays `P_R + rho`, so a street rate past that mark lets a holder of rwaFiat take the Guarantors' vFiat.
 /// @dev The loss is an accepted, bounded exposure and no code changes. The suite pins the bound (the Guarantors lose
 /// at most the ssAMM vFiat value times the street gap, with no refill), the exit against the claim after a drain, and
-/// what a pause does and does not stop. Gamma is 20 bps, the mainnet value; the shipped configs hold the testnet 0.
+/// what a pause does and does not stop. Gamma is 20 bps, the value the shipped configs carry.
 contract StaleExitTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
