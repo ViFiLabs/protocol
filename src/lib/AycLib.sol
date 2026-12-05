@@ -15,7 +15,12 @@ import {
     AYC_WRITE_GAS_MAX,
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
-import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {
+    AYC_KEEP_EXPOSURE_CAP,
+    AYC_KEEP_GAS_CAP,
+    IAYCRegistry,
+    MAX_CURATOR_DELAY
+} from "src/interfaces/core/IAYCRegistry.sol";
 import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
@@ -159,6 +164,10 @@ library AycLib {
         require(
             params.maxAge >= AYC_MAX_AGE_MIN && params.maxAge <= AYC_MAX_AGE_MAX,
             Errors.AYC__MaxAgeOutOfRange(params.maxAge)
+        );
+        require(
+            params.freezeWindow >= MAX_CURATOR_DELAY,
+            Errors.AYC__FreezeWindowBelowCuratorDelay(params.freezeWindow, MAX_CURATOR_DELAY)
         );
         require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
         _requireGasCaps(params.readGas, params.writeGas);
@@ -733,8 +742,7 @@ library AycLib {
     }
 
     /// @dev One sweep for the total, the silent venues, and the frozen sum. A silent venue is frozen
-    /// until its freezeWindow ends after the first mark that saw it silent. Before a mark has seen
-    /// it, it is frozen unless its window is zero
+    /// until its freezeWindow ends after the first mark that saw it silent, and before a mark has seen it
     function status(DataTypes.AycRegistry storage registry, mapping(address => uint256) storage marked)
         external
         view
@@ -839,10 +847,8 @@ library AycLib {
     }
 
     function _frozen(DataTypes.AycRegistry storage registry, address venue) private view returns (bool) {
-        uint256 window = registry.params[venue].freezeWindow;
-        if (window == 0) return false;
         uint256 since = registry.silentSince[venue];
-        return since == 0 || block.timestamp < since + window;
+        return since == 0 || block.timestamp < since + registry.params[venue].freezeWindow;
     }
 
     function _answer(address venue, uint256 readGas) private view returns (uint256 live, bool answered) {

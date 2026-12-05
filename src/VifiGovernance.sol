@@ -3,7 +3,8 @@ pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {IAYCRegistry, MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
@@ -44,7 +45,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 /// with no execution delay, and the Guardian's veto covers only the Curator and the Allocator.
 ///
 /// Set the grant delay at least as long as the Curator's delay. The Owner may revoke a Curator and re-grant
-/// it with any execution delay, waiting only the grant delay.
+/// it with any execution delay up to MAX_CURATOR_DELAY, waiting only the grant delay.
 ///
 /// Grant delays take effect five days after deployment, OpenZeppelin's minimum setback, which also applies
 /// to the constructor's first setting. Until then every grant delay reads zero.
@@ -69,7 +70,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @dev Only the Curator is delayed. The Guardian acts at once because a stop must not wait, the
     /// Allocator because a defend responds to a market move, and the Admin and Owner because each is
     /// expected to be a timelock contract itself. The Curator's delay is also the Guardian's window to
-    /// cancel; keep it at most the grant delay, as the contract header explains.
+    /// cancel; keep it at most the grant delay, as the contract header explains. It is at most MAX_CURATOR_DELAY.
     struct Delays {
         uint32 curator;
         uint32 grant; // before a new holder of any role takes effect; applies 5 days after deploy
@@ -277,6 +278,21 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// target-admin-delay changes, not a role's execution delay.
     function expiration() public view override returns (uint32) {
         return i_executionWindow;
+    }
+
+    /// @dev Every grant passes here: the constructor's, a new member's, and a re-grant of a member, which
+    /// OpenZeppelin applies at once. A Curator delay above MAX_CURATOR_DELAY reverts, so a venue's freeze window,
+    /// at least that long, outlasts any write-down scheduled when a silence starts.
+    function _grantRole(uint64 roleId, address account, uint32 grantDelay, uint32 executionDelay)
+        internal
+        override
+        returns (bool)
+    {
+        require(
+            roleId != CURATOR_ROLE || executionDelay <= MAX_CURATOR_DELAY,
+            Errors.Governance__CuratorDelayAboveMax(executionDelay, MAX_CURATOR_DELAY)
+        );
+        return super._grantRole(roleId, account, grantDelay, executionDelay);
     }
 
     /// @dev Uses the internal _setTargetFunctionRole: the binder has already passed onlyAuthorized, and the

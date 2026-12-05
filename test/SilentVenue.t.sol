@@ -25,6 +25,11 @@ contract SilentVenueTest is AycFixture {
     }
 
     uint256 internal constant VENUE_DEPOSIT = 10_000e6;
+    // The shortest freeze window a listing admits. The error is written as a signature, so that the suite
+    // compiles against the code before it.
+    uint256 internal constant FREEZE_FLOOR = 3 days;
+    bytes4 internal constant FREEZE_WINDOW_BELOW_CURATOR_DELAY =
+        bytes4(keccak256("AYC__FreezeWindowBelowCuratorDelay(uint256,uint256)"));
     uint256 internal constant RESERVE = 5_000e6;
     uint256 internal constant MANAGER_FEE = 1_000e6;
     uint256 internal constant AGE_WARN = 1_270_080;
@@ -385,22 +390,28 @@ contract SilentVenueTest is AycFixture {
         assertEq(aycFrozenHeldOf(meta), held);
     }
 
-    function test_freezeWindowZero_neverFreezes() public {
+    /// @dev A freeze shorter than the Curator's longest delay would reopen the price doors at a silent venue's
+    /// watermark before a write-down scheduled at the start of the silence can land.
+    function test_listAdapter_refusesAFreezeWindowBelowTheCuratorCeiling() public {
         meta.delistAdapter(address(adapter));
-        FaultyAYCAdapter open = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        _listAboveTheRamp(
-            meta,
-            address(open),
+        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 0, FREEZE_FLOOR));
+        meta.listAdapter(
+            address(venue),
             DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        _createNgn();
-        meta.deployIdle(address(open), VENUE_DEPOSIT);
-        open.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, FREEZE_FLOOR - 1, FREEZE_FLOOR));
+        meta.listAdapter(
+            address(venue),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR - 1, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
 
-        assertEq(aycFrozenHeldOf(meta), 0);
-        (, address[] memory unreadable,) = meta.aycStatus();
-        assertEq(unreadable.length, 1);
-        assertEq(unreadable[0], address(open));
+        _listAboveTheRamp(
+            meta,
+            address(venue),
+            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        assertEq(meta.admissionParams(address(venue)).freezeWindow, FREEZE_FLOOR);
     }
 
     function test_listAdapter_refusesAFreezeWindowAboveThePauseCeiling() public {

@@ -35,6 +35,12 @@ contract VifiGovernanceTest is Test {
 
     uint32 internal constant EXPIRATION = 1 days; // canon's execution window
 
+    /// @dev The longest execution delay a Curator grant may carry. The error is written as a signature, so the
+    /// suite compiles against the code before it.
+    uint32 internal constant CURATOR_DELAY_CEILING = 3 days;
+    bytes4 internal constant CURATOR_DELAY_ABOVE_MAX =
+        bytes4(keccak256("Governance__CuratorDelayAboveMax(uint256,uint256)"));
+
     /// @dev OpenZeppelin's `minSetback()`, inherited rather than overridden. Named here because
     /// the grant-delay tests have to wait it out, and the premise is pinned where it is used.
     uint32 internal constant OZ_MIN_SETBACK = 5 days;
@@ -128,6 +134,64 @@ contract VifiGovernanceTest is Test {
         a.guardian = address(0);
         vm.expectRevert(VifiGovernance.ZeroAppointment.selector);
         _deploy(a, _delays(), EXPIRATION);
+    }
+
+    /// @dev A venue's freeze is at least `CURATOR_DELAY_CEILING`, so a longer Curator delay would let a write-down
+    /// scheduled at the start of a silence land after the price doors reopen.
+    function test_constructor_refusesACuratorDelayAboveTheCeiling() public {
+        uint32 tooLong = CURATOR_DELAY_CEILING + 1;
+        vm.expectRevert(abi.encodeWithSelector(CURATOR_DELAY_ABOVE_MAX, tooLong, CURATOR_DELAY_CEILING));
+        _deploy(_appointment(), VifiGovernance.Delays({curator: tooLong, grant: 0}), EXPIRATION);
+    }
+
+    function test_constructor_admitsACuratorDelayAtTheCeiling() public {
+        VifiGovernance g =
+            _deploy(_appointment(), VifiGovernance.Delays({curator: CURATOR_DELAY_CEILING, grant: 0}), EXPIRATION);
+        (bool isMember, uint32 delay) = g.hasRole(g.CURATOR_ROLE(), curator);
+        assertTrue(isMember, "seated");
+        assertEq(delay, CURATOR_DELAY_CEILING, "at the ceiling");
+    }
+
+    /// @dev OpenZeppelin applies a re-grant's execution delay at once, with no setback, so the cap must hold on
+    /// the re-grant path too, not only for a new member.
+    function test_grantRole_refusesARegrantAboveTheCuratorCeiling() public {
+        uint64 curatorRole = governance.CURATOR_ROLE();
+        uint32 tooLong = CURATOR_DELAY_CEILING + 1;
+        vm.expectRevert(abi.encodeWithSelector(CURATOR_DELAY_ABOVE_MAX, tooLong, CURATOR_DELAY_CEILING));
+        vm.prank(owner);
+        governance.grantRole(curatorRole, curator, tooLong);
+    }
+
+    function test_grantRole_refusesANewCuratorAboveTheCeiling() public {
+        uint64 curatorRole = governance.CURATOR_ROLE();
+        uint32 tooLong = CURATOR_DELAY_CEILING + 1;
+        vm.expectRevert(abi.encodeWithSelector(CURATOR_DELAY_ABOVE_MAX, tooLong, CURATOR_DELAY_CEILING));
+        vm.prank(owner);
+        governance.grantRole(curatorRole, stranger, tooLong);
+    }
+
+    function test_grantRole_refusesRevokeThenGrantAboveTheCuratorCeiling() public {
+        uint64 curatorRole = governance.CURATOR_ROLE();
+        uint32 tooLong = CURATOR_DELAY_CEILING + 1;
+        vm.startPrank(owner);
+        governance.revokeRole(curatorRole, curator);
+        vm.expectRevert(abi.encodeWithSelector(CURATOR_DELAY_ABOVE_MAX, tooLong, CURATOR_DELAY_CEILING));
+        governance.grantRole(curatorRole, curator, tooLong);
+
+        governance.grantRole(curatorRole, curator, CURATOR_DELAY_CEILING);
+        vm.stopPrank();
+        (, uint32 delay) = governance.hasRole(curatorRole, curator);
+        assertEq(delay, CURATOR_DELAY_CEILING, "the ceiling itself passes");
+    }
+
+    /// @dev The cap is the Curator's alone: the Allocator's delay is not bounded by it.
+    function test_grantRole_leavesOtherRolesUncapped() public {
+        uint64 allocatorRole = governance.ALLOCATOR_ROLE();
+        uint32 longer = CURATOR_DELAY_CEILING + 1;
+        vm.prank(owner);
+        governance.grantRole(allocatorRole, stranger, longer);
+        (, uint32 delay) = governance.hasRole(allocatorRole, stranger);
+        assertEq(delay, longer);
     }
 
     /// @dev D73: canon's execution window is `expiration()` overridden, asserted against the

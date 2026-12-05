@@ -22,7 +22,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
-import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
+import {AYC_KEEP_GAS_CAP, MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract VifiUSDCIntegrationTest is ForkFixture {
     MetaVifi internal core;
@@ -697,11 +697,14 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     /// @dev An unreadable venue adds nothing, and the mark defers the other venue's gain while it is silent
     function test_previews_stayOnTheSafeSideWithAnUnreadableVenue() public {
         core.delistAdapter(address(second));
-        FaultyAYCAdapter silent = _listFaulty(0);
+        FaultyAYCAdapter silent = _listFaulty(MAX_CURATOR_DELAY);
         core.deployIdle(address(first), DEPLOYED);
         core.deployIdle(address(silent), DEPLOYED / 2);
         _gain(first, GAIN / 2);
         silent.setUnreadable(true);
+        // A silent venue closes the price doors until its freeze window has run from the first mark that saw it
+        keeper.markYield();
+        vm.warp(block.timestamp + MAX_CURATOR_DELAY);
         _assertOnTheSafeSide("with an unreadable venue");
     }
 

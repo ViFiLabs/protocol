@@ -22,6 +22,8 @@ library Errors {
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
 
+    error Governance__CuratorDelayAboveMax(uint256 executionDelay, uint256 max);
+
     error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
 
     error AYC__ZeroAdapter();
@@ -35,6 +37,7 @@ library Errors {
     error AYC__GainCeilingOutOfRange(uint256 bps);
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
     error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
+    error AYC__FreezeWindowBelowCuratorDelay(uint256 freezeWindow, uint256 minimum);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
     error AYC__BufferFloorBreached(uint256 idle, uint256 amount, uint256 floor);
     error AYC__DeprecatedSelector();

@@ -7,6 +7,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 uint256 constant AYC_KEEP_EXPOSURE_CAP = type(uint256).max;
 // The value of a gas cap in stepAdapterCap that leaves that gas cap as it is.
 uint256 constant AYC_KEEP_GAS_CAP = 0;
+// The longest execution delay a Curator grant may carry. A venue's freeze window is at least this long, so a
+// write-down scheduled when a silence starts lands before the price doors reopen.
+uint32 constant MAX_CURATOR_DELAY = 3 days;
 
 /// @notice Interface for the core's registry of AYC venues
 interface IAYCRegistry {
@@ -90,7 +93,7 @@ interface IAYCRegistry {
     /// that delistAdapter retired with a basis left in it is never listed again
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
-    /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
+    /// seconds (1 day to 30 days), freeze window, in seconds (3 days to the pause maximum), read gas cap
     /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
