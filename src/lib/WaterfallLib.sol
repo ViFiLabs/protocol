@@ -193,12 +193,13 @@ library WaterfallLib {
         uint256 backing = ctx.backing;
         uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         // Backing slack absorbs the loss without a ledger write. An empty venue clears its
-        // watermark because no future valuation can carry the remainder.
+        // watermark because no future valuation can carry the remainder. The read is low level so that a venue
+        // with no code, or one that returns less than a word, counts as not empty and cannot revert the mark.
         bool empty;
         if (ctx.live == 0) {
-            try BaseAYCAdapter(ctx.venue).principal{gas: ctx.readGas}() returns (uint256 principal) {
-                empty = principal == 0;
-            } catch {}
+            (bool answered, uint256 principal) =
+                AycLib.readWord(ctx.venue, BaseAYCAdapter(ctx.venue).principal.selector, ctx.readGas);
+            empty = answered && principal == 0;
         }
         if (backing >= booked) {
             if (empty) aycMarked[ctx.venue] = 0;

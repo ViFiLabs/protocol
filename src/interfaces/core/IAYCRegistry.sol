@@ -43,6 +43,13 @@ interface IAYCRegistry {
     /// @param principal The adapter's principal left behind, in USDC 6 dp
     event AdapterRetired(address indexed adapter, uint256 principal);
 
+    /// @notice Emitted when the Curator removes a silent venue that holds no watermark without calling it
+    /// @dev Follows AdapterDelisted in the same call. Whatever the adapter holds stays in it, nothing counts it, and
+    /// the adapter can never be listed again
+    /// @param adapter The venue's adapter
+    /// @param writtenOff The venue's outstanding written-down amount, kept for its recovery, in USDC 6 dp
+    event AdapterForceDelisted(address indexed adapter, uint256 writtenOff);
+
     /// @notice Emitted when the Curator writes a silent venue down
     /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
     /// did not absorb: it went to the Vault's claim, and what the claim could not take went to forced realization
@@ -164,6 +171,18 @@ interface IAYCRegistry {
     /// @param evidence A hash of the off-chain basis for w, emitted and not checked
     function writeDown(address venue, uint256 w, bytes32 evidence) external;
 
+    /// @notice Removes a silent venue whose watermark is zero, with no call to the venue
+    /// @dev Governance only, through the Curator. Reads the core's own storage and nothing else, so a venue that
+    /// reverts, burns its gas or has no code cannot block its removal. Reverts unless the venue is listed, a mark
+    /// has seen it silent, its freeze window has ended since, and its watermark is zero. A venue is written down
+    /// to zero first. A healthy venue has no silence stamped, so this cannot skip the sweep that delistAdapter asks.
+    /// The venue's row, its silence stamp and its written-down amount are cleared and the amount is kept as the
+    /// venue's written-off amount. The adapter can never be listed again, so a replacement venue comes in as a
+    /// new adapter address. Whatever the adapter holds stays in it, and recoverRetiredVenue is the only way to
+    /// redeem it
+    /// @param venue The venue's adapter
+    function forceDelistAdapter(address venue) external;
+
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the
     /// venue is silent. The Guardian pause does not stop it. The cap is checked against the principal deposited,
@@ -189,6 +208,12 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @return amount The outstanding written-down amount, in USDC 6 dp; zero if none
     function writtenDown(address venue) external view returns (uint256 amount);
+
+    /// @notice Returns how much a retired or force-delisted venue still owes back
+    /// @dev Set once when the venue leaves the registry. Zero for a venue that left by the ordinary rule
+    /// @param venue The venue's adapter
+    /// @return amount The amount a recovery can still book back, in USDC 6 dp
+    function writtenOff(address venue) external view returns (uint256 amount);
 
     /// @notice Returns the number of listed venues
     /// @return count The number of venues

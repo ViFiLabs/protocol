@@ -625,6 +625,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         AycLib.delistAdapter(ayc, aycMarked, venue);
     }
 
+    /// @inheritdoc IAYCRegistry
+    function forceDelistAdapter(address venue) external onlyGovernance {
+        AycLib.forceDelistAdapter(ayc, aycMarked, venue);
+    }
+
     /// @inheritdoc IVARQ
     function expansion(bytes32 id, int256 amount, address recipient, bytes calldata data)
         external
@@ -1263,6 +1268,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function writtenDown(address venue) external view returns (uint256) {
         return AycLib.aycStore().writtenDown[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function writtenOff(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenOff[venue];
     }
 
     /// @inheritdoc IAYCRegistry

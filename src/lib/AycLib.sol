@@ -135,6 +135,7 @@ library AycLib {
     struct AycStorage {
         mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
         mapping(address venue => uint256 amount) writtenDown; // Curator write-downs a later gain has not booked back.
+        mapping(address venue => uint256 amount) writtenOff; // What a retired venue still owes back at its recovery.
     }
 
     // keccak256(abi.encode(uint256(keccak256("vifi.storage.AycLib")) - 1)) & ~bytes32(uint256(0xff))
@@ -260,6 +261,31 @@ library AycLib {
         emit IAYCRegistry.AdapterCapStepped(venue, newCap);
     }
 
+    /// @dev The forced delisting reads the core's own storage and nothing else: no valuation, no principal and no
+    /// sweep, so a venue that reverts, burns its gas or has no code cannot block it. A healthy venue has no
+    /// silence stamped, so this cannot skip the sweep. The adapter keeps what it holds and is never listed again
+    function forceDelistAdapter(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) external {
+        require(registry.listed[venue], Errors.AYC__NotListed(venue));
+        uint256 since = registry.silentSince[venue];
+        require(since != 0, Errors.AYC__SilenceNotMarked(venue));
+        uint256 endsAt = since + registry.params[venue].freezeWindow;
+        require(block.timestamp >= endsAt, Errors.AYC__FreezeNotOver(venue, endsAt));
+        uint256 watermark = marked[venue];
+        require(watermark == 0, Errors.AYC__WatermarkNotZero(venue, watermark));
+        AycStorage storage store = aycStore();
+        uint256 owed = store.writtenDown[venue];
+        store.retired[venue] = true;
+        store.writtenOff[venue] = owed;
+        delete store.writtenDown[venue];
+        _remove(registry, venue);
+        emit IAYCRegistry.AdapterDelisted(venue);
+        emit IAYCRegistry.AdapterForceDelisted(venue, owed);
+    }
+
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
     /// order. The venue's watermark is zero here, so a later relisting starts with none. Whatever the
     /// venue still holds is swept to the core after the removal. A sweep that fails with revert data does not stop
@@ -286,28 +312,16 @@ library AycLib {
         );
         // The row is deleted below, so the cap the sweep is held to is read first.
         uint256 sweepGas = registry.params[venue].writeGas;
+        AycStorage storage store = aycStore();
         if (retiring) {
-            aycStore().retired[venue] = true;
+            store.retired[venue] = true;
+            // The basis is what the venue was funded with and a write-down is what the books already took out, so
+            // the larger of the two is the most the venue can owe back. A loss a mark booked is inside the basis.
+            store.writtenOff[venue] = Math.max(principal, store.writtenDown[venue]);
             delete marked[venue];
         }
-
-        if (registry.roundingCovered[venue]) {
-            registry.roundingLiability -= registry.roundingBound[venue];
-            delete registry.roundingCovered[venue];
-        }
-
-        delete registry.listed[venue];
-        delete registry.params[venue];
-        delete registry.roundingBound[venue];
-        delete registry.silentSince[venue];
-        delete registry.closed[venue];
-        uint256 n = registry.venues.length;
-        uint256 i = 0;
-        while (registry.venues[i] != venue) i++;
-        for (; i + 1 < n; i++) {
-            registry.venues[i] = registry.venues[i + 1];
-        }
-        registry.venues.pop();
+        delete store.writtenDown[venue];
+        _remove(registry, venue);
         emit IAYCRegistry.AdapterDelisted(venue);
         // No sweep: the adapter's value reads zero, and a sweep is refused while the adapter still has a basis.
         if (retiring) {
@@ -738,6 +752,27 @@ library AycLib {
         }
     }
 
+    /// @dev Deletes a venue's row and closes the gap in the listing order
+    function _remove(DataTypes.AycRegistry storage registry, address venue) private {
+        if (registry.roundingCovered[venue]) {
+            registry.roundingLiability -= registry.roundingBound[venue];
+            delete registry.roundingCovered[venue];
+        }
+
+        delete registry.listed[venue];
+        delete registry.params[venue];
+        delete registry.roundingBound[venue];
+        delete registry.silentSince[venue];
+        delete registry.closed[venue];
+        uint256 n = registry.venues.length;
+        uint256 i = 0;
+        while (registry.venues[i] != venue) i++;
+        for (; i + 1 < n; i++) {
+            registry.venues[i] = registry.venues[i + 1];
+        }
+        registry.venues.pop();
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Valuation Functions                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -817,7 +852,7 @@ library AycLib {
         (venueValue, state, updatedAt) = readState(registry, marked, venue);
         if (state == DataTypes.VenueState.Trusted) return (venueValue, state, updatedAt);
         (bool answered, uint256 principal) =
-            _readWord(venue, BaseAYCAdapter(venue).principal.selector, registry.params[venue].readGas);
+            readWord(venue, BaseAYCAdapter(venue).principal.selector, registry.params[venue].readGas);
         if (answered && principal == 0) return (0, DataTypes.VenueState.Trusted, block.timestamp);
     }
 
@@ -832,7 +867,7 @@ library AycLib {
         if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
 
         uint256 time;
-        (answered, time) = _readWord(venue, BaseAYCAdapter.priceUpdatedAt.selector, registry.params[venue].readGas);
+        (answered, time) = readWord(venue, BaseAYCAdapter.priceUpdatedAt.selector, registry.params[venue].readGas);
         if (!answered) return (marked[venue], DataTypes.VenueState.Unreadable, 0);
         if (time <= block.timestamp && block.timestamp - time <= registry.params[venue].maxAge) {
             // A zero-cap venue books losses and no gain. Governance closed it because its value
@@ -886,7 +921,7 @@ library AycLib {
     }
 
     function _answer(address venue, uint256 readGas) private view returns (uint256 live, bool answered) {
-        (answered, live) = _readWord(venue, BaseAYCAdapter.valuationInUSDC.selector, readGas);
+        (answered, live) = readWord(venue, BaseAYCAdapter.valuationInUSDC.selector, readGas);
     }
 
     /// @dev A failed read is "unknown", the same as a reported zero; fund does not cap a pull on
@@ -894,13 +929,13 @@ library AycLib {
     /// only bound left
     function _withdrawableNow(address venue, uint256 readGas) private view returns (uint256 amount) {
         bool answered;
-        (answered, amount) = _readWord(venue, BaseAYCAdapter.withdrawableNow.selector, readGas);
+        (answered, amount) = readWord(venue, BaseAYCAdapter.withdrawableNow.selector, readGas);
         if (!answered) return type(uint256).max;
     }
 
     /// @dev One uint256 read under the venue's read cap. A revert and a success with less than one word of
     /// return data are both no answer, so no venue can revert its caller through the return decoder
-    function _readWord(address venue, bytes4 selector, uint256 readGas) private view returns (bool ok, uint256 word) {
+    function readWord(address venue, bytes4 selector, uint256 readGas) internal view returns (bool ok, uint256 word) {
         assembly ("memory-safe") {
             mstore(0, selector)
             ok := staticcall(readGas, venue, 0, 4, 0, 0x20)
