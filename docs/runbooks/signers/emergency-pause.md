@@ -58,7 +58,7 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | The vault's float (`putFloat`, `drawFloat`), venue deposits (`deployIdle`), manager fee collection (`collectManagerFee`), admitting a currency (`registerCurrency`) | stopped | runs |
 | The ssAMM swap between vFiat and rwaFiat, and the Guarantor doors (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | **runs** | **runs** |
 | Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination`, `claimFiat` | **runs** | runs |
-| Oracle publishing (`publishRate`, `poke`), and Curator and Allocator parameters (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setEpochTiming`, `setFees`, venue listing, capping and delisting) | **runs** | runs |
+| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator, the Allocator and the Owner (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setEpochTiming`, `setFees`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
 A global pause stops vifiUSDC holders from claiming their USDC. Use it when that is safer than letting the vault keep paying out. Only a global pause can stop the vault: it has no per-currency setting.
