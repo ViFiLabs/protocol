@@ -16,6 +16,13 @@ interface IViFiLens {
     /// @return assets The amount, in USDC 6 dp
     function unreservedFloat() external view returns (uint256 assets);
 
+    /// @notice Returns the USDC the core holds itself, outside the yield venues
+    /// @dev A payout up to this amount takes nothing from a venue, so a venue's rounding cannot make it revert; size
+    /// a claimFiat or a collectManagerFee by it when either refuses with FrictionExceedsFloat. A balance, not a
+    /// ledger: a donation raises it, and any payout or deployment earlier in the block lowers it
+    /// @return assets The amount, in USDC 6 dp
+    function idleUSDC() external view returns (uint256 assets);
+
     /// @notice DEPRECATED: use floatBufferFloor instead.
     /// @return assets The minimum deployment buffer, in USDC 6 dp
     function bufferFloor() external view returns (uint256 assets);
