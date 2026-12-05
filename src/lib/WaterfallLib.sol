@@ -234,6 +234,16 @@ library WaterfallLib {
         shortfall = need;
     }
 
+    /// @dev Books a payout's venue friction that the float could not cover against each live currency's hub,
+    /// vault fee share and headroom, in the order a loss takes them. Returns what none of them could absorb
+    function absorbFriction(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 friction
+    ) external returns (uint256 unmet) {
+        (unmet,) = _vaultClaim(currencies, currencyIds, friction, 0);
+    }
+
     /// @dev One stage of the vault's claim, for MetaVifi's realization path. markYield reaches the same body
     /// through the private form
     function absorbStage(

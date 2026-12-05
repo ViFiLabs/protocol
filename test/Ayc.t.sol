@@ -100,7 +100,7 @@ abstract contract AycFixture is ForkFixture {
 
     /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
     /// need, since setUp's bind is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
-    function _deployCore() internal returns (MetaVifiHarness) {
+    function _deployCore() internal virtual returns (MetaVifiHarness) {
         return _deployGovernedHarness(RR_MAX);
     }
 
@@ -474,10 +474,9 @@ contract AycTest is AycFixture {
         assertEq(writes.length, 0);
     }
 
-    /// @dev Once `A_U` is exhausted the only bucket left to absorb a shortfall is a
-    /// currency's escrow, and moving a loss onto `S_U` is canon's five-stage seniority
-    /// waterfall (§5.5) -- deliberately unbuilt here, the same posture the yield mark takes
-    /// on an impairment. Refusing is a refusal to mis-book, not a missing feature.
+    /// @dev Once `A_U` is exhausted a deployment's friction has nowhere to go: a deployment is
+    /// optional, so unlike a payout it never reaches a currency's books. Refusing is the ruled
+    /// behaviour, not a missing feature.
     /// @dev Reached without fabricating anything: the strategy draws the whole float
     /// (legitimately -- nothing is deployed yet, so the draw takes no friction), which
     /// leaves `A_U` at zero with every escrowed dollar still sitting idle and deployable.
@@ -584,19 +583,38 @@ contract AycTest is AycFixture {
     }
 
     /// @dev THE LIVENESS EDGE THIS SHARES WITH EVERY PAYOUT. With the float wholly reserved for a
-    /// redeemer, a 1-unit friction has no unreserved float to book against, so the collection
-    /// refuses `FrictionExceedsFloat` rather than reaching into the reservation or down canon's
-    /// ladder. Pinned here so the fix lands against a test.
-    function test_collectManagerFee_refusesWhenNoUnreservedFloatCanAbsorbTheFriction() public {
-        _createNgn();
+    /// redeemer, a 1-unit friction has no unreserved float to book against. It books on the
+    /// Vault's per-currency stages instead: hub, then vault fee book, then headroom. The
+    /// reservation never pays. This currency charges no fee and has no hub, so its headroom pays
+    /// the unit.
+    function test_collectManagerFee_theHeadroomBearsTheFrictionWhenNoUnreservedFloatCanAbsorbIt() public {
+        bytes32 id = _createNgn();
         vm.prank(lp);
         meta.accrueManagerFee(PURSE_OVER_IDLE + KEPT_IDLE);
         _deployLeavingIdle(KEPT_IDLE);
         vm.prank(lp);
         meta.reserveFloat(type(uint256).max);
+        DataTypes.Currency memory before = meta.currency(id);
+        uint256 aUBefore = meta.aU();
+        uint256 reservedBefore = meta.aResU();
+        assertEq(before.hU, 0, "not vacuous: the hub is empty");
+        assertEq(before.qU, 0, "and so is the fee book");
+        uint256 paidBefore = IERC20(Addresses.USDC).balanceOf(address(this));
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectEmit(address(meta));
+        emit IManagerFees.ManagerFeeCollected(address(this), PURSE_OVER_IDLE + KEPT_IDLE, 1);
         meta.collectManagerFee(address(this), PURSE_OVER_IDLE + KEPT_IDLE);
+
+        assertEq(
+            IERC20(Addresses.USDC).balanceOf(address(this)) - paidBefore,
+            PURSE_OVER_IDLE + KEPT_IDLE,
+            "the Owner was paid in full"
+        );
+        assertEq(meta.aU(), aUBefore, "the float did not pay");
+        assertEq(meta.aResU(), reservedBefore, "and the reservation did not pay");
+        assertEq(before.sU - meta.currency(id).sU, 1, "the headroom bore the 1-unit friction");
+        assertEq(meta.currency(id).bU, before.bU, "the rent did not");
+        _assertBackingCoversBuckets(_ids(id), "after a purse collection whose friction the headroom bore");
     }
 
     /// @dev `T_U` is a booked USD claim that does not ride vault risk, so a stale venue that holds

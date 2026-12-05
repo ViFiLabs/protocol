@@ -46,7 +46,8 @@ interface IVARQ {
     /// enough fiat, instead of reverting, so the caller's own minimum output is the protection against it; a
     /// larger gap reverts. When idle USDC does not cover the payment, the venues pay the rest, and before each
     /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can
-    /// use
+    /// use. A venue's rounding on the payout is borne by the Vault, not the caller; the call reverts with
+    /// FrictionExceedsFloat when the Vault's books cannot bear it
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC
