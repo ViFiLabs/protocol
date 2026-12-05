@@ -101,17 +101,18 @@ provision = 100_000_000_000
 buffer = "500000000000000000"
 
 [currency.fee]
-# `gamma`, the entry fee rate, WAD in [0, 1]. Taken off the GROSS `Delta^in_U`
+# `gamma`, the fee rate, WAD in [0, 1]. Taken off the GROSS `Delta^in_U`
 # before either leg is minted, so it never reaches the vpAMM swap — canon places
 # it as a terminal skim on the USDC leg precisely because "the swap and the
-# quadratic are fee-free physics" (Remark 4). Zero here: the POC's fixtures are
-# fee-free everywhere except `test/Fees.t.sol`.
-gamma = "0"
+# quadratic are fee-free physics" (Remark 4). The same rate is charged again on
+# the redeemed dollars of an exit. 20 bps: 2e15 in WAD, 0.2%, under the
+# `[fees].max_gamma` ceiling of `config.toml`.
+gamma = "2000000000000000"
 
 # `alpha` in bps, the VAULT's share of that fee; `beta = 1 - alpha` is the
 # Guarantor's. Bounded at 10_000 by `ViFiFactory` because `MetaVifi` takes `beta`
-# as `BPS - alphaBps` and would underflow past it. Inert at `gamma = 0`, and
-# named rather than dropped so the split is visible when the fee is turned on.
+# as `BPS - alphaBps` and would underflow past it. At 10_000 the whole fee goes
+# to the vault and the Guarantors' rent stays zero.
 alpha_bps = 10_000
 
 [currency.ssamm]
