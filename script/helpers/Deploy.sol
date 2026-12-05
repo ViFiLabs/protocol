@@ -35,7 +35,7 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
-import {DEPTH_NAV_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
+import {DEPTH_NAV_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE, DEPTH_FEE_FLOOR_LEGS} from "src/interfaces/core/IDepth.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -1052,7 +1052,7 @@ library Deploy {
     }
 
     /// @notice The four G-50 fee rows from `config.toml`, basis points.
-    /// @dev The entry and exit fees together must cover five times the depth NAV cap.
+    /// @dev The entry fee and the exit fee must each cover half of five times the depth NAV cap.
     function vaultFees(string memory toml)
         internal
         pure
@@ -1062,12 +1062,14 @@ library Deploy {
         exitBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
         mgmtBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.management_bps"));
         perfBps = SafeCast.toUint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
-        require(uint256(entryBps) + exitBps >= DEPTH_NAV_CAP_BPS * DEPTH_FEE_FLOOR_MULTIPLE, "depth fee floor");
+        uint256 minimumLegFee = Math.ceilDiv(DEPTH_NAV_CAP_BPS * DEPTH_FEE_FLOOR_MULTIPLE, DEPTH_FEE_FLOOR_LEGS);
+        require(entryBps >= minimumLegFee, "entry fee floor");
+        require(exitBps >= minimumLegFee, "exit fee floor");
     }
 
     /// @notice Apply the configured fees.
-    /// @dev NO ZERO-FEE SHORTCUT. `vaultFees` refuses any row whose entry plus exit fee is under the
-    /// depth floor, so a parsed row is never all zero, and the vault refuses such a row itself.
+    /// @dev NO ZERO-FEE SHORTCUT. `vaultFees` refuses any row whose entry fee or exit fee is under its
+    /// share of the depth floor, so a parsed row is never all zero, and the vault refuses such a row itself.
     function applyVaultFees(VifiUSDC vifiUsdc, uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps)
         internal
     {

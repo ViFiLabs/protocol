@@ -19,11 +19,13 @@ abstract contract VifiUSDCStorage {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice One redemption batch
-    /// @dev pE and obligation are written once, at fulfilment; until then the epoch holds only share counts
+    /// @dev pE and obligation are written once, at fulfilment; until then the epoch holds only share counts.
+    /// exitFeeBps shares the first slot with the cutoff, so recording it at opening costs no extra write
     struct Epoch {
         uint64 cutoffTime; // when this epoch's request window closes
         uint64 eligibleTime; // cutoffTime plus the cooldown in force when it opened
         bool fulfilled; // priced, and the whole batch burned
+        uint16 exitFeeBps; // the exit fee this batch is charged at fulfilment, fixed once a request joins
         uint256 sharesRequested; // shares escrowed into the batch, fixed at cutoff, 18 dp
         uint256 pE; // the price before the exit fee, WAD USDC per share
         uint256 obligation; // USDC owed after the exit fee, 6 dp, set once
@@ -42,8 +44,8 @@ abstract contract VifiUSDCStorage {
     /*                     Constant Variables                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The fee ceilings. Entry and exit may individually be zero, but their sum must
-    /// cover five times the core's depth NAV cap whenever the Owner changes fees
+    /// @notice The fee ceilings. Entry and exit must each cover half of five times the core's
+    /// depth NAV cap, rounded up, whenever the Owner changes fees
     uint16 internal constant MAX_ENTRY_FEE_BPS = 100; // 1%
     uint16 internal constant MAX_EXIT_FEE_BPS = 100; // 1%
     uint16 internal constant MAX_MGMT_FEE_BPS = 200; // 2% per year

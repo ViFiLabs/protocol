@@ -7,7 +7,8 @@ library Errors {
     error Vault__LossNotMarked();
     error Vault__ReleaseExceedsReserve(uint256 requested, uint256 reserved);
     error Vault__TerminationPending();
-    error Vault__DepthFeeFloor(uint256 total, uint256 minimum);
+    error Vault__EntryFeeBelowDepthFloor(uint256 fee, uint256 minimum);
+    error Vault__ExitFeeBelowDepthFloor(uint256 fee, uint256 minimum);
 
     error Core__CosignExpired(bytes32 id);
     error Core__DepthCooldown(uint256 nextAt);

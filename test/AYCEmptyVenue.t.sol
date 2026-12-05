@@ -200,7 +200,7 @@ contract VifiUSDCAycLossTest is Test {
     }
 
     function test_vaultLiquidity_toleratesOnlyOneRawUnitOfResidual() public {
-        vault.setFees(50, 0, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         vm.prank(lp);
         vault.deposit(100e6, lp);
         core.deployIdle(address(venue), 40e6);
@@ -225,7 +225,7 @@ contract VifiUSDCAycLossTest is Test {
     }
 
     function test_oneRawUnitResidualKeepsThePricedClaimPayable() public {
-        vault.setFees(50, 0, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         vm.prank(lp);
         vault.deposit(100e6, lp);
         core.deployIdle(address(venue), 40e6);
@@ -241,7 +241,7 @@ contract VifiUSDCAycLossTest is Test {
         assertEq(vault.claimableRedeemRequest(1, lp), shares);
         vm.prank(lp);
         vault.redeem(shares, lp, lp);
-        assertEq(usdc.balanceOf(lp), 100_499_999);
+        assertEq(usdc.balanceOf(lp), 100_500_624); // after the 25 bps entry and exit fees and the one raw unit lost
     }
 
     function test_oneUnitFinalClaimClosesAsAnExplicitDustWriteOff() public {
