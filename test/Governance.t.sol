@@ -638,10 +638,10 @@ contract VifiGovernanceTest is Test {
 
         vm.prank(deployer);
         vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, deployer, VifiUSDC.setFees.selector));
-        vault.setFees(50, 0, 0, 0);
+        vault.setFees(50, 25, 0, 0);
 
         vm.prank(owner);
-        vault.setFees(50, 0, 0, 0);
+        vault.setFees(50, 25, 0, 0);
         (uint16 entry,,,) = vault.fees();
         assertEq(entry, 50, "the configured Owner changed the fee within its floor");
     }

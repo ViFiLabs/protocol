@@ -55,18 +55,25 @@ contract DeployHardeningTest is Test {
         assertEq(perf, 0);
     }
 
-    function test_vaultFees_requiresFiveTimesDepthCap() public {
-        vm.expectRevert(bytes("depth fee floor"));
+    /// @dev Each fee alone must cover half of five times the depth cap, so the whole floor on one fee fails.
+    function test_vaultFees_requiresEachFeeToCoverHalfTheDepthFloor() public {
+        vm.expectRevert(bytes("entry fee floor"));
         wrapper.vaultFees(_fees("24", "25", "0", "0"));
+        vm.expectRevert(bytes("exit fee floor"));
+        wrapper.vaultFees(_fees("25", "24", "0", "0"));
+        vm.expectRevert(bytes("entry fee floor"));
+        wrapper.vaultFees(_fees("0", "50", "0", "0"));
+        vm.expectRevert(bytes("exit fee floor"));
+        wrapper.vaultFees(_fees("50", "0", "0", "0"));
         (uint16 entry, uint16 exit,,) = wrapper.vaultFees(_fees("25", "25", "0", "0"));
         assertEq(uint256(entry) + exit, 50);
     }
 
     /// @dev A row with no entry or exit fee never parses, so `applyVaultFees` always has a fee to apply.
     function test_vaultFees_refusesAZeroEntryAndExitRow() public {
-        vm.expectRevert(bytes("depth fee floor"));
+        vm.expectRevert(bytes("entry fee floor"));
         wrapper.vaultFees(_fees("0", "0", "0", "0"));
-        vm.expectRevert(bytes("depth fee floor"));
+        vm.expectRevert(bytes("entry fee floor"));
         wrapper.vaultFees(_fees("0", "0", "50", "50"));
     }
 

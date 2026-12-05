@@ -109,7 +109,9 @@ interface IVifiUSDC {
     /// If a venue loss awaits marking, the Owner must have the keeper mark the loss first.
     /// Turning the performance fee on starts it from the higher of the high-water mark and the marked share
     /// price. The high-water mark never falls, and a first deposit into an empty vault at a higher price raises it.
-    /// Entry and exit fees together must be at least 50 bps, five times the depth NAV cap.
+    /// The entry fee and the exit fee must each be at least half of five times the depth NAV cap, 25 bps at the
+    /// current cap. A lower entry fee reverts with Vault__EntryFeeBelowDepthFloor and a lower exit fee with
+    /// Vault__ExitFeeBelowDepthFloor.
     /// A new exit fee reaches the open epoch only while it holds no request, and every epoch that opens after
     /// the call. An epoch that holds a request, and every epoch awaiting fulfilment, is charged the exit fee it
     /// opened with, whether the new rate is higher or lower.

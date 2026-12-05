@@ -668,14 +668,6 @@ contract VifiUSDCViewTest is VifiUSDCFixture {
 }
 
 contract VifiUSDCFeeTest is VifiUSDCFixture {
-    function test_depthCapRequiresFiveTimesAsMuchEntryAndExitFee() public {
-        metaVifi.setDepthNavCapBps(10);
-        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__DepthFeeFloor.selector, uint256(49), uint256(50)));
-        vault.setFees(24, 25, 0, 0);
-        vault.setFees(25, 25, 0, 0);
-        vault.setFees(24, 26, 0, 0);
-    }
-
     /// @dev INV8, under the configuration this ships in.
     function test_dormantFees_creditNothing() public {
         _deposit(alice, 10_000 * ONE_USDC);
@@ -730,9 +722,110 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
     }
 }
 
+/// @notice The entry fee and the exit fee each meet their own share of the depth fee floor
+contract VifiUSDCDepthFeeFloorTest is VifiUSDCFixture {
+    /// @dev The share of the floor each fee carries at the depth NAV cap of 10 bps, in bps
+    uint16 internal constant LEG_FLOOR = 25;
+
+    bytes4 internal constant ENTRY_BELOW_FLOOR = bytes4(keccak256("Vault__EntryFeeBelowDepthFloor(uint256,uint256)"));
+    bytes4 internal constant EXIT_BELOW_FLOOR = bytes4(keccak256("Vault__ExitFeeBelowDepthFloor(uint256,uint256)"));
+
+    function setUp() public override {
+        super.setUp();
+        metaVifi.setDepthNavCapBps(10);
+    }
+
+    function test_setFees_entryBelowItsShare_reverts() public {
+        vm.expectRevert(abi.encodeWithSelector(ENTRY_BELOW_FLOOR, uint256(LEG_FLOOR - 1), uint256(LEG_FLOOR)));
+        vault.setFees(LEG_FLOOR - 1, 100, 0, 0);
+    }
+
+    function test_setFees_exitBelowItsShare_reverts() public {
+        vm.expectRevert(abi.encodeWithSelector(EXIT_BELOW_FLOOR, uint256(LEG_FLOOR - 1), uint256(LEG_FLOOR)));
+        vault.setFees(100, LEG_FLOOR - 1, 0, 0);
+    }
+
+    function test_setFees_eachFeeAtItsShare_passes() public {
+        vault.setFees(LEG_FLOOR, LEG_FLOOR, 0, 0);
+        (uint16 entry, uint16 exit_,,) = vault.fees();
+        assertEq(entry, LEG_FLOOR, "entry fee not stored");
+        assertEq(exit_, LEG_FLOOR, "exit fee not stored");
+    }
+
+    /// @dev The whole floor on one leg no longer passes: the other leg is at zero.
+    function test_setFees_wholeFloorOnOneLeg_reverts() public {
+        vm.expectRevert(abi.encodeWithSelector(ENTRY_BELOW_FLOOR, uint256(0), uint256(LEG_FLOOR)));
+        vault.setFees(0, 2 * LEG_FLOOR, 0, 0);
+
+        vm.expectRevert(abi.encodeWithSelector(EXIT_BELOW_FLOOR, uint256(0), uint256(LEG_FLOOR)));
+        vault.setFees(2 * LEG_FLOOR, 0, 0, 0);
+    }
+
+    /// @dev An odd floor rounds each leg up, so the two legs together never fall below it.
+    function test_setFees_oddFloor_roundsEachLegUp() public {
+        metaVifi.setDepthNavCapBps(11); // floor 55, 28 per leg
+        vm.expectRevert(abi.encodeWithSelector(ENTRY_BELOW_FLOOR, uint256(27), uint256(28)));
+        vault.setFees(27, 100, 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(EXIT_BELOW_FLOOR, uint256(27), uint256(28)));
+        vault.setFees(100, 27, 0, 0);
+        vault.setFees(28, 28, 0, 0);
+    }
+
+    /// @dev Moving the fee from the exit leg to the entry leg while the open epoch holds a request would let a
+    /// deposit pay the new entry fee and the old exit fee, below the floor.
+    function test_setFees_moveFeeToTheEntryLeg_revertsWhileTheOpenEpochHoldsARequest() public {
+        vault.setFees(LEG_FLOOR, LEG_FLOOR, 0, 0);
+        uint256 shares = _deposit(alice, 1_000 * ONE_USDC);
+        _request(alice, shares / 2);
+
+        vm.expectRevert(abi.encodeWithSelector(ENTRY_BELOW_FLOOR, uint256(0), uint256(LEG_FLOOR)));
+        vault.setFees(0, 2 * LEG_FLOOR, 0, 0);
+    }
+
+    /// @dev The mirror direction: the fee moves from the entry leg to the exit leg.
+    function test_setFees_moveFeeToTheExitLeg_reverts() public {
+        vault.setFees(LEG_FLOOR, LEG_FLOOR, 0, 0);
+        uint256 shares = _deposit(alice, 1_000 * ONE_USDC);
+        _request(alice, shares / 2);
+
+        vm.expectRevert(abi.encodeWithSelector(EXIT_BELOW_FLOOR, uint256(0), uint256(LEG_FLOOR)));
+        vault.setFees(2 * LEG_FLOOR, 0, 0, 0);
+    }
+
+    /// @dev Over the whole legal fee range and the caps that give an odd or an even floor: the entry check
+    /// comes first, then the exit check, and anything else is stored.
+    function testFuzz_setFees_depthFloorPerLeg(uint256 cap, uint16 entry, uint16 exit_) public {
+        cap = bound(cap, 0, 40);
+        entry = uint16(bound(entry, 0, 100));
+        exit_ = uint16(bound(exit_, 0, 100));
+        metaVifi.setDepthNavCapBps(cap);
+        uint256 legFloor = (cap * 5 + 1) / 2; // the floor of five times the cap, halved and rounded up
+
+        if (entry < legFloor) {
+            vm.expectRevert(abi.encodeWithSelector(ENTRY_BELOW_FLOOR, uint256(entry), legFloor));
+        } else if (exit_ < legFloor) {
+            vm.expectRevert(abi.encodeWithSelector(EXIT_BELOW_FLOOR, uint256(exit_), legFloor));
+        }
+        vault.setFees(entry, exit_, 0, 0);
+
+        if (entry >= legFloor && exit_ >= legFloor) {
+            (uint16 storedEntry, uint16 storedExit,,) = vault.fees();
+            assertEq(storedEntry, entry, "entry fee not stored");
+            assertEq(storedExit, exit_, "exit fee not stored");
+            assertGe(uint256(storedEntry) + storedExit, cap * 5, "the legs together fell below the floor");
+        }
+    }
+}
+
 /// @notice An exit-fee change never reaches a request already queued: each epoch is charged the rate it opened with.
 contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
     uint256 internal constant BPS = 10_000;
+
+    /// @dev The depth NAV cap the core ships with, so every fee set here meets the depth fee floor.
+    function setUp() public override {
+        super.setUp();
+        metaVifi.setDepthNavCapBps(10);
+    }
 
     /// @dev The batch's gross proceeds at the epoch's price, USDC 6 dp, as `fulfillEpoch` computes them.
     function _gross(uint64 index) internal view returns (uint256) {
@@ -753,29 +846,29 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
     }
 
     function test_exitFee_raiseAfterRequest_queuedEpochKeepsTheOldRate() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _joinEpoch(alice);
 
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _fulfilNext();
 
         _assertCharged(1, 25, "the queued epoch was charged the rate set after it joined");
     }
 
     function test_exitFee_lowerAfterRequest_queuedEpochKeepsTheOldRate() public {
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _joinEpoch(alice);
 
-        vault.setFees(0, 0, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _fulfilNext();
 
         _assertCharged(1, 100, "the queued epoch was refunded a fee it was told it would pay");
     }
 
     function test_exitFee_nextEpochPaysTheNewRate() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _joinEpoch(alice);
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _fulfilNext();
 
         _joinEpoch(bob);
@@ -787,12 +880,12 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
 
     /// @dev An epoch past its cutoff but not yet rolled is awaiting fulfilment, so the change must not reach it.
     function test_exitFee_epochPastItsCutoffKeepsTheRateItOpenedWith() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _joinEpoch(alice);
         (uint64 cutoff,,,,,) = _epochView(1);
         vm.warp(cutoff + 1);
 
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _fulfilNext();
 
         _assertCharged(1, 25, "the lapsed epoch was charged the new rate");
@@ -801,11 +894,11 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
     /// @dev A lapsed epoch with no request is not rolled by the change; the request that rolls it opens the
     /// next epoch at the rate then in force.
     function test_exitFee_lapsedEmptyEpoch_nextRequestOpensAtTheCurrentRate() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         (uint64 cutoff,,,,,) = _epochView(1);
         vm.warp(cutoff + 1);
 
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _joinEpoch(alice);
         assertEq(vault.openEpochIndex(), 2, "the request did not join the next epoch");
         _fulfilNext();
@@ -817,14 +910,14 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
     /// @dev Nobody is queued in an open epoch that holds no request, so it opens at the new rate. The first
     /// epoch after deployment is such an epoch: it must not stay at the constructor's zero.
     function test_exitFee_emptyOpenEpochTakesTheNewRate() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _joinEpoch(alice);
         _fulfilNext();
         (uint64 cutoff,,,,,) = _epochView(1);
         vm.warp(cutoff + 1);
         vault.rollOpenEpoch();
 
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _joinEpoch(bob);
         _fulfilNext();
 
@@ -834,7 +927,7 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
     /// @dev The empty epoch that stands behind an unfulfilled settlement epoch is the open one, so it takes the
     /// new rate while the settlement epoch keeps the old.
     function test_exitFee_emptyOpenEpochBehindASettlementEpochTakesTheNewRate() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _joinEpoch(alice);
         (uint64 cutoff,,,,,) = _epochView(1);
         vm.warp(cutoff + 1);
@@ -842,7 +935,7 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
         assertEq(vault.openEpochIndex(), 2, "the second epoch did not open");
         assertEq(vault.settlementEpochIndex(), 1, "the first epoch is no longer awaiting fulfilment");
 
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         _joinEpoch(bob);
         _fulfilNext();
         _fulfilNext();
@@ -853,13 +946,13 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
 
     /// @dev The epoch that stands behind a short settlement epoch is queued too, and keeps its rate.
     function test_exitFee_twoQueuedEpochs_eachKeepsItsOwnRate() public {
-        vault.setFees(0, 25, 0, 0);
+        vault.setFees(25, 25, 0, 0);
         _joinEpoch(alice);
         (uint64 cutoff,,,,,) = _epochView(1);
         vm.warp(cutoff + 1);
-        vault.setFees(0, 50, 0, 0);
+        vault.setFees(25, 50, 0, 0);
         _joinEpoch(bob);
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
 
         _fulfilNext();
         _fulfilNext();
@@ -871,12 +964,12 @@ contract VifiUSDCExitFeeEpochTest is VifiUSDCFixture {
     /// @dev Both directions across the whole legal range: the epoch queued before the change pays the old
     /// rate and the epoch opened after it pays the new one.
     function testFuzz_exitFee_eachEpochPaysTheRateItOpenedWith(uint16 oldRate, uint16 newRate) public {
-        oldRate = uint16(bound(oldRate, 0, 100));
-        newRate = uint16(bound(newRate, 0, 100));
-        vault.setFees(0, oldRate, 0, 0);
+        oldRate = uint16(bound(oldRate, 25, 100));
+        newRate = uint16(bound(newRate, 25, 100));
+        vault.setFees(25, oldRate, 0, 0);
         _joinEpoch(alice);
 
-        vault.setFees(0, newRate, 0, 0);
+        vault.setFees(25, newRate, 0, 0);
         _fulfilNext();
         _joinEpoch(bob);
         _fulfilNext();

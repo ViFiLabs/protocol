@@ -129,7 +129,7 @@ abstract contract HolderCutFixture is ForkFixture {
         fundUSDC(address(router), expandFirst + expandSecond);
         router.expansion(id, expandFirst, user);
         if (expandSecond != 0) router.expansion(id, expandSecond, user2);
-        vault.setFees(0, 100, 0, 0);
+        vault.setFees(25, 100, 0, 0);
         lpRequested = lpShares / 2;
         vm.prank(lp);
         epoch = uint64(vault.requestRedeem(lpRequested, lp, lp));

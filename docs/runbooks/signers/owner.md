@@ -113,7 +113,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 | Performance | share-price gains above the high-water mark | 2000 (20%) |
 
 - All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` → **Read Contract** → `fees`. It returns entry, exit, management and performance, in that order.
-- Entry and exit together must be at least 50 bps. A lower sum reverts with `Vault__DepthFeeFloor`. Management and performance can be 0.
+- Entry and exit must each be at least 25 bps. A lower entry fee reverts with `Vault__EntryFeeBelowDepthFloor` and a lower exit fee with `Vault__ExitFeeBelowDepthFloor`. Management and performance can be 0.
 - A value above its cap reverts with `FeeAboveCap`.
 - Fees earned before the change are charged at the old rates. The new rates apply from the block that executes it.
 - Turning the performance fee on starts it from the higher of the high-water mark and the marked share price.

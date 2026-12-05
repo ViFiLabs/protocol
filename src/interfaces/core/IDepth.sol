@@ -7,6 +7,8 @@ uint256 constant DEPTH_NAV_CAP_BPS = 10;
 uint256 constant DEPTH_EXIT_CAP_BPS = 25;
 // The vault's entry plus exit fee floor as a multiple of the NAV cap, so trading around depth calls loses money.
 uint256 constant DEPTH_FEE_FLOOR_MULTIPLE = 5;
+// The vault's entry fee and its exit fee each carry an equal share of that floor.
+uint256 constant DEPTH_FEE_FLOOR_LEGS = 2;
 
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {

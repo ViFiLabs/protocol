@@ -257,7 +257,7 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   the rounding dust the vault tolerates, and reopens them. That was measured in this one state. The
   escalation backstop is tracked in protocol issue #416 and comes after the audit. Allocator
   depth operations may still move exit value by up to 10 bps per call, spaced at least seven days
-  apart. The Owner cannot set entry plus exit fees below 50 bps, five times that cap. That floor
+  apart. The Owner cannot set the entry fee or the exit fee below 25 bps each, half of five times that cap, so a deposit's entry fee plus the exit fee its epoch charges later meets 50 bps even across a fee change. That floor
   covers one depth call only while unpaid redemption obligations plus pending fees stay under 80% of
   `nav()`. With 90% queued, a 10 bps NAV move moved the share price by 87.3 bps. The depth
   `addDepth` checks an Allocator-supplied vpAMM price band in the keeper transaction. A trade that
