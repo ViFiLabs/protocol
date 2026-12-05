@@ -804,11 +804,12 @@ contract VifiUSDC is
     }
 
     /// @notice Returns whether this contract implements interfaceId
-    /// @dev Claims ERC-165, ERC-4626 and the two ERC-7540 interfaces; integrators take the asynchronous path
-    /// on the redeem id. Ids are computed from inherited interfaces, never hardcoded. ERC-7575 is not
-    /// claimed: share() is its only part implemented here
+    /// @dev Claims ERC-165, ERC-4626, ERC-7575 and the two ERC-7540 interfaces; integrators take the
+    /// asynchronous path on the redeem id. Ids are computed from inherited interfaces, never hardcoded. The
+    /// ERC-7575 id is the ERC-4626 id plus share()
     function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
         return interfaceId == type(IERC165).interfaceId || interfaceId == type(IERC4626).interfaceId
+            || interfaceId == type(IERC4626).interfaceId ^ IVifiUSDC.share.selector
             || interfaceId == type(IERC7540Operator).interfaceId || interfaceId == type(IERC7540Redeem).interfaceId;
     }
 
