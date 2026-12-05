@@ -287,6 +287,131 @@ contract PauseTest is ForkFixture {
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
 
+    /// @dev A holder's claim after a termination waits out a currency pause: refused with the currency's error, no
+    /// vFiat burned and no USDC paid.
+    /// @dev Killed by: no pause gate on `claimFiat`; a gate that reads only the global deadline.
+    function test_claimFiat_refusedWhileTheCurrencyIsPaused() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        uint256 held = _terminatedWithHolder(id, user);
+        _pauseCurrency(id, 1 days);
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
+
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
+        meta.claimFiat(id, held / 2);
+
+        assertEq(meta.currency(id).ft.balanceOf(user), held, "the refused claim burned nothing");
+        assertEq(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "and paid nothing");
+    }
+
+    /// @dev A global pause refuses it for every currency, and names the protocol.
+    /// @dev Killed by: no pause gate on `claimFiat`; a gate that reads only the currency deadline.
+    function test_claimFiat_refusedWhileTheProtocolIsPaused() public {
+        bytes32 first = _createNgn();
+        bytes32 second = _createSecondCurrency();
+        address user = makeAddr("user");
+        uint256 heldFirst = _terminatedWithHolder(first, user);
+        uint256 heldSecond = _terminatedWithHolder(second, user);
+
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        bytes memory refused = abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days);
+
+        vm.startPrank(user);
+        vm.expectRevert(refused);
+        meta.claimFiat(first, heldFirst / 2);
+        vm.expectRevert(refused);
+        meta.claimFiat(second, heldSecond / 2);
+        vm.stopPrank();
+    }
+
+    /// @dev The currency pause is exclusive at its deadline, and the claim pays at it with no call in between.
+    /// @dev Killed by: a deadline test of `<=` instead of `<`.
+    function test_claimFiat_paysAtTheDeadlineOfACurrencyPause() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        uint256 held = _terminatedWithHolder(id, user);
+        _pauseCurrency(id, 1 days);
+        uint256 until = block.timestamp + 1 days;
+
+        vm.warp(until - 1);
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, until));
+        meta.claimFiat(id, held / 2);
+
+        vm.warp(until);
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
+        vm.prank(user);
+        meta.claimFiat(id, held / 2);
+        assertGt(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "the claim pays at the deadline");
+    }
+
+    /// @dev The same boundary for the global pause.
+    /// @dev Killed by: a deadline test of `<=` on the global read.
+    function test_claimFiat_paysAtTheDeadlineOfTheGlobalPause() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        uint256 held = _terminatedWithHolder(id, user);
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        uint256 until = block.timestamp + 1 days;
+
+        vm.warp(until - 1);
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, until));
+        meta.claimFiat(id, held / 2);
+
+        vm.warp(until);
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
+        vm.prank(user);
+        meta.claimFiat(id, held / 2);
+        assertGt(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "the claim pays at the deadline");
+    }
+
+    /// @dev `pause(..., 0)` frees the claim in the block it is called, for both scopes.
+    function test_claimFiat_paysAtOnceAfterAZeroDurationPause() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        uint256 held = _terminatedWithHolder(id, user);
+
+        _pauseCurrency(id, 1 days);
+        vm.prank(guardian);
+        meta.pause(false, id, 0);
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
+        vm.prank(user);
+        meta.claimFiat(id, held / 4);
+        assertGt(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "paid at once after the currency release");
+
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 0);
+        usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
+        vm.prank(user);
+        meta.claimFiat(id, held / 4);
+        assertGt(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "and after the global release");
+    }
+
+    /// @dev A pause on one currency leaves a sibling's claim open.
+    /// @dev Killed by: a gate that reads another currency's pause.
+    function test_claimFiat_aCurrencyPauseLeavesASiblingOpen() public {
+        bytes32 first = _createNgn();
+        bytes32 second = _createSecondCurrency();
+        address user = makeAddr("user");
+        uint256 heldFirst = _terminatedWithHolder(first, user);
+        uint256 heldSecond = _terminatedWithHolder(second, user);
+        _pauseCurrency(first, 1 days);
+
+        vm.startPrank(user);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, first, block.timestamp + 1 days));
+        meta.claimFiat(first, heldFirst / 2);
+        uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
+        meta.claimFiat(second, heldSecond / 2);
+        vm.stopPrank();
+        assertGt(IERC20(Addresses.USDC).balanceOf(user), usdcBefore, "the sibling's claim pays");
+    }
+
     /// @dev The float pair is singleton-scoped: it moves dollars that belong to no VFE, so a
     /// per-VFE pause must not touch it and a global one must.
     function test_floatPair_refusedOnlyByTheGlobalPause() public {
@@ -491,5 +616,15 @@ contract PauseTest is ForkFixture {
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
         ftOut = router.expansion(id, usdcIn, to);
+    }
+
+    /// @dev Gives `user` vFiat by an expansion, then terminates `id` through the Guardian's co-sign and the Curator's
+    /// declaration, so the vFiat is a claim on the locked rate. Returns the vFiat the user holds.
+    function _terminatedWithHolder(bytes32 id, address user) internal returns (uint256 held) {
+        _expansion(id, EXPAND_IN, user);
+        meta.cosignTermination(id);
+        keeper.declareTermination(id);
+        assertTrue(meta.currency(id).terminated, "not vacuous: the currency is closed");
+        held = meta.currency(id).ft.balanceOf(user);
     }
 }
