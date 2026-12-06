@@ -17,7 +17,10 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ProposeCurrencyAdmission} from "script/propose/ProposeCurrencyAdmission.s.sol";
+import {SignIssuerPermit} from "script/interactions/SignIssuerPermit.s.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
@@ -60,6 +63,31 @@ contract IssuerPermitFileWrapper is ScriptUtils {
 contract CuratorSimulationWrapper is ScriptUtils {
     function simulate(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls, uint32 delay) external {
         _simulateCuratorBatch(gov, curator, calls, delay);
+    }
+}
+
+/// @dev A contract that reports an honest hook's settings through the getters the factory and the
+/// core read, and is not the first-party hook. Its code is etched at an address whose low bits are
+/// the hook's permission flags.
+contract LookAlikeHook {
+    uint256 public immutable amplification;
+    uint256 public immutable commitmentLock;
+    address public immutable metaVifi;
+    address public immutable usdc;
+
+    constructor(uint256 a, uint256 tau, address core, address usdc_) {
+        amplification = a;
+        commitmentLock = tau;
+        metaVifi = core;
+        usdc = usdc_;
+    }
+
+    function currencyId() external pure returns (bytes32) {
+        return bytes32(0);
+    }
+
+    function poolKey() external pure returns (PoolKey memory key) {
+        return key;
     }
 }
 
@@ -338,6 +366,95 @@ contract CurrencyAdmissionTest is Test {
         Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt + 1, varqSalt, g.metaVifi);
         vm.expectRevert(bytes("varq hook address"));
         Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt + 1, g.metaVifi);
+    }
+
+    struct HookSet {
+        address ssamm;
+        address varq;
+        uint256 ssammSalt;
+        uint256 varqSalt;
+        uint256 a;
+        uint256 tau;
+    }
+
+    /// @dev The two first-party hooks of `toml`, deployed the way `deploy-currency-hooks` does, with
+    /// the salts it prints.
+    function _honestHooks(string memory toml) internal returns (HookSet memory h) {
+        h.a = Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0)).ssammA;
+        h.tau = Deploy.resolveCommitmentLock(toml);
+        address pm = address(g.metaVifi.poolManager());
+        (, h.ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, h.a, h.tau, 0);
+        h.ssamm = address(Deploy.ssammHookViaProxy(h.a, h.tau, bytes32(h.ssammSalt)));
+        (, h.varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
+        h.varq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(h.varqSalt)));
+    }
+
+    /// @dev A look-alike of a hook of `h`, at an address with the permission bits `flags`.
+    function _lookAlike(HookSet memory h, uint160 flags, string memory label) internal returns (address at) {
+        at = address((uint160(uint256(keccak256(bytes(label)))) & ~Hooks.ALL_HOOK_MASK) | flags);
+        vm.etch(at, address(new LookAlikeHook(h.a, h.tau, address(g.metaVifi), address(usdc))).code);
+    }
+
+    /// @dev The `sign-issuer-permit` script for `path`, with the Issuer a contract (a Safe), so the
+    /// script writes the digest and needs no keystore. Built apart from the call so a test's
+    /// `expectRevert` meets the script's own revert.
+    function _signIssuerScript(string memory path) internal returns (SignIssuerPermit) {
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveAdmissionCurrency(vm.readFile(path), block.chainid, g.metaVifi, address(0), address(0));
+        vm.etch(p.issuer, hex"00");
+        return new SignIssuerPermit();
+    }
+
+    function test_signIssuerPermit_signsTheFirstPartyHooks() public {
+        string memory path = "config/ngn.config.toml";
+        HookSet memory h = _honestHooks(vm.readFile(path));
+        VifiKeeper.IssuerPermit memory permit = _signIssuerScript(path)
+            .run(address(g.keeper), path, h.ssamm, h.varq, h.ssammSalt, h.varqSalt, block.timestamp + 1 days);
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveAdmissionCurrency(vm.readFile(path), block.chainid, g.metaVifi, h.ssamm, h.varq);
+        assertEq(permit.usdcAmount, GenesisMath.issuerUsdc(p.provision), "the permit covers the Issuer's stake");
+        assertEq(permit.deadline, block.timestamp + 1 days, "and carries the deadline asked for");
+    }
+
+    function test_signIssuerPermit_refusesALookAlikeSsammHook() public {
+        string memory path = "config/ngn.config.toml";
+        HookSet memory h = _honestHooks(vm.readFile(path));
+        address fake = _lookAlike(h, Deploy.SSAMM_HOOK_FLAGS, "look-alike ssamm");
+        SignIssuerPermit script = _signIssuerScript(path);
+        vm.expectRevert(bytes("ssamm hook address"));
+        script.run(address(g.keeper), path, fake, h.varq, h.ssammSalt, h.varqSalt, block.timestamp + 1 days);
+    }
+
+    function test_signIssuerPermit_refusesALookAlikeVarqHook() public {
+        string memory path = "config/ngn.config.toml";
+        HookSet memory h = _honestHooks(vm.readFile(path));
+        address fake = _lookAlike(h, Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
+        SignIssuerPermit script = _signIssuerScript(path);
+        vm.expectRevert(bytes("varq hook address"));
+        script.run(address(g.keeper), path, h.ssamm, fake, h.ssammSalt, h.varqSalt, block.timestamp + 1 days);
+    }
+
+    /// @dev A first-party hook the salt did not produce is refused too: the Issuer cannot sign an
+    /// address on the strength of the code at it alone.
+    function test_signIssuerPermit_refusesASaltThatDoesNotMatchTheAddresses() public {
+        string memory path = "config/ngn.config.toml";
+        HookSet memory h = _honestHooks(vm.readFile(path));
+        SignIssuerPermit script = _signIssuerScript(path);
+        vm.expectRevert(bytes("ssamm hook address"));
+        script.run(address(g.keeper), path, h.ssamm, h.varq, h.ssammSalt + 1, h.varqSalt, block.timestamp + 1 days);
+        vm.expectRevert(bytes("varq hook address"));
+        script.run(address(g.keeper), path, h.ssamm, h.varq, h.ssammSalt, h.varqSalt + 1, block.timestamp + 1 days);
+    }
+
+    /// @dev The Curator's proposal refuses a look-alike that reports the honest getters.
+    function test_checkAdmissionHooks_refusesALookAlikeThatReportsTheHonestGetters() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        address fakeSsamm = _lookAlike(h, Deploy.SSAMM_HOOK_FLAGS, "look-alike ssamm");
+        address fakeVarq = _lookAlike(h, Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
+        vm.expectRevert(bytes("ssamm hook address"));
+        Deploy.checkAdmissionHooks(fakeSsamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+        vm.expectRevert(bytes("varq hook address"));
+        Deploy.checkAdmissionHooks(h.ssamm, fakeVarq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
     }
 
     function test_admission_delayedCuratorSchedulesThenCreatesAtomically() public {
