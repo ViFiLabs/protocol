@@ -344,8 +344,8 @@ now, and writes `set-theta-min.<currency>.curator.json`, or the `.schedule.curat
 pair for a delayed Curator. It sends no transaction, so it has no broadcast twin.
 
 The Curator sets a live currency's fee split with `setAlphaBps`. `ALPHA_BPS` is the vault's share of the fee in basis
-points, from 0 to 10,000, and the Guarantors' rent takes the rest; `alpha_bps` in the currency file is only the value at
-admission. The change waits the Curator delay and the Guardian can cancel it while it waits. The core refuses an unknown
+points, from 0 to 10,000, and the Guarantors' rent takes the rest while the currency has live Guarantor shares (with none, the vault takes the
+whole fee); `alpha_bps` in the currency file is only the value at admission. The change waits the Curator delay and the Guardian can cancel it while it waits. The core refuses an unknown
 or terminated currency and a value above 10,000. Only fees booked after the call use the new split: the rent and the
 vault's share already booked stay as they are.
 
