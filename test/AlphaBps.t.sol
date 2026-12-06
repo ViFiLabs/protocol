@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
@@ -151,6 +152,17 @@ contract AlphaBpsTest is OtcDeskFixture {
         return REVERSE_FIAT;
     }
 
+    /// @dev The call to schedule, with its target, value and calldata checked against calldata written out here, so a
+    /// helper that encoded another function would fail at once
+    function _alphaCall(bytes32 ccy, uint256 alphaBps) internal view returns (bytes memory data) {
+        SafeBatch.Call[] memory calls = Deploy.setAlphaBpsCall(meta, ccy, alphaBps);
+        assertEq(calls.length, 1, "one call");
+        assertEq(calls[0].to, address(meta), "aimed at the core");
+        assertEq(calls[0].value, 0, "no value");
+        data = calls[0].data;
+        assertEq(data, abi.encodeWithSelector(MetaVifi.setAlphaBps.selector, ccy, alphaBps), "the call is setAlphaBps");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   The role, the delay, the event            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -172,7 +184,7 @@ contract AlphaBpsTest is OtcDeskFixture {
     /// @notice A scheduled change is refused one second early and lands after the Curator delay, and the event
     /// names the old and the new value
     function test_setAlphaBps_runsBehindTheCuratorDelay() public {
-        bytes memory data = Deploy.setAlphaBpsCall(meta, id, ALPHA_FIRST)[0].data;
+        bytes memory data = _alphaCall(id, ALPHA_FIRST);
         vm.prank(delayedCurator);
         governance.schedule(address(meta), data, 0);
         assertEq(meta.currency(id).alphaBps, ALPHA_BPS, "unchanged while queued");
@@ -192,7 +204,7 @@ contract AlphaBpsTest is OtcDeskFixture {
 
     /// @notice The Guardian cancels a queued change, and it can no longer run
     function test_setAlphaBps_theGuardianCancelsItWhileItWaits() public {
-        bytes memory data = Deploy.setAlphaBpsCall(meta, id, ALPHA_FIRST)[0].data;
+        bytes memory data = _alphaCall(id, ALPHA_FIRST);
         vm.prank(delayedCurator);
         governance.schedule(address(meta), data, 0);
 
@@ -217,6 +229,28 @@ contract AlphaBpsTest is OtcDeskFixture {
         vm.expectEmit(true, false, false, true, address(meta));
         emit IRent.AlphaBpsSet(id, ALPHA_FIRST, ALPHA_FIRST);
         meta.setAlphaBps(id, ALPHA_FIRST);
+    }
+
+    /// @notice A Guardian pause, global or on the currency, leaves the setter running, and a fee booked once the
+    /// pause is lifted uses the value set during it
+    function test_setAlphaBps_runsUnderAPauseAndTakesEffect() public {
+        meta.pause(true, bytes32(0), 1 days);
+        assertGt(meta.pausedUntil(), block.timestamp, "not vacuous: the protocol is stopped");
+        vm.expectEmit(true, false, false, true, address(meta));
+        emit IRent.AlphaBpsSet(id, ALPHA_BPS, ALPHA_FIRST);
+        meta.setAlphaBps(id, ALPHA_FIRST);
+        assertEq(meta.currency(id).alphaBps, ALPHA_FIRST, "set under the global pause");
+        meta.pause(true, bytes32(0), 0);
+
+        meta.pause(false, id, 1 days);
+        assertGt(meta.pausedUntilOf(id), block.timestamp, "not vacuous: the currency is stopped");
+        meta.setAlphaBps(id, ALPHA_SECOND);
+        assertEq(meta.currency(id).alphaBps, ALPHA_SECOND, "set under the currency pause");
+        meta.pause(false, id, 0);
+
+        Books memory before = _books();
+        uint256 fee = _book(Path.Entry, ENTRY_USD);
+        _assertSplit(before, _books(), fee, ALPHA_SECOND);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

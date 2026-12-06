@@ -21,8 +21,11 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// the split in force when the fee was booked, and moved the rent index by the Guarantors' share, and whether a
 /// change of the split touched any ledger
 /// @dev The desk paths are used with doors shut afterwards, so each action books on the path it names. A desk fill
-/// can be clipped and its rest booked through VARQ, which is two fees rounded separately, so a desk action allows
-/// one unit of rounding on the vault's share; a VARQ action allows none
+/// can be clipped and its rest booked through VARQ, which is two fees rounded separately. Each booking floors the
+/// vault's share, and floors the rent index rise `floor(b x 1e30 / live)` of its own Guarantor share `b`. The sum of
+/// two floors is at most the floor of the sum and at least one less, so a desk action allows one unit on the vault's
+/// share and one wei on the rent index rise, measured against the floor of the combined shares; a VARQ action books
+/// once and allows none of either
 contract AlphaBpsHandler is Test {
     using PoolIdLibrary for PoolKey;
 
@@ -96,7 +99,8 @@ contract AlphaBpsHandler is Test {
 
     /// @dev Checks one action's fee against the split in force: the two buckets took exactly the fee, the vault's
     /// share is the floor of the fee at alpha (less up to `slack` units when the action booked more than once), and
-    /// the rent index rose by the Guarantors' share over the live shares
+    /// the rent index rose by the Guarantors' share over the live shares (less up to `slack` wei for the same reason,
+    /// since each booking floors its own rise)
     function _check(Books memory pre, uint256 fee, uint256 slack) internal {
         Books memory post = _books();
         uint256 dq = post.qU - pre.qU;
@@ -107,7 +111,8 @@ contract AlphaBpsHandler is Test {
         if (dq > exact || exact - dq > slack) splitBroken = true;
         uint256 live = i_hook.totalShares() - SSAMM_MINIMUM_LIQUIDITY;
         uint256 rise = db == 0 ? 0 : Math.mulDiv(db * USDC_TO_WAD, 1e18, live);
-        if (post.rent - pre.rent != rise) rentBroken = true;
+        uint256 got = post.rent - pre.rent;
+        if (got > rise || rise - got > slack) rentBroken = true;
     }
 
     function _closeDoors() internal {

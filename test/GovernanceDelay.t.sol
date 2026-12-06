@@ -414,6 +414,17 @@ contract GovernanceDelayTest is ForkFixture {
         governance.execute(calls[0].to, calls[0].data);
     }
 
+    /// @dev The call to schedule, with its target, value and calldata checked against calldata written out here, so a
+    /// helper that encoded another function would fail at once
+    function _alphaCall(bytes32 ccy, uint256 alphaBps) internal view returns (bytes memory data) {
+        SafeBatch.Call[] memory calls = Deploy.setAlphaBpsCall(meta, ccy, alphaBps);
+        assertEq(calls.length, 1, "one call");
+        assertEq(calls[0].to, address(meta), "aimed at the core");
+        assertEq(calls[0].value, 0, "no value");
+        data = calls[0].data;
+        assertEq(data, abi.encodeWithSelector(MetaVifi.setAlphaBps.selector, ccy, alphaBps), "the call is setAlphaBps");
+    }
+
     /// @dev The fee split setter takes the Curator's delay: the Curator, the Owner, the Admin, the Allocator, the
     /// Guardian and a stranger are all refused when they call it directly
     function test_setAlphaBps_noOneCanCallItDirectly() public {
@@ -428,7 +439,7 @@ contract GovernanceDelayTest is ForkFixture {
     }
 
     function test_setAlphaBps_onlyTheCuratorCanScheduleIt() public {
-        bytes memory data = Deploy.setAlphaBpsCall(meta, keccak256("NGN"), 5_000)[0].data;
+        bytes memory data = _alphaCall(keccak256("NGN"), 5_000);
         address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
@@ -443,7 +454,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// currency it does not know: the queue got through and the core's own check was what stopped it
     function test_setAlphaBps_aScheduledCallReachesTheCoreAfterTheDelay() public {
         bytes32 id = keccak256("NGN");
-        bytes memory data = Deploy.setAlphaBpsCall(meta, id, 5_000)[0].data;
+        bytes memory data = _alphaCall(id, 5_000);
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
 
@@ -460,7 +471,7 @@ contract GovernanceDelayTest is ForkFixture {
 
     /// @dev The Guardian cancels the scheduled change inside the Curator's delay, and it can no longer run
     function test_setAlphaBps_theGuardianVetoCancelsIt() public {
-        bytes memory data = Deploy.setAlphaBpsCall(meta, keccak256("NGN"), 5_000)[0].data;
+        bytes memory data = _alphaCall(keccak256("NGN"), 5_000);
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
 
