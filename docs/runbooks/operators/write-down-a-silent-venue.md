@@ -66,7 +66,13 @@ A trusted mark books a recovery back to the live currencies' headroom, up to the
 A venue that answers again and goes silent again keeps its first stamp if no mark ran while it answered. If that stamp is older than the venue's `freezeWindow`, the second silence has no freeze: the doors stay open and the vault prices the venue at its watermark at once. A read does not clear the stamp. A mark that reads the venue trusted does, and so does a deposit into it.
 
 1. Run a keeper bot. The bot watches every venue that has a silence stamp (`silentSince != 0`) and calls the permissionless `VifiKeeper.markYield()` as soon as that venue reads trusted again. That clears the stamp, and a later silence gets a full freeze window. The bot reads `MetaVifi.silentSince(venue)` for each listed venue. A venue with `silentSince != 0` that `aycStatus()` does not list as unreadable reads trusted again: the bot sends `markYield()` and reads `silentSince(venue)` again, which must be 0.
-2. If `aycStatus()` lists a venue as unreadable while `silentSince(venue) + freezeWindow` is already in the past (`freezeWindow` from `admissionParams(venue)`), the doors are open on that venue's watermark. The Guardian pauses the core globally at once: `MetaVifi.pause(true, 0x0, duration)`. This closes the vault's doors and does not stop the write-down.
+2. The doors are open on a venue's old watermark only when all four of these hold. The Guardian pauses the core globally at once when they do: `MetaVifi.pause(true, 0x0, duration)`. This closes the vault's doors and does not stop the write-down.
+   1. `aycStatus()` lists the venue as unreadable.
+   2. `silentSince(venue)` is not 0.
+   3. `silentSince(venue) + freezeWindow` is already in the past (`freezeWindow` from `admissionParams(venue)`).
+   4. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince(venue)`, and `aycMarked(venue)` is above 0. A write-down needs the stamp to be at least three days old, so a log after the stamp belongs to this silence.
+
+   Two states look like this but need no pause. With `silentSince(venue) == 0` the doors are shut, not open, because no mark has found the silence yet: send `markYield()` (item 1) so that a mark stamps it. A venue already written down for this silence is priced at the Curator's value after `endsAt`, so the doors hold no old watermark. A second write-down to the same value reverts `AYC__WriteDownNotBelowWatermark`, so do not pause to wait for one.
 3. The Curator writes the venue down (Step 3). The write-down is admitted at once, because the stamp is older than the window. If the Curator delay is not 0, the operation still waits the delay, so set the pause duration longer than the delay.
 4. The Guardian ends the pause: `MetaVifi.pause(true, 0x0, 0)`.
 
