@@ -14,6 +14,9 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+/// @dev The number of currencies the fixture admits
+uint256 constant CURRENCY_COUNT = 2;
+
 /// @notice The real core, keeper, factory, vault and Morpho venue on the pinned Base fork, with two fee-bearing
 /// currencies and a funded float, for the suites that run the core's money flows in random order
 /// @dev Nothing is stubbed but the oracle: each currency's rate and staleness read are mocked at the gate, so a
@@ -30,7 +33,6 @@ abstract contract MoneyFlowFixture is ForkFixture {
     uint256 internal constant GAMMA_20BPS = 0.002e18;
     uint256 internal constant ALPHA_60PCT = 6_000;
     uint16 internal constant LEG_FEE_BPS = 25; // the vault's entry and exit fee: the depth rule's floor per leg
-    uint256 internal constant CURRENCY_COUNT = 2;
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
@@ -94,13 +96,5 @@ abstract contract MoneyFlowFixture is ForkFixture {
             })
         );
         meta.pushToHub(id, HUB);
-    }
-
-    /// @dev The ids as a dynamic array, for `BackingBound`
-    function _idList() internal view returns (bytes32[] memory list) {
-        list = new bytes32[](CURRENCY_COUNT);
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
-            list[i] = ids[i];
-        }
     }
 }

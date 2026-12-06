@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MoneyFlowFixture} from "test/utils/MoneyFlowFixture.sol";
+import {MoneyFlowFixture, CURRENCY_COUNT} from "test/utils/MoneyFlowFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -31,7 +31,8 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant BPS = 10_000;
     uint256 internal constant ROUTER_USDC = 10_000_000e6; // what the router holds between actions
     uint256 internal constant SHARES_PER_UNIT = 1e12; // one raw USDC unit of shares in an 18 decimal vault
-    uint256 internal constant CURRENCY_COUNT = 2;
+    /// @dev Under this many shares a claim can price to zero raw units once the exit fee is taken off
+    uint256 internal constant DUST_SHARES = 2 * SHARES_PER_UNIT;
     uint256 internal constant ACTOR_COUNT = 3;
 
     MetaVifi internal immutable i_core;
@@ -54,6 +55,9 @@ contract MoneyFlowHandler is Test {
     bytes public firstRevertData;
     /// @dev The most the booked dollars exceeded the held ones right after a mark
     uint256 public maxUnbackedAfterMark;
+    /// @dev The most venue gain a mark left unrecognized, USDC 6 dp: the venue's value above its watermark. A leak
+    /// from the float lowers the room a mark has to credit a gain, so it shows here and not in the books
+    uint256 public maxUnrecognizedAfterMark;
     /// @dev The venue gain the marks booked, USDC 6 dp, so a run that marked nothing is visible
     uint256 public yieldMarked;
     /// @dev The widest gap seen between the redemption supply and the escrow, in redemption-token wei. The core's
@@ -119,18 +123,30 @@ contract MoneyFlowHandler is Test {
         return actors[which % ACTOR_COUNT];
     }
 
-    /// @dev The designed refusals: a redemption that is whole only in part, a payout the venue or the float cannot
-    /// make now, a spend past the Allocator's cap, and a conversion with nothing above the reserve cap
-    function _isNamedRefusal(bytes4 s) internal pure returns (bool) {
-        return s == VifiUSDC.AlreadyFulfilled.selector || s == VifiUSDC.ZeroAssets.selector
-            || s == VifiUSDC.ClaimFrictionTooHigh.selector || s == MetaVifi.VenueCannotPay.selector
-            || s == MetaVifi.FrictionExceedsFloat.selector || s == MetaVifi.DefendCapExceeded.selector
-            || s == MetaVifi.HeadroomWithinCap.selector;
+    /// @dev The refusals the design makes by name, for each action that has any. Every other action accepts none.
+    /// `size` is the shares of a vault claim. A `ZeroAssets` from a claim of `DUST_SHARES` or more is a failure: the
+    /// vault prices a claim that large to at least one raw unit, so a refusal for no assets means the core paid
+    /// nothing on a priced claim
+    function _isDesigned(bytes4 action, bytes4 s, uint256 size) internal view returns (bool) {
+        if (action == this.deployHubToHeadroom.selector) return s == MetaVifi.DefendCapExceeded.selector;
+        if (action == this.convertExcessHeadroom.selector) return s == MetaVifi.HeadroomWithinCap.selector;
+        if (action == this.deployIdle.selector) return s == MetaVifi.FrictionExceedsFloat.selector;
+        if (action == this.fulfillEpoch.selector) return s == VifiUSDC.AlreadyFulfilled.selector;
+        if (action == this.redeem.selector) {
+            return (s == VifiUSDC.ZeroAssets.selector && size < DUST_SHARES)
+                || s == VifiUSDC.ClaimFrictionTooHigh.selector || s == MetaVifi.VenueCannotPay.selector
+                || s == MetaVifi.FrictionExceedsFloat.selector;
+        }
+        return false;
     }
 
     function _refusal(bytes4 action, bytes memory reason) internal {
+        _refusal(action, reason, 0);
+    }
+
+    function _refusal(bytes4 action, bytes memory reason, uint256 size) internal {
         bytes4 s = reason.length >= 4 ? bytes4(reason) : bytes4(0);
-        if (_isNamedRefusal(s)) {
+        if (_isDesigned(action, s, size)) {
             refused[action]++;
             return;
         }
@@ -282,6 +298,9 @@ contract MoneyFlowHandler is Test {
             yieldMarked += y;
             uint256 gap = unbacked();
             if (gap > maxUnbackedAfterMark) maxUnbackedAfterMark = gap;
+            uint256 live = i_adapter.valuationInUSDC();
+            uint256 marked = i_core.aycMarked(address(i_adapter));
+            if (live > marked && live - marked > maxUnrecognizedAfterMark) maxUnrecognizedAfterMark = live - marked;
         } catch (bytes memory reason) {
             _refusal(this.mark.selector, reason);
         }
@@ -346,7 +365,7 @@ contract MoneyFlowHandler is Test {
         try i_vault.redeem(shares, actor, actor) {
             landed[this.redeem.selector]++;
         } catch (bytes memory reason) {
-            _refusal(this.redeem.selector, reason);
+            _refusal(this.redeem.selector, reason, shares);
         }
         _observe();
     }
@@ -400,6 +419,17 @@ contract MoneyFlowHandler is Test {
 /// forge-config: nightly.invariant.fail-on-revert = true
 /// forge-config: debug.invariant.fail-on-revert = true
 contract MoneyFlowInvariantTest is MoneyFlowFixture {
+    /// @dev A currency's fields sit at these word offsets from the start of its struct in the core's `currencies`
+    /// mapping, which `test_layout_` pins to the getters
+    uint256 internal constant SU_OFFSET = 18;
+    uint256 internal constant ZF_OFFSET = 19;
+    uint256 internal constant XR_OFFSET = 29;
+    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp. A mark credits its gain to each live currency by
+    /// flooring the currency's share, which loses at most one unit for all but one currency, and the booked dollars
+    /// may sit one unit above idle USDC plus the venue's watermark. The listing's rounding reserve is zero for a
+    /// venue that declares a rounding bound of one unit
+    uint256 internal constant UNRECOGNIZED_BOUND = CURRENCY_COUNT - 1 + AYC_ROUNDING_DUST;
+
     MoneyFlowHandler internal handler;
     bytes4[] internal actions;
     string[] internal actionNames;
@@ -451,19 +481,26 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev With no venue loss in the campaign, the booked dollars `A_U + T_U + sum E_U` never exceed the USDC
-    /// balance plus the venue's value, but for the venue's one unit of rounding. Right after a mark they do not
+    /// balance plus the venue's value, but for the venue's one unit of rounding. Right after a mark they do not.
+    /// @dev Between marks the venue's unmarked gain (over 100 USDC after a long warp) sits on the held side, so a
+    /// leak smaller than it is invisible to the first check. The mark credits at most the room between the held and
+    /// the booked dollars, so a leak leaves that much of the venue's gain unrecognized: the last check reads it
     function invariant_custody() public view {
         assertLe(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "booked dollars exceed what the core holds");
         assertEq(handler.maxUnbackedAfterMark(), 0, "a mark left booked dollars with no backing");
+        assertLe(
+            handler.maxUnrecognizedAfterMark(),
+            UNRECOGNIZED_BOUND,
+            "a mark left venue gain unrecognized beyond rounding"
+        );
     }
 
-    /// @dev Every live currency's escrow covers its redemption supply, read directly and through the lens
+    /// @dev Every live currency's escrow covers its redemption supply, in the floored form the core checks. The lens's
+    /// `cU` reads the same two fields with the same floor, so it adds no independent check and is not asserted
     function invariant_solvency() public view {
         for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
             DataTypes.Currency memory c = meta.currency(ids[i]);
-            uint256 supplyUsdc = c.rt.totalSupply() / USDC_TO_WAD;
-            assertGe(c.sU, supplyUsdc, "the escrow is below the redemption supply");
-            assertEq(lens.cU(ids[i]), c.sU - supplyUsdc, "the lens does not read the headroom the books hold");
+            assertGe(c.sU, c.rt.totalSupply() / USDC_TO_WAD, "the escrow is below the redemption supply");
         }
     }
 
@@ -503,10 +540,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
     // Each mutant writes one fault into the core's ledgers and expects the invariant to fail on it, after the
     // invariant has passed on the clean state. They test the suite's own checks, so a fault no `src/` guard rejects
-    // is written by hand. A currency's fields sit at the offsets below, which `test_layout_` pins to the getters.
-    uint256 internal constant SU_OFFSET = 18;
-    uint256 internal constant ZF_OFFSET = 19;
-    uint256 internal constant XR_OFFSET = 29;
+    // is written by hand.
 
     function _layoutSlot(string memory label) internal view returns (uint256) {
         string memory json = vm.readFile("out/MetaVifi.sol/MetaVifi.json");
@@ -558,13 +592,52 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_solvency();
     }
 
+    /// @dev A leak the venue's unmarked gain hides from the books: the float pays out one unit more than it books, as
+    /// a claim that debits one unit too little would, and the mark then recognizes less gain than the venue holds
+    function test_mutant_custody_aLeakHiddenBehindTheUnmarkedGain() public {
+        handler.warp(30 days);
+        handler.mark();
+        this.invariant_custody();
+
+        handler.warp(30 days);
+        _write(bytes32(_layoutSlot("aU")), meta.aU() + UNRECOGNIZED_BOUND + 1);
+        assertGt(
+            handler.held() - handler.booked(),
+            UNRECOGNIZED_BOUND + 1,
+            "the venue's unmarked gain covers the leak, so the books alone do not show it"
+        );
+        handler.mark();
+
+        assertEq(handler.maxUnbackedAfterMark(), 0, "the books are backed after the mark");
+        assertGt(handler.maxUnrecognizedAfterMark(), UNRECOGNIZED_BOUND, "the mark left the leak as unrecognized gain");
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "a mark left venue gain unrecognized beyond rounding: ",
+                    vm.toString(handler.maxUnrecognizedAfterMark()),
+                    " > ",
+                    vm.toString(UNRECOGNIZED_BOUND)
+                )
+            )
+        );
+        this.invariant_custody();
+    }
+
     /// @dev A pooled redemption token the ledger does not count
     function test_mutant_locations_aRedemptionTokenTheLedgerForgot() public {
         this.invariant_locations();
 
-        _write(_currencySlot(ids[1], XR_OFFSET), meta.currency(ids[1]).xR + 1);
+        DataTypes.Currency memory c = meta.currency(ids[1]);
+        _write(_currencySlot(ids[1], XR_OFFSET), c.xR + 1);
 
-        vm.expectRevert();
+        assertEq(meta.currency(ids[1]).xR, c.rt.balanceOf(Addresses.POOL_MANAGER) + 1, "the ledger is one token ahead");
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "X_R is not what the PoolManager holds: ", vm.toString(c.xR + 1), " != ", vm.toString(c.xR)
+                )
+            )
+        );
         this.invariant_locations();
     }
 
@@ -573,9 +646,17 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_locations();
 
         DataTypes.Currency memory c = meta.currency(ids[1]);
-        _write(_currencySlot(ids[1], ZF_OFFSET), c.ft.balanceOf(address(meta)) + 1);
+        uint256 held = c.ft.balanceOf(address(meta));
+        _write(_currencySlot(ids[1], ZF_OFFSET), held + 1);
 
-        vm.expectRevert();
+        assertGt(meta.currency(ids[1]).zF, held, "the ledger parks one token more than the core holds");
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "the core holds less fiat than it parks: ", vm.toString(held), " < ", vm.toString(held + 1)
+                )
+            )
+        );
         this.invariant_locations();
     }
 
