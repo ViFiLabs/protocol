@@ -148,6 +148,19 @@ contract DeployGenesisTest is Test {
         }
     }
 
+    function test_genesis_mapsTheAnchorResetToTheCuratorAndItsApprovalToTheGuardian() public view {
+        assertEq(
+            g.governance.getTargetFunctionRole(address(g.oracleGate), IOracleGate.resetAnchor.selector),
+            g.governance.CURATOR_ROLE(),
+            "the reset is the Curator's"
+        );
+        assertEq(
+            g.governance.getTargetFunctionRole(address(g.oracleGate), IOracleGate.approveAnchorReset.selector),
+            g.governance.GUARDIAN_ROLE(),
+            "the approval is the Guardian's"
+        );
+    }
+
     /// @dev A Curator delay is canon's production posture (D72). Genesis calls no Curator door
     /// itself (AYC listing moved out), so a configured delay no longer has to pass
     /// a same-broadcast call; the configured Curator must still end up holding it.

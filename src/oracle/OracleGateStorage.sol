@@ -46,6 +46,12 @@ abstract contract OracleGateStorage is IOracleGate {
     uint256 public constant RATE_FLOOR = ORACLE_RATE_FLOOR;
     uint256 public constant RATE_CEILING = ORACLE_RATE_CEILING;
 
+    /// @notice How long the Guardian's approval of an anchor reset stays usable
+    /// @dev The same seven days as the Guardian's termination co-sign. It is longer than the Curator's
+    /// longest execution delay, so an approval given when a delayed reset is scheduled still stands when it
+    /// executes
+    uint64 public constant RESET_APPROVAL_LAPSE = 7 days;
+
     uint256 internal constant BPS = 10_000;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -54,6 +60,7 @@ abstract contract OracleGateStorage is IOracleGate {
     address internal immutable i_governance;
     address internal immutable i_zk;
     mapping(bytes32 currencyId => DataTypes.OracleGateState state) internal s_states;
+    mapping(bytes32 currencyId => DataTypes.OracleResetApproval approval) internal s_resetApprovals;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Constructor                        */
