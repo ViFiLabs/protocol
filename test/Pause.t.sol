@@ -9,6 +9,7 @@ import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
+import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
@@ -48,6 +49,9 @@ contract PauseTest is ForkFixture {
     /// one. Deliberately shorter than the compiled max so the two bounds are distinguishable:
     /// a test that refused at 7 days could not tell which of them fired.
     uint256 internal constant SUITE_PAUSE_MAX = 3 days;
+    // The error is written as a signature, so that the suite compiles against the code before it.
+    bytes4 internal constant PAUSE_MAX_BELOW_CURATOR_DELAY =
+        bytes4(keccak256("AYC__PauseMaxBelowCuratorDelay(uint256,uint256)"));
 
     function setUp() public override {
         super.setUp();
@@ -621,6 +625,37 @@ contract PauseTest is ForkFixture {
             _terminationParams(),
             _rampParams()
         );
+    }
+
+    /// @dev A venue's freeze window is at least the Curator delay cap and at most `pause_max`, so a lower
+    /// ceiling would refuse every listing for good. A ceiling equal to the cap deploys
+    function test_constructor_refusesAPauseMaxBelowTheCuratorDelayCap() public {
+        address gov = address(_deployGovernance(address(this)));
+        uint256 tooShort = MAX_CURATOR_DELAY - 1;
+        vm.expectRevert(abi.encodeWithSelector(PAUSE_MAX_BELOW_CURATOR_DELAY, tooShort, MAX_CURATOR_DELAY));
+        new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            tooShort,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
+        );
+        MetaVifi atTheFloor = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            MAX_CURATOR_DELAY,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
+        );
+        assertGt(address(atTheFloor).code.length, 0);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
