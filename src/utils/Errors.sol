@@ -21,6 +21,7 @@ library Errors {
     error Core__DeprecatedSelector();
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
+    error Core__AlphaBpsAboveMax(uint256 alphaBps, uint256 max);
 
     error Governance__CuratorDelayAboveMax(uint256 executionDelay, uint256 max);
 
@@ -120,6 +121,10 @@ library Errors {
     error OracleGate__ResetPrintStale(uint64 publishedAt);
     error OracleGate__ResetPrintOutOfRange(uint256 printRate, uint256 minPrint, uint256 maxPrint);
     error OracleGate__ResetPrintInBand(uint256 printRate, uint256 liveRate);
+    error OracleGate__ApprovalRangeInverted(uint256 minPrint, uint256 maxPrint);
+    error OracleGate__ResetNotApproved(bytes32 currencyId);
+    error OracleGate__ResetApprovalExpired(bytes32 currencyId, uint64 approvedAt);
+    error OracleGate__ResetApprovalRangeMismatch(bytes32 currencyId, uint256 approvedMin, uint256 approvedMax);
 
     error ReclaimProofUtils__MalformedJson();
     error ReclaimProofUtils__MalformedRate();

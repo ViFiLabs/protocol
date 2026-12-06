@@ -26,7 +26,7 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
-import {IRent} from "src/interfaces/core/IRent.sol";
+import {IRent, MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
@@ -1055,6 +1055,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         thetaMinOf[id] = thetaMin;
         _syncTheta(id);
         emit ITerminator.ThetaMinSet(id, oldFloor, thetaMin);
+    }
+
+    /// @inheritdoc IRent
+    /// @dev Writes the entry's alphaBps only. splitFee reads it at each fee, and no stored bucket is derived
+    /// from it, so the fees booked before the call keep the split they were booked at
+    function setAlphaBps(bytes32 ccy, uint256 alphaBps) external notTerminated(ccy) onlyGovernance {
+        DataTypes.Currency storage c = _currency(ccy);
+        if (alphaBps > MAX_ALPHA_BPS) revert Errors.Core__AlphaBpsAboveMax(alphaBps, MAX_ALPHA_BPS);
+        uint256 oldAlphaBps = c.alphaBps;
+        c.alphaBps = alphaBps;
+        emit IRent.AlphaBpsSet(ccy, oldAlphaBps, alphaBps);
     }
 
     /// @notice Terminates id: marks the ledger, locks the rate, unwinds the vpAMM position, exercises the parked

@@ -6,6 +6,8 @@
 
 The Curator's actions are delayed: the Curator Safe schedules an action, waits, and then executes it. Between the two, the Guardian can cancel it. This is the Guardian's way to stop a scheduled Curator action. A pause does not replace it: a pause leaves the Curator's parameter calls running, except that the vault's `setEpochTiming` reverts while a global pause stands.
 
+A scheduled oracle `resetAnchor` has a second stop: it reverts when it executes unless the Guardian Safe has approved its currency and range. Do not approve one you do not want. See [Approve an oracle anchor reset](approve-an-oracle-reset.md).
+
 ## Quick reference
 
 | | |
