@@ -696,6 +696,65 @@ contract PauseMatrixTest is PauseMatrixBase {
         assertEq(handler.violations(), 0, handler.firstViolation());
     }
 
+    /// @dev Every gate that reads a deadline is exclusive at it, under the protocol pause and under a currency pause:
+    /// the hook's swap, a keeper door and a core door are refused one second before it and run on it
+    function test_deadline_everyGateIsExclusiveUnderBothScopes() public {
+        PauseMatrixHandler.Door[3] memory gates =
+            [PauseMatrixHandler.Door.Swap, PauseMatrixHandler.Door.AddLiquidity, PauseMatrixHandler.Door.ClaimRent];
+        for (uint256 g = 0; g < gates.length; g++) {
+            _assertExclusiveAtTheDeadline(gates[g], 0);
+            _assertExclusiveAtTheDeadline(gates[g], 1);
+        }
+    }
+
+    /// @dev With the protocol and a currency both paused, every user door of that currency is refused with the
+    /// protocol's error, the protocol's deadline being read first. Once the protocol's pause is released the same
+    /// doors are refused with the currency's own error.
+    function test_bothPauses_theProtocolErrorComesFirstAndTheCurrencyErrorFollowsItsRelease() public {
+        handler.pause(1, 2);
+        handler.pause(0, 3);
+        assertTrue(_isPausedGlobal(meta) && _isPaused(meta, idA), "not vacuous: both pauses stand");
+
+        uint256[39] memory refusedBefore = _refusedCounts();
+        _runAll(0);
+        uint256[39] memory refusedUnderBoth = _refusedCounts();
+        assertEq(handler.violations(), 0, handler.firstViolation());
+
+        handler.pause(0, 0);
+        assertFalse(_isPausedGlobal(meta), "not vacuous: the protocol's pause is released");
+        assertTrue(_isPaused(meta, idA), "and the currency's stands");
+        _runAll(0);
+        assertEq(handler.violations(), 0, handler.firstViolation());
+
+        for (uint256 d = 0; d < DOORS; d++) {
+            PauseMatrixHandler.Door door = PauseMatrixHandler.Door(d);
+            if (handler.classOf(door) != PauseMatrixHandler.Class.Currency) continue;
+            if (door == PauseMatrixHandler.Door.ClaimFiat) continue;
+            assertGt(refusedUnderBoth[d], refusedBefore[d], "a user door ran under both pauses");
+            assertGt(handler.refused(d), refusedUnderBoth[d], "a user door ran under the currency's pause alone");
+        }
+    }
+
+    /// @dev A closed currency's claim follows the pause of its own currency: a sibling's pause leaves it open, its own
+    /// pause refuses it
+    function test_claimFiat_followsThePauseOfItsOwnCurrencyOnly() public {
+        PauseMatrixHandler.Door claim = PauseMatrixHandler.Door.ClaimFiat;
+        handler.terminateB();
+        assertTrue(meta.currency(idB).terminated, "not vacuous: the second currency is closed");
+
+        handler.pause(1, 2);
+        assertTrue(_isPaused(meta, idA) && !_isPaused(meta, idB), "not vacuous: only the first currency is stopped");
+        handler.attempt(claim, 1);
+        assertEq(handler.refused(uint256(claim)), 0, "a sibling's pause refused the claim");
+        assertEq(handler.ran(uint256(claim)), 1, "and the claim paid");
+
+        handler.pause(2, 2);
+        assertTrue(_isPaused(meta, idB), "not vacuous: the closed currency is stopped");
+        handler.attempt(claim, 1);
+        assertEq(handler.refused(uint256(claim)), 1, "its own currency's pause refused the claim");
+        assertEq(handler.violations(), 0, handler.firstViolation());
+    }
+
     /// @dev Any script of pauses, releases, time and calls keeps every door in its class, and no handler call
     /// reverts. The same property as the campaign, over short scripts the fuzzer shrinks
     /// forge-config: pr.fuzz.runs = 25
@@ -715,6 +774,29 @@ contract PauseMatrixTest is PauseMatrixBase {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Helpers                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Pauses for one day under `scopeSeed` (zero is the protocol, one the first currency), then tries `door` on the
+    /// first currency inside the pause, one second before the deadline and on it
+    function _assertExclusiveAtTheDeadline(PauseMatrixHandler.Door door, uint256 scopeSeed) internal {
+        uint256 d = uint256(door);
+        handler.pause(scopeSeed, 2);
+        uint256 until = scopeSeed == 0 ? meta.pausedUntil() : meta.pausedUntilOf(idA);
+        assertGt(until, block.timestamp, "not vacuous: the pause stands");
+        uint256 refusedBefore = handler.refused(d);
+        uint256 ranBefore = handler.ran(d);
+
+        handler.attempt(door, 0);
+        vm.warp(until - 1);
+        handler.attempt(door, 0);
+        assertEq(handler.refused(d), refusedBefore + 2, "refused inside the pause and one second before the deadline");
+        assertEq(handler.ran(d), ranBefore, "it did not run before the deadline");
+
+        vm.warp(until);
+        handler.attempt(door, 0);
+        assertEq(handler.refused(d), refusedBefore + 2, "not refused on the deadline");
+        assertEq(handler.ran(d), ranBefore + 1, "and it ran");
+        assertEq(handler.violations(), 0, handler.firstViolation());
+    }
 
     function _runAll(uint256 index) internal {
         for (uint256 d = 0; d < DOORS; d++) {
