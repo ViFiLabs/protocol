@@ -746,8 +746,7 @@ library AycLib {
     ) external view returns (uint256 total) {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
         uint256 watermark = marked[venue];
-        require(w <= watermark, Errors.AYC__WriteDownAboveWatermark(venue, w, watermark));
-        require(w != watermark, Errors.AYC__WriteDownNotBelowWatermark(venue, w, watermark));
+        require(w < watermark, Errors.AYC__WriteDownNotBelowWatermark(venue, w, watermark));
         uint256 since = registry.silentSince[venue];
         require(since != 0, Errors.AYC__SilenceNotMarked(venue));
         uint256 opensAt = since + registry.params[venue].freezeWindow - WRITE_DOWN_LEAD;

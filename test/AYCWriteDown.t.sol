@@ -32,8 +32,6 @@ contract AYCWriteDownTest is Test {
     uint256 internal constant WRITE_DOWN_LEAD = 1 days;
     bytes32 internal constant EVIDENCE = keccak256("post-mortem");
     // The new errors are written as signatures, so that the suite compiles against the code before them.
-    bytes4 internal constant ABOVE_WATERMARK =
-        bytes4(keccak256("AYC__WriteDownAboveWatermark(address,uint256,uint256)"));
     bytes4 internal constant NOT_BELOW_WATERMARK =
         bytes4(keccak256("AYC__WriteDownNotBelowWatermark(address,uint256,uint256)"));
     bytes4 internal constant NOT_SILENT = bytes4(keccak256("AYC__VenueNotSilent(address)"));
@@ -134,7 +132,7 @@ contract AYCWriteDownTest is Test {
 
     function test_writeDown_revertsAboveTheWatermark() public {
         _silentPastTheWindow();
-        vm.expectRevert(abi.encodeWithSelector(ABOVE_WATERMARK, address(venue), DEPOSIT + 1, DEPOSIT));
+        vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(venue), DEPOSIT + 1, DEPOSIT));
         doors.writeDown(address(venue), DEPOSIT + 1, EVIDENCE);
         doors.writeDown(address(venue), DEPOSIT - 1, EVIDENCE);
     }
@@ -262,7 +260,7 @@ contract AYCWriteDownTest is Test {
         assertEq(core.aycMarked(address(venue)), 100e6);
         assertEq(doors.writtenDown(address(venue)), DEPOSIT - 100e6, "the falls add up");
 
-        vm.expectRevert(abi.encodeWithSelector(ABOVE_WATERMARK, address(venue), 100e6 + 1, 100e6));
+        vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(venue), 100e6 + 1, 100e6));
         doors.writeDown(address(venue), 100e6 + 1, EVIDENCE);
     }
 
@@ -344,11 +342,7 @@ contract AYCWriteDownTest is Test {
         core.markYield();
         vm.warp(vm.getBlockTimestamp() + FREEZE);
         w = bound(w, 0, 2 * deposit);
-        if (w > deposit) {
-            vm.expectRevert(abi.encodeWithSelector(ABOVE_WATERMARK, address(fresh), w, deposit));
-        } else if (w == deposit) {
-            vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(fresh), w, deposit));
-        }
+        if (w >= deposit) vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(fresh), w, deposit));
         doors.writeDown(address(fresh), w, EVIDENCE);
         if (w < deposit) assertEq(core.aycMarked(address(fresh)), w);
     }
