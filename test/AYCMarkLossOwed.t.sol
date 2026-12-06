@@ -149,6 +149,37 @@ contract AYCMarkLossOwedTest is Test {
         assertEq(_owed(), DEPOSIT - 1e6, "and lowers what the venue owes");
     }
 
+    /// @dev A venue that a payout empties keeps the loss it had as a watermark, and the next mark clears that watermark
+    /// whole. The loss goes to the venue's amount only as far as the books paid it: the slack part stays out
+    function _lossThenEmptiedByAPayout(uint256 loss, uint256 slack) internal {
+        asset.mint(address(core), slack);
+        venue.lose(loss);
+        core.payFromVenues(DEPOSIT - loss);
+        assertEq(venue.principal(), 0, "fixture: the payout emptied the venue");
+        assertEq(core.markedOf(address(venue)), loss, "fixture: the loss stays on the watermark");
+        assertEq(_owed(), 0, "fixture: nothing is owed before a mark");
+    }
+
+    function test_markLoss_anEmptiedVenueWhoseLossSlackAbsorbedOwesNothing() public {
+        _lossThenEmptiedByAPayout(2e6, 2e6);
+
+        core.mark();
+
+        assertEq(core.markedOf(address(venue)), 0, "the mark clears the watermark");
+        assertEq(core.aU(), FLOAT, "the books took nothing");
+        assertEq(_owed(), 0, "so the venue owes nothing");
+    }
+
+    function test_markLoss_anEmptiedVenueOwesOnlyThePartPastTheSlack() public {
+        _lossThenEmptiedByAPayout(2e6, 0.5e6);
+
+        core.mark();
+
+        assertEq(core.markedOf(address(venue)), 0, "the mark clears the watermark whole");
+        assertEq(core.aU(), FLOAT - 1.5e6, "the float took the part past the slack");
+        assertEq(_owed(), 1.5e6, "and the venue owes that part, not the watermark's fall");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             The forced delist and the recovery              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -393,6 +424,24 @@ contract AYCMarkLossOwedRetireTest is Test {
 
         assertEq(core.writtenOffOf(address(adapter)), owed, "the removal stores the owed amount");
         assertLt(core.writtenOffOf(address(adapter)), principal, "and not the basis");
+    }
+
+    /// @dev The vault gains past the basis and a mark books it, then the vault loses everything and a mark books that,
+    /// so the venue owes more than its principal. The retirement stores the whole amount, not the basis
+    function test_retire_aVenueThatOwesMoreThanItsBasisStoresTheWholeAmount() public {
+        asset.mint(address(vault), CAP / 5);
+        assertGt(core.mark(), 0, "fixture: the gain books, and the watermark passes the basis");
+        assertGt(core.markedOf(address(adapter)), CAP, "fixture: the watermark is above the basis");
+        vault.realizeTotalLoss();
+        core.mark();
+        core.closeVenue(address(adapter));
+        uint256 owed = _owed();
+        uint256 principal = adapter.principal();
+        assertGt(owed, principal, "fixture: the venue owes more than its basis");
+
+        core.delist(address(adapter));
+
+        assertEq(core.writtenOffOf(address(adapter)), owed, "the removal stores the whole owed amount");
     }
 
     /// @dev Over the size of what the vault pays back, the claim is at most the booked loss and the book-back is too
