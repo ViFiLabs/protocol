@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+// The highest vault share of a fee, in bps: all of it. Registration and setAlphaBps both refuse a larger value
+uint256 constant MAX_ALPHA_BPS = 10_000;
+
 /// @notice Interface for Guarantor rent
 interface IRent {
     /// @notice Emitted when a Guarantor's rent is paid
@@ -9,7 +12,8 @@ interface IRent {
     /// @param usdcOut The amount paid, in USDC 6 dp
     event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
-    /// @notice Emitted when a currency's fee split between the vault and its Guarantors changes
+    /// @notice Emitted when a currency's fee split between the vault and its Guarantors changes. Only fees booked
+    /// after the change use the new split
     /// @param ccy The currency
     /// @param oldAlphaBps The vault's share of the fee before the change, in bps
     /// @param newAlphaBps The vault's share of the fee after the change, in bps
@@ -19,7 +23,8 @@ interface IRent {
     /// @dev Curator only, with the Curator's delay, so the Guardian can cancel it. Reverts for a terminated
     /// currency. Only fees booked after the call use the new split: rent already accrued and the vault's
     /// share already booked are not rewritten. Zero sends the whole fee to the Guarantors and 10_000 sends it
-    /// all to the vault
+    /// all to the vault, while the currency has live Guarantor shares. With none, the whole fee goes to the vault at
+    /// any value
     /// @param ccy The currency to change
     /// @param alphaBps The vault's share of the fee, in bps, at most 10_000
     function setAlphaBps(bytes32 ccy, uint256 alphaBps) external;

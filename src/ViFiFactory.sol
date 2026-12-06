@@ -11,6 +11,7 @@ import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
@@ -79,10 +80,6 @@ contract ViFiFactory {
     // The fee-rate ceiling, 5%. It must never exceed WAD: a fee above the whole input underflows
     // in MintLib.mint, and every expansion of that currency would revert.
     uint256 internal constant MAX_GAMMA = 5e16;
-
-    // The whole fee to the vault. The core takes the Guarantors' share as the rest of 10_000 bps,
-    // so past this the subtraction underflows on every fee split.
-    uint256 internal constant MAX_ALPHA_BPS = 10_000;
 
     // The ssAMM pool key's two inert fields: the hook custodies both reserves and beforeSwap
     // returns a full BeforeSwapDelta, so v4 never charges its own fee or uses the tick spacing.

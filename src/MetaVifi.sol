@@ -26,7 +26,7 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
-import {IRent} from "src/interfaces/core/IRent.sol";
+import {IRent, MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
@@ -198,9 +198,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @notice The basis-point denominator: 10_000 bps is 100%
     uint256 internal constant BPS = 10_000;
-
-    /// @notice The highest vault share of a fee, bps: all of it
-    uint256 internal constant MAX_ALPHA_BPS = BPS;
 
     /// @inheritdoc IBindings
     IPoolManager public immutable poolManager;
