@@ -307,6 +307,13 @@ contract RetireHandler is Test {
         relistRefusals++;
     }
 
+    /// @dev The removed venue's adapter loses part of what it holds before a recovery, so a recovery can claim less
+    /// than is owed
+    function loseSilent(uint256 seed) external {
+        if (!silentRetired) return;
+        silent.lose(bound(seed, 0, usdc.balanceOf(address(silent))));
+    }
+
     /// @dev A recovery claims at most what the adapter paid and at most what was owed, credits nothing and adds the
     /// claim to the pending gain for the next mark. The owed amount falls by the whole claim
     function recoverSilent(uint256 giftSeed) external {
@@ -435,6 +442,27 @@ contract AYCRetireInvariantTest is Test {
             "the written-off amount is spent but for the reserve"
         );
         assertEq(core.venueCount(), 2, "the other two venues are untouched");
+    }
+
+    /// @dev The removed venue's adapter pays part of what is owed, and a second recovery claims only the rest
+    function test_handler_recoversPartOfWhatWasOwedAndThenTheRest() public {
+        handler.silentDeposit(3e6);
+        handler.silentToggle(0); // silent
+        handler.markNow(); // stamps the silence
+        handler.advance(type(uint256).max); // eight days
+        handler.writeDownSilent(0); // to zero
+        handler.forceDelistSilent();
+        assertEq(core.writtenOffOf(address(silent)), 3e6);
+        handler.loseSilent(1e6);
+        handler.recoverSilent(0);
+        assertEq(core.writtenOffOf(address(silent)), 1e6, "a partial claim leaves the rest owed");
+        assertEq(core.pendingGain(), 2e6, "and the claim is pending");
+        usdc.mint(address(silent), 1e6);
+        handler.recoverSilent(0);
+        assertEq(handler.recoveries(), 2);
+        assertEq(core.writtenOffOf(address(silent)), 0, "the second recovery claims the rest");
+        assertEq(core.pendingGain(), 3e6);
+        assertEq(handler.owedSpent(), handler.writtenDownTotal(), "the whole write-down was claimed");
     }
 
     /// @dev The silent venue is written down, answers again and pays out above its lowered watermark: the pull is

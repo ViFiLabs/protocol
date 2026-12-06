@@ -168,6 +168,31 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
         assertEq(delistDoor.writtenOff(address(venue)), owed, "and leaves the stored amount alone");
     }
 
+    /// @dev A mark that comes before the recovery changes nothing: recovering and then marking leaves the same books
+    /// as marking, recovering and marking
+    function test_recover_theMarkAfterARecoveryEndsAtTheSameBooksWhicheverMarkCameFirst() public {
+        _retireAWrittenOffVenue();
+        uint256 snapshot = vm.snapshotState();
+        uint256 escrowBefore = _escrow();
+
+        door.recoverRetiredVenue(address(venue));
+        keeper.markYield();
+        (uint256 floatA, uint256 escrowA, uint256 idleA, uint256 owedA, uint256 pendingA) =
+            (meta.aU(), _escrow(), _idle(), delistDoor.writtenOff(address(venue)), meta.pendingGain());
+        assertEq(escrowA - escrowBefore, owed, "fixture: the claim booked");
+        assertTrue(vm.revertToState(snapshot));
+
+        keeper.markYield();
+        door.recoverRetiredVenue(address(venue));
+        keeper.markYield();
+
+        assertEq(meta.aU(), floatA, "the float");
+        assertEq(_escrow(), escrowA, "the escrow");
+        assertEq(_idle(), idleA, "idle USDC");
+        assertEq(delistDoor.writtenOff(address(venue)), owedA, "the stored amount");
+        assertEq(meta.pendingGain(), pendingA, "the pending gain");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Who and what it takes                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
