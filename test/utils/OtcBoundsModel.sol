@@ -40,6 +40,13 @@ library OtcBoundsModel {
         return true;
     }
 
+    /// @dev The lowest reverse price the setter accepts at the served rate, WAD
+    function minReversePrice(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = core.currency(id);
+        uint256 ref = c.rateSource.rate(id) + c.premium;
+        return Math.ceilDiv(ref * (1e18 - FEE_MULTIPLE * c.gamma), 1e18);
+    }
+
     /// @dev A quarter of the provision, USDC 6 dp
     function capOf(DataTypes.Currency memory c) internal pure returns (uint256) {
         return c.provision * CAP_BPS / 10_000;

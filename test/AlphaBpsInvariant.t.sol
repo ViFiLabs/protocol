@@ -7,7 +7,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
-import {OtcRawPost} from "test/utils/OtcRawPost.sol";
+import {OtcBoundsModel} from "test/utils/OtcBoundsModel.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
@@ -52,6 +52,8 @@ contract AlphaBpsHandler is Test {
     uint256 public exits;
     uint256 public forwards;
     uint256 public reverses;
+    uint256 public deskForwards; // forward actions the desk filled, so the hub grew
+    uint256 public deskReverses; // reverse actions the desk filled, so the hub paid
     uint256 public changes;
 
     struct Books {
@@ -116,6 +118,19 @@ contract AlphaBpsHandler is Test {
         if (got > rise || rise - got > slack) rentBroken = true;
     }
 
+    /// @dev Fits the desk to the setter's caps so a post goes through it: the hub back to a quarter of the
+    /// provision and the forward floor to the lowest that leaves a quarter of it to sell. False when the parked fiat
+    /// has grown so far that no floor does, and the action is skipped
+    function _fit() internal returns (bool) {
+        DataTypes.Currency memory c = i_core.currency(i_id);
+        uint256 cap = OtcBoundsModel.capOf(c);
+        if (c.hU > cap) i_core.pullFromHub(i_id, c.hU - cap);
+        uint256 floorZF = OtcBoundsModel.floorAtCap(i_core, i_id);
+        if (OtcBoundsModel.forwardCapacity(c, floorZF) > cap) return false;
+        i_core.setOtcFloors(i_id, floorZF, 0);
+        return true;
+    }
+
     function _closeDoors() internal {
         i_core.setOtcPrices(i_id, 0, 0);
     }
@@ -160,9 +175,8 @@ contract AlphaBpsHandler is Test {
     /// @dev A forward desk fill, then the doors shut again
     function forward(uint256 seed) external {
         _nextBlock();
-        // Raw post: the campaign tests the fee split on a desk fill, not the setter, and the fixture's default
-        // floor and hub are past the caps the setter holds a posted door to
-        OtcRawPost.post(address(i_core), i_id, _street() / 2, 0);
+        if (!_fit()) return;
+        i_core.setOtcPrices(i_id, _street() / 2, 0);
         uint256 usd = bound(seed, 1e6, MAX_FILL);
         Books memory pre = _books();
         i_router.expansion(i_id, usd, address(i_router));
@@ -170,6 +184,7 @@ contract AlphaBpsHandler is Test {
         _check(pre, usd - ((post.sU + post.hU) - (pre.sU + pre.hU)), 1);
         _closeDoors();
         forwards++;
+        if (post.hU > pre.hU) deskForwards++;
     }
 
     /// @dev A reverse desk fill of up to half the fiat the actor holds, then the doors shut again; a no-op while the
@@ -178,8 +193,8 @@ contract AlphaBpsHandler is Test {
         uint256 held = _fiat();
         if (held < 2 * MIN_FIAT) return;
         _nextBlock();
-        // Raw post, for the same reason as the forward door's
-        OtcRawPost.post(address(i_core), i_id, 0, _street() / 2);
+        if (!_fit()) return;
+        i_core.setOtcPrices(i_id, 0, OtcBoundsModel.minReversePrice(i_core, i_id));
         uint256 fiatIn = bound(seed, MIN_FIAT, held / 2);
         Books memory pre = _books();
         uint256 usdcOut = i_router.contraction(i_id, fiatIn, address(i_router));
@@ -187,6 +202,7 @@ contract AlphaBpsHandler is Test {
         _check(pre, ((pre.sU + pre.hU) - (post.sU + post.hU)) - usdcOut, 1);
         _closeDoors();
         reverses++;
+        if (post.hU < pre.hU) deskReverses++;
     }
 
     /// @dev The Curator sets the split: an edge about half the time, so zero and the cap are always in reach. No
@@ -217,10 +233,12 @@ contract AlphaBpsHandler is Test {
     function prelude() external {
         i_core.setAlphaBps(i_id, 3_000);
         alpha = 3_000;
-        this.enter(2_000e6);
-        this.exit_(1);
+        // The desk fills come first, while the street price is at the reverse floor: the forward fill gives the
+        // actor fiat to sell back through the reverse door
         this.forward(1_000e6);
         this.reverse(1);
+        this.enter(2_000e6);
+        this.exit_(1);
         this.setSplit(0);
         this.enter(2_000e6);
         this.setSplit(1);
@@ -262,6 +280,8 @@ contract AlphaBpsInvariantTest is OtcDeskFixture {
         assertGt(handler.exits(), 0, "a VARQ exit");
         assertGt(handler.forwards(), 0, "a forward fill");
         assertGt(handler.reverses(), 0, "a reverse fill");
+        assertGt(handler.deskForwards(), 0, "a forward fill by the desk");
+        assertGt(handler.deskReverses(), 0, "a reverse fill by the desk");
         assertGt(handler.changes(), 0, "a change of the split");
     }
 
