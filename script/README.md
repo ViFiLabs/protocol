@@ -307,10 +307,28 @@ is 21 days for sUSDS. That is nine days before the venue goes silent, so watch f
 check that the rate has been relayed. A relay reopens the vault's price doors at once, whatever is left of
 the freeze window (see [Write down or remove a silent yield venue](../docs/runbooks/operators/write-down-a-silent-venue.md)).
 
-The second listing is bound by the ramp, not by the first-listing exemption: its `exposure_cap` may not
-exceed `[ayc.ramp].initial_bps` of the core's AUM (idle USDC plus the priced AYC total) when the batch runs.
-At the shipped 500 bps, the shipped `[ayc].exposure_cap` of 500,000 USDC needs 10 million USDC of AUM. Below
-that the simulation fails with `AYC__CapAboveInitial`, and the venue lists only at a lower cap.
+The second listing is bound by the ramp, not by the first-listing exemption: the core refuses an
+`exposure_cap` above `[ayc.ramp].initial_bps` of its AUM (idle USDC plus the priced AYC total, rounded down).
+So the proposal does not pass `[ayc].exposure_cap` as it is. From the second listing on, the cap in the batch
+is the smaller of `[ayc].exposure_cap` and that bound, read from the core at the block the proposal runs, and
+the proposal prints a `WARNING:` line when it holds the cap below the configured one. No value is set by hand:
+a core with 1 million USDC of AUM lists sUSDS at 50,000 USDC, and one with 10 million or more at the configured
+500,000 USDC. The venue's cap then rises with `propose-step-adapter-cap`, inside the ramp. The first listing in
+the core's life skips the ramp and takes the configured cap. For a delayed Curator the execute batch runs up
+to the Curator delay later; if AUM fell in between, the core refuses it, and the proposal is run again.
+
+The proposal also enforces what the order needs. It refuses an sUSDS adapter while no venue is listed,
+because the first listing takes the ramp exemption at the full cap and would put sUSDS first in the payment
+order: list Morpho Prime first. It refuses a deployed sUSDS adapter whose premium bound is not
+`[ayc].susds_max_premium_bps`, since the core would accept any bound.
+
+The premium bound runs out. The adapter refuses every deposit once sUSDS is priced more than the bound above
+par, and withdrawals keep working. At the shipped 2,000 bps that is a rate of 1.2: about 685 days after
+2026-12-06 (around 2028-10-22) at the 3.80% savings rate read that day, if the rate holds (an estimate; Sky
+moves it). Watch the premium against the bound. Before it passes, run `deploy-susds-adapter` with a new
+`[ayc].susds_max_premium_bps` from a release tag, list the new adapter, and let the Curator close the old
+one (`propose-step-adapter-cap` to a cap of 0, then `propose-delist-adapter` once it is empty). The core lists
+at most five venues.
 
 `propose-list-adapter` checks the deployed `ADAPTER`, simulates `listAdapter` as the configured
 `[governance].curator`, and writes its Safe batch; it sends no transaction, like
