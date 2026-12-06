@@ -83,7 +83,7 @@ The call is `grantRole(roleId, account, executionDelay)`. Check each argument:
 - **`roleId`:** `1` for a Curator, `2` for an Allocator. Nothing else.
 - **`account`:** the new Safe. Before signing, open it in Safe{Wallet} and check its signers and threshold against what the team agreed. An address that is not that Safe gets the role's full powers.
 - **`executionDelay`:** seconds the holder must wait between scheduling and executing.
-  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: not set yet). **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
+  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: not set yet). `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`), so the agreed mainnet delay must be at most 3 days. **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
   - **Allocator:** `0`. The Allocator acts at once by design.
 
 The new holder can act only after the role's grant delay (Base Sepolia: 0). A grant delay above 0 takes effect five days after `VifiGovernance` is deployed, and every grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.

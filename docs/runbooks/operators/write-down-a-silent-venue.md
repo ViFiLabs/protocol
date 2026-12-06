@@ -34,14 +34,14 @@ A fall that unrecognized gain (slack) covered leaves the watermark above the ven
 
 ## Step 3: Schedule the write-down for the day it is admitted
 
-The write-down is admitted from `opensAt = stamp + freezeWindow - 1 day`. The doors reopen at `endsAt = stamp + freezeWindow`. A write-down that lands from `opensAt` moves the watermark while the doors are shut, so no price is struck at the old watermark. A window is at least 3 days, so a venue stays frozen at least 2 days before a write-down can land.
+The write-down is admitted from `opensAt = stamp + freezeWindow - 1 day`. The doors reopen at `endsAt = stamp + freezeWindow`. A write-down that lands from `opensAt` moves the watermark while the doors are shut, so no price is struck at the old watermark. A listing refuses a window below 4 days (`MAX_CURATOR_DELAY` plus the one-day lead), so a venue stays frozen at least 3 days before a write-down can land, and a schedule posted in the block of the stamp is valid at `opensAt` at any Curator delay.
 
 Do not schedule with the default timing. An operation scheduled with the default `when` becomes valid when the delay has passed and expires one day later (`VifiGovernance.expiration()`). With a 7-day window and a 3-day delay, an operation posted at the stamp is valid on day 3 and expired on day 4, long before the window ends. Set `when` to `opensAt`. The operation is then executable from `opensAt` to `endsAt`.
 
 1. Call `markYield` on the keeper if no mark has seen the silence. The write-down reverts `AYC__SilenceNotMarked` until one has. Note the block time of that mark: it is the stamp.
-2. Work out `opensAt` and `endsAt` from the stamp and the venue's `freezeWindow`. Check that `opensAt` is at least the delay from now. If it is not, go to "When the delay leaves no room" below.
+2. Work out `opensAt` and `endsAt` from the stamp and the venue's `freezeWindow`. If `opensAt` is at least the delay from now, schedule with `when = opensAt`. If it is not, the schedule is late: `schedule` accepts no `when` before now plus the delay. The write-down then lands before the doors reopen only if now plus the delay is before `endsAt`. If it is not, go to "When the delay leaves no room" below.
 3. Build the call: `VifiKeeper.writeDown(venue, w, evidence)`. Simulate it as the Curator Safe at `opensAt`.
-4. Post the schedule transaction through `VifiGovernance.schedule(keeper, data, opensAt)`, with the signers' request message, as for every delayed Curator action. The third argument is `when`, not zero.
+4. Post the schedule transaction through `VifiGovernance.schedule(keeper, data, opensAt)`, with the signers' request message, as for every delayed Curator action. The third argument is `when`, not zero: `opensAt`, or now plus the delay when that is later.
 5. Execute it between `opensAt` and `endsAt`. Before `opensAt` the call reverts `AccessManagerNotReady`.
 6. When the Curator execution delay is 0, as on Base Sepolia, `schedule` reverts. Call `VifiKeeper.writeDown` directly from the Curator Safe at `opensAt` or later.
 
@@ -49,13 +49,13 @@ The write-down books `watermark - w` through the same stages as a mark: unrecogn
 
 ### When the delay leaves no room
 
-If the window is less than a day longer than the Curator delay (a 3-day delay with a 3-day window), the operation cannot be valid at `opensAt`. It becomes valid when the delay has run, which can be at or after `endsAt`, when the doors have reopened. Close the doors yourself for that time:
+If the schedule is posted late, the operation cannot be valid at `opensAt`. With the longest delay of 3 days and the shortest window of 4 days, that is a schedule posted more than a day after the stamp. The operation becomes valid when the delay has run, which can be at or after `endsAt`, when the doors have reopened. Close the doors yourself for that time:
 
 1. The Guardian pauses the core globally before `endsAt`: `MetaVifi.pause(true, 0x0, duration)`, as in [Emergency pause](../signers/emergency-pause.md). The pause shuts `fulfillEpoch`, `deposit` and `mint`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
 2. The Curator executes the write-down.
 3. The Guardian ends the pause: `MetaVifi.pause(true, 0x0, 0)`.
 
-List new venues with a window at least a day longer than the Curator delay, so this case does not arise.
+A listing refuses a window below 4 days, so this case arises only when a schedule is posted late.
 
 ## Step 4: If the venue answers again
 

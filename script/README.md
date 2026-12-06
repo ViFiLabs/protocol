@@ -246,10 +246,10 @@ Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
 `[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
 `[ayc.gas.<chainId>.<venue>]` (`read_gas`, `write_gas`). The default cap is zero and
 disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
-maximum age accepts 1..30 days. The freeze window accepts 3 days (`MAX_CURATOR_DELAY`) to `pause_max`. A
+maximum age accepts 1..30 days. The freeze window accepts 4 days (`MAX_CURATOR_DELAY` plus the one-day write-down lead) to `pause_max`. A
 write-down is admitted one day before the window ends, and the price doors reopen when it ends, so a write-down
-scheduled to become valid at its admission lands before the doors reopen when the window is a day longer than
-the Curator delay. `pause_max` must be at least 3 days or the core refuses to deploy. Listing fixes the gain ceiling, the maximum age and the freeze window for that
+scheduled when the silence is stamped becomes valid at its admission and lands before the doors reopen, at any
+Curator delay up to 3 days. `pause_max` must be at least 4 days or the core refuses to deploy. Listing fixes the gain ceiling, the maximum age and the freeze window for that
 venue. The Curator changes the cap later with `stepAdapterCap`, inside the `[ayc.ramp]` bounds
 (see Config keys). The ramp does not change the freeze window, so set it for the venue's final size.
 
