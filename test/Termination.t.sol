@@ -24,6 +24,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
@@ -4654,32 +4657,41 @@ contract TerminationTest is ForkFixture {
     /// price zeroForOne and the high 12 bits oneForZero.
     uint24 internal constant MAX_PROTOCOL_FEE = 1000 | (1000 << 12);
 
-    /// @dev The brick, through the one door the vpAMM door cannot shut. The PoolManager's
-    /// fee controller turns a protocol fee on for the vpAMM key, an expansion's R->F leg pays it in
-    /// RT, and `collectProtocolFees` moves that RT out of the PoolManager with no hook in the path.
-    /// Against `rt.balanceOf(poolManager)` every R-moving body reverted
-    /// `RLocationInvariantViolated` from then on, `terminate` included; against the ledger all five
-    /// still run. The fee is switched off again before the five, so this measures the R check and
-    /// not the exit maths' fee-0 assumption, which is a separate ruling.
-    function test_rLocation_survivesAProtocolFeeCollectedOutOfThePoolManager() public {
+    /// @dev The route an RT leak could take: the PoolManager's fee controller turns a protocol fee on
+    /// for the vpAMM key, an expansion's R->F leg would pay it in RT, and `collectProtocolFees` would
+    /// move that RT out of the PoolManager with no hook in the path. The vpAMM door refuses every swap
+    /// while the fee is set, so nothing accrues and nothing can be collected. The fee is then switched
+    /// off and all five R-moving bodies run against a pool whose RT is exactly the ledger.
+    function test_rLocation_aProtocolFeeIsRefusedBeforeItCanTakeRtOutOfThePoolManager() public {
         bytes32 id = _terminable();
         DataTypes.Currency memory c = meta.currency(id);
         V4Currency rt = V4Currency.wrap(address(c.rt));
+        uint256 pooledBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
 
         _setvpAMMProtocolFee(c.vpammKey, MAX_PROTOCOL_FEE);
-        _expansion(id, MINT_IN, makeAddr("feePayer"));
+        bytes memory vpammRefusal = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(c.vpammKey.hooks),
+            IHooks.beforeSwap.selector,
+            abi.encodeWithSelector(bytes4(keccak256("vpAMM__ProtocolFeeSet(uint24)")), MAX_PROTOCOL_FEE),
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+        fundUSDC(address(router), MINT_IN);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(c.varqKey.hooks),
+                IHooks.beforeSwap.selector,
+                vpammRefusal,
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        router.expansion(id, MINT_IN, makeAddr("feePayer"));
         _setvpAMMProtocolFee(c.vpammKey, 0);
 
-        uint256 accrued = IPoolManager(Addresses.POOL_MANAGER).protocolFeesAccrued(rt);
-        assertGt(accrued, 0, "not vacuous: the R->F leg paid its protocol fee in RT");
-        uint256 pooledBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
-        vm.prank(IPoolManager(Addresses.POOL_MANAGER).protocolFeeController());
-        IPoolManager(Addresses.POOL_MANAGER).collectProtocolFees(makeAddr("feeRecipient"), rt, 0);
-        assertEq(
-            c.rt.balanceOf(Addresses.POOL_MANAGER),
-            pooledBefore - accrued,
-            "the collection moved RT out of the PoolManager past the core"
-        );
+        assertEq(IPoolManager(Addresses.POOL_MANAGER).protocolFeesAccrued(rt), 0, "no RT accrued to the protocol");
+        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), pooledBefore, "the PoolManager's RT did not move");
+        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), meta.currency(id).xR, "and it is the X_R ledger");
 
         _allFiveRMovingBodiesRun(id);
     }
