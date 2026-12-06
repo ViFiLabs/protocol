@@ -24,14 +24,13 @@ interface IRealizer {
 
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
     /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
-    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. With a
-    /// pending-loss record open, a mark that finds no shortfall reads the books once more: it ends the record when
-    /// at most the rounding allowance is unplaced, books a loss that the vault's claim covers, and sends a loss past
-    /// the claim to the raise, which closes currencies once the window has run. Each venue read
+    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. A mark
+    /// that finds no shortfall measures the books against the backing it read, with no further venue call: it ends
+    /// an open pending-loss record when at most the rounding allowance is unplaced, books a loss that the vault's
+    /// claim covers, and sends a loss past the claim to the raise, which closes currencies once the window has run.
+    /// Each venue read
     /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
-    /// what every venue read of the mark can use; give the transaction that gas or more. With a record open the mark
-    /// makes a second gas-floor check, before that extra read, for one more pass over every venue; a direct call with
-    /// ample gas clears a call that ran short. An escalation into
+    /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
     /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates
     /// @return y The gain recognized, in USDC 6 dp
     function markYield() external returns (uint256 y);

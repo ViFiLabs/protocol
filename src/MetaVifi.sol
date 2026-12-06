@@ -651,7 +651,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, w, evidence
         );
         aU = free + reserved;
-        _escalate(shortfall);
+        // A write-down moves one venue's watermark, so the books may still hold another venue's unmarked loss: only
+        // the raise follows, and a mark books the rest
+        if (shortfall != 0) _raise();
     }
 
     /// @inheritdoc IAYCRegistry
@@ -980,23 +982,26 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev What a mark or a write-down does with a loss the ledgers could not absorb: it escalates into the raise
     /// in the same transaction (a revert here would throw the absorption away and leave the loss unbooked). The
     /// mark books a loss only on a venue below its watermark, and a write-down sets the watermark, so a mark with no
-    /// shortfall can leave a loss unbooked. With a record open, such a mark reads the books: no more than the
-    /// allowance unplaced ends the record, a loss past the vault claim goes to the raise so that the window can lapse
+    /// shortfall can leave a loss unbooked. Such a mark reads the books: no more than the
+    /// allowance unplaced ends an open record, a loss past the vault claim goes to the raise so that the window can lapse
     /// from a mark, and a loss inside the claim is booked against the claim as the mark would have booked it
-    function _escalate(uint256 shortfall) internal {
+    function _escalate(uint256 shortfall, uint256 backing) internal {
         if (shortfall != 0) {
             _raise();
             return;
         }
-        if (pendingLossSince == 0) return;
+        // Against the backing the mark itself read, so that this pass reads no venue
+        uint256 reserved = aResU;
         (uint256 residual, uint256 vaultClaim) =
-            TerminationLib.markResidual(currencies, currencyIds, ayc, aycMarked, _coreContext());
-        if (residual > vaultClaim && residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
-            _raise();
-            return;
+            WaterfallLib.residualAgainst(currencies, currencyIds, aU - reserved, tU + reserved, backing);
+        if (residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
+            if (residual > vaultClaim) {
+                _raise();
+                return;
+            }
+            _bookFriction(residual);
         }
-        if (residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) _bookFriction(residual);
-        pendingLossSince = 0;
+        if (pendingLossSince != 0) pendingLossSince = 0;
     }
 
     /// @inheritdoc ITerminator
@@ -1261,12 +1266,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev The ledger half of the mark, shared by markYield and termination's final mark. Only the unreserved
     /// float absorbs a loss; the reservation, owed to vifiUSDC shares already burned, is never written down
     /// here. A loss the ledgers cannot absorb comes back as shortfall
-    function _markLedger() internal returns (uint256 y, uint256 shortfall) {
+    function _markLedger() internal returns (uint256 y, uint256 shortfall, uint256 backing) {
         uint256 reserved = aResU;
         uint256 lossAbsorbingFloat = aU - reserved;
         uint256 protectedClaims = tU + reserved;
         uint256 free;
-        (y, free, shortfall) =
+        (y, free, shortfall, backing) =
             WaterfallLib.markYield(currencies, currencyIds, aycMarked, lossAbsorbingFloat, protectedClaims, usdc, ayc);
         aU = free + reserved;
     }
@@ -1306,8 +1311,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IRealizer
     function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
-        (y, shortfall) = _markLedger();
-        _escalate(shortfall);
+        uint256 backing;
+        (y, shortfall, backing) = _markLedger();
+        _escalate(shortfall, backing);
     }
 
     /// @inheritdoc IRent

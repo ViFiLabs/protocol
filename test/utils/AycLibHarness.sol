@@ -68,7 +68,7 @@ contract AycLibHarness {
     }
 
     function markYield() external returns (uint256 y, uint256 newAU, uint256 shortfall) {
-        return WaterfallLib.markYield(currencies, currencyIds, aycMarked, 0, 0, i_usdc, registry);
+        (y, newAU, shortfall,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, 0, 0, i_usdc, registry);
     }
 
     function silentSince(address venue) external view returns (uint256) {

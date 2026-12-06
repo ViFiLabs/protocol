@@ -150,10 +150,6 @@ contract PendingLossHandler is Test {
     }
 
     // The unreserved float plus each live currency's hub, vault fee book and headroom
-    function vaultClaim() public view returns (uint256) {
-        return _vaultClaim();
-    }
-
     function _vaultClaim() internal view returns (uint256 claim) {
         claim = meta.aU() - meta.aResU();
         for (uint256 i = 0; i < ids.length; i++) {
@@ -610,24 +606,21 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
         assertFalse(handler.bookedBeyondBacking(), "a call booked a claim beyond the backing");
     }
 
-    /// @dev After a mark the record is open only while more than the allowance is unbooked, and a loss past the vault
-    /// claim always has one. A loss inside the claim that a close left behind has none, and a mark with a record open
-    /// books it
+    /// @dev After a mark the record is open exactly while more than the allowance is unbooked. A close leaves what is
+    /// left inside the float's claim, which the next mark books
     function invariant_afterAMarkTheRecordFollowsTheBooks() public view {
         // A silent venue counts at its watermark, which can stand under its real value: the books look unbacked
         if (handler.silent() || handler.dirty() || handler.coveredAfterClose()) return;
-        uint256 unbooked = handler.unbooked();
-        if (meta.pendingLossSince() != 0) {
-            assertGt(unbooked, handler.allowance(), "a record stands with nothing unbooked after a mark");
-        } else if (unbooked > handler.allowance()) {
-            assertLe(unbooked, handler.vaultClaim(), "a loss past the vault claim has no record after a mark");
-        }
+        assertEq(
+            meta.pendingLossSince() != 0,
+            handler.unbooked() > handler.allowance(),
+            "the record disagrees with the books after a mark"
+        );
     }
 
     /// @dev I7: with no loss pending after a mark, the books are backed
     function invariant_i7BackingHoldsOnceNothingIsPending() public view {
         if (handler.silent() || handler.dirty() || handler.coveredAfterClose() || meta.pendingLossSince() != 0) return;
-        if (handler.unbooked() <= handler.vaultClaim()) return;
         assertLe(handler.booked(), BackingBound.valueAum(meta) + handler.allowance(), "the books exceed the backing");
     }
 

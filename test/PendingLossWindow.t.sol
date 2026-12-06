@@ -314,7 +314,15 @@ contract PendingLossWindowTest is PendingLossFixture {
     // then answers at the written-down value. No venue sits below its watermark, so the mark's loss branch sees
     // nothing. Returns the record
     function _writeDownRemainderWithTheVenueBackAtTheWatermark() internal returns (uint256 since) {
-        uint256 w = BackingBound.mU(meta, ids) - _idle() - (_lossCeiling() - ROOM);
+        since = _writeDownTo(_lossCeiling() - ROOM);
+        assertGt(since, 0, "the write-down's raise left a remainder");
+        assertFalse(meta.currency(id).terminated, "the equity covers it");
+    }
+
+    // The silent venue is written down so that the books exceed the backing by target, and then answers at the
+    // written-down value. Returns the record, zero when the write-down closed the currency
+    function _writeDownTo(uint256 target) internal returns (uint256 since) {
+        uint256 w = BackingBound.mU(meta, ids) - _idle() - target;
         vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
         keeper.markYield();
         uint256 silentAt = meta.silentSince(address(adapter));
@@ -322,8 +330,6 @@ contract PendingLossWindowTest is PendingLossFixture {
         vm.warp(silentAt + 6 days);
         keeper.writeDown(address(adapter), w, bytes32("evidence"));
         since = meta.pendingLossSince();
-        assertGt(since, 0, "the write-down's raise left a remainder");
-        assertFalse(meta.currency(id).terminated, "the equity covers it");
 
         vm.clearMockedCalls();
         vm.mockCall(address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), abi.encode(w));
@@ -357,6 +363,48 @@ contract PendingLossWindowTest is PendingLossFixture {
         assertGt(_unbooked(), 2 * ids.length, "and it is still unbooked");
         keeper.markYield();
         _assertBooked("the mark booked it against the claim");
+        assertEq(meta.pendingLossSince(), 0, "the record ended");
+    }
+
+    // The normal end of the write-down path: the window closes the currency, the take covers the remainder inside the
+    // float's claim, and the venue sits at its watermark, so no mark sees a venue below it. A later mark must still
+    // read the books and book the covered loss, or the vault stays refused for good
+    function test_record_afterAWindowCloseInTheWriteDownFlowTheNextMarkBooksTheLoss() public {
+        uint256 since = _writeDownRemainderWithTheVenueBackAtTheWatermark();
+        vm.warp(since + WINDOW + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "the window closed the currency");
+        assertEq(meta.pendingLossSince(), 0, "the close ended the record");
+        assertGt(_unbooked(), 2 * ids.length, "the covered loss is still unbooked");
+
+        keeper.markYield();
+        _assertBooked("the next mark booked the covered loss");
+        assertGt(vault.maxDeposit(depositor), 0, "the vault takes entries again");
+    }
+
+    // The same end without the window: a write-down past the equity closes the currency inside the call, and the
+    // marks after it book the loss that the take covers
+    function test_record_anEquityCloseFromAWriteDownIsBookedByTheNextMark() public {
+        _writeDownTo(_lossCeiling() + ROOM);
+        assertTrue(meta.currency(id).terminated, "closed by the equity");
+        vm.warp(block.timestamp + 1 hours);
+        keeper.markYield();
+        _assertBooked("the mark booked the covered loss");
+    }
+
+    // Dust at or under the allowance is not booked: a mark that finds no shortfall and at most two raw units
+    // unplaced for the registered currency leaves the books alone
+    function test_record_dustAtOrUnderTheAllowanceIsNotBookedByAMark() public {
+        _writeDownRemainderWithTheVenueBackAtTheWatermark();
+        _declare(id); // the take puts a float behind the loss, so booking the dust would be visible
+        assertGt(meta.aU(), 2 * ids.length, "a float stands behind the loss");
+        fundUSDC(address(meta), _idle() + _unbooked() - 2 * ids.length);
+        assertEq(_unbooked(), 2 * ids.length, "the allowance is left");
+        uint256 booked = BackingBound.mU(meta, ids);
+        uint256 float = meta.aU();
+        keeper.markYield();
+        assertEq(BackingBound.mU(meta, ids), booked, "nothing was booked");
+        assertEq(meta.aU(), float, "the float is untouched");
         assertEq(meta.pendingLossSince(), 0, "the record ended");
     }
 
