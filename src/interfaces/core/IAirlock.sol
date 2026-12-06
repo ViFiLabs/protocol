@@ -7,22 +7,22 @@ pragma solidity 0.8.30;
 /// changes the vault's NAV
 interface IAirlock {
     /// @notice Commits amount of the float to id's hub
-    /// @dev Allocator only, through governance. Reverts above deployableFloat, or while id is paused or
-    /// terminated
+    /// @dev Allocator only, through governance. Reverts above deployableFloat, or while id is terminated.
+    /// The Guardian pause does not stop it
     /// @param id The currency
     /// @param amount The dollars to commit, in USDC 6 dp
     function pushToHub(bytes32 id, uint256 amount) external;
 
     /// @notice Returns amount of id's hub to the float
     /// @dev Allocator only, through governance. The only way dollars committed to a currency return to the
-    /// float. Reverts above the hub balance, or while id is paused or terminated
+    /// float. Reverts above the hub balance, or while id is terminated. The Guardian pause does not stop it
     /// @param id The currency
     /// @param amount The dollars to return, in USDC 6 dp
     function pullFromHub(bytes32 id, uint256 amount) external;
 
     /// @notice Moves d of id's hub into its headroom
     /// @dev The Allocator may move up to the defend cap in each defend window, and the Curator any amount.
-    /// Reverts above the hub balance, or while id is paused or terminated
+    /// Reverts above the hub balance, or while id is terminated. The Guardian pause does not stop it
     /// @param id The currency
     /// @param d The dollars to move, in USDC 6 dp
     function deployHubToHeadroom(bytes32 id, uint256 d) external;

@@ -4,12 +4,14 @@ pragma solidity 0.8.30;
 /// @notice Interface for the core as custodian of the vifiUSDC vault's float
 interface ICustodian {
     /// @notice Pulls USDC from the vault into the float
-    /// @dev Vault only; the vault approves the core first. Reverts while the core is paused
+    /// @dev Vault only; the vault approves the core first. The Guardian pause does not stop it here; the
+    /// vault's own entries refuse while the protocol is paused
     /// @param amount The USDC to pull, in USDC 6 dp
     function putFloat(uint256 amount) external;
 
     /// @notice Pays USDC out of the float to the vault
-    /// @dev Vault only. Reverts above the payable float or while the core is paused. A priced claim
+    /// @dev Vault only. Reverts above the payable float. The Guardian pause does not stop it here; the
+    /// vault's own entries refuse while the protocol is paused. A priced claim
     /// may receive one raw USDC unit less when that is the remaining unmarked valuation residue.
     /// Venue rounding can also reduce payment when the free float cannot absorb it. When idle USDC falls
     /// short, the venues pay the rest, each call under that venue's own gas cap; before each venue it asks,

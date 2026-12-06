@@ -2003,12 +2003,9 @@ contract TerminationTest is ForkFixture {
         meta.claimFiat(id, 1e18);
     }
 
-    /// @dev NOT PAUSE-GATED, and canon is the reason: the claims sit "static awaiting collection"
-    /// (`core-maths.md:848`) with no deadline and no re-pricing. The Guardian's stop is on the
-    /// protocol's own discretionary movement of custodied dollars, not a power to withhold a settled
-    /// claim from the holder it already belongs to. Driven under a GLOBAL pause, the widest scope
-    /// there is.
-    function test_claimFiat_isNotPauseGated() public {
+    /// @dev A pause refuses the claim: the holder waits for the pause to end and is paid the same after it.
+    /// Driven under a GLOBAL pause, the widest scope there is.
+    function test_claimFiat_isPauseGatedAndPaysAfterThePause() public {
         (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
 
         vm.prank(_appointGuardian());
@@ -2016,7 +2013,12 @@ contract TerminationTest is ForkFixture {
         assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol really is stopped");
 
         vm.prank(holder);
-        assertGt(meta.claimFiat(id, fiat), 0, "the claim was withheld by a pause");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 7 days));
+        meta.claimFiat(id, fiat);
+
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(holder);
+        assertGt(meta.claimFiat(id, fiat), 0, "the claim is paid once the pause ends");
     }
 
     /// @dev STAGE 5 IS BOOKED AT THE RAISE, AND ITS WHOLE POINT IS THAT ORDER DOES NOT MATTER. Two holders

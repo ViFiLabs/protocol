@@ -115,6 +115,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 - All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` → **Read Contract** → `fees`. It returns entry, exit, management and performance, in that order.
 - Entry and exit must each be at least 25 bps. A lower entry fee reverts with `Vault__EntryFeeBelowDepthFloor` and a lower exit fee with `Vault__ExitFeeBelowDepthFloor`. Management and performance can be 0.
 - A value above its cap reverts with `FeeAboveCap`.
+- It reverts with `ProtocolPaused` while a global pause stands. A pause on one currency does not stop it. Queue it again after the pause ends.
 - Fees earned before the change are charged at the old rates. The new rates apply from the block that executes it.
 - Turning the performance fee on starts it from the higher of the high-water mark and the marked share price.
 - With shares outstanding, the call marks venue yield first. It reverts with `Vault__LossNotMarked` while a venue loss waits to be marked: ask a proposer to run `realizeForLoss` on `VifiKeeper` first. Anyone can call it. The call also reverts if the gas left is too low for every venue read of the mark. After that revert, the executing signer sends it again with more gas.
@@ -127,7 +128,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 
 - **`to`:** who receives the USDC, normally the Owner Safe itself. It cannot be the zero address. **Stop if it is any other address** and the request does not explain why.
 - **`amount`:** in USDC with 6 decimals (`1000000` = 1 USDC). It can be at most the fees booked so far: read `MetaVifi` → **Read Contract** → `tU`. A larger amount reverts with `FeeExceedsPurse`.
-- It fails during a global pause.
+- It runs during a pause, global or one currency's. The pause does not stop it.
 - It waits behind the USDC reserved for fulfilled redemptions. While a reservation stands, the call reverts with `Core__ManagerFeeWaitsForReservation` if the float cannot cover it in full.
 - If the USDC sits in a yield venue, the venue may keep a little when it pays out. The Vault bears that, not the fee: the float first, then the Vault's per-currency books. If those cannot bear it, the call reverts with `FrictionExceedsFloat`. Collect a smaller amount, up to the core's own USDC balance (`ViFiLens` → **Read Contract** → `idleUSDC`), which pulls nothing from a venue, and collect the rest later.
 

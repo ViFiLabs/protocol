@@ -12,6 +12,11 @@ contract DepthFeeCoreStub {
     function depthNavCapBps() external pure returns (uint256) {
         return 10;
     }
+
+    /// @dev The vault's fee setter reads the global pause, and a fresh core is not paused
+    function pausedUntil() external pure returns (uint256) {
+        return 0;
+    }
 }
 
 /// @notice `VifiGovernance` on its own: the constructor's range, the five-role topology it wires,

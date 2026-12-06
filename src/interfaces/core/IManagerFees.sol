@@ -11,7 +11,7 @@ interface IManagerFees {
     event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
 
     /// @notice Pays amount of the booked manager fees to to
-    /// @dev Owner only, through governance. Reverts while the core is globally paused. It pays to rather than
+    /// @dev Owner only, through governance. The Guardian pause does not stop it. It pays to rather than
     /// the caller because a call relayed through VifiGovernance.execute arrives from the governance contract
     /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the Vault bears the
     /// friction; before each venue it asks, the call reverts as a whole if the gas left is below what that

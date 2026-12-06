@@ -320,7 +320,7 @@ library AirlockLib {
     /// @dev Exercises rOut redemption tokens for hub dollars: from the parked books first, then a
     /// balanced pull from the vpAMM for the rest. Shared by MetaVifi.removeDepth and realizeForLoss, so
     /// the two cannot drift apart
-    /// @dev No gate of its own: MetaVifi.removeDepth carries the pause and termination gates, and
+    /// @dev No gate of its own: MetaVifi.removeDepth carries the termination gate, and
     /// realizeForLoss never reaches a terminated currency, whose liquidCapacity is zero
     function removeDepth(
         mapping(bytes32 => DataTypes.Currency) storage currencies,

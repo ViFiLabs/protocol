@@ -115,10 +115,11 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyGovernance nonReentrant {
+        _requireNotPaused();
         _checkEpochTiming(_cooldown, _epochLength);
         // Roll first, so the open epoch keeps the deadlines it opened with and the new timing applies
         // from the next one. A retiming must never move a cutoff a requester already relied on.
-        rollOpenEpoch();
+        _rollOpenEpoch();
         cooldown = _cooldown;
         epochLength = _epochLength;
         emit EpochTimingSet(_cooldown, _epochLength);
@@ -130,6 +131,7 @@ contract VifiUSDC is
         onlyGovernance
         nonReentrant
     {
+        _requireNotPaused();
         if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
         if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
         if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
@@ -163,6 +165,7 @@ contract VifiUSDC is
 
     /// @inheritdoc IERC7540Operator
     function setOperator(address operator, bool approved) external override returns (bool) {
+        _requireNotPaused();
         if (operator == msg.sender) revert SelfOperator();
         operators[msg.sender][operator] = approved;
         emit OperatorSet(msg.sender, operator, approved);
@@ -170,27 +173,9 @@ contract VifiUSDC is
     }
 
     /// @inheritdoc IVifiUSDC
-    function rollOpenEpoch() public returns (uint64) {
-        uint64 index = epochIndex;
-        uint64 cutoff = epochs[index].cutoffTime;
-
-        // The window is half-open: a request at exactly the cutoff joins the next epoch, so no
-        // timestamp belongs to two epochs.
-        if (block.timestamp < cutoff) return index;
-
-        // One epoch however long the vault sat idle: the next cutoff is the first grid point after
-        // now. Cutoffs stay whole epoch lengths apart, never measured from now, so windows do not drift.
-        uint64 length = epochLength;
-        cutoff += ((uint64(block.timestamp) - cutoff) / length + 1) * length;
-        uint64 eligible = cutoff + cooldown;
-
-        index += 1;
-        epochs[index].cutoffTime = cutoff;
-        epochs[index].eligibleTime = eligible;
-        epochs[index].exitFeeBps = exitFeeBps;
-        epochIndex = index;
-        emit EpochOpened(index, cutoff, eligible);
-        return index;
+    function rollOpenEpoch() external returns (uint64) {
+        _requireNotPaused();
+        return _rollOpenEpoch();
     }
 
     /// @inheritdoc IVifiUSDC
@@ -236,7 +221,7 @@ contract VifiUSDC is
             revert Errors.Vault__InvalidController(controller);
         }
 
-        uint64 epoch = rollOpenEpoch();
+        uint64 epoch = _rollOpenEpoch();
         _transfer(owner, address(this), shares);
 
         if (!epochQueued[epoch][controller]) {
@@ -254,7 +239,7 @@ contract VifiUSDC is
     function fulfillEpoch() external nonReentrant {
         _requireNotPaused();
         _requireNotFrozen();
-        rollOpenEpoch();
+        _rollOpenEpoch();
 
         uint64 epoch = settlementEpoch;
         Epoch storage current = epochs[epoch];
@@ -301,6 +286,7 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function clearDust(address controller) external nonReentrant {
+        _requireNotPaused();
         uint64[] storage list = controllerEpochs[controller];
         uint256 index = claimHead[controller];
         for (uint256 count = 0; count < MAX_DUST_CLEAR && index < list.length; count++) {
@@ -366,9 +352,32 @@ contract VifiUSDC is
         if (!immediate) revert NotGovernance(msg.sender, msg.sig);
     }
 
-    /// @dev Reverts while the core's global pause is in force
+    /// @dev Reverts while the core's global pause is in force. The vault reads no currency pause
     function _requireNotPaused() internal view {
         if (block.timestamp < ICircuitBreaker(i_metaVifi).pausedUntil()) revert ProtocolPaused();
+    }
+
+    function _rollOpenEpoch() internal returns (uint64) {
+        uint64 index = epochIndex;
+        uint64 cutoff = epochs[index].cutoffTime;
+
+        // The window is half-open: a request at exactly the cutoff joins the next epoch, so no
+        // timestamp belongs to two epochs.
+        if (block.timestamp < cutoff) return index;
+
+        // One epoch however long the vault sat idle: the next cutoff is the first grid point after
+        // now. Cutoffs stay whole epoch lengths apart, never measured from now, so windows do not drift.
+        uint64 length = epochLength;
+        cutoff += ((uint64(block.timestamp) - cutoff) / length + 1) * length;
+        uint64 eligible = cutoff + cooldown;
+
+        index += 1;
+        epochs[index].cutoffTime = cutoff;
+        epochs[index].eligibleTime = eligible;
+        epochs[index].exitFeeBps = exitFeeBps;
+        epochIndex = index;
+        emit EpochOpened(index, cutoff, eligible);
+        return index;
     }
 
     /// @dev Blocks deposits and fulfilment, which set a price, while a silent AYC venue is frozen. Claims
@@ -606,7 +615,7 @@ contract VifiUSDC is
     function _prepareDeposit() internal {
         _requireNotPaused();
         _requireNotFrozen();
-        rollOpenEpoch();
+        _rollOpenEpoch();
         _markBeforePricing();
         _requireNoPendingTermination();
         _accrueTimeFees();

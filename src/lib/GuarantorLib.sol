@@ -30,8 +30,9 @@ library GuarantorLib {
 
     /// @dev Deposits both legs into the ssAMM for owner and returns the shares minted, measured off the
     /// owner's row. The core approves the hook for exactly the two amounts, which the hook takes in full.
-    /// Reverts with CurrencyTerminated on a terminated currency. A pause does not block it: a deposit moves
-    /// no custodied dollar
+    /// Reverts with CurrencyTerminated on a terminated currency. The core's own pause gates do not apply;
+    /// VifiKeeper refuses a user deposit while the protocol or the currency is paused, and the genesis deposit
+    /// is not refused
     function addLiquidity(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 id,
