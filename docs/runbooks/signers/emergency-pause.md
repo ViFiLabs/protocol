@@ -57,7 +57,7 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | The same doors in every other currency (COP, TTD, ARS) | stopped | runs |
 | vifiUSDC deposits, `mint`, `requestRedeem`, `rollOpenEpoch`, `fulfillEpoch`, `fund`, `clearDust`, `setOperator`, redeem and withdraw, and the role setters `setFees` (Owner) and `setEpochTiming` (Curator) | **stopped** | runs |
 | Allocator and role moves (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `deployIdle`, `collectManagerFee`, the vault's `putFloat` and `drawFloat`, admitting a currency) | **runs** | runs |
-| The Allocator's depth moves (`addDepth`, `removeDepth`) | **runs, until a queued vault redemption epoch is eligible; then they revert (`Core__DepthDuringEligibleEpoch`) until the pause ends** | runs |
+| The Allocator's depth moves (`addDepth`, `removeDepth`) | **runs, until a queued vault redemption epoch is eligible; then they revert (`Core__DepthDuringEligibleEpoch`) until the pause has ended and someone has called `fulfillEpoch` on the vault to strike it** | runs |
 | Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination` | **runs** | runs |
 | Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
@@ -66,7 +66,7 @@ A pause freezes user exits: a global pause stops vifiUSDC holders from claiming 
 
 While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.
 
-A pause does not stop a scheduled Curator action from executing, except that a scheduled `setEpochTiming` reverts while a global pause stands. It does not stop a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+A pause does not stop a scheduled Curator action from executing, except that a scheduled `setEpochTiming` reverts while a global pause stands. A scheduled call stays executable for one day (`admission_execution`, 86,400 seconds in `config.toml`) and a pause can last 7 days, so a `setEpochTiming` that expires inside a pause must be scheduled again after the pause, and the Curator delay waited again. This applies once the Curator has a delay: on Base Sepolia it is 0 and nothing is scheduled. It does not stop a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
 
 ## Step 3: Queue the pause
 
@@ -119,6 +119,7 @@ Then sign. The last signer executes.
 - **To extend:** queue the same pause again before `until`. Use the full signing process unless the threat is still active.
 - **To end early:** a proposer posts a request for a pause with duration 0, and the signers follow the full [signing process](how-to-sign.md). The calldata for ending a global pause is `0xf3facf42000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`. To end one currency's pause, take its row from the table in Step 3 and replace `093a80` with `000000`. The pause then ends in the block that executes the transaction.
 - **To let it run out:** do nothing. Everything resumes at `until`. Check that the cause is fixed before then.
+- **After it ends:** if a queued vault redemption epoch became eligible during a global pause, the Allocator's `addDepth` and `removeDepth` stay shut until someone calls `fulfillEpoch` on `VifiUSDC` for it. Anyone can call it, once for each such epoch.
 
 ## If Safe{Wallet} is down, or you cannot reach enough signers
 
