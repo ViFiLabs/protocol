@@ -429,10 +429,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Refuses a user door while the protocol or this currency is paused
-    /// @dev Runs after the door's termination check (notTerminated, or whenTerminated on claimFiat). A door
-    /// only a role or a core contract can call carries no pause gate, and neither do markYield, realizeForLoss,
-    /// convertExcessHeadroom and declareTermination, so a pause cannot stop a wind-down. Holders' token transfers
-    /// are never paused
+    /// @dev Runs after the door's termination check where it has one (notTerminated, or whenTerminated on
+    /// claimFiat; claimRent has none). A door only a role or a core contract can call carries no pause gate, and
+    /// neither do markYield, realizeForLoss, convertExcessHeadroom and declareTermination, so a pause cannot stop
+    /// a wind-down. Holders' token transfers are never paused
     modifier whenNotPaused(bytes32 id) {
         _whenNotPaused(id);
         _;
