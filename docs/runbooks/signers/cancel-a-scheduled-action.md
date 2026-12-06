@@ -4,7 +4,7 @@
 **You need:** a browser, your hardware wallet, and the details of the scheduled action from the block explorer. You do not need an engineer.
 **Checked against:** `main` at `9955d46`, Base Sepolia.
 
-The Curator's actions are delayed: the Curator Safe schedules an action, waits, and then executes it. Between the two, the Guardian can cancel it. This is the Guardian's way to stop a scheduled Curator action. A pause does not replace it: a pause leaves the Curator's parameter calls running.
+The Curator's actions are delayed: the Curator Safe schedules an action, waits, and then executes it. Between the two, the Guardian can cancel it. This is the Guardian's way to stop a scheduled Curator action. A pause does not replace it: a pause leaves the Curator's parameter calls running, except that the vault's `setEpochTiming` reverts while a global pause stands.
 
 ## Quick reference
 

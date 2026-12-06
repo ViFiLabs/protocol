@@ -26,7 +26,8 @@ interface IDepth {
     /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.
     /// What the pool does not take stays in the parked books. A call cannot move vault NAV by
     /// more than 10 bps, and both depth directions share a seven-day cooldown. An eligible,
-    /// unpriced redemption batch also holds both directions. Reverts above the hub balance,
+    /// unpriced redemption batch also holds both directions, and a global pause stops that batch from being
+    /// priced, so the hold lasts until the pause ends. Reverts above the hub balance,
     /// or while id is terminated. The Guardian pause does not stop it
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
