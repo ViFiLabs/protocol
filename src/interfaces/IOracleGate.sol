@@ -39,7 +39,8 @@ interface IOracleGate is IRateSource {
 
     /// @notice Emitted when the Guardian approves an anchor reset for one currency and one price range
     /// @dev Replaces any earlier approval of the currency. The approval is used up by the reset that names
-    /// this exact range
+    /// this exact range. A minPrint and maxPrint of both zero is a withdrawal: no print lies in that range,
+    /// so no reset can use it. Monitors must read it as a withdrawal, not as an approval
     /// @param currencyId The currency
     /// @param minPrint The lowest print the reset may adopt, fiat per USD, WAD
     /// @param maxPrint The highest print the reset may adopt, fiat per USD, WAD

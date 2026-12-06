@@ -2500,7 +2500,9 @@ contract OraclePendingInvariantTest is OracleFixture {
         _checkInvariants();
         handler.poke();
         _checkInvariants();
-        // The Curator alone: no approval standing, one for another range, a lapsed one, and a used-up one.
+        // The Curator alone, each time against the approval approveOnly just left: kind 0 a standing approval
+        // for another range, kind 1 one a wei off the print, kind 2 one that has lapsed, kind 3 a used-up one,
+        // which reads as no approval.
         uint256 refusedResets = handler.refusedResets();
         for (uint256 kind = 0; kind < 4; kind++) {
             handler.approveOnly(kind, kind + 1);

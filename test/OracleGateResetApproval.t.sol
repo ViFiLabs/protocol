@@ -6,6 +6,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
+import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -47,7 +48,9 @@ contract OracleResetApprovalTest is OracleFixture {
 
     function test_lapse_isSevenDaysAndOutlastsTheLongestCuratorDelay() public view {
         assertEq(lapse, 7 days);
-        assertGt(lapse, 3 days, "an approval given at scheduling still stands after the longest Curator delay");
+        assertGt(
+            lapse, MAX_CURATOR_DELAY, "an approval given at scheduling still stands after the longest Curator delay"
+        );
     }
 
     function test_approveAnchorReset_storesTheRangeAndEmits() public {
