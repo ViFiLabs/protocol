@@ -1497,7 +1497,9 @@ library Deploy {
     }
 
     /// @dev Admin binds currency admission, source binding, every guard setter and the re-anchor to the
-    /// Curator, once per chain.
+    /// Curator, and the re-anchor approval to the Guardian, once per chain. The re-anchor stays with the
+    /// Curator and reverts without the Guardian's approval, so neither role moves the rate beyond the band
+    /// alone.
     function bindOracleGate(VifiGovernance gov, address gate) internal {
         bytes4[] memory curated = new bytes4[](9);
         curated[0] = IOracleGate.registerCurrency.selector;
@@ -1510,6 +1512,9 @@ library Deploy {
         curated[7] = IOracleGate.setTauStale.selector;
         curated[8] = IOracleGate.resetAnchor.selector;
         gov.setTargetFunctionRole(gate, curated, gov.CURATOR_ROLE());
+        bytes4[] memory guarded = new bytes4[](1);
+        guarded[0] = IOracleGate.approveAnchorReset.selector;
+        gov.setTargetFunctionRole(gate, guarded, gov.GUARDIAN_ROLE());
     }
 
     /// @dev A currency may be created only once the pinned gate has a fresh rate and a bound proof request.

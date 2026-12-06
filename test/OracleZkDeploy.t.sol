@@ -184,6 +184,19 @@ contract OracleZkDeployTest is Test {
         }
     }
 
+    /// @dev The reset stays a Curator door and reverts without approval. The approval is the Guardian's door
+    /// and no other role's, so neither role moves the rate beyond the band alone.
+    function test_oracleGate_bindsTheAnchorResetApprovalToTheGuardian() public {
+        OracleGate gate = _deploy();
+        assertEq(
+            governance.getTargetFunctionRole(address(gate), IOracleGate.approveAnchorReset.selector),
+            governance.GUARDIAN_ROLE()
+        );
+        assertEq(
+            governance.getTargetFunctionRole(address(gate), IOracleGate.resetAnchor.selector), governance.CURATOR_ROLE()
+        );
+    }
+
     /// @dev The admission batch makes an immediate call only. A delayed Curator can still admit a
     /// currency by scheduling the same call on governance, which is the path this proves.
     function test_registerCurrency_delayedCuratorSchedulesThenExecutes() public {

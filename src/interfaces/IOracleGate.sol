@@ -37,7 +37,18 @@ interface IOracleGate is IRateSource {
     /// @param offeredRate The refused print, fiat per USD, WAD; zero for NO_PRINT
     event PrintRejected(bytes32 indexed currencyId, DataTypes.RejectReason reason, uint256 offeredRate);
 
-    /// @notice Emitted when the Curator adopts the latest proven print beyond the band as the pending print
+    /// @notice Emitted when the Guardian approves an anchor reset for one currency and one price range
+    /// @dev Replaces any earlier approval of the currency. The approval is used up by the reset that names
+    /// this exact range. A minPrint and maxPrint of both zero is a withdrawal: no print lies in that range,
+    /// so no reset can use it. Monitors must read it as a withdrawal, not as an approval
+    /// @param currencyId The currency
+    /// @param minPrint The lowest print the reset may adopt, fiat per USD, WAD
+    /// @param maxPrint The highest print the reset may adopt, fiat per USD, WAD
+    /// @param expiresAt The first second at which the approval no longer holds, Unix seconds
+    event AnchorResetApproved(bytes32 indexed currencyId, uint256 minPrint, uint256 maxPrint, uint64 expiresAt);
+
+    /// @notice Emitted when the Curator adopts the latest proven print beyond the band as the pending print,
+    /// under the Guardian's approval
     /// @dev The rate is the print OracleZk stored when the call executed, not the one in view when a delayed
     /// call was scheduled. The gate serves it ACTIVATION_DELAY after this event
     /// @param currencyId The currency
@@ -113,12 +124,28 @@ interface IOracleGate is IRateSource {
     /// @return reason Why the print was rejected; NONE on acceptance
     function poke(bytes32 currencyId) external returns (bool accepted, uint256 newRate, DataTypes.RejectReason reason);
 
+    /// @notice Approves one anchor reset of a currency to a print inside a price range
+    /// @dev Guardian only, acts at once. The approval is for this currency and this exact range, holds for
+    /// RESET_APPROVAL_LAPSE, and the reset that names the range uses it up. A new approval of the currency
+    /// replaces the earlier one and restarts the lapse, so approving the range 0 to 0, in which no print
+    /// lies, withdraws it. It adopts no print and moves no rate: the Curator's resetAnchor does. Approve a
+    /// tight range around the rate the official source shows, since the reset adopts whatever print inside
+    /// it OracleZk stores when the Curator executes
+    /// @param currencyId The registered currency
+    /// @param minPrint The lowest print to approve, fiat per USD, WAD
+    /// @param maxPrint The highest print to approve, fiat per USD, WAD; at least minPrint
+    function approveAnchorReset(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external;
+
     /// @notice Adopts the latest proven print as the pending print when it lies outside the band of the live
     /// rate, so the gate can follow a real step larger than the widest band in one move
-    /// @dev Curator only, so a delayed Curator schedules it and the Guardian can cancel it during the delay.
+    /// @dev Curator only, and only under the Guardian's approval of this currency and this exact range, so
+    /// the Curator alone cannot move the rate beyond the band. Without an approval, with an expired one or
+    /// with a different range it reverts, each with its own error. A reset that reverts leaves the approval
+    /// in place; one that succeeds uses it up. A delayed Curator schedules it and the Guardian can cancel it
+    /// during the delay.
     /// The print adopted is the one OracleZk stores when the call executes, not when it was scheduled, and
     /// anyone can publish a newer or older proof before then. So publish a fresh proof in the same
-    /// transaction as the call, and give a range that holds every rate the Curator accepts. The print must
+    /// transaction as the call, and give a range that holds every rate both signers accept. The print must
     /// be nonzero, within the admitted rates, newer than the live and any pending print, no older than tauO,
     /// inside the range and outside the band of the live rate; each refusal has its own error. A print
     /// signed under a retired verifier epoch counts as no print, so publish the fresh proof first. The
@@ -129,13 +156,13 @@ interface IOracleGate is IRateSource {
     /// the current window's whole move budget, so ordinary prints cannot move the rate again before that
     /// window ends. The move budget does not limit later resets.
     /// If this window ends before the reset's deadline, its charge expires before the reset goes live.
-    /// The Curator's approved range, execution delay and Guardian veto bound each reset. Nothing gives the
-    /// charge back. No poke replaces it. A rebind before its deadline deletes it and keeps the charge; a
-    /// rebind after its deadline commits it. A proof establishes where a rate came from,
+    /// The approved range, the Curator's execution delay and the Guardian's approval and veto bound each
+    /// reset. Nothing gives the charge back. No poke replaces it. A rebind before its deadline deletes it and
+    /// keeps the charge; a rebind after its deadline commits it. A proof establishes where a rate came from,
     /// not that it is correct
     /// @param currencyId The registered currency
-    /// @param minPrint The lowest print the Curator accepts, fiat per USD, WAD
-    /// @param maxPrint The highest print the Curator accepts, fiat per USD, WAD
+    /// @param minPrint The lowest print accepted, fiat per USD, WAD; the range the Guardian approved
+    /// @param maxPrint The highest print accepted, fiat per USD, WAD; the range the Guardian approved
     function resetAnchor(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external;
 
     /// @notice Sets all of a currency's guard values at once, within their compiled bounds
@@ -194,6 +221,13 @@ interface IOracleGate is IRateSource {
     /// @param currencyId The currency
     /// @return publishedAt Unix seconds; zero before the first accepted print
     function lastAcceptedPublishedAt(bytes32 currencyId) external view returns (uint64 publishedAt);
+
+    /// @notice Returns the Guardian's standing anchor reset approval for a currency
+    /// @dev The approval stays in storage after it lapses until the next approval replaces it, so check
+    /// approvedAt against RESET_APPROVAL_LAPSE. A reset uses it up, which zeroes it
+    /// @param currencyId The currency
+    /// @return approval The approved range and the time of approval; approvedAt is zero if none stands
+    function resetApproval(bytes32 currencyId) external view returns (DataTypes.OracleResetApproval memory approval);
 
     /// @notice Returns the chain's OracleZk, deployed by this gate's constructor
     /// @return value The OracleZk address

@@ -106,6 +106,15 @@ library DataTypes {
         bool pendingReset; // True while the pending print is a Curator reset, which no poke replaces.
     }
 
+    /// @notice The Guardian's approval of one anchor reset for one currency.
+    /// @dev A zero approvedAt means no approval stands. The Curator's reset must name this exact range, and
+    /// it uses the approval up.
+    struct OracleResetApproval {
+        uint256 minPrint; // Lowest print the reset may adopt, fiat per USD, 18 decimals.
+        uint256 maxPrint; // Highest print the reset may adopt, fiat per USD, 18 decimals.
+        uint64 approvedAt; // When the Guardian approved, Unix seconds; zero if none stands.
+    }
+
     /// @notice Why the gate did not accept the latest print, keeping its live rate and any pending print.
     enum RejectReason {
         NONE,
