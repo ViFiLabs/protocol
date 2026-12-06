@@ -35,8 +35,9 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// @notice How far above par sUSDS may be priced before _deploy refuses, in bps. Set from config.toml
     /// at deployment and fixed by the constructor
     /// @dev The savings rate keeps raising sUSDS's premium over par. Once it passes this bound every deposit
-    /// reverts and a new adapter is needed; that is the intended failure
-    uint256 internal immutable maxPremiumBps;
+    /// reverts and a new adapter is needed; that is the intended failure. Public so the listing proposal can
+    /// check it against config
+    uint256 public immutable maxPremiumBps;
 
     constructor(address _metaVifi, uint256 _maxPremiumBps) BaseAYCAdapter(_metaVifi, Addresses.USDC) {
         if (_maxPremiumBps > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(_maxPremiumBps);
