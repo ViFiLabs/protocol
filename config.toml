@@ -240,7 +240,8 @@ rr_max = "1500000000000000000"
 exposure_cap = "500000000000"
 max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
-# ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.
+# An ERC-4626 venue's share price never goes stale, so it takes the longest age. A venue whose price
+# is relayed from outside lists with its own age in an [ayc.listing] row below.
 max_age = 2_592_000
 # How long a silent venue closes the vault's price doors, seconds, at least 4 days (the Curator's longest
 # delay plus the one-day write-down lead) and at most pause_max.
@@ -250,6 +251,24 @@ max_age = 2_592_000
 # final size, not for its first cap.
 freeze_window = 604_800
 susds_max_premium_bps = 2_000
+
+# Listing values that differ for one venue: [ayc.listing.<chainId>.<venue address in lowercase hex>], where
+# the venue is the contract the adapter wraps, keyed like the gas rows. Only max_age and freeze_window can be
+# set this way. A key the row lacks takes the [ayc] value above, so Morpho Prime has no row.
+#
+# sUSDS (second venue, listed after Morpho Prime). Its price is Sky's savings rate, relayed to Base about
+# every 14 days: the last two relays, read from the rate provider's getRho() at Base block 65_157_871, were
+# 1_206_192 seconds (13.96 days) apart. The adapter reads stale when no relay has come for max_age.
+#   max_age = 2_592_000: the longest the core admits (30 days), so the venue goes stale only after about two
+#     missed relays. The core emits AdapterPriceAging at 70% of it, 21 days after the last relay, which is
+#     the alert to act on before the venue goes silent.
+#   freeze_window = 345_600: the shortest the core admits (4 days, the Curator's longest delay plus the
+#     one-day write-down lead). The freeze guards against a lending venue that hides bad debt. sUSDS does not
+#     lend, and a stale price means a late relay, not a loss, so the doors close for the least time. A relay
+#     reopens them at once, and a write-down is never the answer to a stopped relay.
+[ayc.listing.8453.0x5875eee11cf8398102fdad704c9e96607675467a]
+max_age = 2_592_000
+freeze_window = 345_600
 
 # Gas the core forwards to each read of a venue, and to its exact withdrawal, one row for each venue:
 # [ayc.gas.<chainId>.<venue address in lowercase hex>], where the venue is the contract the adapter wraps.

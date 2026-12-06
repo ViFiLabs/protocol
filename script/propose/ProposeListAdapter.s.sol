@@ -5,14 +5,14 @@ import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
-import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 
 /// @notice Checks a deployed AYC venue and writes the Curator Safe batch that lists it.
-/// @dev The venue already exists (`deploy-ayc-adapter`). This script sends no transaction and
+/// @dev The venue already exists (`deploy-ayc-adapter` or `deploy-susds-adapter`). This script sends no transaction and
 /// can run again against the same adapter when governance state changes. The proposal
 /// simulates every call as the configured Curator Safe before writing the batch. An immediate
 /// Curator receives one direct batch. A delayed Curator receives schedule and execute batches
@@ -22,14 +22,14 @@ contract ProposeListAdapter is ScriptUtils {
         _requireCode(core, "core");
         _requireCode(adapter, "adapter");
         require(IBaseAYCAdapter(adapter).metaVifi() == core, "adapter core");
-        // `vault()` is the adapter's own getter name for its venue.
-        address venue = Deploy.resolveAycVenue(_config(), block.chainid, address(ERC4626Adapter(adapter).vault()));
+        // The venue keys the adapter's gas and listing rows: an ERC-4626 adapter's vault, or sUSDS.
+        address venue = Deploy.listedVenue(_config(), block.chainid, adapter);
         MetaVifi meta = MetaVifi(core);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
         DataTypes.AdmissionParams memory params = Deploy.resolveAdmissionParams(_config(), block.chainid, venue);
 
-        SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, ERC4626Adapter(adapter), params);
+        SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, BaseAYCAdapter(adapter), params);
         uint32 delay = Deploy.curatorDelay(gov, curator, calls);
         _simulateCuratorBatch(gov, curator, calls, delay);
         console.log("simulated as the Curator: listAdapter succeeds");
