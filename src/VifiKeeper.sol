@@ -277,7 +277,7 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Pays the caller their pro-rata share of a terminated currency's ssAMM reserves, for all their
     /// shares, active and pending, with no cooldown. Permissionless.
-    /// @dev Reverts while the protocol or id is paused. The claim is the same after the pause.
+    /// @dev Reverts while the protocol or id is paused. The pause itself does not change the claim.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
     function claimBook(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
