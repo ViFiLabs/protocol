@@ -16,7 +16,7 @@ interface IRecoveryDoor {
 /// @notice The Curator's door for a retired or force-delisted venue: it redeems what the adapter holds, books back
 /// the stored written-off amount once, and never goes through `listAdapter`
 contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
-    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked);
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked, uint256 carried);
 
     uint256 internal constant DEPOSIT = 20_000e6;
     bytes4 internal constant NOT_AUTHORIZED = bytes4(keccak256("NotAuthorized(address,bytes4)"));
@@ -67,7 +67,7 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
         uint256 idleBefore = _idle();
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit AdapterRecovered(address(venue), DEPOSIT, owed);
+        emit AdapterRecovered(address(venue), DEPOSIT, owed, 0);
         (uint256 redeemed, uint256 booked) = door.recoverRetiredVenue(address(venue));
 
         assertEq(redeemed, DEPOSIT, "the adapter's USDC came back");

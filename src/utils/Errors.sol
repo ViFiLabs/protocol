@@ -37,7 +37,7 @@ library Errors {
     error AYC__GainCeilingOutOfRange(uint256 bps);
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
     error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
-    error AYC__FreezeWindowBelowCuratorDelay(uint256 freezeWindow, uint256 minimum);
+    error AYC__FreezeWindowBelowFloor(uint256 freezeWindow, uint256 minimum);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
     error AYC__BufferFloorBreached(uint256 idle, uint256 amount, uint256 floor);
     error AYC__DeprecatedSelector();
@@ -64,9 +64,9 @@ library Errors {
     error AYC__WriteDownAboveWatermark(address venue, uint256 w, uint256 watermark);
     error AYC__VenueNotSilent(address venue);
     error AYC__SilenceNotMarked(address venue);
-    error AYC__FreezeNotOver(address venue, uint256 opensAt);
+    error AYC__FreezeNotOver(address venue, uint256 notBefore);
     error AYC__WriteDownNotBelowWatermark(address venue, uint256 w, uint256 watermark);
-    error AYC__PauseMaxBelowCuratorDelay(uint256 pauseMax, uint256 floor);
+    error AYC__PauseMaxBelowFreezeFloor(uint256 pauseMax, uint256 floor);
     error AYC__WatermarkNotZero(address venue, uint256 watermark);
     error AYC__NotRetired(address venue);
 

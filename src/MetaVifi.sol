@@ -492,7 +492,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
         // A venue's freeze window is at most the pause ceiling and at least MIN_FREEZE_WINDOW, so a lower
         // ceiling would refuse every listing.
-        if (pauseMax_ < MIN_FREEZE_WINDOW) revert Errors.AYC__PauseMaxBelowCuratorDelay(pauseMax_, MIN_FREEZE_WINDOW);
+        if (pauseMax_ < MIN_FREEZE_WINDOW) revert Errors.AYC__PauseMaxBelowFreezeFloor(pauseMax_, MIN_FREEZE_WINDOW);
         if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);
@@ -1291,6 +1291,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function writtenOff(address venue) external view returns (uint256) {
         return AycLib.aycStore().writtenOff[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function silentSince(address venue) external view returns (uint256) {
+        return ayc.silentSince[venue];
     }
 
     /// @inheritdoc IAYCRegistry

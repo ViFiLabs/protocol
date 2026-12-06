@@ -161,7 +161,7 @@ library WaterfallLib {
             registry.pendingGain += claim - booked;
             owedAll[venue] = owed - claim;
         }
-        emit IAYCRegistry.AdapterRecovered(venue, redeemed, booked);
+        emit IAYCRegistry.AdapterRecovered(venue, redeemed, booked, claim - booked);
     }
 
     /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from

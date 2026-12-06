@@ -51,8 +51,8 @@ contract PauseTest is ForkFixture {
     uint256 internal constant PAUSE_MAX_FLOOR = 4 days;
     uint256 internal constant SUITE_PAUSE_MAX = PAUSE_MAX_FLOOR;
     // The error is written as a signature, so that the suite compiles against the code before it.
-    bytes4 internal constant PAUSE_MAX_BELOW_CURATOR_DELAY =
-        bytes4(keccak256("AYC__PauseMaxBelowCuratorDelay(uint256,uint256)"));
+    bytes4 internal constant PAUSE_MAX_BELOW_FREEZE_FLOOR =
+        bytes4(keccak256("AYC__PauseMaxBelowFreezeFloor(uint256,uint256)"));
 
     function setUp() public override {
         super.setUp();
@@ -633,7 +633,7 @@ contract PauseTest is ForkFixture {
     function test_constructor_refusesAPauseMaxBelowTheShortestFreezeWindow() public {
         address gov = address(_deployGovernance(address(this)));
         uint256 tooShort = PAUSE_MAX_FLOOR - 1;
-        vm.expectRevert(abi.encodeWithSelector(PAUSE_MAX_BELOW_CURATOR_DELAY, tooShort, PAUSE_MAX_FLOOR));
+        vm.expectRevert(abi.encodeWithSelector(PAUSE_MAX_BELOW_FREEZE_FLOOR, tooShort, PAUSE_MAX_FLOOR));
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,

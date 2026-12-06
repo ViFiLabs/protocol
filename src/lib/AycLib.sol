@@ -175,7 +175,7 @@ library AycLib {
         );
         require(
             params.freezeWindow >= MIN_FREEZE_WINDOW,
-            Errors.AYC__FreezeWindowBelowCuratorDelay(params.freezeWindow, MIN_FREEZE_WINDOW)
+            Errors.AYC__FreezeWindowBelowFloor(params.freezeWindow, MIN_FREEZE_WINDOW)
         );
         require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
         _requireGasCaps(params.readGas, params.writeGas);

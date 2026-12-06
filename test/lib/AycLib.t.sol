@@ -20,8 +20,8 @@ contract AycLibTest is Test {
     FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
     // The error is written as a signature, so that the suite compiles against the code before it.
-    bytes4 internal constant FREEZE_WINDOW_BELOW_CURATOR_DELAY =
-        bytes4(keccak256("AYC__FreezeWindowBelowCuratorDelay(uint256,uint256)"));
+    bytes4 internal constant FREEZE_WINDOW_BELOW_FLOOR =
+        bytes4(keccak256("AYC__FreezeWindowBelowFloor(uint256,uint256)"));
 
     function setUp() public {
         asset = new AdapterAssetMock();
@@ -133,9 +133,9 @@ contract AycLibTest is Test {
     /// @dev The freeze window runs from the Curator's longest delay plus the write-down lead (4 days) to the pause
     /// maximum, both ends inclusive
     function test_listAdapter_refusesAFreezeWindowOutsideItsRange() public {
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 0, 4 days));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, 0, 4 days));
         core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS));
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 4 days - 1, 4 days));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, 4 days - 1, 4 days));
         core.listAdapter(
             address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 4 days - 1, TEST_READ_GAS, TEST_WRITE_GAS)
         );

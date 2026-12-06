@@ -35,8 +35,8 @@ contract SilentVenueTest is AycFixture {
     // compiles against the code before it.
     // The Curator's longest delay (3 days) plus the write-down lead (1 day).
     uint256 internal constant FREEZE_FLOOR = 4 days;
-    bytes4 internal constant FREEZE_WINDOW_BELOW_CURATOR_DELAY =
-        bytes4(keccak256("AYC__FreezeWindowBelowCuratorDelay(uint256,uint256)"));
+    bytes4 internal constant FREEZE_WINDOW_BELOW_FLOOR =
+        bytes4(keccak256("AYC__FreezeWindowBelowFloor(uint256,uint256)"));
     uint256 internal constant RESERVE = 5_000e6;
     uint256 internal constant MANAGER_FEE = 1_000e6;
     uint256 internal constant AGE_WARN = 1_270_080;
@@ -402,12 +402,12 @@ contract SilentVenueTest is AycFixture {
     function test_listAdapter_refusesAFreezeWindowBelowTheCuratorCeiling() public {
         meta.delistAdapter(address(adapter));
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 0, FREEZE_FLOOR));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, 0, FREEZE_FLOOR));
         meta.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, FREEZE_FLOOR - 1, FREEZE_FLOOR));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, FREEZE_FLOOR - 1, FREEZE_FLOOR));
         meta.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR - 1, TEST_READ_GAS, TEST_WRITE_GAS)

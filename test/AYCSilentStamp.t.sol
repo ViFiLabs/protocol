@@ -143,6 +143,34 @@ contract AYCSilentStampTest is AYCSilentStampBase {
         vault.fulfillEpoch();
     }
 
+    /// @notice The stamp an operator reads to time a write-down: zero before any mark found a silence, the time of
+    /// the first mark that found it, kept by a later mark that still finds it, and zero once a mark reads the
+    /// venue trusted
+    function test_silentSince_isZeroThenTheStampThenZeroAgain() public {
+        usdc.mint(lp, DEPOSIT);
+        vm.startPrank(lp);
+        IERC20(address(usdc)).approve(address(vault), DEPOSIT);
+        vault.deposit(DEPOSIT, lp);
+        vm.stopPrank();
+        core.deployIdle(address(venue), IN_VENUE);
+        assertEq(core.silentSince(address(venue)), 0, "no mark has found a silence");
+
+        uint256 stamp = START + FIRST_SILENCE_AT;
+        vm.warp(stamp);
+        venue.setUnreadable(true);
+        assertEq(core.silentSince(address(venue)), 0, "a read alone stamps nothing");
+        keeper.markYield();
+        assertEq(core.silentSince(address(venue)), stamp, "the mark that found the silence stamps it");
+
+        vm.warp(stamp + 1 hours);
+        keeper.markYield();
+        assertEq(core.silentSince(address(venue)), stamp, "a later mark keeps the first stamp");
+
+        venue.setUnreadable(false);
+        keeper.markYield();
+        assertEq(core.silentSince(address(venue)), 0, "a mark that reads the venue trusted clears it");
+    }
+
     /*  helpers  */
 
     /// @dev A queued redemption, a first silence that a mark sees and that freezes, and the venue

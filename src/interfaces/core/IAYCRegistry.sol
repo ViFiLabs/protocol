@@ -11,7 +11,8 @@ uint256 constant AYC_KEEP_GAS_CAP = 0;
 uint32 constant MAX_CURATOR_DELAY = 3 days;
 // A write-down is admitted this long before a venue's freeze window ends, while the price doors stay shut until
 // it ends. An operation scheduled to become valid when the write-down is admitted stays executable for the
-// Curator's one-day execution window, that is until the doors reopen.
+// governance execution window. With the one-day window the deployment config sets, that is until the doors
+// reopen; a shorter window ends before they do and a longer one after.
 uint256 constant WRITE_DOWN_LEAD = 1 days;
 // The shortest freeze window a listing admits, and the lowest pause ceiling the core deploys with. A write-down
 // scheduled when the silence is stamped is valid when it is admitted, at any Curator delay the grant allows.
@@ -59,9 +60,9 @@ interface IAYCRegistry {
     /// @notice Emitted when the Curator redeems what a retired venue's adapter still holds
     /// @param adapter The venue's adapter
     /// @param redeemed The USDC the core received, in USDC 6 dp
-    /// @param booked The part booked back to the live currencies' headroom against the written-off amount, in
-    /// USDC 6 dp
-    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked);
+    /// @param booked The part booked back to the live currencies' headroom at once, in USDC 6 dp
+    /// @param carried The part of the claim that waits in the pending gain for the next mark, in USDC 6 dp
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked, uint256 carried);
 
     /// @notice Emitted when the Curator writes a silent venue down
     /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
@@ -244,6 +245,17 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @return amount The amount a recovery can still book back, in USDC 6 dp
     function writtenOff(address venue) external view returns (uint256 amount);
+
+    /// @notice Returns when a venue's current silence was first found, which starts its freeze window
+    /// @dev A mark that finds the venue unreadable or stale sets it, and later marks that find the venue still
+    /// silent keep it. A mark or a deployIdle that reads the venue trusted clears it, and so does the venue
+    /// leaving the registry. The freeze window ends at this time plus the venue's freeze window, and a
+    /// write-down is admitted one day before that. A venue that goes silent a second time while a stale stamp
+    /// is still set gets no new freeze window, so a stamp older than the venue's freeze window on an
+    /// unreadable venue is a signal to act on
+    /// @param venue The venue's adapter
+    /// @return since The time of the stamp, in unix seconds; zero if no silence is stamped
+    function silentSince(address venue) external view returns (uint256 since);
 
     /// @notice Returns the number of listed venues
     /// @return count The number of venues

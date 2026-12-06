@@ -21,6 +21,8 @@ contract AYCWrittenOffRecoveryTest is Test {
     uint256 internal constant MAX_AGE = 21 days;
     uint256 internal constant START = 1_700_000_000;
 
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked, uint256 carried);
+
     AdapterAssetMock internal asset;
     AycMarkOrderHarness internal core;
     FaultyAYCAdapter internal first;
@@ -96,6 +98,24 @@ contract AYCWrittenOffRecoveryTest is Test {
         assertEq(core.writtenDownOf(address(first)), 0);
     }
 
+    /// @dev A venue written down to a value above zero, then paid above that value: only the part of the pull above
+    /// the lowered watermark is a gain, so only that part is carried into the pending gain and only that part lowers
+    /// what the venue still owes. The rest of the pull is the venue's own lowered value
+    function test_payout_aPartialWriteDownLowersTheOwedAmountByTheCarriedGainOnly() public {
+        first.setPriceUpdatedAt(vm.getBlockTimestamp() - MAX_AGE - 1);
+        core.mark();
+        vm.warp(vm.getBlockTimestamp() + WINDOW);
+        uint256 w = 2e6;
+        core.writeDown(address(first), w);
+        assertEq(core.writtenDownOf(address(first)), FIRST_IN - w, "fixture: written down from 5 to 2");
+
+        uint256 pull = 4e6;
+        core.pay(pull);
+
+        assertEq(core.pendingGain(), pull - w, "the pull above the lowered watermark is carried");
+        assertEq(core.writtenDownOf(address(first)), FIRST_IN - w - (pull - w), "and only that lowers what is owed");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   The recovery and the slack               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -109,6 +129,8 @@ contract AYCWrittenOffRecoveryTest is Test {
         uint256 escrowBefore = core.escrow();
         second.setUnreadable(true);
 
+        vm.expectEmit(true, false, false, true, address(core));
+        emit AdapterRecovered(address(first), FIRST_IN, 0, FIRST_IN);
         (uint256 redeemed, uint256 booked) = core.recover(address(first));
 
         assertEq(redeemed, FIRST_IN, "the adapter paid");
