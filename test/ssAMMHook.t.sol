@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -1082,6 +1083,66 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(r1, e1, "and the output leg shrank by exactly the amount asked for");
         assertEq(_claims(hook, key.currency0), e0, "the claim on leg 0 tracks the reserve");
         assertEq(_claims(hook, key.currency1), e1, "and so does leg 1");
+    }
+
+    /// @dev `HookSwap` is signed as `IHookEvents` defines it -- the input leg positive, the output leg
+    /// negative, ordered by currency -- in all four shapes a swap comes in: exact input and exact output,
+    /// each with the FT as the input and with the fiat as the input. The pool's own `Swap` event reports
+    /// zeros for a hook-priced pool, so this event is the only place a reader finds the direction.
+    function test_swap_emitsHookSwapSignedByDirection() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        uint256 balanced = vm.snapshotState();
+
+        _assertHookSwapSigns(ftIsCurrency0, true, SWAP_IN_FT);
+        vm.revertToState(balanced);
+        _assertHookSwapSigns(!ftIsCurrency0, true, SWAP_IN_FIAT);
+        vm.revertToState(balanced);
+        _assertHookSwapSigns(ftIsCurrency0, false, SWAP_IN_FIAT);
+        vm.revertToState(balanced);
+        _assertHookSwapSigns(!ftIsCurrency0, false, SWAP_IN_FT);
+    }
+
+    /// @dev Runs one swap and checks the one `HookSwap` the hook emitted: the router named as the sender,
+    /// the input and output amounts the swap really moved, signed and placed by currency order, and no
+    /// hook LP fee. `specified` is the input on exact input and the output on exact output.
+    function _assertHookSwapSigns(bool zeroForOne, bool exactInput, uint256 specified) internal {
+        ssAMMSwapRouter router = _router();
+        ft.mint(address(router), 2 * SWAP_IN_FT);
+        fundCNGN(address(router), 2 * SWAP_IN_FIAT);
+
+        vm.recordLogs();
+        uint256 other = exactInput
+            ? _swapExactIn(router, key, zeroForOne, specified)
+            : _swapExactOut(router, key, zeroForOne, specified);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        (uint256 inAmount, uint256 outAmount) = exactInput ? (specified, other) : (other, specified);
+        assertGt(inAmount, 0, "not vacuous");
+        assertGt(outAmount, 0, "not vacuous");
+
+        int128 inSigned = int128(int256(inAmount));
+        int128 outSigned = -int128(int256(outAmount));
+        _assertOneHookSwap(logs, address(router), zeroForOne ? inSigned : outSigned, zeroForOne ? outSigned : inSigned);
+    }
+
+    /// @dev The one `HookSwap` the hook emitted: the pool and the sender named, the two legs as given in
+    /// currency order, and no hook LP fee.
+    function _assertOneHookSwap(Vm.Log[] memory logs, address sender, int128 amount0, int128 amount1) internal view {
+        bytes32 topic = keccak256("HookSwap(bytes32,address,int128,int128,uint128,uint128)");
+        uint256 found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(hook) || logs[i].topics[0] != topic) continue;
+            found++;
+            assertEq(logs[i].topics[1], PoolId.unwrap(id), "the pool is named");
+            assertEq(address(uint160(uint256(logs[i].topics[2]))), sender, "the swapper is named");
+            (int128 got0, int128 got1, uint128 fee0, uint128 fee1) =
+                abi.decode(logs[i].data, (int128, int128, uint128, uint128));
+            assertEq(got0, amount0, "leg 0");
+            assertEq(got1, amount1, "leg 1");
+            assertEq(fee0, 0, "no hook LP fee");
+            assertEq(fee1, 0, "no hook LP fee");
+        }
+        assertEq(found, 1, "exactly one HookSwap from the ssAMM hook");
     }
 
     /// @dev The two directions read one curve, so buying back exactly what an exact-input

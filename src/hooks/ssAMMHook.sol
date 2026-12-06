@@ -3,10 +3,12 @@ pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {BalanceDelta, BalanceDeltaLibrary, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolId} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -546,7 +548,61 @@ contract ssAMMHook is BaseCustomCurve {
         revert NoUnlock();
     }
 
-    /// @dev Prices one swap against this pool's own reserves; the base pays it from them and returns a
+    /// @dev BaseCustomCurve's swap settlement, with HookSwap signed as IHookEvents defines it: the input leg
+    /// positive, the output leg negative, ordered by currency. The base reports both legs positive, so a
+    /// reader of the event cannot tell the direction. The accounting is the base's: the hook takes the input
+    /// and settles the output against its claims, and the delta replaces v4's pricing.
+    function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
+        internal
+        override
+        returns (bytes4, BeforeSwapDelta returnDelta, uint24)
+    {
+        bool exactInput = params.amountSpecified < 0;
+        uint256 unspecifiedAmount = _getUnspecifiedAmount(params);
+        uint256 swapFeeAmount = _getSwapFeeAmount(params, unspecifiedAmount);
+
+        // The specified leg is the input on exact-in and the output on exact-out.
+        (uint256 inAmount, uint256 outAmount) = exactInput
+            ? (SignedMath.abs(params.amountSpecified), unspecifiedAmount)
+            : (unspecifiedAmount, SignedMath.abs(params.amountSpecified));
+        {
+            (V4Currency input, V4Currency output) =
+                params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+            input.take(poolManager, address(this), inAmount, true);
+            output.settle(poolManager, address(this), outAmount, true);
+        }
+
+        returnDelta = exactInput
+            ? toBeforeSwapDelta(inAmount.toInt128(), -outAmount.toInt128())
+            : toBeforeSwapDelta(-outAmount.toInt128(), inAmount.toInt128());
+        _emitHookSwap(sender, key, params.zeroForOne, inAmount, outAmount, swapFeeAmount);
+
+        return (this.beforeSwap.selector, returnDelta, 0);
+    }
+
+    /// @dev The fee is charged in the input currency.
+    function _emitHookSwap(
+        address sender,
+        PoolKey calldata key,
+        bool zeroForOne,
+        uint256 inAmount,
+        uint256 outAmount,
+        uint256 swapFeeAmount
+    ) private {
+        (int128 amount0, int128 amount1) = zeroForOne
+            ? (inAmount.toInt128(), -outAmount.toInt128())
+            : (-outAmount.toInt128(), inAmount.toInt128());
+        emit HookSwap(
+            PoolId.unwrap(key.toId()),
+            sender,
+            amount0,
+            amount1,
+            zeroForOne ? swapFeeAmount.toUint128() : 0,
+            zeroForOne ? 0 : swapFeeAmount.toUint128()
+        );
+    }
+
+    /// @dev Prices one swap against this pool's own reserves; _beforeSwap pays it from them and returns a
     /// delta that replaces v4's pricing, since the pool has no tick liquidity. Returns the unspecified leg:
     /// the output on an exact-input swap, the input on an exact-output one. There is no swap fee.
     /// @dev Refuses first, before anything is priced or written, with ssAMM__ProtocolPaused or
