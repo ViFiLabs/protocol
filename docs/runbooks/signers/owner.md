@@ -83,7 +83,7 @@ The call is `grantRole(roleId, account, executionDelay)`. Check each argument:
 - **`roleId`:** `1` for a Curator, `2` for an Allocator. Nothing else.
 - **`account`:** the new Safe. Before signing, open it in Safe{Wallet} and check its signers and threshold against what the team agreed. An address that is not that Safe gets the role's full powers.
 - **`executionDelay`:** seconds the holder must wait between scheduling and executing.
-  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: not set yet). **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
+  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: not set yet). `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`), so the agreed mainnet delay must be at most 3 days. **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
   - **Allocator:** `0`. The Allocator acts at once by design.
 
 The new holder can act only after the role's grant delay (Base Sepolia: 0). A grant delay above 0 takes effect five days after `VifiGovernance` is deployed, and every grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
@@ -113,8 +113,9 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 | Performance | share-price gains above the high-water mark | 2000 (20%) |
 
 - All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` → **Read Contract** → `fees`. It returns entry, exit, management and performance, in that order.
-- Entry and exit together must be at least 50 bps. A lower sum reverts with `Vault__DepthFeeFloor`. Management and performance can be 0.
+- Entry and exit must each be at least 25 bps. A lower entry fee reverts with `Vault__EntryFeeBelowDepthFloor` and a lower exit fee with `Vault__ExitFeeBelowDepthFloor`. Management and performance can be 0.
 - A value above its cap reverts with `FeeAboveCap`.
+- It reverts with `ProtocolPaused` while a global pause stands. A pause on one currency does not stop it. Queue it again after the pause ends.
 - Fees earned before the change are charged at the old rates. The new rates apply from the block that executes it.
 - Turning the performance fee on starts it from the higher of the high-water mark and the marked share price.
 - With shares outstanding, the call marks venue yield first. It reverts with `Vault__LossNotMarked` while a venue loss waits to be marked: ask a proposer to run `realizeForLoss` on `VifiKeeper` first. Anyone can call it. The call also reverts if the gas left is too low for every venue read of the mark. After that revert, the executing signer sends it again with more gas.
@@ -127,9 +128,9 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 
 - **`to`:** who receives the USDC, normally the Owner Safe itself. It cannot be the zero address. **Stop if it is any other address** and the request does not explain why.
 - **`amount`:** in USDC with 6 decimals (`1000000` = 1 USDC). It can be at most the fees booked so far: read `MetaVifi` → **Read Contract** → `tU`. A larger amount reverts with `FeeExceedsPurse`.
-- It fails during a global pause.
+- It runs during a pause, global or one currency's. The pause does not stop it.
 - It waits behind the USDC reserved for fulfilled redemptions. While a reservation stands, the call reverts with `Core__ManagerFeeWaitsForReservation` if the float cannot cover it in full.
-- If the USDC sits in a yield venue, the venue may keep a little when it pays out. The float bears that, not the fee.
+- If the USDC sits in a yield venue, the venue may keep a little when it pays out. The Vault bears that, not the fee: the float first, then the Vault's per-currency books. If those cannot bear it, the call reverts with `FrictionExceedsFloat`. Collect a smaller amount, up to the core's own USDC balance (`ViFiLens` → **Read Contract** → `idleUSDC`), which pulls nothing from a venue, and collect the rest later.
 
 **Confirm:** a `ManagerFeeCollected` event (its third value is the venue's friction), `tU` lower by `amount`, and the USDC in `to`.
 

@@ -845,4 +845,59 @@ contract FeesTest is RouteTest {
             "navL moved by the Q_U share of both legs and by no part of the B_U share"
         );
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 the shipped fee, both legs                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The launch fee rate of every currency file, 20 bps in WAD.
+    uint256 internal constant LAUNCH_GAMMA = 0.002e18;
+
+    /// @notice An expansion and a contraction of the same FT, on a currency registered at the `gamma` and
+    /// `alpha_bps` a shipped currency file carries, hand back less USDC than went in, by at least the two fees.
+    /// @dev THE BOUND. The entry fee is `ceil(usdcIn * gamma / 1e18)` on the gross input (`MintLib.mint`) and the
+    /// exit fee `ceil(redeemed * gamma / 1e18)` on the redeemed dollars, with `usdcOut = redeemed - exitFee`
+    /// (`VARQLib._bookExit`). The user pays `usdcIn - usdcOut = (usdcIn - redeemed) + exitFee`. With no rate change
+    /// between the two legs, `redeemed` does not exceed the net `usdcIn - entryFee` that the entry escrowed, so the
+    /// cost is at least `entryFee + exitFee`. The vpAMM's own path adds to that and is not asserted here. A rate
+    /// change between the legs moves the exit price, so this is not a bound on every round trip.
+    /// @dev The currency is the suite's NGN with only `gamma` and `alpha_bps` taken from the file, so each file
+    /// is one arm from one snapshot.
+    /// @dev Production change this catches: a file back at `gamma = 0` or off by one wei fails the rate line and
+    /// the 20 USDC entry fee; a fee charged on one leg only fails the `exitFee` and bucket lines.
+    function test_fees_shippedConfigsChargeBothLegsOfARoundTrip() public {
+        string[4] memory files =
+            ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
+        address payee = makeAddr("payee");
+        for (uint256 i = 0; i < files.length; i++) {
+            uint256 snap = vm.snapshotState();
+            string memory toml = vm.readFile(files[i]);
+            uint256 gamma = vm.parseUint(vm.parseTomlString(toml, ".currency.fee.gamma"));
+            uint256 alphaBps = vm.parseTomlUint(toml, ".currency.fee.alpha_bps");
+            assertEq(gamma, LAUNCH_GAMMA, files[i]);
+            assertEq(alphaBps, 10_000, files[i]);
+
+            bytes32 id = _createFeeNgn("NGN", gamma, alphaBps);
+            uint256 paid = IERC20(Addresses.USDC).balanceOf(payee);
+            ExitArm memory arm = _runExit(id, FEE_IN);
+
+            uint256 entryFee = _expectedFee(FEE_IN, gamma);
+            uint256 redeemed = arm.rBurned / 1e12; // floored to 6dp, as the exit redeems it
+            uint256 exitFee = Math.mulDiv(redeemed, gamma, 1e18, Math.Rounding.Ceil);
+            emit log_named_uint("round-trip cost             ", FEE_IN - arm.usdcOut);
+            emit log_named_uint("entry fee + exit fee        ", entryFee + exitFee);
+
+            assertEq(entryFee, 20e6, "20 bps of 10,000 USDC");
+            assertGt(exitFee, 0, "the exit was fee-bearing");
+            assertEq(arm.usdcOut, redeemed - exitFee, "the user was paid the redeemed dollars net of the exit fee");
+            assertEq(IERC20(Addresses.USDC).balanceOf(payee) - paid, arm.usdcOut, "and received exactly that");
+            assertLt(arm.usdcOut, FEE_IN, "the round trip returned less USDC than it took in");
+            assertGe(FEE_IN - arm.usdcOut, entryFee + exitFee, "by at least both fees");
+
+            DataTypes.Currency memory c = meta.currency(id);
+            assertEq(c.qU + c.bU, entryFee + exitFee, "both legs booked their fee");
+            assertEq(c.bU, 0, "the whole fee is the vault's, so the Guarantors' rent is zero");
+            vm.revertToState(snap);
+        }
+    }
 }

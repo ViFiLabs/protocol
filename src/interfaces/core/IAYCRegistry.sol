@@ -7,6 +7,16 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 uint256 constant AYC_KEEP_EXPOSURE_CAP = type(uint256).max;
 // The value of a gas cap in stepAdapterCap that leaves that gas cap as it is.
 uint256 constant AYC_KEEP_GAS_CAP = 0;
+// The longest execution delay a Curator grant may carry.
+uint32 constant MAX_CURATOR_DELAY = 3 days;
+// A write-down is admitted this long before a venue's freeze window ends, while the price doors stay shut until
+// it ends. An operation scheduled to become valid when the write-down is admitted stays executable for the
+// governance execution window. With the one-day window the deployment config sets, that is until the doors
+// reopen; a shorter window ends before they do and a longer one after.
+uint256 constant WRITE_DOWN_LEAD = 1 days;
+// The shortest freeze window a listing admits, and the lowest pause ceiling the core deploys with. A write-down
+// scheduled when the silence is stamped is valid when it is admitted, at any Curator delay the grant allows.
+uint256 constant MIN_FREEZE_WINDOW = MAX_CURATOR_DELAY + WRITE_DOWN_LEAD;
 
 /// @notice Interface for the core's registry of AYC venues
 interface IAYCRegistry {
@@ -39,6 +49,29 @@ interface IAYCRegistry {
     /// @param adapter The venue's adapter
     /// @param principal The adapter's principal left behind, in USDC 6 dp
     event AdapterRetired(address indexed adapter, uint256 principal);
+
+    /// @notice Emitted when the Curator removes a silent venue that holds no watermark without calling it
+    /// @dev Follows AdapterDelisted in the same call. Whatever the adapter holds stays in it, nothing counts it, and
+    /// the adapter can never be listed again
+    /// @param adapter The venue's adapter
+    /// @param writtenOff The venue's outstanding written-down amount, kept for its recovery, in USDC 6 dp
+    event AdapterForceDelisted(address indexed adapter, uint256 writtenOff);
+
+    /// @notice Emitted when the Curator redeems what a retired venue's adapter still holds
+    /// @param adapter The venue's adapter
+    /// @param redeemed The USDC the core received, in USDC 6 dp
+    /// @param claimed The part of it claimed against the venue's written-off amount, which joins the pending gain
+    /// for the next mark, in USDC 6 dp
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 claimed);
+
+    /// @notice Emitted when the Curator writes a silent venue down
+    /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
+    /// did not absorb: it went to the Vault's claim, and what the claim could not take went to forced realization
+    /// @param adapter The venue's adapter
+    /// @param w The venue's new watermark, the Curator's estimate of its value, in USDC 6 dp
+    /// @param lossBooked The fall booked as a loss, in USDC 6 dp
+    /// @param evidence A hash of the off-chain basis for w
+    event AdapterWrittenDown(address indexed adapter, uint256 w, uint256 lossBooked, bytes32 evidence);
 
     /// @notice Emitted when a venue's principal cap is stepped
     /// @param adapter The venue's adapter
@@ -90,7 +123,7 @@ interface IAYCRegistry {
     /// that delistAdapter retired with a basis left in it is never listed again
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
-    /// seconds (1 day to 30 days), freeze window, in seconds (0 to the pause maximum), read gas cap
+    /// seconds (1 day to 30 days), freeze window, in seconds (4 days to the pause maximum), read gas cap
     /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
@@ -134,9 +167,56 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     function delistAdapter(address venue) external;
 
+    /// @notice Writes a silent venue down to the Curator's estimate of its value and books the fall as a loss
+    /// @dev Keeper only: the Curator calls VifiKeeper.writeDown, which runs it in a fresh lock, so it waits the
+    /// Curator delay and the Guardian can cancel it. Reverts unless the venue is listed, w is below its
+    /// watermark, a mark has seen it silent and one day or less of its freeze window is left, and its read is not
+    /// trusted when the call runs. The price doors stay shut until the window ends, so a call scheduled to become
+    /// valid when it is admitted lands before they reopen. The fall goes against unrecognized gain first, which books nothing, then against the
+    /// Vault's claim in the order a mark's loss takes it. A loss past the Vault's claim escalates into forced
+    /// realization in the same call. The watermark becomes w, even when unrecognized gain covered the whole fall,
+    /// and the fall adds to the venue's written-down amount. The venue stays listed and open and its silence stays
+    /// stamped. No token moves: whatever the venue holds stays in it
+    /// @dev w is a judgment the core cannot check. A value too high keeps value that may not exist in the NAV, and
+    /// nothing on chain corrects it. A value too low comes back as a gain at a later mark. When the venue's
+    /// watermark sits above its last trusted read, write it down to at most that read, or a later loss on another
+    /// venue can be netted against value that is gone. When unsure, choose the lower value
+    /// @param venue The venue's adapter
+    /// @param w The venue's value, in USDC 6 dp, from zero to its watermark
+    /// @param evidence A hash of the off-chain basis for w, emitted and not checked
+    function writeDown(address venue, uint256 w, bytes32 evidence) external;
+
+    /// @notice Removes a silent venue whose watermark is zero, with no call to the venue
+    /// @dev Governance only, through the Curator. Reads the core's own storage and nothing else, so a venue that
+    /// reverts, burns its gas or has no code cannot block its removal. Reverts unless the venue is listed, a mark
+    /// has seen it silent, its freeze window has ended since, and its watermark is zero. A venue is written down
+    /// to zero first. The watermark is zero, so no value the core still counts is left behind.
+    /// The venue's row, its silence stamp and its written-down amount are cleared and the amount is kept as the
+    /// venue's written-off amount. The adapter can never be listed again, so a replacement venue comes in as a
+    /// new adapter address. Whatever the adapter holds stays in it, and recoverRetiredVenue is the only way to
+    /// redeem it
+    /// @param venue The venue's adapter
+    function forceDelistAdapter(address venue) external;
+
+    /// @notice Redeems what a retired or force-delisted venue's adapter still holds, and books back what it owed
+    /// @dev Governance only, through the Curator, so it waits the Curator delay and the Guardian can cancel it. This
+    /// is the only way back for a retired venue, and it never goes through listAdapter. It reads the adapter's
+    /// value, redeems it to the core, and then sweeps what is left once the adapter's principal is zero. What the
+    /// core received is idle USDC. Of it, at most the venue's written-off amount is claimed. The claim joins the
+    /// pending gain and books at the next mark, against the slack that mark finds, as a gain paid out by a venue
+    /// does, so nothing is credited by this call. The written-off amount falls by the whole claim. A second call,
+    /// or value sent to the adapter since, claims nothing more once the written-off amount is spent, and the USDC it
+    /// brings stays idle. Reverts for an address that is not retired. Reverts
+    /// when the adapter refuses the redemption, so it can be tried again later. A venue whose value reads zero
+    /// while it keeps a principal pays nothing
+    /// @param venue The retired venue's adapter
+    /// @return redeemed The USDC the core received, in USDC 6 dp
+    /// @return claimed The part claimed against the written-off amount and added to the pending gain, in USDC 6 dp
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 claimed);
+
     /// @notice Deposits idle USDC into a listed venue
-    /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap, while the
-    /// core is paused, or while the venue is silent. The cap is checked against the principal deposited,
+    /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the
+    /// venue is silent. The Guardian pause does not stop it. The cap is checked against the principal deposited,
     /// never the venue's valuation, so a donation to the venue cannot loosen it. The first deposit into
     /// each additional rounding venue carves one raw USDC unit from the unreserved float as a buffer.
     /// Reverts when the deposit would leave idle USDC below floatBufferFloor. That floor binds idle USDC,
@@ -151,6 +231,31 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @return params The admission row; zero if not listed
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
+
+    /// @notice Returns how much of a venue's write-downs a later gain has not yet booked back
+    /// @dev A mark that reads the venue trusted and books a gain for it lowers this amount by what it booked, so a
+    /// recovery books back at once. A write-down adds to it, and a venue that leaves the registry takes it along
+    /// as its written-off amount
+    /// @param venue The venue's adapter
+    /// @return amount The outstanding written-down amount, in USDC 6 dp; zero if none
+    function writtenDown(address venue) external view returns (uint256 amount);
+
+    /// @notice Returns how much a retired or force-delisted venue still owes back
+    /// @dev Set once when the venue leaves the registry. Zero for a venue that left by the ordinary rule
+    /// @param venue The venue's adapter
+    /// @return amount The amount a recovery can still book back, in USDC 6 dp
+    function writtenOff(address venue) external view returns (uint256 amount);
+
+    /// @notice Returns when a venue's current silence was first found, which starts its freeze window
+    /// @dev A mark that finds the venue unreadable or stale sets it, and later marks that find the venue still
+    /// silent keep it. A mark or a deployIdle that reads the venue trusted clears it, and so does the venue
+    /// leaving the registry. The freeze window ends at this time plus the venue's freeze window, and a
+    /// write-down is admitted one day before that. A venue that goes silent a second time while a stale stamp
+    /// is still set gets no new freeze window, so a stamp older than the venue's freeze window on an
+    /// unreadable venue is a signal to act on
+    /// @param venue The venue's adapter
+    /// @return since The time of the stamp, in unix seconds; zero if no silence is stamped
+    function silentSince(address venue) external view returns (uint256 since);
 
     /// @notice Returns the number of listed venues
     /// @return count The number of venues
@@ -172,8 +277,9 @@ interface IAYCRegistry {
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 
-    /// @notice Returns the venue gain already paid out as USDC that no mark has booked
+    /// @notice Returns the venue gain already paid out as USDC, and the claims of retired venues' recoveries, that no
+    /// mark has booked
     /// @dev The next mark books at most this amount, and credits it only to live currencies
-    /// @return gain The paid-out gain waiting for the next mark, in USDC 6 dp
+    /// @return gain The paid-out gain and recovery claims waiting for the next mark, in USDC 6 dp
     function pendingGain() external view returns (uint256 gain);
 }

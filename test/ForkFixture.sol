@@ -714,7 +714,7 @@ abstract contract ForkFixture is Test {
 
 /// @notice A stand-in core for hook fixtures that have no core at all. It answers the question
 /// `ssAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no fee history has an
-/// accumulator of zero. It takes the hook's theta sync after a swap and does nothing, because a
+/// accumulator of zero, and a core with no Guardian is never paused. It takes the hook's theta sync after a swap and does nothing, because a
 /// hook with no core has no breach clock. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
 /// and calls the hook from inside it, as `MetaVifi` does inside VifiKeeper's lock, bubbling any
 /// revert unchanged.
@@ -728,6 +728,15 @@ contract HookCoreStub is IUnlockCallback {
     }
 
     function rentIndex(bytes32) external pure returns (uint256) {
+        return 0;
+    }
+
+    /// @dev The pause deadlines the hook reads before a swap or a deposit. A stand-in core is never paused.
+    function pausedUntil() external pure returns (uint256) {
+        return 0;
+    }
+
+    function pausedUntilOf(bytes32) external pure returns (uint256) {
         return 0;
     }
 

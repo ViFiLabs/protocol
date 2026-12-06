@@ -39,6 +39,8 @@ abstract contract AYCMarkPathBase is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216;
     // The 21,000 a transaction costs and the calldata of the largest call here, at most 16 gas a byte
     uint256 internal constant TX_EXTRA = 21_000 + 400 * 16;
+    // The shortest freeze window a listing admits: the Curator longest delay plus the write-down lead.
+    uint256 internal constant FREEZE_FLOOR = 4 days;
     uint256 internal constant FLOAT = 400_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -118,9 +120,10 @@ abstract contract AYCMarkPathBase is ForkFixture {
         IERC20(Addresses.USDC).approve(address(vault), type(uint256).max);
         for (uint256 i = 0; i < _venueCount(); i++) {
             GasScriptedVenue v = new GasScriptedVenue(address(meta), Addresses.USDC);
-            // No freeze window, so a venue that falls silent does not close the vault
             _listAboveTheRamp(
-                meta, address(v), DataTypes.AdmissionParams(EACH, 2_000, 21 days, 0, _readCap(i), _writeCap(i))
+                meta,
+                address(v),
+                DataTypes.AdmissionParams(EACH, 2_000, 21 days, FREEZE_FLOOR, _readCap(i), _writeCap(i))
             );
             meta.deployIdle(address(v), EACH);
             venues.push(v);
@@ -150,7 +153,9 @@ abstract contract AYCMarkPathBase is ForkFixture {
         vm.etch(where, runtime);
     }
 
-    /// @dev Every read of every venue costs its venue's whole read cap, three capped calls a read
+    /// @dev Every read of every venue costs its venue's whole read cap, three capped calls a read. A venue whose
+    /// price time fails is silent, and a silent venue closes the vault's price doors until its freeze window has
+    /// run from the first mark that saw it, so one mark stamps the silence and the window then passes
     function _fullCaps() internal {
         for (uint256 i = 0; i < venues.length; i++) {
             uint256 cap = meta.admissionParams(address(venues[i])).readGas;
@@ -158,6 +163,8 @@ abstract contract AYCMarkPathBase is ForkFixture {
             venues[i].script(IBaseAYCAdapter.priceUpdatedAt.selector, GasScriptedVenue.Mode.Burn, 0);
             venues[i].script(IBaseAYCAdapter.principal.selector, GasScriptedVenue.Mode.Spend, cap - 20_000);
         }
+        keeper.markYield();
+        vm.warp(block.timestamp + FREEZE_FLOOR);
     }
 
     /// @dev The call through `frames` relay contracts in front of target, started with gas g

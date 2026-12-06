@@ -434,10 +434,17 @@ contract ManagerPurseTest is ForkFixture {
         metaVifi.collectManagerFee(lp, 1e6);
     }
 
-    /// @dev A USDC outflow, so the Guardian's stop holds it.
-    function test_collectManagerFee_refusesWhilePaused() public {
+    /// @dev Only the Owner can collect, so the Guardian's pause does not hold it: the purse is collectable under a
+    /// global pause, and the vault's own entries carry the stop on what users do.
+    /// @dev Killed by: the global pause gate put back on `collectManagerFee`.
+    function test_collectManagerFee_runsWhilePaused() public {
         metaVifi.pause(true, bytes32(0), 1 days);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
+        assertTrue(_isPausedGlobal(metaVifi), "not vacuous: the protocol is stopped");
+
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
         metaVifi.collectManagerFee(address(this), 1e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1e6, "the Owner was paid inside the pause");
+        assertEq(metaVifi.tU(), 100e6 - 1e6, "and the purse fell by it");
     }
 }

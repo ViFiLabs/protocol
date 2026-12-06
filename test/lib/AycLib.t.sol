@@ -19,6 +19,9 @@ contract AycLibTest is Test {
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
+    // The error is written as a signature, so that the suite compiles against the code before it.
+    bytes4 internal constant FREEZE_WINDOW_BELOW_FLOOR =
+        bytes4(keccak256("AYC__FreezeWindowBelowFloor(uint256,uint256)"));
 
     function setUp() public {
         asset = new AdapterAssetMock();
@@ -117,7 +120,9 @@ contract AycLibTest is Test {
     }
 
     function test_listAdapter_acceptsMaxAgeBounds() public {
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 1 days, 0, TEST_READ_GAS, TEST_WRITE_GAS));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 500, 1 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
         core.listAdapter(
             address(second), DataTypes.AdmissionParams(CAP, 500, 30 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
@@ -125,16 +130,39 @@ contract AycLibTest is Test {
         assertEq(core.admissionParams(address(second)).maxAge, 30 days);
     }
 
+    /// @dev The freeze window runs from the Curator's longest delay plus the write-down lead (4 days) to the pause
+    /// maximum, both ends inclusive
+    function test_listAdapter_refusesAFreezeWindowOutsideItsRange() public {
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, 0, 4 days));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, 4 days - 1, 4 days));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 4 days - 1, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days + 1, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        core.listAdapter(
+            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 4 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        core.listAdapter(
+            address(second), DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        assertEq(core.admissionParams(address(first)).freezeWindow, 4 days);
+        assertEq(core.admissionParams(address(second)).freezeWindow, 7 days);
+    }
+
     function test_listAdapter_refusesMaxAgeOutsideRange() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 0));
-        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0, 0, TEST_READ_GAS, TEST_WRITE_GAS));
+        core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 0, 7 days, TEST_READ_GAS, TEST_WRITE_GAS));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 1 days - 1));
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1, 0, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first), DataTypes.AdmissionParams(CAP, 500, 1 days - 1, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__MaxAgeOutOfRange.selector, 30 days + 1));
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1, 0, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first), DataTypes.AdmissionParams(CAP, 500, 30 days + 1, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 

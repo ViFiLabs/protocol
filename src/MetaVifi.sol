@@ -42,7 +42,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
@@ -398,7 +398,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// and is charged against the defend cap
     /// @dev A Curator's spend never counts against the cap. A scheduled call arrives from VifiGovernance, which
     /// is not a Curator, so it is capped and charged like a direct Allocator call. Runs after notTerminated
-    /// and whenNotPaused
     modifier onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) {
         _onlyAllocatorWithinCapOrCurator(id, amount);
         _;
@@ -423,41 +422,29 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Admits only a terminated currency: its claims settle at the rate locked at termination
-    /// @dev No pause gate: a pause stops the protocol's own movement of dollars, not a holder's settled claim.
-    /// Resolves the entry first, so an unknown id reverts UnknownCurrency
+    /// @dev Resolves the entry first, so an unknown id reverts UnknownCurrency
     modifier whenTerminated(bytes32 id) {
         if (!_currency(id).terminated) revert NotTerminated(id);
         _;
     }
 
-    /// @notice Refuses a function while the protocol or this currency is paused
-    /// @dev Runs after notTerminated and before the caller gate. markYield, realizeForLoss, convertExcessHeadroom
-    /// and declareTermination carry no pause gate, so a pause cannot stop a wind-down. Holders' token transfers
-    /// are never paused
+    /// @notice Refuses a user door while the protocol or this currency is paused
+    /// @dev Runs after the door's termination check where it has one (notTerminated, or whenTerminated on
+    /// claimFiat; claimRent has none). A door only a role or a core contract can call carries no pause gate, and
+    /// neither do markYield, realizeForLoss, convertExcessHeadroom and declareTermination, so a pause cannot stop
+    /// a wind-down. Holders' token transfers are never paused
     modifier whenNotPaused(bytes32 id) {
         _whenNotPaused(id);
         _;
     }
 
-    /// @notice Refuses a function while the whole protocol is paused, for functions that name no currency
-    /// @dev A separate modifier rather than whenNotPaused(bytes32(0)), which would spend a cold read on an
-    /// always-empty slot
-    modifier whenNotPausedGlobally() {
-        _whenNotPausedGlobally();
-        _;
-    }
-
-    /// @dev Checks the protocol-wide pause first, then the currency's
+    /// @dev Checks the protocol-wide pause first, then the currency's. Exclusive at the deadline: pausedUntil is
+    /// the first live instant, so pause(..., 0) releases at once
     function _whenNotPaused(bytes32 id) internal view {
-        _whenNotPausedGlobally();
-        uint256 until = pausedUntilOf[id];
-        if (block.timestamp < until) revert CurrencyPaused(id, until);
-    }
-
-    /// @dev Exclusive at the deadline: pausedUntil is the first live instant, so pause(..., 0) releases at once
-    function _whenNotPausedGlobally() internal view {
         uint256 until = pausedUntil;
         if (block.timestamp < until) revert ProtocolPaused(until);
+        until = pausedUntilOf[id];
+        if (block.timestamp < until) revert CurrencyPaused(id, until);
     }
 
     /// @notice Refuses expansion and contraction unless the caller already holds a v4 lock
@@ -503,6 +490,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
+        // A venue's freeze window is at most the pause ceiling and at least MIN_FREEZE_WINDOW, so a lower
+        // ceiling would refuse every listing.
+        if (pauseMax_ < MIN_FREEZE_WINDOW) revert Errors.AYC__PauseMaxBelowFreezeFloor(pauseMax_, MIN_FREEZE_WINDOW);
         if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);
@@ -621,8 +611,37 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    /// @dev Keeper only, as markYield: a loss past the vault's claim escalates into the raise, which unwinds depth
+    /// and so needs the keeper's lock. The float moves as in _markLedger
+    function writeDown(address venue, uint256 w, bytes32 evidence) external nonReentrant onlyKeeper {
+        uint256 reserved = aResU;
+        (uint256 free, uint256 shortfall) = WaterfallLib.writeDown(
+            currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, w, evidence
+        );
+        aU = free + reserved;
+        // A revert here would throw the absorption away and leave the loss unbooked.
+        if (shortfall != 0) _raise();
+    }
+
+    /// @inheritdoc IAYCRegistry
     function delistAdapter(address venue) external onlyGovernance {
         AycLib.delistAdapter(ayc, aycMarked, venue);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function forceDelistAdapter(address venue) external onlyGovernance {
+        AycLib.forceDelistAdapter(ayc, aycMarked, venue);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    /// @dev Books nothing: the claim joins the pending gain and the next mark books it, never to the float
+    function recoverRetiredVenue(address venue)
+        external
+        onlyGovernance
+        nonReentrant
+        returns (uint256 redeemed, uint256 claimed)
+    {
+        (redeemed, claimed) = AycLib.redeemRetired(ayc, venue);
     }
 
     /// @inheritdoc IVARQ
@@ -666,19 +685,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc ICustodian
-    function putFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
+    function putFloat(uint256 amount) external nonReentrant onlyVault {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
     /// @inheritdoc ICustodian
-    function drawFloat(uint256 amount)
-        external
-        nonReentrant
-        onlyVault
-        whenNotPausedGlobally
-        returns (uint256 delivered)
-    {
+    function drawFloat(uint256 amount) external nonReentrant onlyVault returns (uint256 delivered) {
         uint256 max = maxDraw();
         (uint256 residual,) = _impairmentResidual();
         uint256 tolerated = amount > max && residual <= AYC_ROUNDING_DUST && amount <= aU ? amount - max : 0;
@@ -709,7 +722,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IManagerFees
-    function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
+    function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance {
         if (to == address(0)) revert ZeroRecipient();
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
         // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable venue
@@ -741,12 +754,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAirlock
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
     }
 
     /// @inheritdoc IAirlock
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
@@ -755,7 +768,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         nonReentrant
         notTerminated(id)
-        whenNotPaused(id)
         onlyKeeper
         returns (uint256 rPooled, uint256 fPooled)
     {
@@ -778,7 +790,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         nonReentrant
         notTerminated(id)
-        whenNotPaused(id)
         onlyKeeper
         returns (uint256 rExercised, uint256 usdcToHub)
     {
@@ -820,7 +831,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function deployHubToHeadroom(bytes32 id, uint256 d)
         external
         notTerminated(id)
-        whenNotPaused(id)
         onlyAllocatorWithinCapOrCurator(id, d)
     {
         AirlockLib.deployHubToHeadroom(_currency(id), d);
@@ -882,9 +892,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    function deployIdle(address venue, uint256 amount) external nonReentrant whenNotPausedGlobally onlyGovernance {
+    function deployIdle(address venue, uint256 amount) external nonReentrant onlyGovernance {
         // The free float bears deposit rounding and the first-use buffer for a new valuation source.
-        _bookFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount, floatBufferFloor()));
+        _bookDeployFriction(AycLib.deployIdle(ayc, aycMarked, usdc, venue, amount, floatBufferFloor()));
     }
 
     /// @inheritdoc IRegistry
@@ -892,7 +902,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function registerCurrency(bytes32 id, DataTypes.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external
         onlyFactory
-        whenNotPausedGlobally
     {
         // The inverse of _currency(id): re-registering would orphan the first entry's pools and list
         // id twice in currencyIds, which navL() would then double-count.
@@ -945,10 +954,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         nonReentrant
         whenTerminated(id)
+        whenNotPaused(id)
         returns (uint256 usdcOut)
     {
         usdcOut = TerminationLib.claimFiat(currencies, currencyIds, ayc, aycMarked, _coreContext(), id, fiatAmount);
-        // The dollars may sit at the AYC venue, so top up from it as drawFloat does; the float bears
+        // The dollars may sit at the AYC venue, so top up from it as drawFloat does; the Vault bears
         // the friction.
         _bookFriction(_makeDeliverable(usdcOut));
         usdc.safeTransfer(msg.sender, usdcOut);
@@ -1065,11 +1075,25 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         CoreLib.assertLocations(c);
     }
 
-    /// @dev Books a venue's rounding or its first-use buffer against the unreserved float. Reverts
-    /// rather than reach past a reservation or a currency's escrow. drawFloat
-    /// does not use it: it withholds the shortfall from its payout instead. A buffer charge leaves
-    /// its raw USDC as unbooked backing
+    /// @dev Books a payout's venue rounding against the Vault: the unreserved float first, then each live
+    /// currency's hub, vault fee book and headroom in the mark's stage order. Reverts when those cannot cover it,
+    /// since the reservation, the rent, the holders' claims and the purse never pay. drawFloat does not use it:
+    /// it withholds the shortfall from its payout instead
     function _bookFriction(uint256 friction) internal {
+        if (friction == 0) return;
+        uint256 free = _freeFloat();
+        uint256 fromFloat = friction < free ? friction : free;
+        aU -= fromFloat;
+        uint256 rest = friction - fromFloat;
+        if (rest != 0 && WaterfallLib.absorbFriction(currencies, currencyIds, rest) != 0) {
+            revert FrictionExceedsFloat(friction, free);
+        }
+    }
+
+    /// @dev Books a deposit's venue rounding or its first-use buffer against the unreserved float alone. A
+    /// deployment is optional, so it refuses rather than spend a currency's books. A buffer charge leaves its raw
+    /// USDC as unbooked backing
+    function _bookDeployFriction(uint256 friction) internal {
         if (friction == 0) return;
         uint256 free = _freeFloat();
         if (friction > free) revert FrictionExceedsFloat(friction, free);
@@ -1253,6 +1277,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return ayc.params[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function writtenDown(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenDown[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function writtenOff(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenOff[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function silentSince(address venue) external view returns (uint256) {
+        return ayc.silentSince[venue];
     }
 
     /// @inheritdoc IAYCRegistry

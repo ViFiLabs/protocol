@@ -7,6 +7,8 @@ uint256 constant DEPTH_NAV_CAP_BPS = 10;
 uint256 constant DEPTH_EXIT_CAP_BPS = 25;
 // The vault's entry plus exit fee floor as a multiple of the NAV cap, so trading around depth calls loses money.
 uint256 constant DEPTH_FEE_FLOOR_MULTIPLE = 5;
+// The vault's entry fee and its exit fee each carry an equal share of that floor.
+uint256 constant DEPTH_FEE_FLOOR_LEGS = 2;
 
 /// @notice Interface for the core's liquidity in each currency's vpAMM: adding it, removing it, and measuring it
 interface IDepth {
@@ -24,8 +26,10 @@ interface IDepth {
     /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.
     /// What the pool does not take stays in the parked books. A call cannot move vault NAV by
     /// more than 10 bps, and both depth directions share a seven-day cooldown. An eligible,
-    /// unpriced redemption batch also holds both directions. Reverts above the hub balance,
-    /// or while id is paused or terminated
+    /// unpriced redemption batch also holds both directions until fulfillEpoch strikes it. A global pause
+    /// refuses fulfillEpoch, so the hold then lasts until the pause ends and the epoch is struck. Reverts
+    /// above the hub balance,
+    /// or while id is terminated. The Guardian pause does not stop it
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
     /// @return rPooled The redemption tokens added to the pool, WAD
@@ -36,10 +40,12 @@ interface IDepth {
     /// @dev Keeper only. Spends the parked books first and pulls from the vpAMM only for the rest, without
     /// moving the currency's price. Its NAV movement is capped at 10 bps of pre-call vault NAV,
     /// and the currency's full-exit redemption-token quote may fall by at most 25 bps;
-    /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch.
+    /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch. A global
+    /// pause refuses fulfillEpoch, so the wait then lasts until the pause ends and the epoch is struck.
     /// Forced loss realization uses a separate path and is exempt from this limit.
     /// Reverts if the pull would take the pool below
-    /// residualDepth, if the parked fiat cannot cover the exercise, or while id is paused or terminated.
+    /// residualDepth, if the parked fiat cannot cover the exercise, or while id is terminated. The Guardian
+    /// pause does not stop it.
     /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut
     /// @param id The currency
     /// @param rOut The redemption tokens to exercise, WAD

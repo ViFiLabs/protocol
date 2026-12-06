@@ -242,7 +242,8 @@ max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
 # ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.
 max_age = 2_592_000
-# How long a silent venue closes the vault's price doors, seconds, at most pause_max.
+# How long a silent venue closes the vault's price doors, seconds, at least 4 days (the Curator's longest
+# delay plus the one-day write-down lead) and at most pause_max.
 # A lending venue that reverts can hide bad debt, so this is the full window (7 days).
 # The window is fixed at listing and does not follow a later rise of the cap. The ramp can take
 # a venue from 0 to the ceiling while this value stays as listed, so set it for the venue's
@@ -394,14 +395,15 @@ grace_window_ceiling = 2592000
 [governance.todo]
 
 # The four vifiUSDC fee rows (canon's G-50; Definition 14 / Proposition 12), in basis
-# points. Every one of them ships at ZERO and that is a product choice rather than a
+# points. Management and performance ship at ZERO and that is a product choice rather than a
 # technical limit: the accrual path exists at deploy so a fee can be switched on later,
 # because both contracts are immutable and a core deployed without it could never book one.
 #
 # Each is bounded by a COMPILED CEILING in VifiUSDCStorage (the ratified G-48 caps: 1%
-# entry, 1% exit, 2%/yr management, 20% performance) and by deliberately NO compiled floor.
-# Zero has to stay a legal setting forever, so a fee can be switched off exactly as easily
-# as it was switched on; a floor would make "off" unreachable.
+# entry, 1% exit, 2%/yr management, 20% performance). Management and performance have
+# deliberately NO compiled floor: zero stays a legal setting for those two, so a fee can be
+# switched off exactly as easily as it was switched on. Entry and exit each have a floor,
+# half of the depth fee floor (see [vault_fees] below).
 #
 # All four book through one crossing, `accrueManagerFee`, into canon's manager purse `T_U`.
 # That is a RECLASSIFICATION and never a mint: `A_U` falls by what the purse gains, `M_U` is
@@ -423,7 +425,7 @@ grace_window_ceiling = 2592000
 # After deploy the fees are the OWNER's to change (canon G-50, D-I; #230); the deploy applies
 # this row as the Owner, before the role sweep.
 [vault_fees]
-# Entry plus exit must stay at or above 50 bps (five times the 10 bps depth NAV cap).
+# Entry and exit must each stay at or above 25 bps (half of five times the 10 bps depth NAV cap).
 entry_bps = 25
 exit_bps = 25
 management_bps = 0

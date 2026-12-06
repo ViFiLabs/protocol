@@ -70,13 +70,18 @@ interface ITerminator {
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake);
 
     /// @notice Burns fiatAmount of a terminated currency's FT and pays the caller in USDC
-    /// @dev Only after termination, at the rate locked at termination. A loss past the Vault's books, every
-    /// position and the Guarantors' rent is written off the holders' claims when the raise runs. Claims made
-    /// between two such write-offs are paid the same share of their value. Reverts while such a loss stands
+    /// @dev Only after termination, at the rate locked at termination. Reverts while the protocol or id is
+    /// paused: the claim waits for the pause to end, and the pause itself does not change it. A loss past the
+    /// Vault's books, every position and the Guarantors' rent is written off the holders' claims when the raise
+    /// runs. Claims made between two such write-offs are paid the same share of their value. Reverts while such a
+    /// loss stands
     /// that the raise has not written off yet: realizeForLoss writes it off once a close is due, and until then
     /// the claim waits for a later mark to place the loss or for the venue to recover. Before it reads the
     /// venues for that check, and before each venue it pays from when idle USDC does not cover the payment,
-    /// the call reverts as a whole if the gas left is below what that read or that venue's capped calls can use
+    /// the call reverts as a whole if the gas left is below what that read or that venue's capped calls can use.
+    /// A venue's rounding on the payout is borne by the Vault, not the holders; the call reverts with
+    /// FrictionExceedsFloat when the Vault's books cannot bear it, and a claim up to ViFiLens.idleUSDC pulls
+    /// nothing from a venue
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD
     /// @return usdcOut The amount paid, in USDC 6 dp, which can be below the claim at the locked rate

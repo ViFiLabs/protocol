@@ -65,7 +65,7 @@ Read its output. It prints the Safe, the chain, the arguments and the path of ea
    ```
 
    A revert prints its error. Do not queue a call that reverts. For a batch whose calls depend on each other, simulate the whole Safe transaction in Safe{Wallet} as well ([Step 3](#step-3-queue-it-in-the-safe)).
-3. A Curator call on a chain with a Curator delay is not sent to its target. Wrap it. The schedule transaction calls `schedule(target, data, 0)` on `VifiGovernance`, where a `when` of 0 means the earliest time. The execute transaction calls `execute(target, data)` after the delay. Build one `schedule` call for each inner call.
+3. A Curator call on a chain with a Curator delay is not sent to its target. Wrap it. The schedule transaction calls `schedule(target, data, 0)` on `VifiGovernance`, where a `when` of 0 means the earliest time. The exception is a write-down of a silent venue: schedule it so that it becomes valid at `silentSince + freezeWindow - 1 day` (`WRITE_DOWN_LEAD`), with `silentSince` read from `MetaVifi.silentSince(venue)` and `freezeWindow` from `MetaVifi.admissionParams(venue)`, as [Step 3 of the write-down runbook](write-down-a-silent-venue.md#step-3-schedule-the-write-down-for-the-day-it-is-admitted) says. The execute transaction calls `execute(target, data)` after the delay. Build one `schedule` call for each inner call.
 4. In Safe{Wallet}, open the Safe → **Apps** → **Transaction Builder**. For each call, enter the target address, turn on **Custom data**, and paste the calldata. Use custom data, not the ABI form: the hash tool reads the raw calldata in the batch file, and the ABI form leaves it empty.
 5. Save the batch, then download its JSON into `output/safe/<chainId>/`. The hash tool needs this file.
 

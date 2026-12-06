@@ -18,16 +18,8 @@ import {aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 
-/// @notice Pins an acknowledged edge of the freeze clock. A venue's silence clock starts at the first mark
-/// that sees it silent, and only a mark or a deposit that reads the venue answering clears it. A venue that
-/// answers again and goes silent again with no such read in between keeps its first stamp. If that stamp
-/// is older than the freeze window, the second silence gets no freeze, and the vault's `fulfillEpoch` goes
-/// through. One mark while the venue answers gives the second silence a full freeze. These tests pass on
-/// purpose
-/// @dev Local core, vault, keeper and one venue over a mock USDC, with no fork. The venue holds half the
-/// vault's USDC and a redemption is queued for the epoch that falls due while the venue is silent the
-/// second time
-contract AYCSilentStampTest is Test {
+/// @notice Local core, vault, keeper and one venue over a mock USDC, with no fork
+abstract contract AYCSilentStampBase is Test {
     uint256 internal constant START = 1_700_000_000;
     uint256 internal constant DEPOSIT = 20_000e6;
     uint256 internal constant IN_VENUE = 10_000e6;
@@ -45,13 +37,19 @@ contract AYCSilentStampTest is Test {
     MetaVifi internal core;
     VifiUSDC internal vault;
     VifiKeeper internal keeper;
+    VifiGovernance internal governance;
     FaultyAYCAdapter internal venue;
     address internal lp = makeAddr("lp");
+
+    /// @dev The freeze window the suite's venue is listed with
+    function _freezeWindow() internal view virtual returns (uint256) {
+        return FREEZE_WINDOW;
+    }
 
     function setUp() public {
         vm.warp(START);
         usdc = new MockUSDC();
-        VifiGovernance governance = new VifiGovernance(
+        governance = new VifiGovernance(
             VifiGovernance.Appointment({
                 admin: address(this),
                 owner: address(this),
@@ -98,10 +96,20 @@ contract AYCSilentStampTest is Test {
         venue = new FaultyAYCAdapter(address(core), address(usdc));
         core.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(IN_VENUE, 2_000, MAX_PRICE_AGE, FREEZE_WINDOW, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(IN_VENUE, 2_000, MAX_PRICE_AGE, _freezeWindow(), TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
+}
 
+/// @notice Pins an acknowledged edge of the freeze clock. A venue's silence clock starts at the first mark
+/// that sees it silent, and only a mark or a deposit that reads the venue answering clears it. A venue that
+/// answers again and goes silent again with no such read in between keeps its first stamp. If that stamp
+/// is older than the freeze window, the second silence gets no freeze, and the vault's `fulfillEpoch` goes
+/// through. One mark while the venue answers gives the second silence a full freeze. These tests pass on
+/// purpose
+/// @dev The venue holds half the vault's USDC and a redemption is queued for the epoch that falls due while
+/// the venue is silent the second time
+contract AYCSilentStampTest is AYCSilentStampBase {
     /// @notice With no mark between the venue answering again and the second silence, the second silence
     /// reuses the first stamp, which is older than the window. The venue is silent and counted at its
     /// watermark, nothing is frozen, and `fulfillEpoch` prices the queued epoch
@@ -133,6 +141,36 @@ contract AYCSilentStampTest is Test {
         vm.warp(eligible);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, held));
         vault.fulfillEpoch();
+    }
+
+    /// @notice The stamp an operator reads to time a write-down: zero before any mark found a silence, the time of
+    /// the first mark that found it, kept by a later mark that still finds it, and zero once a mark reads the
+    /// venue trusted
+    function test_silentSince_isZeroThenTheStampThenZeroAgain() public {
+        usdc.mint(lp, DEPOSIT);
+        vm.startPrank(lp);
+        IERC20(address(usdc)).approve(address(vault), DEPOSIT);
+        vault.deposit(DEPOSIT, lp);
+        vm.stopPrank();
+        core.deployIdle(address(venue), IN_VENUE);
+        assertEq(core.silentSince(address(venue)), 0, "no mark has found a silence");
+
+        uint256 stamp = START + FIRST_SILENCE_AT;
+        vm.warp(stamp);
+        venue.setUnreadable(true);
+        (, address[] memory unreadable,) = core.aycStatus();
+        assertEq(unreadable.length, 1, "a read finds the venue unreadable");
+        assertEq(core.silentSince(address(venue)), 0, "a read alone stamps nothing");
+        keeper.markYield();
+        assertEq(core.silentSince(address(venue)), stamp, "the mark that found the silence stamps it");
+
+        vm.warp(stamp + 1 hours);
+        keeper.markYield();
+        assertEq(core.silentSince(address(venue)), stamp, "a later mark keeps the first stamp");
+
+        venue.setUnreadable(false);
+        keeper.markYield();
+        assertEq(core.silentSince(address(venue)), 0, "a mark that reads the venue trusted clears it");
     }
 
     /*  helpers  */

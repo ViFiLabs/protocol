@@ -1,6 +1,6 @@
 # Emergency pause
 
-> The pause scope is under review in #378. This page states the current code on `main`.
+> The pause scope is the rule of #378: every user door is paused, and a door only a role can call is not, except that a global pause also stops the vault's `setFees` and `setEpochTiming`.
 
 **For:** signers on the Guardian Safe.
 **You need:** a browser, your hardware wallet, and this page. You do not need an engineer: any Guardian signer can propose a pause and queue it, and the pause happens when the Guardian Safe's threshold of signers sign it.
@@ -31,7 +31,7 @@ Pause when funds or prices are at risk and every minute counts:
 - a role key or a Safe signer may be compromised,
 - a security researcher reports a live vulnerability.
 
-A pause does not stop everything. The ssAMM swap, the Guarantor doors, the oracle feed and loss marking stay open. Read the table in Step 2 before you choose a scope.
+A pause stops every door a user can call, including the ssAMM swap and every exit. A global pause also stops the vault's two role setters, `setFees` and `setEpochTiming`. It stops no other door only a role can call, and not the oracle feed, loss marking, the Curator's write-down of a silent venue or token transfers. Read the table in Step 2 before you choose a scope.
 
 If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
 
@@ -44,28 +44,38 @@ Post in the signers' channel and call the other Guardian signers. You are propos
 The pause has two settings. Ask one question: **can the problem reach the vault's USDC?**
 
 - **Yes, or you cannot tell → global pause.** A venue failing, the float draining, a compromised role, an exploit you do not yet understand.
-- **No, it is one currency's problem → pause that currency.** Its oracle, or swaps between USDC and its vFiat. A currency pause does not stop the ssAMM swap between its vFiat and its rwaFiat.
+- **No, it is one currency's problem → pause that currency.** Its oracle, its swaps, or its ssAMM pool. A currency pause stops that currency's user doors only, and leaves the vault and every other currency running.
 
 Each column is one choice. Read down it to see what that choice stops. A global pause stops everything a currency pause stops, in every currency, and the vault as well.
 
 | What happens to… | If you pause **globally** | If you pause **one currency** (say NGN) |
 |---|---|---|
 | Swaps between USDC and that currency's vFiat (`expansion`, `contraction`) | stopped | stopped |
-| Allocator moves for that currency (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `addDepth`, `removeDepth`). A Curator's `deployHubToHeadroom` stops too. | stopped | stopped |
-| Rent claims (`claimRent`) and termination enforcement (`enforceTermination`) for that currency | stopped | stopped |
-| The same swaps, Allocator moves and rent claims in every other currency (COP, TTD, ARS) | stopped | runs |
-| vifiUSDC deposits, `requestRedeem`, `fulfillEpoch`, `fund`, redeem and withdraw | **stopped** | runs |
-| The vault's float (`putFloat`, `drawFloat`), venue deposits (`deployIdle`), manager fee collection (`collectManagerFee`), admitting a currency (`registerCurrency`) | stopped | runs |
-| The ssAMM swap between vFiat and rwaFiat, and the Guarantor doors (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | **runs** | **runs** |
-| Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination`, `claimFiat` | **runs** | runs |
-| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator, the Allocator and the Owner (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setEpochTiming`, `setFees`, venue listing, capping and delisting) | **runs** | runs |
+| The ssAMM swap between that currency's vFiat and its rwaFiat | stopped | stopped |
+| Guarantor doors of that currency (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | stopped | stopped |
+| Rent claims (`claimRent`), termination enforcement (`enforceTermination`) and holder claims after a termination (`claimFiat`) for that currency | stopped | stopped |
+| The same doors in every other currency (COP, TTD, ARS) | stopped | runs |
+| vifiUSDC deposits, `mint`, `requestRedeem`, `rollOpenEpoch`, `fulfillEpoch`, `fund`, `clearDust`, `setOperator`, redeem and withdraw, and the role setters `setFees` (Owner) and `setEpochTiming` (Curator) | **stopped** | runs |
+| Allocator and role moves (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `deployIdle`, `collectManagerFee`, the vault's `putFloat` and `drawFloat`, admitting a currency) | **runs** | runs |
+| The Allocator's depth moves (`addDepth`, `removeDepth`) | **runs, until a queued vault redemption epoch is eligible; then they revert (`Core__DepthDuringEligibleEpoch`) until the pause has ended and someone has called `fulfillEpoch` on the vault to strike it** | runs |
+| Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination` | **runs** | runs |
+| The Curator's doors for a silent yield venue (`writeDown`, `forceDelistAdapter`, `recoverRetiredVenue`) | **runs** | runs |
+| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
-A global pause stops vifiUSDC holders from claiming their USDC. Use it when that is safer than letting the vault keep paying out. Only a global pause can stop the vault: it has no per-currency setting.
+A pause freezes user exits: a global pause stops vifiUSDC holders from claiming their USDC, and any pause stops the ssAMM exit, the Guarantor doors and `claimFiat` for its scope. Use it when that is safer than letting the money leave. Only a global pause can stop the vault: it has no per-currency setting. A pause lasts at most `pauseMax()`, and the Guardian can pause again when it ends.
 
 While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.
 
-A pause does not stop a scheduled Curator action from executing, with one exception: a global pause stops a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+A pause does not stop a scheduled Curator action from executing, except that a scheduled `setEpochTiming` reverts while a global pause stands. A scheduled call stays executable for one day (`admission_execution`, 86,400 seconds in `config.toml`) and a pause can last 7 days, so a `setEpochTiming` that expires inside a pause must be scheduled again after the pause, and the Curator delay waited again. This applies once the Curator has a delay: on Base Sepolia it is 0 and nothing is scheduled. It does not stop a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+
+### A silent yield venue whose freeze window ends too soon
+
+When a yield venue stops answering, the vault's price doors (`deposit`, `mint`, `fulfillEpoch`) stay shut until the venue's freeze window ends, at `endsAt`. The Curator writes the venue down in that time, as the [write-down runbook](../operators/write-down-a-silent-venue.md) says. If the write-down cannot execute before `endsAt`, the doors open and the vault prices the venue at its old watermark. This happens when a schedule was posted late, or when a venue goes silent a second time on a stamp older than its window: that second silence has no freeze at all. The signal is four conditions that all hold. `aycStatus()` lists the venue as unreadable. `silentSince(venue)` is not 0, and either `silentSince(venue) + freezeWindow` (the window from `admissionParams(venue)`) is already in the past, or it is close and no write-down is scheduled to be valid before it. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince(venue)`, and `aycMarked(venue)` is above 0. Do not pause when `silentSince(venue)` is 0: the doors are shut then, and a `markYield` stamps the silence. Do not pause for a venue already written down for this silence: after `endsAt` the vault prices it at the Curator's value. Then:
+
+1. Pause globally before `endsAt`, or at once for a stale stamp. Use the global row of Step 3 with a duration longer than the Curator delay and the time the write-down needs, and at most `pauseMax()`. The pause closes `deposit`, `mint` and `fulfillEpoch`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
+2. The Curator executes the write-down.
+3. Once the write-down has landed, release the pause with a duration of 0 (Step 6, **To end early**). Until then the pause also stops every other user door, so end it as soon as the write-down has landed.
 
 ## Step 3: Queue the pause
 
@@ -118,6 +128,7 @@ Then sign. The last signer executes.
 - **To extend:** queue the same pause again before `until`. Use the full signing process unless the threat is still active.
 - **To end early:** a proposer posts a request for a pause with duration 0, and the signers follow the full [signing process](how-to-sign.md). The calldata for ending a global pause is `0xf3facf42000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`. To end one currency's pause, take its row from the table in Step 3 and replace `093a80` with `000000`. The pause then ends in the block that executes the transaction.
 - **To let it run out:** do nothing. Everything resumes at `until`. Check that the cause is fixed before then.
+- **After it ends:** if a queued vault redemption epoch became eligible during a global pause, the Allocator's `addDepth` and `removeDepth` stay shut until someone calls `fulfillEpoch` on `VifiUSDC` for it. Anyone can call it, once for each such epoch.
 
 ## If Safe{Wallet} is down, or you cannot reach enough signers
 

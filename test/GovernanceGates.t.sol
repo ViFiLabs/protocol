@@ -24,7 +24,16 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 /// through `ForkFixture._deployGovernedCore`, which appoints the test contract to all five roles
 /// so that a test about the impairment waterfall does not acquire an opinion about role
 /// separation. The separation itself is asserted only here.
+/// @notice The write-down door of the core and the keeper, written as an interface so that the suite compiles against
+/// the code before it
+interface IWriteDownDoor {
+    function writeDown(address venue, uint256 w, bytes32 evidence) external;
+}
+
 contract GovernanceGatesTest is ForkFixture {
+    bytes4 internal constant WRITE_DOWN = bytes4(keccak256("writeDown(address,uint256,bytes32)"));
+    bytes4 internal constant FORCE_DELIST = bytes4(keccak256("forceDelistAdapter(address)"));
+    bytes4 internal constant RECOVER_RETIRED = bytes4(keccak256("recoverRetiredVenue(address)"));
     MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     VifiUSDC internal vault;
@@ -92,8 +101,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[16] memory selectors = _gatedSelectors();
-        uint64[16] memory expected = _expectedRoles();
+        bytes4[18] memory selectors = _gatedSelectors();
+        uint64[18] memory expected = _expectedRoles();
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -164,7 +173,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// for them. `terminate` is the collateral door, "mandatory and unvetoable" (`:429`), and
     /// carries its governance arm's guard internally rather than in the role table.
     /// `expansion`/`contraction` are permissionless (D105): v4's lock and the callback's payment
-    /// check are their guards. The float pair, `registerCurrency` and the eleven keeper doors carry
+    /// check are their guards. The float pair, `registerCurrency` and the twelve keeper doors carry
     /// POINTER gates (`onlyVault`, `onlyFactory`, `onlyKeeper`), which are bindings rather
     /// than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
@@ -214,10 +223,18 @@ contract GovernanceGatesTest is ForkFixture {
     /// caller, D115), and `declareTermination` checks `isCurator` itself. The keeper itself holds
     /// no role.
     function test_roleMatrix_theKeepersEntriesCarryTheOldRoles() public view {
-        bytes4[3] memory selectors =
-            [VifiKeeper.createCurrency.selector, VifiKeeper.addDepth.selector, VifiKeeper.removeDepth.selector];
-        uint64[3] memory expected =
-            [governance.CURATOR_ROLE(), governance.ALLOCATOR_ROLE(), governance.ALLOCATOR_ROLE()];
+        bytes4[4] memory selectors = [
+            VifiKeeper.createCurrency.selector,
+            VifiKeeper.addDepth.selector,
+            VifiKeeper.removeDepth.selector,
+            WRITE_DOWN
+        ];
+        uint64[4] memory expected = [
+            governance.CURATOR_ROLE(),
+            governance.ALLOCATOR_ROLE(),
+            governance.ALLOCATOR_ROLE(),
+            governance.CURATOR_ROLE()
+        ];
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -483,7 +500,7 @@ contract GovernanceGatesTest is ForkFixture {
     /*                    The keeper binding                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The eleven keeper doors admit the bound keeper and nobody else, every appointed role
+    /// @dev The twelve keeper doors admit the bound keeper and nobody else, every appointed role
     /// included (D112, D115). Driven against an unregistered id: `notTerminated` and `whenNotPaused`
     /// both pass for it, so the refusal each call meets is the keeper gate's own.
     function test_keeperDoors_refuseEveryCallerButTheBoundKeeper() public {
@@ -499,6 +516,8 @@ contract GovernanceGatesTest is ForkFixture {
             metaVifi.realizeForLoss();
             vm.expectRevert(MetaVifi.NotKeeper.selector);
             metaVifi.markYield();
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            IWriteDownDoor(address(metaVifi)).writeDown(address(1), 0, bytes32(0));
             vm.expectRevert(MetaVifi.NotKeeper.selector);
             metaVifi.declareTermination(id);
             vm.expectRevert(MetaVifi.NotKeeper.selector);
@@ -593,6 +612,10 @@ contract GovernanceGatesTest is ForkFixture {
         metaVifi.declareTermination(id);
         vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, admin));
         keeper.declareTermination(id);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        IWriteDownDoor(address(metaVifi)).writeDown(address(1), 0, bytes32(0));
+        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, admin, WRITE_DOWN));
+        IWriteDownDoor(address(keeper)).writeDown(address(1), 0, bytes32(0));
         vm.stopPrank();
     }
 
@@ -619,7 +642,7 @@ contract GovernanceGatesTest is ForkFixture {
         unbound.setKeeper(address(keeper));
     }
 
-    /// @dev Unbound, the eleven doors admit nobody: the zero keeper matches no caller.
+    /// @dev Unbound, the twelve doors admit nobody: the zero keeper matches no caller.
     function test_setKeeper_bindsOnceAndUnboundAdmitsNobody() public {
         MetaVifi unbound = _unboundCore();
         vm.expectRevert(MetaVifi.NotKeeper.selector);
@@ -805,7 +828,7 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[16] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[18] memory) {
         return [
             MetaVifi.setVault.selector,
             MetaVifi.setFactory.selector,
@@ -822,7 +845,9 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.setOtcPrices.selector,
             MetaVifi.setOtcFloors.selector,
             MetaVifi.setThetaMin.selector,
-            MetaVifi.collectManagerFee.selector
+            MetaVifi.collectManagerFee.selector,
+            FORCE_DELIST,
+            RECOVER_RETIRED
         ];
     }
 
@@ -866,11 +891,11 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
             || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
             || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
-            || selector == MetaVifi.syncTheta.selector;
+            || selector == MetaVifi.syncTheta.selector || selector == WRITE_DOWN;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[16] memory gated = _gatedSelectors();
+        bytes4[18] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
@@ -878,13 +903,13 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
-    function _expectedRoles() internal view returns (uint64[16] memory) {
+    function _expectedRoles() internal view returns (uint64[18] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
         uint64 o = governance.OWNER_ROLE();
-        return [ad, ad, ad, c, c, c, a, a, a, a, g, g, a, c, c, o];
+        return [ad, ad, ad, c, c, c, a, a, a, a, g, g, a, c, c, o, c, c];
     }
 
     function _testAdapter() internal returns (address) {
