@@ -16,7 +16,8 @@ A currency's rate can step further than the band lets a print through (at most 2
 | What it covers | One currency and one exact range. The Curator's `resetAnchor` must name the same currency and the same two numbers, or it reverts. |
 | How long it lasts | Seven days from the block that executes it. The reset that uses it ends it. A new approval of the same currency replaces it and restarts the seven days. |
 | What it does not do | It adopts no print and moves no rate. The Curator Safe's `resetAnchor` does that, with the print the oracle stores when it executes. |
-| Withdraw | Approve the currency again with `minPrint` and `maxPrint` both 0. No print lies in that range, so the Curator's call reverts. |
+| Withdraw | Approve the currency again with `minPrint` and `maxPrint` both 0. No print lies in that range, so the Curator's call reverts. The gate emits `AnchorResetApproved` for it too, with both numbers 0: monitors must read `minPrint == maxPrint == 0` as a withdrawal, not an approval. |
+| After a change of Guardian or Curator | An approval belongs to the currency, not to the signer who gave it. It stays usable for its seven days after a handover. |
 
 ## Before you sign
 
@@ -40,3 +41,7 @@ Then follow the checklist in [How to check and sign a ViFi Safe transaction](how
 - Before the Curator schedules it: do not approve.
 - After the approval, before the reset: approve the currency again with `minPrint` and `maxPrint` both 0, so the Curator's call reverts. If the Curator has scheduled the call, [cancel it](cancel-a-scheduled-action.md) as well.
 - A scheduled Curator reset with no approval from you reverts when it executes. Do not approve what you did not see announced.
+
+## After a change of Guardian or Curator
+
+An approval is kept per currency, so one given by a Guardian that has since been removed still stands, and a newly appointed Curator can use it. When a Guardian or Curator role changes hands, the new Guardian Safe reads `resetApproval(currencyId)` on `OracleGate` for each currency (Read Contract on the block explorer). A non-zero `approvedAt` less than seven days old means an approval stands. If you did not give it, withdraw it: approve that currency with `minPrint` and `maxPrint` both 0. The withdrawal event looks like an approval with both numbers 0.

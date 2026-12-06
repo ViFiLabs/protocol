@@ -190,7 +190,7 @@ real check.
 
 ### If genesis stops part way
 
-Genesis is about 25 transactions, and the deploy key holds all five roles until the last ones. A stop
+Genesis is about 26 transactions, and the deploy key holds all five roles until the last ones. A stop
 can be a dropped RPC, an underpriced transaction or a closed laptop. The record lists every transaction,
 the receipts so far and what is pending, and `make verify-genesis` reports it as "did not finish".
 
@@ -201,7 +201,8 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
 | `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
-| `OracleGate`, `setTargetFunctionRole` | Gate mapped to the Curator | Same |
+| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
+| the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
 | the `grantRole` and `revokeRole` calls | Roles moving to the Safes | The deploy key and a Safe can both hold a role until the last revoke |
 
 Resume. Do not start again:
@@ -566,7 +567,11 @@ once, and lapses after `RESET_APPROVAL_LAPSE` (7 days).
 2. The Guardian Safe sends `approveAnchorReset(id, minPrint, maxPrint)` and the proposer waits for its
    `AnchorResetApproved` event. The Guardian acts at once. A later approval for the same currency
    replaces the earlier one, so a Guardian that changes its mind approves the range 0 to 0, which no
-   print lies in, and the Curator's call then reverts.
+   print lies in, and the Curator's call then reverts. That withdrawal emits `AnchorResetApproved`
+   with `minPrint` and `maxPrint` both 0: a monitor must read that as a withdrawal, not an approval.
+   An approval is kept per currency, not per signer, so it survives a change of Guardian or Curator:
+   after a handover the new Guardian reads `resetApproval(id)` for each currency and withdraws any
+   standing approval it did not give.
 3. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
    can cancel it in that time. The approval must still stand when the call executes, so approve
    after the Curator schedules, or inside the 7 days before the execution.
