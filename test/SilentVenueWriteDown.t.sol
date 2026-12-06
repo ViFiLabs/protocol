@@ -384,6 +384,26 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         _assertBackingCoversBuckets("the bound is restored inside the one call");
     }
 
+    /// @dev The float the vault has reserved for its redemptions is the last stage of its claim: a write-down
+    /// spends the free float, then the hubs, and leaves the reservation whole
+    function test_writeDown_aReservedFloatIsLeftWholeWhileTheHubStillHolds() public {
+        _fixtureWithEveryStageFunded();
+        vm.prank(lp);
+        uint256 reserved = meta.reserveFloat(type(uint256).max);
+        assertGt(reserved, 0, "fixture: the vault reserved part of the float");
+        Claim memory was = _claim();
+        uint256 free = was.float - reserved;
+        uint256 fromHub = was.hub / 2;
+
+        _writeDownBy(free + fromHub);
+
+        Claim memory now_ = _claim();
+        assertEq(now_.float, reserved, "only the reservation is left of the float");
+        assertEq(meta.aResU(), reserved, "and it is whole");
+        assertEq(now_.hub, was.hub - fromHub, "the hub took the rest");
+        _assertBackingCoversBuckets("with a reservation held");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              The Curator's delay and the veto              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
