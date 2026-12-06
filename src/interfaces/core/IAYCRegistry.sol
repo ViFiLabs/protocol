@@ -60,9 +60,9 @@ interface IAYCRegistry {
     /// @notice Emitted when the Curator redeems what a retired venue's adapter still holds
     /// @param adapter The venue's adapter
     /// @param redeemed The USDC the core received, in USDC 6 dp
-    /// @param booked The part booked back to the live currencies' headroom at once, in USDC 6 dp
-    /// @param carried The part of the claim that waits in the pending gain for the next mark, in USDC 6 dp
-    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked, uint256 carried);
+    /// @param claimed The part of it claimed against the venue's written-off amount, which joins the pending gain
+    /// for the next mark, in USDC 6 dp
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 claimed);
 
     /// @notice Emitted when the Curator writes a silent venue down
     /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
@@ -202,17 +202,17 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Curator, so it waits the Curator delay and the Guardian can cancel it. This
     /// is the only way back for a retired venue, and it never goes through listAdapter. It reads the adapter's
     /// value, redeems it to the core, and then sweeps what is left once the adapter's principal is zero. What the
-    /// core received is idle USDC. Of it, at most the venue's written-off amount is claimed. What unrecognized gain
-    /// backs books at once to the live currencies' headroom as the mark books a gain, and the rest of the claim is
-    /// booked by the next mark as the slack allows. The written-off amount falls by the whole claim. A second call,
+    /// core received is idle USDC. Of it, at most the venue's written-off amount is claimed. The claim joins the
+    /// pending gain and books at the next mark, against the slack that mark finds, as a gain paid out by a venue
+    /// does, so nothing is credited by this call. The written-off amount falls by the whole claim. A second call,
     /// or value sent to the adapter since, claims nothing more once the written-off amount is spent, and the USDC it
     /// brings stays idle. Reverts for an address that is not retired. Reverts
     /// when the adapter refuses the redemption, so it can be tried again later. A venue whose value reads zero
     /// while it keeps a principal pays nothing
     /// @param venue The retired venue's adapter
     /// @return redeemed The USDC the core received, in USDC 6 dp
-    /// @return booked The part booked at once against the written-off amount, in USDC 6 dp
-    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 booked);
+    /// @return claimed The part claimed against the written-off amount and added to the pending gain, in USDC 6 dp
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 claimed);
 
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the

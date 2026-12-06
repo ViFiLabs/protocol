@@ -54,7 +54,8 @@ contract RetireHandler is Test {
     uint256 public giftedTotal;
     uint256 public paidOutTotal;
     uint256 public payouts;
-    // The part of the silent venue's written-down amount that a mark, a payout or the recovery has booked back.
+    // The part of the silent venue's written-down amount that a mark, a payout or the recovery has booked back or
+    // claimed into the pending gain.
     uint256 public owedSpent;
 
     constructor(
@@ -306,8 +307,8 @@ contract RetireHandler is Test {
         relistRefusals++;
     }
 
-    /// @dev A recovery claims at most what the adapter paid and at most what was owed, books what the slack allows
-    /// and carries the rest to the next mark. The owed amount falls by the whole claim
+    /// @dev A recovery claims at most what the adapter paid and at most what was owed, credits nothing and adds the
+    /// claim to the pending gain for the next mark. The owed amount falls by the whole claim
     function recoverSilent(uint256 giftSeed) external {
         if (!silentRetired) return;
         address venue = address(silent);
@@ -315,12 +316,13 @@ contract RetireHandler is Test {
         usdc.mint(venue, bound(giftSeed, 0, MAX_GIFT));
         uint256 owed = core.writtenOffOf(venue);
         uint256 pendingBefore = core.pendingGain();
-        (uint256 redeemed, uint256 booked) = core.recover(venue);
-        uint256 claim = Math.min(redeemed, owed);
-        assertLe(booked, claim, "no more than the adapter paid and no more than was owed");
-        assertEq(core.writtenOffOf(venue), owed - claim, "the owed amount fell by the whole claim");
-        assertEq(core.pendingGain() - pendingBefore, claim - booked, "what did not book is carried to the next mark");
-        owedSpent += claim;
+        uint256 escrowBefore = core.escrow();
+        (uint256 redeemed, uint256 claimed) = core.recover(venue);
+        assertEq(claimed, Math.min(redeemed, owed), "no more than the adapter paid and no more than was owed");
+        assertEq(core.writtenOffOf(venue), owed - claimed, "the owed amount fell by the whole claim");
+        assertEq(core.pendingGain() - pendingBefore, claimed, "the claim is carried to the next mark");
+        assertEq(core.escrow(), escrowBefore, "the recovery credits no currency");
+        owedSpent += claimed;
         recoveries++;
     }
 }

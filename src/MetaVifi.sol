@@ -634,18 +634,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    /// @dev The float does not move: a recovery books to the currencies' headroom, never to the float
+    /// @dev Books nothing: the claim joins the pending gain and the next mark books it, never to the float
     function recoverRetiredVenue(address venue)
         external
         onlyGovernance
         nonReentrant
-        returns (uint256 redeemed, uint256 booked)
+        returns (uint256 redeemed, uint256 claimed)
     {
-        redeemed = AycLib.redeemRetired(venue);
-        uint256 reserved = aResU;
-        booked = WaterfallLib.bookRecovery(
-            currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, redeemed
-        );
+        (redeemed, claimed) = AycLib.redeemRetired(ayc, venue);
     }
 
     /// @inheritdoc IVARQ

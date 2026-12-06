@@ -151,9 +151,8 @@ contract AycMarkOrderHarness {
         AycLib.forceDelistAdapter(registry, marked, venue);
     }
 
-    function recover(address venue) external returns (uint256 redeemed, uint256 booked) {
-        redeemed = AycLib.redeemRetired(venue);
-        booked = WaterfallLib.bookRecovery(currencies, currencyIds, marked, aU, 0, i_usdc, registry, venue, redeemed);
+    function recover(address venue) external returns (uint256 redeemed, uint256 claimed) {
+        (redeemed, claimed) = AycLib.redeemRetired(registry, venue);
     }
 
     function silentSinceOf(address venue) external view returns (uint256) {

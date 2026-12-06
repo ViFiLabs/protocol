@@ -767,9 +767,16 @@ library AycLib {
 
     /// @dev Redeems a retired venue's adapter to the core: its value first, which cuts the principal to zero, then
     /// the sweep of whatever is left. The adapter's value reads at most its principal, since its row is gone. A
-    /// refusal from the adapter reverts the call, which the Curator retries. Returns the USDC the core received
-    function redeemRetired(address venue) external returns (uint256 redeemed) {
-        require(aycStore().retired[venue], Errors.AYC__NotRetired(venue));
+    /// refusal from the adapter reverts the call, which the Curator retries. At most the venue's written-off amount
+    /// is claimed: it falls by the claim and the claim joins the pending gain, which the next mark books against
+    /// the slack it finds. The USDC above the claim stays idle and unbooked. Returns the USDC the core received
+    /// and the claim
+    function redeemRetired(DataTypes.AycRegistry storage registry, address venue)
+        external
+        returns (uint256 redeemed, uint256 claimed)
+    {
+        AycStorage storage store = aycStore();
+        require(store.retired[venue], Errors.AYC__NotRetired(venue));
         _requireGas(AYC_RECOVERY_BUDGET);
         IERC20 usdc = _usdc();
         uint256 idleBefore = usdc.balanceOf(address(this));
@@ -779,6 +786,10 @@ library AycLib {
             BaseAYCAdapter(venue).sweep{gas: AYC_WRITE_GAS_MAX}(address(this));
         }
         redeemed = usdc.balanceOf(address(this)) - idleBefore;
+        claimed = Math.min(redeemed, store.writtenOff[venue]);
+        store.writtenOff[venue] -= claimed;
+        registry.pendingGain += claimed;
+        emit IAYCRegistry.AdapterRecovered(venue, redeemed, claimed);
     }
 
     /// @dev Deletes a venue's row and closes the gap in the listing order

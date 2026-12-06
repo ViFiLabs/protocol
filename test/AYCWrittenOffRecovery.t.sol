@@ -10,7 +10,8 @@ import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 
 /// @notice What a written-down venue owes back, from the write-down to the recovery: a payout that books a gain
-/// back lowers the amount, a removal stores it, and the recovery books at most it, once
+/// back lowers the amount, a removal stores it, and the recovery claims at most it, once, into the pending gain that
+/// the next mark books
 /// @dev The core is the library harness over two venues. The first venue goes stale, which a mark stamps and a
 /// write-down accepts, and it still pays a pull. The second venue holds the rest of the books, so the backing stays
 /// above the claims unless a test silences it
@@ -21,7 +22,7 @@ contract AYCWrittenOffRecoveryTest is Test {
     uint256 internal constant MAX_AGE = 21 days;
     uint256 internal constant START = 1_700_000_000;
 
-    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked, uint256 carried);
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 claimed);
 
     AdapterAssetMock internal asset;
     AycMarkOrderHarness internal core;
@@ -65,9 +66,9 @@ contract AYCWrittenOffRecoveryTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev A payout from the written-down venue books value back through the pending gain, so what the venue still
-    /// owes falls by it. The recovery then books only the rest, and the venue's whole book-back is what was written
+    /// owes falls by it. The recovery then claims only the rest, and the venue's whole book-back is what was written
     /// down
-    function test_payout_bookBackLowersTheWrittenDownAmountSoTheRecoveryBooksOnlyTheRest() public {
+    function test_payout_bookBackLowersTheWrittenDownAmountSoTheRecoveryClaimsOnlyTheRest() public {
         _writeDownFirst();
         uint256 paid = 2e6;
         core.pay(paid);
@@ -80,13 +81,13 @@ contract AYCWrittenOffRecoveryTest is Test {
         core.forceDelist(address(first));
         assertEq(core.writtenOffOf(address(first)), FIRST_IN - paid, "the removal stores the rest");
 
-        // A donation brings the adapter back to its old size, and the recovery still books only the amount owed.
+        // A donation brings the adapter back to its old size, and the recovery still claims only the amount owed.
         asset.mint(address(first), paid);
-        (uint256 redeemed, uint256 booked) = core.recover(address(first));
+        (uint256 redeemed, uint256 claimed) = core.recover(address(first));
         assertEq(redeemed, FIRST_IN, "the adapter paid its balance");
-        assertEq(booked, FIRST_IN - paid, "the recovery books the rest and no more");
+        assertEq(claimed, FIRST_IN - paid, "the recovery claims the rest and no more");
         assertEq(core.writtenOffOf(address(first)), 0);
-        assertEq(paid + booked, FIRST_IN, "the book-back is what was written down");
+        assertEq(paid + claimed, FIRST_IN, "the book-back is what was written down");
     }
 
     /// @dev A payout above what is owed lowers it to zero and no further
@@ -120,33 +121,51 @@ contract AYCWrittenOffRecoveryTest is Test {
     /*                   The recovery and the slack               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A recovery that runs while another venue is silent finds no slack, so it books nothing at once. The claim
-    /// is carried into the pending gain, the written-off amount is spent, and the next mark that finds the slack
-    /// books the whole of it
-    function test_recover_whileAnotherVenueIsSilentCarriesTheClaimToTheNextMark() public {
+    /// @dev A recovery credits nothing, whatever the backing: the whole claim joins the pending gain and the written-off
+    /// amount is spent. The next mark books it against the slack it finds
+    function test_recover_claimsTheWholeAmountIntoThePendingGainAndTheNextMarkBooksIt() public {
+        _writeDownFirst();
+        core.forceDelist(address(first));
+        uint256 escrowBefore = core.escrow();
+
+        vm.expectEmit(true, false, false, true, address(core));
+        emit AdapterRecovered(address(first), FIRST_IN, FIRST_IN);
+        (uint256 redeemed, uint256 claimed) = core.recover(address(first));
+
+        assertEq(redeemed, FIRST_IN, "the adapter paid");
+        assertEq(claimed, FIRST_IN, "the whole claim");
+        assertEq(core.escrow(), escrowBefore, "the recovery credited nothing");
+        assertEq(core.pendingGain(), FIRST_IN, "the claim is pending");
+        assertEq(core.writtenOffOf(address(first)), 0, "the written-off amount is spent");
+
+        assertEq(core.mark(), FIRST_IN, "the next mark books the whole claim");
+        assertEq(core.escrow(), escrowBefore + FIRST_IN);
+        assertEq(core.pendingGain(), 0);
+
+        (redeemed, claimed) = core.recover(address(first));
+        assertEq(redeemed + claimed, 0, "a second recovery finds nothing to redeem or claim");
+        assertEq(core.mark(), 0, "and the claim does not book twice");
+    }
+
+    /// @dev While another venue is silent the mark finds no slack, so the claim waits in the pending gain and books at
+    /// the first mark that finds it
+    function test_recover_whileAnotherVenueIsSilentTheClaimWaitsForTheMarkThatFindsTheSlack() public {
         _writeDownFirst();
         core.forceDelist(address(first));
         uint256 escrowBefore = core.escrow();
         second.setUnreadable(true);
 
-        vm.expectEmit(true, false, false, true, address(core));
-        emit AdapterRecovered(address(first), FIRST_IN, 0, FIRST_IN);
-        (uint256 redeemed, uint256 booked) = core.recover(address(first));
+        (, uint256 claimed) = core.recover(address(first));
+        assertEq(claimed, FIRST_IN);
 
-        assertEq(redeemed, FIRST_IN, "the adapter paid");
-        assertEq(booked, 0, "a silent venue backs no gain, so nothing books at once");
+        assertEq(core.mark(), 0, "a silent venue backs no gain, so the mark books nothing");
         assertEq(core.escrow(), escrowBefore, "the escrow did not move");
-        assertEq(core.pendingGain(), FIRST_IN, "the claim is carried");
-        assertEq(core.writtenOffOf(address(first)), 0, "the written-off amount is spent");
+        assertEq(core.pendingGain(), FIRST_IN, "the claim waits");
 
         second.setUnreadable(false);
-        assertEq(core.mark(), FIRST_IN, "the next mark books the whole claim");
+        assertEq(core.mark(), FIRST_IN, "the mark that finds the slack books the whole claim");
         assertEq(core.escrow(), escrowBefore + FIRST_IN);
         assertEq(core.pendingGain(), 0);
-
-        (redeemed, booked) = core.recover(address(first));
-        assertEq(redeemed + booked, 0, "a second recovery finds nothing to redeem or book");
-        assertEq(core.mark(), 0, "and the claim does not book twice");
     }
 
     /// forge-config: default.fuzz.runs = 256
@@ -208,8 +227,8 @@ contract AYCWrittenOffRecoveryTest is Test {
         );
 
         asset.mint(address(first), FIRST_IN + gain);
-        (, uint256 booked) = core.recover(address(first));
-        assertEq(booked, FIRST_IN + gain, "the recovery books all of what was written down");
+        (, uint256 claimed) = core.recover(address(first));
+        assertEq(claimed, FIRST_IN + gain, "the recovery claims all of what was written down");
     }
 
     /// @dev The venue's principal is gone and its value reads zero, so the ordinary delisting applies. It clears the
@@ -229,8 +248,8 @@ contract AYCWrittenOffRecoveryTest is Test {
     }
 
     /// @dev The adapter holds more than the value the core counts for it, so the recovery returns the whole balance:
-    /// the sweep runs once the position is out. The booking is still capped by the amount owed
-    function test_recover_returnsValueAboveThePrincipalAndBooksOnlyWhatWasOwed() public {
+    /// the sweep runs once the position is out. The claim is still capped by the amount owed, and so is the booking
+    function test_recover_returnsValueAboveThePrincipalAndClaimsOnlyWhatWasOwed() public {
         _writeDownFirst();
         core.forceDelist(address(first));
         uint256 donation = 3e6;
@@ -238,32 +257,16 @@ contract AYCWrittenOffRecoveryTest is Test {
         uint256 escrowBefore = core.escrow();
 
         vm.expectEmit(true, false, false, true, address(core));
-        emit AdapterRecovered(address(first), FIRST_IN + donation, FIRST_IN, 0);
-        (uint256 redeemed, uint256 booked) = core.recover(address(first));
+        emit AdapterRecovered(address(first), FIRST_IN + donation, FIRST_IN);
+        (uint256 redeemed, uint256 claimed) = core.recover(address(first));
 
         assertEq(redeemed, FIRST_IN + donation, "the recovery returns value above the principal");
         assertEq(asset.balanceOf(address(first)), 0, "and nothing is left in the adapter");
-        assertEq(booked, FIRST_IN, "the booking is capped by the amount owed");
+        assertEq(claimed, FIRST_IN, "the claim is capped by the amount owed");
+        assertEq(core.pendingGain(), FIRST_IN, "and so is the pending gain");
+        assertEq(core.mark(), FIRST_IN, "the mark books the claim");
         assertEq(core.escrow() - escrowBefore, FIRST_IN);
         assertEq(core.mark(), 0, "the donation books no more");
-    }
-
-    /// @dev The event reports the whole USDC redeemed, what booked at once and what is carried. The carried part is
-    /// the claim less what booked, not the redeemed amount less what booked
-    function test_recover_theEventCarriesTheClaimNotTheRedeemedAmountWhenTheVenueHoldsMore() public {
-        _writeDownFirst();
-        core.forceDelist(address(first));
-        uint256 donation = 3e6;
-        asset.mint(address(first), donation);
-        second.setUnreadable(true);
-
-        vm.expectEmit(true, false, false, true, address(core));
-        emit AdapterRecovered(address(first), FIRST_IN + donation, 0, FIRST_IN);
-        (uint256 redeemed, uint256 booked) = core.recover(address(first));
-
-        assertEq(redeemed, FIRST_IN + donation, "the recovery returns value above the principal");
-        assertEq(booked, 0, "a silent venue backs no gain, so nothing books at once");
-        assertEq(core.pendingGain(), FIRST_IN, "only the claim is carried, not the donation");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

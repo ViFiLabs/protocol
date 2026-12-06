@@ -18,7 +18,7 @@ import {WipeableVault} from "test/utils/WipeableVault.sol";
 /// code before them
 interface IRetiredVenueViews {
     function writtenOff(address venue) external view returns (uint256);
-    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 booked);
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 claimed);
 }
 
 /// @notice The real core with five venues that lost everything: each closed row answers zero with its basis left, and
@@ -221,16 +221,16 @@ contract AYCRetireVenueTest is Test {
         _retire(0);
         IRetiredVenueViews doors = IRetiredVenueViews(address(core));
 
-        (uint256 redeemed, uint256 booked) = doors.recoverRetiredVenue(address(adapters[0]));
+        (uint256 redeemed, uint256 claimed) = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertEq(redeemed, 0);
-        assertEq(booked, 0);
+        assertEq(claimed, 0);
         assertEq(doors.writtenOff(address(adapters[0])), VENUE_DEPOSIT, "the stored amount stays");
         assertEq(adapters[0].principal(), VENUE_DEPOSIT, "and so does the principal");
     }
 
-    /// @dev Value that returns to the dead vault is redeemed to the core as idle USDC. With no live currency to
-    /// receive it nothing books, and the address stays outside the registry
+    /// @dev Value that returns to the dead vault is redeemed to the core as idle USDC. The claim waits in the pending
+    /// gain, which books nothing with no live currency to receive it, and the address stays outside the registry
     function test_recoverRetiredVenue_redeemsValueThatReturnsAndNeverRelists() public {
         _fund(1);
         _wipe(0);
@@ -240,11 +240,14 @@ contract AYCRetireVenueTest is Test {
         uint256 idleBefore = usdc.balanceOf(address(core));
         usdc.mint(address(vaults[0]), VENUE_DEPOSIT / 2);
 
-        (uint256 redeemed, uint256 booked) = doors.recoverRetiredVenue(address(adapters[0]));
+        (uint256 redeemed, uint256 claimed) = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertGt(redeemed, 0, "the returned value came out");
         assertEq(usdc.balanceOf(address(core)) - idleBefore, redeemed, "as idle USDC");
-        assertEq(booked, 0, "with no live currency nothing books");
+        assertEq(claimed, redeemed, "all of it is claimed, since less than the stored amount came back");
+        assertEq(core.pendingGain(), claimed, "and waits in the pending gain");
+        assertEq(core.markYield(), 0, "with no live currency a mark books nothing");
+        assertEq(core.pendingGain(), claimed, "so it still waits");
         assertEq(core.adapterCount(), 0, "the adapter is not in the registry");
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
         _list(0);

@@ -50,10 +50,11 @@ contract AYCSilentVenuePauseTest is SilentVenueWriteDownBase {
         assertEq(meta.writtenOff(address(venue)), marked, "force-delisted under the pause");
 
         venue.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Honest, 0);
-        (uint256 redeemed, uint256 booked) = meta.recoverRetiredVenue(address(venue));
+        (uint256 redeemed, uint256 claimed) = meta.recoverRetiredVenue(address(venue));
         assertGt(redeemed, 0, "recovered under the pause");
-        assertEq(meta.writtenOff(address(venue)), marked - (redeemed < marked ? redeemed : marked));
-        assertLe(booked, redeemed);
+        assertEq(claimed, redeemed < marked ? redeemed : marked, "claimed up to the written-off amount");
+        assertEq(meta.writtenOff(address(venue)), marked - claimed);
+        assertEq(meta.pendingGain(), claimed, "and waiting for the next mark");
         assertGt(meta.pausedUntil(), vm.getBlockTimestamp(), "still paused after the calls");
     }
 }
