@@ -165,7 +165,8 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
    (a bound vault takes deposits from anyone, so the fees go in first);
 9. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
-   registration, proof-request and guard doors to the Curator;
+   registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
+   door to the Guardian;
 10. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
     revoked, Admin last.
 
@@ -553,28 +554,39 @@ valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `
 
 `OracleGate.poke` refuses a print that is more than the band from the live rate, and the band is
 at most 25%. When the official source steps further, no guard lets the print through, and the
-currency turns stale after `tau_stale`. The Curator Safe then adopts the proven print with
-`OracleGate.resetAnchor(id, minPrint, maxPrint)`.
+currency turns stale after `tau_stale`. The reset needs two signers. The Guardian Safe approves the
+currency and the price range with `OracleGate.approveAnchorReset(id, minPrint, maxPrint)`. The
+Curator Safe then adopts the proven print with `OracleGate.resetAnchor(id, minPrint, maxPrint)`.
+Neither call moves the rate alone. An approval covers one currency and one exact range, is used
+once, and lapses after `RESET_APPROVAL_LAPSE` (7 days).
 
-1. Set the range `[minPrint, maxPrint]` (fiat per USD, 18 decimals) to hold every rate the Curator
-   accepts, including the drift during the Curator delay. The reset reverts if the stored print is
-   outside the range.
-2. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
-   can cancel it in that time.
-3. Execute in one Safe transaction (one batch): first `OracleZk.publishRate(id, <fresh official
+1. Set the range `[minPrint, maxPrint]` (fiat per USD, 18 decimals) to hold every rate both Safes
+   accept, including the drift during the Curator delay. Both calls carry the same range. The reset
+   reverts if the stored print is outside the range.
+2. The Guardian Safe sends `approveAnchorReset(id, minPrint, maxPrint)` and the proposer waits for its
+   `AnchorResetApproved` event. The Guardian acts at once. A later approval for the same currency
+   replaces the earlier one, so a Guardian that changes its mind approves the range 0 to 0, which no
+   print lies in, and the Curator's call then reverts.
+3. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
+   can cancel it in that time. The approval must still stand when the call executes, so approve
+   after the Curator schedules, or inside the 7 days before the execution.
+4. Execute in one Safe transaction (one batch): first `OracleZk.publishRate(id, <fresh official
    proof>)`, then `VifiGovernance.execute(<OracleGate>, <resetAnchor calldata>)`. An immediate Curator
    calls `resetAnchor` directly in the second step. The reset adopts the print stored when it
    executes, not when it was scheduled. Anyone can publish a proof during the delay, and an older
    reading in band of the live rate makes a bare execute revert. The proof published in the same
-   transaction is the print the reset adopts.
-4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
+   transaction is the print the reset adopts. Without a standing approval for the currency and
+   the range, the call reverts with `OracleGate__ResetNotApproved`,
+   `OracleGate__ResetApprovalExpired` or `OracleGate__ResetApprovalRangeMismatch`. A successful
+   reset uses the approval up. A reset that reverts leaves it in place.
+5. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
    desk stays shut until someone calls `poke(id)`. A newer fresh print in that hour is refused with
    `PENDING_RESET` (`OUT_OF_RANGE` if it lies outside the admitted rates) and stays stored. The reset charges the window's whole move budget for ordinary
-   prints; another Curator reset can move the rate in that window after its own delay. If the reset
+   prints; another co-signed reset can move the rate in that window after its own delay. If the reset
    executes in the window's last hour, the charge expires before the reset goes live. Do not rebind
    the proof request in that hour: a rebind deletes the reset and keeps its charge.
-5. Record the Safe and on-chain transaction hashes and the adopted rate (the `AnchorReset` event) in
-   `deployments/<chainId>.md`.
+6. Record the Safe and on-chain transaction hashes of both Safes and the adopted rate (the
+   `AnchorResetApproved` and `AnchorReset` events) in `deployments/<chainId>.md`.
 
 ## Adding a currency
 
