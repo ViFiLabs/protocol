@@ -408,6 +408,35 @@ contract PendingLossWindowTest is PendingLossFixture {
         assertEq(meta.pendingLossSince(), 0, "the record ended");
     }
 
+    // A priced redemption holds float in reserve, and the reservation is not part of the vault's claim. A remainder
+    // past the unreserved claim but under claim plus reservation must go to the raise, not be booked against a claim
+    // that does not hold it: counting the reservation would make the mark revert FrictionExceedsFloat
+    function test_record_aRemainderPastTheUnreservedClaimGoesToTheRaiseWhileARedemptionIsReserved() public {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+        uint256 reserved = meta.aResU();
+        assertGt(reserved, 0, "a priced redemption holds float in reserve");
+
+        uint256 since = _writeDownRemainderWithTheVenueBackAtTheWatermark();
+        uint256 remainder = _unbooked();
+        assertGt(remainder, 2 * ids.length, "the remainder is above the allowance");
+        assertLe(remainder, reserved, "and under the reservation, so inside claim plus reservation");
+
+        keeper.markYield();
+        assertEq(meta.pendingLossSince(), since, "the mark kept the record and raised");
+        assertEq(meta.aResU(), reserved, "the reservation is untouched");
+
+        vm.warp(since + WINDOW + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "past the window the mark closes the currency");
+        assertEq(meta.aResU(), reserved, "the reservation is still untouched");
+    }
+
     // The loss is placed and a venue then reads silent at a mark. The silence does not keep the record: a fresh loss
     // by a write-down later is a new loss with a window of its own
     function test_record_aPlacedLossKeepsNoRecordThroughASilentVenue() public {
