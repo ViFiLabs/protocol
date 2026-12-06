@@ -56,18 +56,26 @@ interface IOTCDesk {
     /// recorded at the block's first touch is at or above its price, so a lower price keeps a door open for
     /// longer. A fill never clears at a posted price: a forward fill clears at the lowest of the block street
     /// price, the live street price and the live mint price, and a reverse fill at the highest of the block and
-    /// live street prices. Zero turns a door off. Reverts on a non-zero price below half the live street price,
-    /// and on any non-zero price while the currency's fee is zero. That bound reads the live street price, which a
-    /// swap in the same block can move. Setting prices never changes the reverse high-water mark. The desk does not fill while the oracle rate is stale or while an
-    /// accepted oracle print is pending; a print stays pending until a poke of the oracle gate commits it, also
-    /// after its activation delay has passed
+    /// live street prices. Zero turns a door off and is always allowed. A non-zero post reverts when any of these
+    /// holds: the currency's fee is below 20 bps; the oracle rate is stale or an accepted print is pending; a
+    /// price is below half the live street price, which a swap in the same block can move; the reverse price is
+    /// below the lowest reverse price, which is the rate the core serves plus the currency's registered opening
+    /// premium, less four fees, rounded up; the parked FT a forward fill could sell above floorZF, valued at the
+    /// opening street price, is above a quarter of the currency's provision, while a forward price is posted; the
+    /// hub is above a quarter of the provision, while a reverse price is posted. The lowest reverse price moves
+    /// only with the oracle rate, so a reverse price that was valid when posted can sit below it after a later
+    /// print until it is posted again. Setting prices never changes the reverse high-water mark. The desk does
+    /// not fill while the oracle rate is stale or while an accepted oracle print is pending; a print stays
+    /// pending until a poke of the oracle gate commits it, also after its activation delay has passed
     /// @param ccy The currency
     /// @param pFwd The forward door's price, in fiat per USD, WAD; zero is off
     /// @param pRev The reverse door's price, in fiat per USD, WAD; zero is off
     function setOtcPrices(bytes32 ccy, uint256 pFwd, uint256 pRev) external;
 
     /// @notice Sets the floors below which OTC fills for ccy may not drain the parked books
-    /// @dev Curator only. Only floorZF binds today
+    /// @dev Curator only. Only floorZF binds today. While a forward price is posted, reverts when the floor
+    /// leaves the parked FT above it, valued at the opening street price, above a quarter of the currency's
+    /// provision
     /// @param ccy The currency
     /// @param floorZF The share of the parked FT book at genesis, WAD
     /// @param floorZR The share of the parked redemption book at genesis, WAD

@@ -17,7 +17,11 @@ library Errors {
     error Core__DepthNavExceeded(uint256 movement, uint256 cap);
     error Core__ExitImpactTooHigh(uint256 beforeQuote, uint256 afterQuote);
     error Core__OtcPriceTooLow(uint256 price, uint256 minPrice);
-    error Core__OtcNeedsFee();
+    error Core__OtcFeeTooLow(uint256 gamma, uint256 minGamma);
+    error Core__OtcRateNotUsable();
+    error Core__OtcReverseBelowReference(uint256 pRev, uint256 minPRev);
+    error Core__OtcForwardCapacityTooHigh(uint256 capacity, uint256 maxCapacity);
+    error Core__OtcHubTooHigh(uint256 hub, uint256 maxHub);
     error Core__DeprecatedSelector();
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);

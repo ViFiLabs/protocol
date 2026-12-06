@@ -755,6 +755,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IAirlock
     function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
+        OtcLib.checkHubPush(otcOf, currencies, id, amount);
         aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
     }
 
