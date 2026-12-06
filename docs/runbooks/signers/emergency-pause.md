@@ -31,7 +31,7 @@ Pause when funds or prices are at risk and every minute counts:
 - a role key or a Safe signer may be compromised,
 - a security researcher reports a live vulnerability.
 
-A pause stops every door a user can call, including the ssAMM swap and every exit. A global pause also stops the vault's two role setters, `setFees` and `setEpochTiming`. It stops no other door only a role can call, and not the oracle feed, loss marking or token transfers. Read the table in Step 2 before you choose a scope.
+A pause stops every door a user can call, including the ssAMM swap and every exit. A global pause also stops the vault's two role setters, `setFees` and `setEpochTiming`. It stops no other door only a role can call, and not the oracle feed, loss marking, the Curator's write-down of a silent venue or token transfers. Read the table in Step 2 before you choose a scope.
 
 If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
 
@@ -59,6 +59,7 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | Allocator and role moves (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `deployIdle`, `collectManagerFee`, the vault's `putFloat` and `drawFloat`, admitting a currency) | **runs** | runs |
 | The Allocator's depth moves (`addDepth`, `removeDepth`) | **runs, until a queued vault redemption epoch is eligible; then they revert (`Core__DepthDuringEligibleEpoch`) until the pause has ended and someone has called `fulfillEpoch` on the vault to strike it** | runs |
 | Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination` | **runs** | runs |
+| The Curator's doors for a silent yield venue (`writeDown`, `forceDelistAdapter`, `recoverRetiredVenue`) | **runs** | runs |
 | Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
@@ -67,6 +68,14 @@ A pause freezes user exits: a global pause stops vifiUSDC holders from claiming 
 While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.
 
 A pause does not stop a scheduled Curator action from executing, except that a scheduled `setEpochTiming` reverts while a global pause stands. A scheduled call stays executable for one day (`admission_execution`, 86,400 seconds in `config.toml`) and a pause can last 7 days, so a `setEpochTiming` that expires inside a pause must be scheduled again after the pause, and the Curator delay waited again. This applies once the Curator has a delay: on Base Sepolia it is 0 and nothing is scheduled. It does not stop a currency admission. If the threat is a scheduled Curator action, [cancel it](cancel-a-scheduled-action.md).
+
+### A silent yield venue whose freeze window ends too soon
+
+When a yield venue stops answering, the vault's price doors (`deposit`, `mint`, `fulfillEpoch`) stay shut until the venue's freeze window ends, at `endsAt`. The Curator writes the venue down in that time, as the [write-down runbook](../operators/write-down-a-silent-venue.md) says. If the write-down cannot execute before `endsAt`, the doors open and the vault prices the venue at its old watermark. This happens when a schedule was posted late, or when a venue goes silent a second time on a stamp older than its window: that second silence has no freeze at all. Then:
+
+1. Pause globally before `endsAt`, or at once for a stale stamp. Use the global row of Step 3 with a duration longer than the Curator delay and the time the write-down needs, and at most `pauseMax()`. The pause closes `deposit`, `mint` and `fulfillEpoch`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
+2. The Curator executes the write-down.
+3. Once the write-down has landed, release the pause with a duration of 0 (Step 6, **To end early**). Until then the pause also stops every other user door, so end it as soon as the write-down has landed.
 
 ## Step 3: Queue the pause
 
