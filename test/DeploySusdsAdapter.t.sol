@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
@@ -11,6 +12,8 @@ import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.
 import {MetaVifi} from "src/MetaVifi.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
@@ -24,6 +27,22 @@ contract DeploySusdsWrapper {
     function listedVenue(string memory toml, uint256 chainId, address adapter) external view returns (address) {
         return Deploy.listedVenue(toml, chainId, adapter);
     }
+
+    function listingParams(MetaVifi meta, string memory toml, uint256 chainId, address adapter)
+        external
+        view
+        returns (DataTypes.AdmissionParams memory)
+    {
+        return Deploy.listingParams(meta, toml, chainId, adapter);
+    }
+}
+
+/// @dev A vault-less contract that approves PSM3 for one token only, the shape of an sUSDS adapter with half its
+/// approvals
+contract OneTokenApprover {
+    constructor(address token) {
+        IERC20(token).approve(Addresses.PSM3, type(uint256).max);
+    }
 }
 
 /// @notice The sUSDS venue's deploy helper and the listing path it feeds, on the pinned Base fork: the adapter takes
@@ -34,6 +53,8 @@ contract DeploySusdsAdapterTest is ForkFixture {
     // The rate that prices sUSDS 1,500 bps above par: past a 1,100 bound and inside the shipped 2,000
     uint256 internal constant RATE_1500_BPS = 1.15e27;
     uint256 internal constant DEPOSIT = 1_000e6;
+    // `[ayc.ramp].initial_bps` in the committed config
+    uint256 internal constant INITIAL_BPS = 500;
 
     DeploySusdsWrapper internal wrapper;
     MetaVifi internal core;
@@ -54,15 +75,38 @@ contract DeploySusdsAdapterTest is ForkFixture {
         return IRateProvider(IPSM3(Addresses.PSM3).rateProvider()).getConversionRate();
     }
 
-    /// @dev Deposits through the adapter as the core and returns whether PSM3 took it
-    function _deposit(SusdsAdapter adapter) internal returns (bool ok) {
+    /// @dev Deposits through the adapter as the core and returns whether PSM3 took it, with the revert data if not
+    function _tryDeposit(SusdsAdapter adapter) internal returns (bool ok, bytes memory ret) {
         deal(Addresses.USDC, address(core), DEPOSIT, true);
         vm.startPrank(address(core));
         IERC20(Addresses.USDC).approve(address(adapter), DEPOSIT);
-        try adapter.deposit(DEPOSIT) {
-            ok = true;
-        } catch {}
+        (ok, ret) = address(adapter).call(abi.encodeCall(adapter.deposit, (DEPOSIT)));
         vm.stopPrank();
+    }
+
+    function _deposit(SusdsAdapter adapter) internal {
+        (bool ok,) = _tryDeposit(adapter);
+        assertTrue(ok, "the deposit is taken");
+    }
+
+    /// @dev The core with Morpho Prime listed first, `float` USDC put in and `deployed` of it in Prime, as a core
+    /// that has begun to run
+    function _primeListedWithFloat(uint256 float, uint256 deployed) internal returns (ERC4626Adapter prime) {
+        prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        core.listAdapter(
+            address(prime), Deploy.resolveAdmissionParams(shipped, Addresses.BASE, Addresses.MORPHO_PRIME_USDC)
+        );
+        core.setVault(address(this));
+        fundUSDC(address(this), float);
+        IERC20(Addresses.USDC).approve(address(core), float);
+        core.putFloat(float);
+        if (deployed != 0) core.deployIdle(address(prime), deployed);
+    }
+
+    /// @dev The core's own bound on a listing after the first: `initial_bps` of idle USDC plus the priced AYC total,
+    /// rounded down. Restated here from the core's two reads, not taken from the helper
+    function _coreBound() internal view returns (uint256) {
+        return Math.mulDiv(IERC20(Addresses.USDC).balanceOf(address(core)) + aycValueOf(core), INITIAL_BPS, 10_000);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -90,8 +134,10 @@ contract DeploySusdsAdapterTest is ForkFixture {
             abi.encodeWithSignature("getConversionRate()"),
             abi.encode(RATE_1500_BPS)
         );
-        assertFalse(_deposit(tight), "a 1,100 bound refuses a 1,500 bps premium");
-        assertTrue(_deposit(wide), "the shipped bound takes it");
+        (bool ok, bytes memory ret) = _tryDeposit(tight);
+        assertFalse(ok, "a 1,100 bound refuses a 1,500 bps premium");
+        assertEq(ret, abi.encodeWithSignature("Error(string)", "PSM3/amountOut-too-low"), "at PSM3's minimum out");
+        _deposit(wide);
     }
 
     function test_susdsAdapter_refusesABoundTheLiveRateHasPassed() public {
@@ -107,7 +153,10 @@ contract DeploySusdsAdapterTest is ForkFixture {
         wrapper.susdsAdapter(core, _bound("0"), Addresses.BASE);
         vm.expectRevert(bytes("susds_max_premium_bps"));
         wrapper.susdsAdapter(core, _bound("5001"), Addresses.BASE);
-        vm.expectRevert();
+        // A missing key does not parse to zero: the parser refuses it, naming the path
+        vm.expectRevert(
+            bytes("vm.parseTomlString: path \".ayc.susds_max_premium_bps\" must return exactly one JSON value")
+        );
         wrapper.susdsAdapter(core, "[ayc]\nmax_gain_bps = 2000\n", Addresses.BASE);
         wrapper.susdsAdapter(core, _bound("5000"), Addresses.BASE);
     }
@@ -153,7 +202,7 @@ contract DeploySusdsAdapterTest is ForkFixture {
     /// @dev The USDC allowance to PSM3 falls as the adapter spends it, and the adapter is still told as sUSDS's
     function test_listedVenue_aSusdsAdapterIsStillToldAfterItHasSpent() public {
         SusdsAdapter susds = wrapper.susdsAdapter(core, shipped, Addresses.BASE);
-        assertTrue(_deposit(susds));
+        _deposit(susds);
         assertLt(IERC20(Addresses.USDC).allowance(address(susds), Addresses.PSM3), type(uint256).max, "spent");
         assertEq(wrapper.listedVenue(shipped, Addresses.BASE, address(susds)), Addresses.SUSDS);
     }
@@ -163,6 +212,16 @@ contract DeploySusdsAdapterTest is ForkFixture {
         FaultyAYCAdapter other = new FaultyAYCAdapter(address(core), Addresses.USDC);
         vm.expectRevert(bytes("adapter: no vault and not an sUSDS adapter"));
         wrapper.listedVenue(shipped, Addresses.BASE, address(other));
+    }
+
+    /// @dev Both PSM3 approvals are needed to be told as sUSDS's: an adapter with only one is refused
+    function test_listedVenue_anAdapterWithOnlyOnePsm3ApprovalIsRefused() public {
+        address usdcOnly = address(new OneTokenApprover(Addresses.USDC));
+        address susdsOnly = address(new OneTokenApprover(Addresses.SUSDS));
+        vm.expectRevert(bytes("adapter: no vault and not an sUSDS adapter"));
+        wrapper.listedVenue(shipped, Addresses.BASE, usdcOnly);
+        vm.expectRevert(bytes("adapter: no vault and not an sUSDS adapter"));
+        wrapper.listedVenue(shipped, Addresses.BASE, susdsOnly);
     }
 
     function test_listedVenue_aVaultlessAdapterIsRefusedOffBase() public {
@@ -205,6 +264,90 @@ contract DeploySusdsAdapterTest is ForkFixture {
         assertEq(core.adapters(1), address(susdsAdapter), "sUSDS second");
         assertEq(core.admissionParams(address(susdsAdapter)).freezeWindow, 4 days);
         assertEq(core.admissionParams(address(susdsAdapter)).maxAge, 30 days);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The proposal's parameters (second)           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A core under 10M USDC of AUM lists sUSDS second at the core's own bound, below the configured cap, and
+    /// the core accepts it with no help from the ramp helper. Prime holds a position, so the bound counts its value.
+    function test_listingParams_aSmallCoreListsSusdsSecondAtTheRampBound() public {
+        _primeListedWithFloat(1_000_000e6, 100_000e6);
+        SusdsAdapter susds = wrapper.susdsAdapter(core, shipped, Addresses.BASE);
+        DataTypes.AdmissionParams memory params = wrapper.listingParams(core, shipped, Addresses.BASE, address(susds));
+        DataTypes.AdmissionParams memory configured =
+            Deploy.resolveAdmissionParams(shipped, Addresses.BASE, Addresses.SUSDS);
+
+        assertEq(params.exposureCap, _coreBound(), "the core's bound");
+        assertLt(params.exposureCap, configured.exposureCap, "not vacuous: the configured cap is above it");
+        assertEq(params.maxAge, configured.maxAge, "the other values are the venue's");
+        assertEq(params.freezeWindow, configured.freezeWindow);
+        core.listAdapter(address(susds), params);
+        assertEq(core.adapterCount(), 2);
+        assertEq(core.admissionParams(address(susds)).exposureCap, params.exposureCap);
+    }
+
+    /// @dev From 10M USDC of AUM the configured cap is below the bound and is kept
+    function test_listingParams_aLargeCoreKeepsTheConfiguredCap() public {
+        _primeListedWithFloat(12_000_000e6, 0);
+        SusdsAdapter susds = wrapper.susdsAdapter(core, shipped, Addresses.BASE);
+        DataTypes.AdmissionParams memory params = wrapper.listingParams(core, shipped, Addresses.BASE, address(susds));
+        uint256 configured = Deploy.resolveAdmissionParams(shipped, Addresses.BASE, Addresses.SUSDS).exposureCap;
+        assertLe(configured, _coreBound(), "not vacuous: the bound is above the configured cap");
+        assertEq(params.exposureCap, configured);
+        core.listAdapter(address(susds), params);
+    }
+
+    /// @dev The first listing in the core's life skips the ramp and keeps the configured cap, on a core with no AUM
+    function test_listingParams_theFirstListingKeepsTheConfiguredCap() public {
+        ERC4626Adapter prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        DataTypes.AdmissionParams memory params = wrapper.listingParams(core, shipped, Addresses.BASE, address(prime));
+        assertEq(_coreBound(), 0, "not vacuous: the core has no AUM");
+        assertEq(
+            params.exposureCap,
+            Deploy.resolveAdmissionParams(shipped, Addresses.BASE, Addresses.MORPHO_PRIME_USDC).exposureCap
+        );
+        assertGt(params.exposureCap, 0);
+        core.listAdapter(address(prime), params);
+    }
+
+    /// @dev The cap is the core's bound to the unit, rounded down, and one unit more is refused by the core. The
+    /// AUM is 7,777.777777 USDC, so the bound has a fraction that rounding down drops
+    function test_listingParams_theCapIsTheCoresBoundToTheUnit() public {
+        _primeListedWithFloat(7_777_777_777, 0);
+        SusdsAdapter susds = wrapper.susdsAdapter(core, shipped, Addresses.BASE);
+        DataTypes.AdmissionParams memory params = wrapper.listingParams(core, shipped, Addresses.BASE, address(susds));
+        uint256 bound = _coreBound();
+        assertEq(bound, 388_888_888, "7,777,777,777 x 500 / 10,000 rounded down");
+        assertEq(params.exposureCap, bound);
+
+        params.exposureCap = bound + 1;
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapAboveInitial.selector, address(susds), bound + 1, bound));
+        core.listAdapter(address(susds), params);
+        params.exposureCap = bound;
+        core.listAdapter(address(susds), params);
+    }
+
+    /// @dev sUSDS lists second: while no venue is listed its proposal is refused, and it is accepted once Prime is
+    function test_listingParams_susdsIsRefusedWhileNoVenueIsListed() public {
+        SusdsAdapter susds = wrapper.susdsAdapter(core, shipped, Addresses.BASE);
+        vm.expectRevert(bytes("sUSDS lists second: list Morpho Prime first"));
+        wrapper.listingParams(core, shipped, Addresses.BASE, address(susds));
+        _primeListedWithFloat(1_000_000e6, 0);
+        wrapper.listingParams(core, shipped, Addresses.BASE, address(susds));
+    }
+
+    /// @dev A deployed sUSDS adapter whose premium bound is not the configured one is refused
+    function test_listingParams_aSusdsAdapterWithAnotherBoundIsRefused() public {
+        _primeListedWithFloat(1_000_000e6, 0);
+        SusdsAdapter other = wrapper.susdsAdapter(core, _bound("1100"), Addresses.BASE);
+        assertEq(other.maxPremiumBps(), 1_100);
+        vm.expectRevert(bytes("adapter: premium bound differs from config"));
+        wrapper.listingParams(core, shipped, Addresses.BASE, address(other));
+        SusdsAdapter right = wrapper.susdsAdapter(core, shipped, Addresses.BASE);
+        assertEq(right.maxPremiumBps(), Deploy.resolveSusdsMaxPremiumBps(shipped));
+        wrapper.listingParams(core, shipped, Addresses.BASE, address(right));
     }
 }
 

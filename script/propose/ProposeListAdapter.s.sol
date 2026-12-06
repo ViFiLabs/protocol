@@ -22,12 +22,19 @@ contract ProposeListAdapter is ScriptUtils {
         _requireCode(core, "core");
         _requireCode(adapter, "adapter");
         require(IBaseAYCAdapter(adapter).metaVifi() == core, "adapter core");
-        // The venue keys the adapter's gas and listing rows: an ERC-4626 adapter's vault, or sUSDS.
-        address venue = Deploy.listedVenue(_config(), block.chainid, adapter);
         MetaVifi meta = MetaVifi(core);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
-        DataTypes.AdmissionParams memory params = Deploy.resolveAdmissionParams(_config(), block.chainid, venue);
+        // The venue's config rows, with the exposure cap held to the core's ramp bound after the first listing.
+        DataTypes.AdmissionParams memory params = Deploy.listingParams(meta, _config(), block.chainid, adapter);
+        uint256 configuredCap =
+            Deploy.resolveAdmissionParams(
+            _config(), block.chainid, Deploy.listedVenue(_config(), block.chainid, adapter)
+        )
+        .exposureCap;
+        if (params.exposureCap != configuredCap) {
+            console.log("WARNING: exposureCap is held to the ramp bound, below the configured %s", configuredCap);
+        }
 
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, BaseAYCAdapter(adapter), params);
         uint32 delay = Deploy.curatorDelay(gov, curator, calls);

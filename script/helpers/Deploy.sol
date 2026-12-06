@@ -301,11 +301,11 @@ library Deploy {
     /// reason: a ViFi risk decision an operator retunes per deployment, with the immutable
     /// outer range left in Solidity as `SUSDS_MAX_PREMIUM_BPS` — canon's "inside the
     /// deploy-time ranges" split (`core-maths.md:427`, the G-48 pattern).
-    /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. Zero
-    /// is what a missing or misspelled key parses to, and `SusdsAdapter`'s constructor accepts
-    /// it happily — the floor then sits at par, which no honest rate can clear, so every
-    /// deploy into the venue refuses and the failure would surface on the first `deployIdle`
-    /// rather than at the deploy that caused it. The upper end DOES revert in the constructor
+    /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. A zero
+    /// bound is accepted by `SusdsAdapter`'s constructor — the floor then sits at par, which no
+    /// honest rate can clear, so every deploy into the venue refuses and the failure would
+    /// surface on the first `deployIdle` rather than at the deploy that caused it. (A missing
+    /// key never reaches here: the parser refuses it, naming the path.) The upper end DOES revert in the constructor
     /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
     /// one place and names the key in the failure. `susdsAdapter` also refuses a bound the live
     /// rate has already passed.
@@ -1215,6 +1215,41 @@ library Deploy {
             "adapter: no vault and not an sUSDS adapter"
         );
         return Addresses.SUSDS;
+    }
+
+    /// @notice The admission parameters the Curator lists the deployed `adapter` with: the venue's config values,
+    /// with the exposure cap held to what the core will accept now.
+    /// @dev The first listing in the core's life skips the ramp and takes the configured cap as it is. Every later
+    /// listing is refused above `[ayc.ramp].initial_bps` of the core's AUM, where AUM is idle USDC plus the priced
+    /// AYC total, rounded down as the core rounds it. So from the second listing on, the cap is the smaller of the
+    /// configured cap and that bound, read from the core at this block. It is not a value anyone sets, and the core
+    /// re-checks it when the batch runs: a delayed Curator's execute batch lands later, and refuses if AUM fell.
+    /// sUSDS is listed second: its proposal is refused while no venue is listed, because the first listing would take
+    /// the ramp exemption at the full cap and put sUSDS first in the payment order. A deployed sUSDS adapter whose
+    /// premium bound differs from `[ayc].susds_max_premium_bps` is refused, since the listing would accept it.
+    function listingParams(MetaVifi meta, string memory toml, uint256 chainId, address adapter)
+        internal
+        view
+        returns (DataTypes.AdmissionParams memory params)
+    {
+        address venue = listedVenue(toml, chainId, adapter);
+        params = resolveAdmissionParams(toml, chainId, venue);
+        uint256 listed = meta.adapterCount();
+        if (venue == Addresses.SUSDS) {
+            require(listed != 0, "sUSDS lists second: list Morpho Prime first");
+            require(
+                SusdsAdapter(adapter).maxPremiumBps() == resolveSusdsMaxPremiumBps(toml),
+                "adapter: premium bound differs from config"
+            );
+        }
+        if (listed != 0) params.exposureCap = Math.min(params.exposureCap, rampCap(meta, toml));
+    }
+
+    /// @notice The largest exposure cap the core admits for a listing after the first, USDC 6 dp: `initial_bps` of
+    /// the core's AUM, rounded down. The same two reads and the same rounding as the core's own check.
+    function rampCap(MetaVifi meta, string memory toml) internal view returns (uint256) {
+        (uint256 aycTotal,,) = meta.aycStatus();
+        return Math.mulDiv(meta.usdc().balanceOf(address(meta)) + aycTotal, resolveRamp(toml).initialBps, 10_000);
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
