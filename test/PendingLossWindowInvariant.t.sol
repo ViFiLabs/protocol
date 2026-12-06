@@ -23,6 +23,8 @@ import {Errors} from "src/utils/Errors.sol";
 /// state before a mark, to judge what the mark did
 contract PendingLossHandler is Test {
     uint256 internal constant WINDOW = 7 days;
+    // A write-down opens this long before the venue's freeze window ends
+    uint256 internal constant WRITE_DOWN_LEAD = 1 days;
     uint256 internal constant MAX_WARP = 9 days;
     uint256 internal constant MAX_FEE_VOLUME = 25_000e6;
     // The expansion the opening script uses to place a loss of a few hundred USDC through fees, USDC (6 decimals)
@@ -56,6 +58,10 @@ contract PendingLossHandler is Test {
 
     // A venue loss or a USDC transfer, with no mark after it: the books and the record may disagree until one runs
     bool public dirty;
+    // The venue's valuation reverts: the mark finds it silent
+    bool public silent;
+    // The venue answered again at its watermark after a write-down: no venue sits below its watermark
+    bool internal answered;
     // What last moved the books under an open record, for the mark after it to attribute
     uint8 internal lastCause;
     // A mark that closed a currency left the loss inside the float's claim: it is booked by the next mark
@@ -69,6 +75,8 @@ contract PendingLossHandler is Test {
     uint256 public handlerReverts;
     bytes4 public lastRevert;
     uint256 public impairs;
+    uint256 public writeDowns;
+    uint256 public keptThroughAnAnswer;
     uint256 public opened;
     uint256 public kept;
     uint256 public closedByWindow;
@@ -142,6 +150,10 @@ contract PendingLossHandler is Test {
     }
 
     // The unreserved float plus each live currency's hub, vault fee book and headroom
+    function vaultClaim() public view returns (uint256) {
+        return _vaultClaim();
+    }
+
     function _vaultClaim() internal view returns (uint256 claim) {
         claim = meta.aU() - meta.aResU();
         for (uint256 i = 0; i < ids.length; i++) {
@@ -171,6 +183,21 @@ contract PendingLossHandler is Test {
 
     /*  the actions  */
 
+    // The venue's silence is a mock, which outlives the state a campaign run reverts to. Every action puts the mock
+    // back to what the handler's own flag says, so a run never starts from the last run's silence
+    modifier synced() {
+        _sync();
+        _;
+    }
+
+    function _sync() internal {
+        if (silent) {
+            vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        } else {
+            vm.clearMockedCalls();
+        }
+    }
+
     function _venueLoss(uint256 loss) internal {
         uint256 shares = Math.min(morpho.previewWithdraw(loss), IERC20(address(morpho)).balanceOf(address(adapter)));
         vm.prank(address(adapter));
@@ -182,7 +209,7 @@ contract PendingLossHandler is Test {
     /// pools cannot raise by a few hundred dollars. Of the band between what the pools raise and what the equity
     /// covers, the seed picks a tenth
     function impair(uint256 kind, uint256 seed) public {
-        if (liveCount() == 0) return;
+        if (liveCount() == 0 || silent) return;
         uint256 claim = _vaultClaim();
         uint256 lo = claim + meta.liquidCapacityTotal();
         uint256 ceiling = _ceiling();
@@ -206,12 +233,12 @@ contract PendingLossHandler is Test {
         dirty = true;
     }
 
-    function impairAny(uint256 kind, uint256 seed) external {
+    function impairAny(uint256 kind, uint256 seed) external synced {
         impair(kind, seed);
     }
 
     /// @dev The venue recovers by up to what is unbooked, or by none of it: a partial recovery leaves a loss
-    function recover(uint256 seed) external {
+    function recover(uint256 seed) external synced {
         uint256 loss = unbooked();
         if (loss == 0) return;
         uint256 amount = bound(seed, 1, loss + loss / 4);
@@ -226,7 +253,7 @@ contract PendingLossHandler is Test {
     /// @dev The venue takes new deposits, as it does when the protocol deploys more float to it: a loss the pools
     /// could not raise needs a venue worth more than the vault's claim, and this keeps the campaign supplied with
     /// one. The gain it adds is booked by the next mark
-    function refill(uint256 seed) public {
+    function refill(uint256 seed) public synced {
         uint256 amount = bound(seed, MIN_REFILL, MAX_REFILL);
         deal(address(usdc), address(this), amount, true);
         usdc.approve(address(morpho), amount);
@@ -235,7 +262,7 @@ contract PendingLossHandler is Test {
     }
 
     /// @dev USDC sent to the core: it counts as backing at once and books nothing
-    function topUp(uint256 seed) external {
+    function topUp(uint256 seed) external synced {
         uint256 loss = unbooked();
         if (loss == 0) return;
         uint256 amount = bound(seed, 1, loss + loss / 4);
@@ -246,7 +273,7 @@ contract PendingLossHandler is Test {
     }
 
     /// @dev Fee income: an expansion of a live currency, paying the vault's share of its fee into the books
-    function feeIncome(uint256 seed) external {
+    function feeIncome(uint256 seed) external synced {
         _feeIncome(bound(seed, 1_000e6, MAX_FEE_VOLUME));
     }
 
@@ -264,14 +291,63 @@ contract PendingLossHandler is Test {
     }
 
     /// @dev Time passes, and the venue accrues interest with it, which can end a loss without any call to the core
-    function warp(uint256 seed) external {
+    function warp(uint256 seed) external synced {
         vm.warp(block.timestamp + bound(seed, 1 hours, MAX_WARP));
         warps++;
         dirty = true;
     }
 
+    /// @dev The venue goes silent, or answers again. Answering again, it is worth what the Curator wrote it down to,
+    /// or its own value when the seed is odd
+    function silence(uint256 seed) external synced {
+        dirty = true;
+        if (!silent) {
+            silent = true;
+            _sync();
+            return;
+        }
+        silent = false;
+        _sync();
+        uint256 mark_ = meta.aycMarked(address(adapter));
+        uint256 value = adapter.valuationInUSDC();
+        if (seed % 2 == 0 && writeDowns != 0 && value > mark_) {
+            _venueLoss(value - mark_);
+            answered = true;
+        }
+    }
+
+    /// @dev The Curator writes the silent venue down so that the loss is in the band the pools cannot raise and the
+    /// equity covers. It acts only once a mark has stamped the silence and the write-down is open
+    function writeDown(uint256 seed) external synced {
+        if (!silent || liveCount() == 0) return;
+        uint256 stamped = meta.silentSince(address(adapter));
+        if (
+            stamped == 0
+                || block.timestamp < stamped + meta.admissionParams(address(adapter)).freezeWindow - WRITE_DOWN_LEAD
+        ) return;
+        uint256 lo = _vaultClaim() + meta.liquidCapacityTotal();
+        uint256 hi = _ceiling() - _ceiling() * ROOM_BPS / 10_000;
+        if (hi <= lo + 1) return;
+        uint256 target = lo + (hi - lo) * (1 + seed % 9) / 10;
+        uint256 now_ = unbooked();
+        uint256 mark_ = meta.aycMarked(address(adapter));
+        if (target <= now_ || target - now_ >= mark_) return;
+        Pre memory p = _pre();
+        // The write-down makes the loss: judge the close against the loss it leaves, not the books before it
+        p.unbooked = target;
+        p.lapsed = p.since != 0 && block.timestamp > p.since + WINDOW;
+        try keeper.writeDown(address(adapter), mark_ - (target - now_), bytes32("evidence")) {}
+        catch {
+            handlerReverts++;
+            return;
+        }
+        writeDowns++;
+        dirty = true;
+        _judge(p, false);
+    }
+
     /// @dev The mark, the keeper's own call: it judges what the mark did against the state before it
-    function mark() external {
+    function mark() external synced {
         Pre memory p = _pre();
         try keeper.markYield() {}
         catch {
@@ -281,10 +357,12 @@ contract PendingLossHandler is Test {
         marks++;
         dirty = false;
         _judge(p, false);
+        if (answered && p.since != 0 && meta.pendingLossSince() == p.since) keptThroughAnAnswer++;
+        answered = false;
     }
 
     /// @dev realizeForLoss is the other way into the raise. It reverts by name while the vault's claim covers the loss
-    function realize() external {
+    function realize() external synced {
         dirty = true;
         Pre memory p = _pre();
         try keeper.realizeForLoss() {}
@@ -296,7 +374,7 @@ contract PendingLossHandler is Test {
     }
 
     /// @dev A governance close of the first live currency: the Guardian co-signs and the Curator declares
-    function declare() external {
+    function declare() external synced {
         (bytes32 id, bool found) = _firstLive();
         if (!found) return;
         Pre memory p = _pre();
@@ -317,7 +395,8 @@ contract PendingLossHandler is Test {
 
     /// @dev A deposit refuses while a loss is pending and goes through when none is. The vault reads the books, so
     /// it agrees with a loss that no mark has seen yet
-    function deposit() external {
+    function deposit() external synced {
+        if (silent) return; // a silent venue closes the vault's price doors by another gate
         (,, bool lossMarked) = meta.vaultLiquidity();
         deal(address(usdc), depositor, DEPOSIT, true);
         vm.startPrank(depositor);
@@ -411,6 +490,20 @@ contract PendingLossHandler is Test {
         _feeIncome(PRELUDE_FEE_VOLUME);
         this.mark();
         this.deposit();
+        // A write-down of a silent venue leaves a remainder, the venue answers at its written-down value so that no
+        // venue sits below its watermark, and the record survives the mark that books nothing and then closes a
+        // currency past the window
+        this.refill(7);
+        this.mark();
+        this.silence(0);
+        this.mark();
+        vm.warp(meta.silentSince(address(adapter)) + 6 days);
+        this.writeDown(3);
+        this.silence(0);
+        this.mark();
+        vm.warp(meta.pendingLossSince() + WINDOW + 1);
+        this.mark();
+        this.mark();
         // A fifth waits, and governance closes the currency
         this.refill(3);
         this.mark();
@@ -461,7 +554,7 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
 
         // The loss, the mark and the venue's refill are listed twice or more, since a pending loss needs all
         // three in order, and then time and a second mark
-        bytes4[] memory selectors = new bytes4[](14);
+        bytes4[] memory selectors = new bytes4[](18);
         selectors[0] = PendingLossHandler.impairAny.selector;
         selectors[1] = PendingLossHandler.impairAny.selector;
         selectors[2] = PendingLossHandler.recover.selector;
@@ -476,6 +569,10 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
         selectors[11] = PendingLossHandler.deposit.selector;
         selectors[12] = PendingLossHandler.refill.selector;
         selectors[13] = PendingLossHandler.refill.selector;
+        selectors[14] = PendingLossHandler.silence.selector;
+        selectors[15] = PendingLossHandler.silence.selector;
+        selectors[16] = PendingLossHandler.writeDown.selector;
+        selectors[17] = PendingLossHandler.writeDown.selector;
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
         targetSender(makeAddr("invariantSender"));
@@ -491,6 +588,8 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
         assertGt(handler.clearedByRecovery(), 0, "a recovery ended a record");
         assertGt(handler.clearedByTopUp(), 0, "USDC sent to the core ended a record");
         assertGt(handler.clearedByFees(), 0, "fee income ended a record");
+        assertGt(handler.writeDowns(), 0, "a silent venue was written down");
+        assertGt(handler.keptThroughAnAnswer(), 0, "a mark that books nothing kept the record");
         assertGt(handler.refusedDeposits(), 0, "a deposit was refused on a pending loss");
         assertGt(handler.acceptedDeposits(), 0, "a deposit was accepted with none pending");
         assertEq(handler.handlerReverts(), 0, "no action reverted");
@@ -511,17 +610,24 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
         assertFalse(handler.bookedBeyondBacking(), "a call booked a claim beyond the backing");
     }
 
-    /// @dev After a mark the record is open exactly while more than one raw unit is unbooked. A close leaves what is
-    /// left inside the float's claim, which the next mark books
+    /// @dev After a mark the record is open only while more than the allowance is unbooked, and a loss past the vault
+    /// claim always has one. A loss inside the claim that a close left behind has none, and a mark with a record open
+    /// books it
     function invariant_afterAMarkTheRecordFollowsTheBooks() public view {
-        if (handler.dirty() || handler.coveredAfterClose()) return;
-        bool pending = handler.unbooked() > handler.allowance();
-        assertEq(meta.pendingLossSince() != 0, pending, "the record disagrees with the books after a mark");
+        // A silent venue counts at its watermark, which can stand under its real value: the books look unbacked
+        if (handler.silent() || handler.dirty() || handler.coveredAfterClose()) return;
+        uint256 unbooked = handler.unbooked();
+        if (meta.pendingLossSince() != 0) {
+            assertGt(unbooked, handler.allowance(), "a record stands with nothing unbooked after a mark");
+        } else if (unbooked > handler.allowance()) {
+            assertLe(unbooked, handler.vaultClaim(), "a loss past the vault claim has no record after a mark");
+        }
     }
 
     /// @dev I7: with no loss pending after a mark, the books are backed
     function invariant_i7BackingHoldsOnceNothingIsPending() public view {
-        if (handler.dirty() || handler.coveredAfterClose() || meta.pendingLossSince() != 0) return;
+        if (handler.silent() || handler.dirty() || handler.coveredAfterClose() || meta.pendingLossSince() != 0) return;
+        if (handler.unbooked() <= handler.vaultClaim()) return;
         assertLe(handler.booked(), BackingBound.valueAum(meta) + handler.allowance(), "the books exceed the backing");
     }
 

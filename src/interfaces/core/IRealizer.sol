@@ -24,10 +24,14 @@ interface IRealizer {
 
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
     /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
-    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. A mark that
-    /// finds no loss left also ends the pending-loss record. Each venue read
+    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. With a
+    /// pending-loss record open, a mark that finds no shortfall reads the books once more: it ends the record when
+    /// at most the rounding allowance is unplaced, books a loss that the vault's claim covers, and sends a loss past
+    /// the claim to the raise, which closes currencies once the window has run. Each venue read
     /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
-    /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
+    /// what every venue read of the mark can use; give the transaction that gas or more. With a record open the mark
+    /// makes a second gas-floor check, before that extra read, for one more pass over every venue; a direct call with
+    /// ample gas clears a call that ran short. An escalation into
     /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates
     /// @return y The gain recognized, in USDC 6 dp
     function markYield() external returns (uint256 y);
@@ -54,8 +58,9 @@ interface IRealizer {
 
     /// @notice Returns when the loss that is still unbooked was first found, or zero when none is pending
     /// @dev A raise that leaves a loss above the rounding allowance of the claim gates unplaced opens the record,
-    /// and a raise or a mark that finds no such loss ends it. A mark that finds a venue silent leaves an open
-    /// record alone. It is read at marks and raises, so it can lag the books until the next one. Monitor it: the
+    /// and a raise or a mark that finds no such loss ends it. A venue silent at a mark counts at its watermark and
+    /// hides its loss, so such a mark can end it. It is read at marks and raises, so it can lag the books until the
+    /// next one. Monitor it: the
     /// record plus pendingLossWindow is when a currency closes. Informational: do not use it to decide a payment
     /// @return The timestamp the record was opened, or zero
     function pendingLossSince() external view returns (uint256);

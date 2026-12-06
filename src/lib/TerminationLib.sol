@@ -231,6 +231,20 @@ library TerminationLib {
         return ssAMMMath.readD(r0 * s0, r1 * s1, hook.amplification());
     }
 
+    /// @dev The unbooked loss and the vault claim in front of it, read from the books and the venues for a mark that
+    /// found no shortfall while a pending-loss record is open. Refuses below the gas floor of that read, since a read
+    /// cut short could end the record on a loss that stands
+    function markResidual(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) external view returns (uint256 residual, uint256 vaultClaim) {
+        AycLib.requireResidualGas(ayc);
+        return _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+    }
+
     /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
     /// books, writes their hubs down by what it raised, and terminates currencies when the loss passes their
     /// equity or has stood pending past lapseAt. Returns what was raised, what was not, and the new float for the

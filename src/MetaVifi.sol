@@ -978,25 +978,25 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev What a mark or a write-down does with a loss the ledgers could not absorb: it escalates into the raise
-    /// in the same transaction (a revert here would throw the absorption away and leave the loss unbooked). A mark
-    /// with no shortfall has booked everything the books show, so it ends an open record, since a venue recovery or
-    /// a transfer of USDC to the core ends a loss without any call here. A venue that is silent at the mark is
-    /// counted at its watermark, which hides what it lost, so the record stays open while one is
+    /// in the same transaction (a revert here would throw the absorption away and leave the loss unbooked). The
+    /// mark books a loss only on a venue below its watermark, and a write-down sets the watermark, so a mark with no
+    /// shortfall can leave a loss unbooked. With a record open, such a mark reads the books: no more than the
+    /// allowance unplaced ends the record, a loss past the vault claim goes to the raise so that the window can lapse
+    /// from a mark, and a loss inside the claim is booked against the claim as the mark would have booked it
     function _escalate(uint256 shortfall) internal {
         if (shortfall != 0) {
             _raise();
-        } else if (pendingLossSince != 0 && !_anyVenueSilent()) {
-            pendingLossSince = 0;
+            return;
         }
-    }
-
-    /// @dev Whether any listed venue is stamped silent by a mark
-    function _anyVenueSilent() internal view returns (bool) {
-        uint256 n = ayc.venues.length;
-        for (uint256 i = 0; i < n; i++) {
-            if (ayc.silentSince[ayc.venues[i]] != 0) return true;
+        if (pendingLossSince == 0) return;
+        (uint256 residual, uint256 vaultClaim) =
+            TerminationLib.markResidual(currencies, currencyIds, ayc, aycMarked, _coreContext());
+        if (residual > vaultClaim && residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
+            _raise();
+            return;
         }
-        return false;
+        if (residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) _bookFriction(residual);
+        pendingLossSince = 0;
     }
 
     /// @inheritdoc ITerminator

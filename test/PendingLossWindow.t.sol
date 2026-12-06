@@ -2,7 +2,9 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
+import {BackingBound} from "test/BackingBound.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
@@ -262,27 +264,23 @@ contract PendingLossWindowTest is PendingLossFixture {
         assertEq(_unbooked(), 2, "still two raw units");
     }
 
-    // A venue silent at a mark is counted at its watermark, which hides the loss it carries. The mark is no proof
-    // that the loss is gone, so the record stays and the window keeps running from the first raise
-    function test_record_aVenueSilentAtAMarkKeepsTheRecord() public {
+    // The limit that remains: a venue silent at a mark is counted at its watermark, which hides the loss it carries,
+    // so that mark ends the record. When the venue answers with the loss still standing, the next raise opens a new
+    // record and the window starts again. Stated in AUDIT_READINESS.md
+    function test_record_aVenueSilentAtAMarkHidesTheLossAndRestartsTheWindow() public {
         uint256 stamp = _leavePending();
         uint256 pending = _unbooked();
         vm.warp(stamp + 2 days);
         vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
         keeper.markYield();
         assertGt(meta.silentSince(meta.adapters(0)), 0, "the mark found the venue silent");
-        assertEq(meta.pendingLossSince(), stamp, "a silent venue does not end the record");
+        assertEq(meta.pendingLossSince(), 0, "the hidden loss ended the record");
 
-        // The venue answers again with the loss still standing: the old record carries on
         vm.clearMockedCalls();
         _impair(pending);
         vm.warp(stamp + 3 days);
         keeper.markYield();
-        assertEq(meta.silentSince(meta.adapters(0)), 0, "the silence is over");
-        assertEq(meta.pendingLossSince(), stamp, "the window did not restart");
-        vm.warp(stamp + WINDOW + 1);
-        keeper.markYield();
-        assertTrue(meta.currency(id).terminated, "the window from the first raise closed the currency");
+        assertEq(meta.pendingLossSince(), block.timestamp, "a new record opened, and the window starts again");
     }
 
     // A loss that was placed does not hand its age to the next one: the mark that found it gone ended the record
@@ -310,6 +308,74 @@ contract PendingLossWindowTest is PendingLossFixture {
         _impair(_lossCeiling() - ROOM); // a new loss
         keeper.markYield();
         assertTrue(meta.currency(id).terminated, "the old record counted for the new loss");
+    }
+
+    // A venue silent at a mark is written down by the Curator, the write-down's raise leaves a remainder, and the venue
+    // then answers at the written-down value. No venue sits below its watermark, so the mark's loss branch sees
+    // nothing. Returns the record
+    function _writeDownRemainderWithTheVenueBackAtTheWatermark() internal returns (uint256 since) {
+        uint256 w = BackingBound.mU(meta, ids) - _idle() - (_lossCeiling() - ROOM);
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        keeper.markYield();
+        uint256 silentAt = meta.silentSince(address(adapter));
+        assertGt(silentAt, 0, "the mark stamped the venue silent");
+        vm.warp(silentAt + 6 days);
+        keeper.writeDown(address(adapter), w, bytes32("evidence"));
+        since = meta.pendingLossSince();
+        assertGt(since, 0, "the write-down's raise left a remainder");
+        assertFalse(meta.currency(id).terminated, "the equity covers it");
+
+        vm.clearMockedCalls();
+        vm.mockCall(address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), abi.encode(w));
+        vm.warp(silentAt + 6 days + 1 hours);
+    }
+
+    // A mark that finds no shortfall still reads the books while a record is open: the remainder past the vault claim
+    // keeps the record and goes to the raise, which closes the currency once the window has run
+    function test_record_aWriteDownRemainderKeepsTheRecordThroughAnAnsweringMarkAndClosesPastTheWindow() public {
+        uint256 since = _writeDownRemainderWithTheVenueBackAtTheWatermark();
+        keeper.markYield();
+        assertGt(_unbooked(), 2 * ids.length, "the remainder stands");
+        assertEq(meta.pendingLossSince(), since, "a mark that books nothing does not end the record");
+
+        vm.warp(since + WINDOW);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "at the window nothing closes");
+        vm.warp(since + WINDOW + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "past the window the mark closes the currency");
+    }
+
+    // A remainder that a close has put inside the vault claim, on a venue that no mark sees below its watermark, is
+    // booked against the claim by the next mark, and the record ends
+    function test_record_aCoveredLossThatNoMarkSeesIsBookedAgainstTheVaultClaim() public {
+        uint256 since = _writeDownRemainderWithTheVenueBackAtTheWatermark();
+        keeper.markYield();
+        assertEq(meta.pendingLossSince(), since, "the record stands");
+        _declare(id);
+        assertLe(_unbooked(), meta.aU(), "the take covers the loss");
+        assertGt(_unbooked(), 2 * ids.length, "and it is still unbooked");
+        keeper.markYield();
+        _assertBooked("the mark booked it against the claim");
+        assertEq(meta.pendingLossSince(), 0, "the record ended");
+    }
+
+    // The loss is placed and a venue then reads silent at a mark. The silence does not keep the record: a fresh loss
+    // by a write-down later is a new loss with a window of its own
+    function test_record_aPlacedLossKeepsNoRecordThroughASilentVenue() public {
+        uint256 stamp = _leavePending();
+        fundUSDC(address(meta), _idle() + _unbooked());
+        vm.warp(stamp + 1 hours);
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        keeper.markYield();
+        uint256 silentAt = meta.silentSince(address(adapter));
+        assertGt(silentAt, 0, "the venue is stamped silent");
+        assertEq(meta.pendingLossSince(), 0, "the placed loss left no record");
+
+        vm.warp(stamp + 8 days);
+        assertGe(block.timestamp, silentAt + 6 days, "a write-down is open");
+        keeper.writeDown(address(adapter), meta.aycMarked(address(adapter)) - 1_000e6, bytes32("fresh"));
+        assertFalse(meta.currency(id).terminated, "a fresh loss closed nothing through a stale record");
     }
 
     // A mark with no loss and no record leaves the word at zero
