@@ -374,8 +374,8 @@ contract OtcDeskHandler is Test {
             setterAcceptedPastABound = true;
         } catch {}
         // Raw post. A price or a capacity the bounds refuse now is a state a valid post reaches later: a print raises
-        // the reverse reference, forward fills and depth removals grow the hub, and reverse fills and depth
-        // additions grow the parked fiat above the floor
+        // the reverse reference, forward fills and convertExcessHeadroom grow the hub, reverse fills grow the parked
+        // fiat above the floor, and a post made with the door off leaves its capacity unchecked
         OtcRawPost.post(address(core), id, pFwd, pRev);
     }
 
@@ -395,7 +395,7 @@ contract OtcDeskHandler is Test {
             return;
         }
         // Raw floor. A floor the setter refuses under a posted forward price is a state a valid floor reaches later,
-        // once reverse fills and depth additions have grown the parked fiat above it
+        // once reverse fills have grown the parked fiat above it
         OtcRawPost.floors(address(w[0].core), w[0].id, floorZF);
     }
 
@@ -890,8 +890,8 @@ contract OtcCapHandler is Test {
             setterAcceptedPastABound = true;
         } catch {}
         // Raw post. A price or a capacity the bounds refuse now is a state a valid post reaches later: a print raises
-        // the reverse reference, forward fills and depth removals grow the hub, and reverse fills and depth
-        // additions grow the parked fiat above the floor
+        // the reverse reference, forward fills and convertExcessHeadroom grow the hub, reverse fills grow the parked
+        // fiat above the floor, and a post made with the door off leaves its capacity unchecked
         OtcRawPost.post(address(i_core), i_id, pFwd, pRev);
     }
 

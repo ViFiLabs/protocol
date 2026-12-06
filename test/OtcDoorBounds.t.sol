@@ -590,6 +590,34 @@ contract OtcDoorBoundsTest is OtcDeskFixture {
         assertGt(rExercised, 0, "removeDepth ran");
     }
 
+    /// @dev A reverse fill adds to the parked fiat, so the forward capacity can drift over the cap with the forward
+    /// price posted. A 0.5 USDC push to the hub does not touch the parked fiat and is not refused for that drift
+    function test_depth_aPushIsNotRefusedForForwardDriftItDidNotCause() public {
+        _postAtTheCap(id);
+        _nextBlock();
+        deal(address(meta.currency(id).ft), address(router), 1_000e18);
+        router.contraction(id, 1_000e18, address(router)); // a reverse fill: the parked fiat grows, the hub pays
+        uint256 floor = meta.otc(id).floorZF;
+        assertGt(_forwardCapacity(id, floor), CAP, "not vacuous: the forward capacity drifted over the cap");
+        assertLt(_hU(id), CAP, "not vacuous: the hub is under the cap");
+
+        meta.pushToHub(id, 5e5);
+    }
+
+    /// @dev A forward fill adds to the hub, so the hub can drift over the cap with the reverse price posted. An
+    /// addDepth spends hub dollars and adds none, and is not refused for that drift
+    function test_depth_addDepthIsNotRefusedForHubDriftItDidNotCause() public {
+        _postAtTheCap(id);
+        meta.setOtcFloors(id, 0.9e18, 0); // room under the forward cap for what addDepth parks
+        _nextBlock();
+        fundUSDC(address(router), 2_000e6);
+        router.expansion(id, 2_000e6, address(router)); // a forward fill: the hub grows
+        assertGt(_hU(id), CAP, "not vacuous: the hub drifted over the cap");
+        assertGt(meta.otc(id).pRev, 0, "not vacuous: the reverse price is posted");
+
+        keeper.addDepth(id, 500e6, 0, type(uint160).max);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        The test helper                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
