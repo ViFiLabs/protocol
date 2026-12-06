@@ -132,6 +132,35 @@ library WaterfallLib {
         emit IAYCRegistry.AdapterWrittenDown(venue, w, booked, evidence);
     }
 
+    /// @notice Books what a retired venue's recovery brought back against the amount it owed
+    /// @dev At most the written-off amount books, and at most what unrecognized gain backs, to the live currencies'
+    /// headroom as any gain. The written-off amount falls by what booked. The rest of the redeemed USDC stays idle
+    /// and unbooked
+    /// @param redeemed The USDC the core received from the recovery, USDC 6 dp
+    /// @return booked The gain booked, USDC 6 dp
+    function bookRecovery(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(address => uint256) storage aycMarked,
+        uint256 aU,
+        uint256 tU,
+        IERC20 usdc,
+        DataTypes.AycRegistry storage registry,
+        address venue,
+        uint256 redeemed
+    ) external returns (uint256 booked) {
+        mapping(address => uint256) storage owedAll = AycLib.aycStore().writtenOff;
+        uint256 owed = owedAll[venue];
+        if (owed != 0 && redeemed != 0) {
+            (MarkContext memory ctx,) = _markContext(aycMarked, aU, tU, usdc, registry);
+            uint256 claims = _booked(currencies, currencyIds, aU, tU);
+            uint256 slack = ctx.gainBacking > claims ? ctx.gainBacking - claims : 0;
+            booked = _creditGain(currencies, currencyIds, Math.min(Math.min(redeemed, owed), slack));
+            owedAll[venue] = owed - booked;
+        }
+        emit IAYCRegistry.AdapterRecovered(venue, redeemed, booked);
+    }
+
     /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from
     /// the pending amount. Returns the gain booked. Split out for the stack limit
     function _bookPendingGain(

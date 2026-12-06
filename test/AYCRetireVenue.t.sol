@@ -14,6 +14,13 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {WipeableVault} from "test/utils/WipeableVault.sol";
 
+/// @notice The retired-venue doors this suite reads, written as an interface so that the suite compiles against the
+/// code before them
+interface IRetiredVenueViews {
+    function writtenOff(address venue) external view returns (uint256);
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 booked);
+}
+
 /// @notice The real core with five venues that lost everything: each closed row answers zero with its basis left, and
 /// the Curator frees every place by delisting it
 contract AYCRetireVenueTest is Test {
@@ -27,6 +34,7 @@ contract AYCRetireVenueTest is Test {
     uint256 internal constant DEPTH_NEXT_AT_SLOT = 38;
     // The error and the event are written as signatures, so that the suite compiles against the code before them.
     bytes4 internal constant VENUE_RETIRED = bytes4(keccak256("AYC__VenueRetired(address)"));
+    bytes4 internal constant NOT_RETIRED = bytes4(keccak256("AYC__NotRetired(address)"));
     bytes32 internal constant RETIRED_TOPIC = keccak256("AdapterRetired(address,uint256)");
 
     MockUSDC internal usdc;
@@ -113,6 +121,11 @@ contract AYCRetireVenueTest is Test {
         assertEq(adapter.principal(), VENUE_DEPOSIT, "the basis stays in the adapter");
         assertEq(vaults[index].balanceOf(address(adapter)), shares, "and so do the shares");
         assertEq(core.aycMarked(address(adapter)), 0);
+        assertEq(
+            IRetiredVenueViews(address(core)).writtenOff(address(adapter)),
+            VENUE_DEPOSIT,
+            "the written-off amount is the principal the venue kept"
+        );
     }
 
     function test_delistAdapter_fiveDeadRowsRetireAndASixthVenueLists() public {
@@ -197,5 +210,49 @@ contract AYCRetireVenueTest is Test {
             address(adapters[0]), DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, 21 days, 7 days, READ_GAS, WRITE_GAS)
         );
         assertEq(core.adapterCount(), 0);
+    }
+
+    /// @dev A retired venue whose vault still pays nothing redeems nothing: its value reads zero while its principal
+    /// stays, so there is no pull and no sweep, and the stored amount is untouched
+    function test_recoverRetiredVenue_aDeadVaultPaysNothingAndKeepsTheStoredAmount() public {
+        _fund(1);
+        _wipe(0);
+        core.markYield();
+        _retire(0);
+        IRetiredVenueViews doors = IRetiredVenueViews(address(core));
+
+        (uint256 redeemed, uint256 booked) = doors.recoverRetiredVenue(address(adapters[0]));
+
+        assertEq(redeemed, 0);
+        assertEq(booked, 0);
+        assertEq(doors.writtenOff(address(adapters[0])), VENUE_DEPOSIT, "the stored amount stays");
+        assertEq(adapters[0].principal(), VENUE_DEPOSIT, "and so does the principal");
+    }
+
+    /// @dev Value that returns to the dead vault is redeemed to the core as idle USDC. With no live currency to
+    /// receive it nothing books, and the address stays outside the registry
+    function test_recoverRetiredVenue_redeemsValueThatReturnsAndNeverRelists() public {
+        _fund(1);
+        _wipe(0);
+        core.markYield();
+        _retire(0);
+        IRetiredVenueViews doors = IRetiredVenueViews(address(core));
+        uint256 idleBefore = usdc.balanceOf(address(core));
+        usdc.mint(address(vaults[0]), VENUE_DEPOSIT / 2);
+
+        (uint256 redeemed, uint256 booked) = doors.recoverRetiredVenue(address(adapters[0]));
+
+        assertGt(redeemed, 0, "the returned value came out");
+        assertEq(usdc.balanceOf(address(core)) - idleBefore, redeemed, "as idle USDC");
+        assertEq(booked, 0, "with no live currency nothing books");
+        assertEq(core.adapterCount(), 0, "the adapter is not in the registry");
+        vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
+        _list(0);
+    }
+
+    function test_recoverRetiredVenue_refusesAnAddressThatWasNeverRetired() public {
+        _fund(1);
+        vm.expectRevert(abi.encodeWithSelector(NOT_RETIRED, address(adapters[0])));
+        IRetiredVenueViews(address(core)).recoverRetiredVenue(address(adapters[0]));
     }
 }

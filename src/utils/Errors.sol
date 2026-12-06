@@ -66,6 +66,7 @@ library Errors {
     error AYC__SilenceNotMarked(address venue);
     error AYC__FreezeNotOver(address venue, uint256 endsAt);
     error AYC__WatermarkNotZero(address venue, uint256 watermark);
+    error AYC__NotRetired(address venue);
 
     error AYCAdapter__NotMetaVifi();
     error AYCAdapter__ZeroMetaVifi();

@@ -50,6 +50,13 @@ interface IAYCRegistry {
     /// @param writtenOff The venue's outstanding written-down amount, kept for its recovery, in USDC 6 dp
     event AdapterForceDelisted(address indexed adapter, uint256 writtenOff);
 
+    /// @notice Emitted when the Curator redeems what a retired venue's adapter still holds
+    /// @param adapter The venue's adapter
+    /// @param redeemed The USDC the core received, in USDC 6 dp
+    /// @param booked The part booked back to the live currencies' headroom against the written-off amount, in
+    /// USDC 6 dp
+    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 booked);
+
     /// @notice Emitted when the Curator writes a silent venue down
     /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
     /// did not absorb: it went to the Vault's claim, and what the claim could not take went to forced realization
@@ -182,6 +189,21 @@ interface IAYCRegistry {
     /// redeem it
     /// @param venue The venue's adapter
     function forceDelistAdapter(address venue) external;
+
+    /// @notice Redeems what a retired or force-delisted venue's adapter still holds, and books back what it owed
+    /// @dev Governance only, through the Curator, so it waits the Curator delay and the Guardian can cancel it. This
+    /// is the only way back for a retired venue, and it never goes through listAdapter. It reads the adapter's
+    /// value, redeems it to the core, and then sweeps what is left once the adapter's principal is zero. What the
+    /// core received is idle USDC. Of it, at most the venue's written-off amount, and at most what unrecognized gain
+    /// backs, books to the live currencies' headroom as the mark books a gain, and the written-off amount falls by
+    /// what booked. A second call, or value sent to the adapter since, books nothing more once the written-off
+    /// amount is spent, and the USDC it brings stays idle. Reverts for an address that is not retired. Reverts
+    /// when the adapter refuses the redemption, so it can be tried again later. A venue whose value reads zero
+    /// while it keeps a principal pays nothing
+    /// @param venue The retired venue's adapter
+    /// @return redeemed The USDC the core received, in USDC 6 dp
+    /// @return booked The part booked back against the written-off amount, in USDC 6 dp
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 booked);
 
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the

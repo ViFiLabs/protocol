@@ -630,6 +630,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         AycLib.forceDelistAdapter(ayc, aycMarked, venue);
     }
 
+    /// @inheritdoc IAYCRegistry
+    /// @dev The float does not move: a recovery books to the currencies' headroom, never to the float
+    function recoverRetiredVenue(address venue)
+        external
+        onlyGovernance
+        nonReentrant
+        returns (uint256 redeemed, uint256 booked)
+    {
+        redeemed = AycLib.redeemRetired(venue);
+        uint256 reserved = aResU;
+        booked = WaterfallLib.bookRecovery(
+            currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, redeemed
+        );
+    }
+
     /// @inheritdoc IVARQ
     function expansion(bytes32 id, int256 amount, address recipient, bytes calldata data)
         external

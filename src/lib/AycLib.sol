@@ -138,6 +138,11 @@ library AycLib {
         mapping(address venue => uint256 amount) writtenOff; // What a retired venue still owes back at its recovery.
     }
 
+    // The calls a recovery makes: a valuation, a redemption, a principal read and a sweep, each at the compiled
+    // maximum of its cap, since a retired venue's row and its caps are gone.
+    uint256 internal constant AYC_RECOVERY_BUDGET =
+        AYC_READ_GAS_MAX + AYC_WRITE_GAS_MAX + AYC_READ_GAS_MAX + AYC_WRITE_GAS_MAX;
+
     // keccak256(abi.encode(uint256(keccak256("vifi.storage.AycLib")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 internal constant AYC_STORAGE_LOCATION = 0xae3e783c6dfcafec82203db0b844b9ab5176768ab4cfc0531347f54e475ecb00;
 
@@ -750,6 +755,22 @@ library AycLib {
             require(!trusted, Errors.AYC__VenueNotSilent(venue));
             total += w;
         }
+    }
+
+    /// @dev Redeems a retired venue's adapter to the core: its value first, which cuts the principal to zero, then
+    /// the sweep of whatever is left. The adapter's value reads at most its principal, since its row is gone. A
+    /// refusal from the adapter reverts the call, which the Curator retries. Returns the USDC the core received
+    function redeemRetired(address venue) external returns (uint256 redeemed) {
+        require(aycStore().retired[venue], Errors.AYC__NotRetired(venue));
+        _requireGas(AYC_RECOVERY_BUDGET);
+        IERC20 usdc = _usdc();
+        uint256 idleBefore = usdc.balanceOf(address(this));
+        uint256 value = BaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS_MAX}();
+        if (value != 0) BaseAYCAdapter(venue).withdrawExact{gas: AYC_WRITE_GAS_MAX}(value, address(this));
+        if (BaseAYCAdapter(venue).principal{gas: AYC_READ_GAS_MAX}() == 0) {
+            BaseAYCAdapter(venue).sweep{gas: AYC_WRITE_GAS_MAX}(address(this));
+        }
+        redeemed = usdc.balanceOf(address(this)) - idleBefore;
     }
 
     /// @dev Deletes a venue's row and closes the gap in the listing order

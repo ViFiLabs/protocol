@@ -193,7 +193,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // listAdapter is the delayed Curator admission. delistAdapter is its inverse for a fully
         // unwound venue, and stepAdapterCap moves a listed venue's cap and raises its gas caps; both take the
         // same delay.
-        bytes4[] memory curatorSelectors = new bytes4[](6);
+        bytes4[] memory curatorSelectors = new bytes4[](7);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
         curatorSelectors[1] = MetaVifi.delistAdapter.selector;
         // The parked-book floors are risk parameters, which is the Curator's column; the OTC door
@@ -205,6 +205,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         curatorSelectors[4] = MetaVifi.setThetaMin.selector;
         // The forced delisting needs no answer from the venue, so it is the Curator's too, with the same delay.
         curatorSelectors[5] = MetaVifi.forceDelistAdapter.selector;
+        // The recovery of a retired venue redeems it to the core, so it is the Curator's with the same delay.
+        curatorSelectors[6] = MetaVifi.recoverRetiredVenue.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy and withdraw functions, and the OTC door prices. Only an Allocator passes these
