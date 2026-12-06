@@ -4,10 +4,13 @@ pragma solidity 0.8.30;
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/src/types/BeforeSwapDelta.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /*
 __      __                              _    _             _
@@ -33,7 +36,14 @@ __      __                              _    _             _
 /// only authority.
 /// @dev Donations are refused because a donation is the only way fees could reach the core's position on
 /// a fee-0 pool; refusing them keeps that position's fees at zero.
+/// @dev A swap is refused while the pool carries a Uniswap protocol fee in either direction. The fee is set
+/// by the PoolManager's protocol fee controller, not by this hook or the core, and it takes a share of each
+/// swap's input out of the pool. Refusing every swap while it is set means no fee accrues and no token
+/// leaves the core's custody; liquidity changes pay no protocol fee and stay open.
 contract vpAMMHook is BaseHook {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
     /// @notice An address other than the core's bound factory tried to initialize a pool naming this hook
     error UnauthorizedvpAMMInitialize(address sender);
     /// @notice An address other than the core tried to swap the vpAMM
@@ -66,15 +76,17 @@ contract vpAMMHook is BaseHook {
         return this.beforeInitialize.selector;
     }
 
-    /// @dev Admits only the core. The returned delta is zero, so the swap prices on the pool's own
-    /// liquidity as a hookless pool would.
-    function _beforeSwap(address sender, PoolKey calldata, SwapParams calldata, bytes calldata)
+    /// @dev Admits only the core, and only while the pool's protocol fee is zero in both directions. The
+    /// returned delta is zero, so the swap prices on the pool's own liquidity as a hookless pool would.
+    function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata, bytes calldata)
         internal
         view
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
         if (sender != i_metaVifi) revert UnauthorizedvpAMMSwap(sender);
+        (,, uint24 protocolFee,) = poolManager.getSlot0(key.toId());
+        if (protocolFee != 0) revert Errors.vpAMM__ProtocolFeeSet(protocolFee);
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 

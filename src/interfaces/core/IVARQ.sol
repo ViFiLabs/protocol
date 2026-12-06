@@ -24,7 +24,10 @@ interface IVARQ {
     /// IVARQCallback.varqCallback. There is no slippage bound; the caller must enforce its own. The part
     /// the OTC desk does not fill pays the mint at the oracle rate plus a vpAMM swap at spot, which an
     /// earlier trade through the core in the same block can move, so an oracle-rate bound does not protect
-    /// it. Set the bound from a quote read before the trade
+    /// it. Set the bound from a quote read before the trade. Reverts, wrapped in the PoolManager's hook
+    /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
+    /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
+    /// entirely, is not refused
     /// @param id The currency to expand
     /// @param amount Negative for an exact USDC input, positive for an exact FT output
     /// @param recipient The address that receives the FT
@@ -47,7 +50,10 @@ interface IVARQ {
     /// larger gap reverts. When idle USDC does not cover the payment, the venues pay the rest, and before each
     /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can
     /// use. A venue's rounding on the payout is borne by the Vault, not the caller; the call reverts with
-    /// FrictionExceedsFloat when the Vault's books cannot bear it
+    /// FrictionExceedsFloat when the Vault's books cannot bear it. Reverts, wrapped in the PoolManager's hook
+    /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
+    /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
+    /// entirely, is not refused
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC
