@@ -15,7 +15,7 @@ A silent venue is one whose value read reverts, or whose price time is stale or 
 | When it works | The venue is listed, `w` is below the watermark, a mark has stamped the silence, `silentSince + freezeWindow - 1 day` has passed (`WRITE_DOWN_LEAD`), and the venue is still not trusted when the call runs. Otherwise it reverts. A `w` equal to the watermark reverts `AYC__WriteDownNotBelowWatermark`. |
 | Doors | `fulfillEpoch`, `deposit` and `mint` stay shut until `silentSince + freezeWindow` while the venue is counted above 0. A write-down to a `w` above 0 leaves them shut to the end of the window. A write-down to 0 leaves nothing at the venue to price, so they open at once. |
 | Remove | `MetaVifi.forceDelistAdapter(venue)` removes a venue whose watermark is 0 with no call to the venue, once its window has ended. |
-| Recover | `MetaVifi.recoverRetiredVenue(venue)` redeems what a retired or force-delisted adapter still holds and claims the written-off amount into the pending gain, which the next mark books. |
+| Recover | `MetaVifi.recoverRetiredVenue(venue)` redeems what a retired or force-delisted adapter still holds and claims the written-off amount into the pending gain, which the next mark books. The written-off amount is the loss the books took on the venue, by a write-down, a mark or a raise, that no gain has booked back. |
 | Never | List a retired or force-delisted address again. `listAdapter` refuses it for good. |
 
 ## Step 1: Decide whether the venue is dead or only stale
@@ -59,7 +59,7 @@ A listing refuses a window below 4 days, so this case arises only when a schedul
 
 ## Step 4: If the venue answers again
 
-A trusted mark books a recovery back to the live currencies' headroom, up to the written-down amount, and lowers that amount. A payout that pulls from the venue above its lowered watermark does the same: the gain it carries to the pending gain lowers the amount too. The read of `writtenDown(venue)` shows what is outstanding.
+A trusted mark books a recovery back to the live currencies' headroom, up to the written-down amount, and lowers that amount. A payout that pulls from the venue above its lowered watermark does the same: the gain it carries to the pending gain lowers the amount too. The read of `writtenDown(venue)` shows what is outstanding. The amount is every loss the books took on the venue: a write-down's fall, the part of a mark's loss that the Vault's claim absorbed, and the part of the watermark a raise took off. A loss that unrecognized gain absorbed at a mark is not in it, because nobody paid it.
 
 ## Step 5: A second silence with no freeze (a stale stamp)
 
@@ -78,7 +78,7 @@ A venue that answers again and goes silent again keeps its first stamp if no mar
 
 ## Step 6: Remove a venue that stays dead
 
-1. Write the venue down to 0 (steps 1 to 3).
+1. Bring the watermark to 0. A write-down to 0 does it (steps 1 to 3). A mark does it when the venue still answers and reads 0 while its principal stands and the books pay the loss: then the loss the mark booked is owed, with no write-down.
 2. Wait for the window to be over and the watermark to read 0.
 3. Call `MetaVifi.forceDelistAdapter(venue)` from the Curator Safe. It needs no answer from the venue, so a venue that reverts, burns its gas or has no code cannot block it.
 4. The address is retired for good. To use a replacement venue, list a new adapter address.
@@ -87,4 +87,4 @@ A venue that answers again and goes silent again keeps its first stamp if no mar
 
 If a removed venue's adapter pays again, the Curator calls `MetaVifi.recoverRetiredVenue(venue)`. The call takes no amount. It asks the adapter for its whole value in one pull, so an adapter that can pay only part makes the call revert. Call again when it can pay in full.
 
-Of what comes back, at most the amount stored when the venue left is claimed, once. The recovery books nothing itself: the claim joins the pending gain, and the next mark books it to the live currencies' headroom against the slack that mark finds, as it books any gain that a venue paid out. A mark books only what slack it finds. While another venue is silent its value is left out of the backing, so the mark may book part of the claim or none of it, and the rest waits for a later mark. A Safe batch may run `VifiKeeper.markYield()` right after the recovery. The stored amount falls by the whole claim. Anything above the claim stays as idle USDC and is not booked as gain.
+Of what comes back, at most the amount stored when the venue left is claimed, once. That is the venue's written-down amount at that time: the loss the books took on it, by a write-down, a mark or a raise, less what a later gain booked back. Check it with `writtenOff(venue)` before the call. A venue that a mark took to 0 stores the loss the mark booked, and a loss that unrecognized gain absorbed is not stored. The recovery books nothing itself: the claim joins the pending gain, and the next mark books it to the live currencies' headroom against the slack that mark finds, as it books any gain that a venue paid out. A mark books only what slack it finds. While another venue is silent its value is left out of the backing, so the mark may book part of the claim or none of it, and the rest waits for a later mark. A Safe batch may run `VifiKeeper.markYield()` right after the recovery. The stored amount falls by the whole claim. Anything above the claim stays as idle USDC and is not booked as gain.
