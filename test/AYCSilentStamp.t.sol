@@ -158,6 +158,8 @@ contract AYCSilentStampTest is AYCSilentStampBase {
         uint256 stamp = START + FIRST_SILENCE_AT;
         vm.warp(stamp);
         venue.setUnreadable(true);
+        (, address[] memory unreadable,) = core.aycStatus();
+        assertEq(unreadable.length, 1, "a read finds the venue unreadable");
         assertEq(core.silentSince(address(venue)), 0, "a read alone stamps nothing");
         keeper.markYield();
         assertEq(core.silentSince(address(venue)), stamp, "the mark that found the silence stamps it");

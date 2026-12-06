@@ -237,6 +237,8 @@ contract AYCWrittenOffRecoveryTest is Test {
         asset.mint(address(first), donation);
         uint256 escrowBefore = core.escrow();
 
+        vm.expectEmit(true, false, false, true, address(core));
+        emit AdapterRecovered(address(first), FIRST_IN + donation, FIRST_IN, 0);
         (uint256 redeemed, uint256 booked) = core.recover(address(first));
 
         assertEq(redeemed, FIRST_IN + donation, "the recovery returns value above the principal");
@@ -244,6 +246,24 @@ contract AYCWrittenOffRecoveryTest is Test {
         assertEq(booked, FIRST_IN, "the booking is capped by the amount owed");
         assertEq(core.escrow() - escrowBefore, FIRST_IN);
         assertEq(core.mark(), 0, "the donation books no more");
+    }
+
+    /// @dev The event reports the whole USDC redeemed, what booked at once and what is carried. The carried part is
+    /// the claim less what booked, not the redeemed amount less what booked
+    function test_recover_theEventCarriesTheClaimNotTheRedeemedAmountWhenTheVenueHoldsMore() public {
+        _writeDownFirst();
+        core.forceDelist(address(first));
+        uint256 donation = 3e6;
+        asset.mint(address(first), donation);
+        second.setUnreadable(true);
+
+        vm.expectEmit(true, false, false, true, address(core));
+        emit AdapterRecovered(address(first), FIRST_IN + donation, 0, FIRST_IN);
+        (uint256 redeemed, uint256 booked) = core.recover(address(first));
+
+        assertEq(redeemed, FIRST_IN + donation, "the recovery returns value above the principal");
+        assertEq(booked, 0, "a silent venue backs no gain, so nothing books at once");
+        assertEq(core.pendingGain(), FIRST_IN, "only the claim is carried, not the donation");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
