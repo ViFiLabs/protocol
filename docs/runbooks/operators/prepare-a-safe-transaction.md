@@ -23,7 +23,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Action | Safe | Command | Runbook |
 |---|---|---|---|
 | Admit a currency | Curator | `make propose-currency-admission KEEPER=… CURRENCY=… SSAMM_HOOK=… VARQ_HOOK=… SSAMM_SALT=… VARQ_SALT=…` | [`script/README.md`](../../../script/README.md), steps 5 to 7 |
-| List a yield venue | Curator | `make propose-list-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
+| List a yield venue (Morpho Prime first, then sUSDS) | Curator | `make propose-list-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Step a venue's exposure cap or raise its gas caps | Curator | `make propose-step-adapter-cap CORE=… ADAPTER=… CAP=…` (or `READ_GAS=… WRITE_GAS=…`) | [`script/README.md`](../../../script/README.md), step 3 |
 | Delist a venue | Curator | `make propose-delist-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Move a currency's theta floor | Curator | `make propose-set-theta-min CORE=… CURRENCY_NAME=… THETA_MIN=…` | [`script/README.md`](../../../script/README.md), step 3 |
@@ -31,7 +31,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
 
-The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises.
+The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises. It reads the venue's maximum price age and freeze window from its own `[ayc.listing.<chainId>.<venue>]` row when it has one (sUSDS does) and from `[ayc]` otherwise. Deploy the sUSDS adapter with `make deploy-susds-adapter-simulate CORE=…` and then `make deploy-susds-adapter CORE=…`, after Morpho Prime is listed. The second listing may not exceed `[ayc.ramp].initial_bps` of the core's AUM, so its simulation fails below 10 million USDC of AUM at the shipped cap.
 
 Every other action has no script yet: the Guardian's pause, cancel, termination co-sign and oracle anchor reset approval (`approveAnchorReset`), the Allocator's capital moves and OTC door prices, the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). `resetAnchor` reverts unless the Guardian Safe has approved the same currency and range with `approveAnchorReset`: build the Guardian's batch first and the Curator's second. Follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md), and give the Guardian signers [Approve an oracle anchor reset](../signers/approve-an-oracle-reset.md).
 
