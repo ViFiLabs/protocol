@@ -150,18 +150,46 @@ library WaterfallLib {
         address venue,
         uint256 redeemed
     ) external returns (uint256 booked) {
-        mapping(address => uint256) storage owedAll = AycLib.aycStore().writtenOff;
-        uint256 owed = owedAll[venue];
+        uint256 owed = AycLib.aycStore().writtenOff[venue];
         uint256 claim = Math.min(redeemed, owed);
         if (claim != 0) {
-            (MarkContext memory ctx,) = _markContext(aycMarked, aU, tU, usdc, registry);
-            uint256 claims = _booked(currencies, currencyIds, aU, tU);
-            uint256 slack = ctx.gainBacking > claims ? ctx.gainBacking - claims : 0;
-            booked = _creditGain(currencies, currencyIds, Math.min(claim, slack));
-            registry.pendingGain += claim - booked;
-            owedAll[venue] = owed - claim;
+            booked = _bookClaim(currencies, currencyIds, aycMarked, aU, tU, usdc, registry, claim);
+            AycLib.aycStore().writtenOff[venue] = owed - claim;
         }
         emit IAYCRegistry.AdapterRecovered(venue, redeemed, booked, claim - booked);
+    }
+
+    /// @dev bookRecovery's claim step: credits what readable backing has slack for and carries the rest into the
+    /// pending gain. Returns the gain booked at once. Split out for the stack limit
+    function _bookClaim(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(address => uint256) storage aycMarked,
+        uint256 aU,
+        uint256 tU,
+        IERC20 usdc,
+        DataTypes.AycRegistry storage registry,
+        uint256 claim
+    ) private returns (uint256 booked) {
+        uint256 slack = _recoverySlack(currencies, currencyIds, aycMarked, aU, tU, usdc, registry);
+        booked = _creditGain(currencies, currencyIds, Math.min(claim, slack));
+        registry.pendingGain += claim - booked;
+    }
+
+    /// @dev The gain readable backing can carry beyond what the currencies already book. Split out for the stack
+    /// limit
+    function _recoverySlack(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(address => uint256) storage aycMarked,
+        uint256 aU,
+        uint256 tU,
+        IERC20 usdc,
+        DataTypes.AycRegistry storage registry
+    ) private returns (uint256 slack) {
+        (MarkContext memory ctx,) = _markContext(aycMarked, aU, tU, usdc, registry);
+        uint256 claims = _booked(currencies, currencyIds, aU, tU);
+        slack = ctx.gainBacking > claims ? ctx.gainBacking - claims : 0;
     }
 
     /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from
