@@ -277,13 +277,16 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   venue recovery, USDC sent to the core, fee income or a governance close that places the loss ends it at the
   next mark, not at the call, and the window runs from the first raise that found the loss, not from the loss
   itself. A mark books a loss only on a venue below its watermark, and a write-down sets the watermark, so a
-  mark can find no shortfall while a loss stands. With a record open, such a mark reads the books: at most the
-  allowance unplaced ends the record, a loss past the vault claim goes to the raise (so the window can lapse and
-  close a currency from a mark), and a loss inside the claim is booked against it. Two limits remain. A venue
-  silent at a mark counts at its watermark and hides what it lost, so that mark can end the record and the next
-  raise starts the window again. A loss that a forced close left inside the float's claim, on a venue no mark
-  sees below its watermark, has no record once the raise that closed the currency ended it, and no mark books it;
-  the vault stays refused until the venue's value rises or a record opens again. A loss that ends and returns between two marks counts as one, and a loss that ends and returns
+  mark can find no shortfall while a loss stands. Every such mark reads the books once more, open record or not:
+  at most the allowance unplaced ends an open record, a loss past the vault claim goes to the raise (so the
+  window can lapse and close a currency from a mark), and a loss inside the claim is booked against it, which is
+  how a loss that a close moved inside the float's claim, on a venue no mark sees below its watermark, is booked
+  and the vault reopens (a write-down past the equity ended the same way before this change). The pass measures
+  the books against the backing the mark itself read, so it reads no venue again and the listing bound
+  `AycLib._neededGas` is unchanged. A write-down with no shortfall leaves the books to the next mark, since it
+  moves one venue's watermark and another venue's unmarked loss is not its to book. One limit remains: a venue silent at a mark counts at
+  its watermark and hides what it lost, so that mark can end the record and the next raise starts the window
+  again. A loss that ends and returns between two marks counts as one, and a loss that ends and returns
   with no mark in between for longer than the window closes a currency at the first raise after it. The
   bound on the freeze is the time to the first mark after the loss, plus the window, plus the next two marks.
   A pause neither stops nor tolls the window: a mark past it closes a currency inside a pause, as the equity

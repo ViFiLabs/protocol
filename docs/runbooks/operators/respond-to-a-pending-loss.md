@@ -39,4 +39,4 @@ The raise also emits `Realized(residual, realized, unmet)`. A nonzero `unmet` af
 2. Otherwise send the remainder, in USDC, to the core address from any account. It counts as backing at once and books nothing. Then call `VifiKeeper.markYield()`, which anyone can do, and read `pendingLossSince()` again. It is zero once the books show at most the allowance unplaced.
 3. If the remainder is large, tell the Curator and Guardian before the deadline. They can close a currency on their own terms with the co-sign and `declareTermination`, which spends that currency's vault take on the loss and avoids a forced close of the first currency in the registry.
 
-**Confirm:** `pendingLossSince()` returns zero and `vaultLiquidity()` returns `lossMarked` true.
+**Confirm:** `pendingLossSince()` returns zero and `vaultLiquidity()` returns `lossMarked` true. After a currency has closed on the window, the closing call books nothing more: a second `markYield` books the loss that the closed currency's take covers. If `lossMarked` is still false after that second mark, a venue may be silent (Step 2): send the remainder to the core as in Step 3.
