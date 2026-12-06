@@ -27,6 +27,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Step a venue's exposure cap or raise its gas caps | Curator | `make propose-step-adapter-cap CORE=… ADAPTER=… CAP=…` (or `READ_GAS=… WRITE_GAS=…`) | [`script/README.md`](../../../script/README.md), step 3 |
 | Delist a venue | Curator | `make propose-delist-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Move a currency's theta floor | Curator | `make propose-set-theta-min CORE=… CURRENCY_NAME=… THETA_MIN=…` | [`script/README.md`](../../../script/README.md), step 3 |
+| Set a currency's fee split | Curator | `make propose-set-alpha-bps CORE=… CURRENCY_NAME=… ALPHA_BPS=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
 

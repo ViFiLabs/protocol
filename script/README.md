@@ -345,6 +345,20 @@ make propose-set-theta-min    CORE=<MetaVifi> CHAIN_ID=8453 CURRENCY_NAME=NGN TH
 now, and writes `set-theta-min.<currency>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json`
 pair for a delayed Curator. It sends no transaction, so it has no broadcast twin.
 
+The Curator sets a live currency's fee split with `setAlphaBps`. `ALPHA_BPS` is the vault's share of the fee in basis
+points, from 0 to 10,000, and the Guarantors' rent takes the rest while the currency has live Guarantor shares (with none, the vault takes the
+whole fee); `alpha_bps` in the currency file is only the value at admission. The change waits the Curator delay and the Guardian can cancel it while it waits. The core refuses an unknown
+or terminated currency and a value above 10,000. Only fees booked after the call use the new split: the rent and the
+vault's share already booked stay as they are.
+
+```
+make propose-set-alpha-bps    CORE=<MetaVifi> CHAIN_ID=8453 CURRENCY_NAME=NGN ALPHA_BPS=<bps>
+```
+
+`propose-set-alpha-bps` simulates the change as the configured Curator, prints the old and the new split, and writes
+`set-alpha-bps.<currency>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json` pair for a delayed
+Curator. It sends no transaction, so it has no broadcast twin.
+
 The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
 the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
 cap, and of `withdrawExact` at a small, a near-full and a full pull against the withdrawal cap. The post-build step of
