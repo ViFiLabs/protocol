@@ -14,7 +14,7 @@ A caller can also make such a loss: expand a currency, call the permissionless `
 |---|---|
 | Symptom | `pendingLossSince()` is not zero, or the vault refuses with `Vault__LossNotMarked`. |
 | Deadline | `pendingLossSince() + pendingLossWindow()`. The first mark after that time closes the first live currency in the registry. |
-| Ends it | USDC sent to the core for the remainder, a venue recovery, fee income that places it, or a governance close that covers it. The next `markYield` ends the record. |
+| Ends it | USDC sent to the core for the remainder, a venue recovery, fee income that places it, or a governance close that covers it. The next `markYield` reads the books: at most the rounding allowance unplaced (2 raw units for each registered currency) ends the record, a loss past the vault claim goes to the raise, and a loss inside the claim is booked against it. |
 | A pause | Does not stop the window and does not toll it. A mark past the deadline closes a currency inside a pause. |
 
 ## Step 1: Watch
@@ -24,19 +24,19 @@ After every `markYield`, read the record:
 1. `cast call <MetaVifi> "pendingLossSince()(uint256)"`. Zero means no loss is pending.
 2. `cast call <MetaVifi> "pendingLossWindow()(uint256)"`.
 3. Alert when the first value is not zero, with the deadline: the first value plus the second.
-4. Read the remainder: `cast call <MetaVifi> "vaultLiquidity()(uint256,uint256,bool)"` returns `lossMarked` last. It is `false` while a loss above one raw USDC unit stands.
+4. Read the remainder: `cast call <MetaVifi> "vaultLiquidity()(uint256,uint256,bool)"` returns `lossMarked` last. It is `false` while more than one raw USDC unit is unbooked. The record and the claim gates use a larger allowance, 2 raw units for each registered currency, so a remainder between the two refuses the vault and opens no record.
 
 The raise also emits `Realized(residual, realized, unmet)`. A nonzero `unmet` after a mark is the remainder.
 
 ## Step 2: Find the remainder
 
 1. The books less the backing is the remainder: `MetaVifi.aU()` plus `tU()` plus each currency's escrow, less the core's USDC balance and `aycStatus()`'s first value. The test suite's `BackingBound` library has the same sum.
-2. Check whether a recovery is coming: `MetaVifi.aycStatus()` lists unreadable venues, and `silentSince(venue)` shows a silent one. A venue that reads silent at a mark keeps the record open, so a silent venue does not stop the clock.
+2. Check whether a recovery is coming: `MetaVifi.aycStatus()` lists unreadable venues, and `silentSince(venue)` shows a silent one. A venue that reads silent at a mark counts at its watermark and hides what it lost, so a mark made while it is silent can end the record, and the window starts again when it answers with the loss standing. Read the loss as the books less the backing with the venue's own last value, not as `pendingLossSince()` alone.
 
 ## Step 3: Respond before the deadline
 
 1. If the venue is expected to recover inside the window, do nothing. The next mark after the recovery ends the record.
-2. Otherwise send the remainder, in USDC, to the core address from any account. It counts as backing at once and books nothing. Then call `VifiKeeper.markYield()`, which anyone can do, and read `pendingLossSince()` again. It must be zero.
+2. Otherwise send the remainder, in USDC, to the core address from any account. It counts as backing at once and books nothing. Then call `VifiKeeper.markYield()`, which anyone can do, and read `pendingLossSince()` again. It is zero once the books show at most the allowance unplaced.
 3. If the remainder is large, tell the Curator and Guardian before the deadline. They can close a currency on their own terms with the co-sign and `declareTermination`, which spends that currency's vault take on the loss and avoids a forced close of the first currency in the registry.
 
 **Confirm:** `pendingLossSince()` returns zero and `vaultLiquidity()` returns `lossMarked` true.

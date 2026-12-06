@@ -276,8 +276,14 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   may only tighten, and no role can change it after deployment. The record is read where the books are read: a
   venue recovery, USDC sent to the core, fee income or a governance close that places the loss ends it at the
   next mark, not at the call, and the window runs from the first raise that found the loss, not from the loss
-  itself. A mark that finds a venue silent leaves an open record alone, because a silent venue counts at its
-  watermark and hides what it lost, so a venue that falls silent at marks cannot restart the window. A loss that ends and returns between two marks counts as one, and a loss that ends and returns
+  itself. A mark books a loss only on a venue below its watermark, and a write-down sets the watermark, so a
+  mark can find no shortfall while a loss stands. With a record open, such a mark reads the books: at most the
+  allowance unplaced ends the record, a loss past the vault claim goes to the raise (so the window can lapse and
+  close a currency from a mark), and a loss inside the claim is booked against it. Two limits remain. A venue
+  silent at a mark counts at its watermark and hides what it lost, so that mark can end the record and the next
+  raise starts the window again. A loss that a forced close left inside the float's claim, on a venue no mark
+  sees below its watermark, has no record once the raise that closed the currency ended it, and no mark books it;
+  the vault stays refused until the venue's value rises or a record opens again. A loss that ends and returns between two marks counts as one, and a loss that ends and returns
   with no mark in between for longer than the window closes a currency at the first raise after it. The
   bound on the freeze is the time to the first mark after the loss, plus the window, plus the next two marks.
   A pause neither stops nor tolls the window: a mark past it closes a currency inside a pause, as the equity
@@ -288,8 +294,10 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   unless USDC for the remainder reaches the core inside the window; section 14 names the monitor and the
   runbook the response. The smallest remainder measured is 2 raw units (0.000002
   USDC): a fully drained currency that is alone in the registry, after a total venue loss. It freezes the
-  same four vault operations until the next `markYield`, from any caller, which leaves 1 raw unit, inside
-  the rounding dust the vault tolerates, and reopens them. That was measured in this one state. Allocator
+  same four vault operations until the next `markYield`, from any caller, which in that state leaves 1 raw
+  unit, inside the rounding dust the vault tolerates, and reopens them. The vault tolerates 1 raw unit while
+  the record and the claim gates tolerate 2 for each registered currency, so a remainder of 2 up to that many
+  units refuses the vault, opens no record and escalates to nothing. Allocator
   depth operations may still move exit value by up to 10 bps per call, spaced at least seven days
   apart. The Owner cannot set the entry fee or the exit fee below 25 bps each, half of five times that cap, so a deposit's entry fee plus the exit fee its epoch charges later meets 50 bps even across a fee change. That floor
   covers one depth call only while unpaid redemption obligations plus pending fees stay under 80% of
