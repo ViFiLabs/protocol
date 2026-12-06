@@ -834,8 +834,8 @@ contract PauseMatrixTest is PauseMatrixBase {
         assertFalse(vault.eligibleUnstruckEpoch(), "not vacuous: nothing is eligible at once");
     }
 
-    /// @dev Pauses for one day under `scopeSeed` (zero is the protocol, one the first currency), then tries `door` on the
-    /// first currency inside the pause, one second before the deadline and on it
+    /// @dev Pauses for one day under `scopeSeed` (zero is the protocol, one the first currency), then tries `door`
+    /// on the first currency inside the pause, one second before the deadline and on it
     function _assertExclusiveAtTheDeadline(PauseMatrixHandler.Door door, uint256 scopeSeed) internal {
         uint256 d = uint256(door);
         handler.pause(scopeSeed, 2);
