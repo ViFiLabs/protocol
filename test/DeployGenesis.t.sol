@@ -96,6 +96,14 @@ contract DeployGenesisTest is Test {
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");
     }
 
+    /// @dev The pending-loss window the deployed core runs is the one `config.toml` sets, seven days, and the
+    /// core starts with no record. A deploy that dropped the read would leave a zero window, which the
+    /// constructor refuses by name.
+    function test_genesis_carriesThePendingLossWindowFromConfig() public view {
+        assertEq(g.metaVifi.pendingLossWindow(), 7 days, "the committed window");
+        assertEq(g.metaVifi.pendingLossSince(), 0, "no loss is pending at deployment");
+    }
+
     /// @dev Once the vault is bound anyone can deposit. If the fees were set after the bind, a deposit
     /// in the gap between the two transactions would pay no entry fee.
     function test_genesis_setsTheVaultFeesBeforeBindingIt() public {
