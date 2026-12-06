@@ -82,6 +82,10 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
         _checkDoor(Door.SetFees);
     }
 
+    function test_setOperator_followsTheGlobalPause() public {
+        _checkDoor(Door.SetOperator);
+    }
+
     /// @dev The Curator's timing setter follows the global pause like every other mutating entry. It is refused with
     /// no change to the timing or the epoch cursors, one second before the deadline too, and it sets the timing at the
     /// deadline and at once after a release.
@@ -96,7 +100,7 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   What stays open                          */
-    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The vault reads only the global deadline, so a currency pause, which the core answers for one currency id,
     /// does not stop the Curator's timing setter.
