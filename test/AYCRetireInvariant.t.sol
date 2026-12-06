@@ -24,8 +24,12 @@ contract RetireHandler is Test {
     bytes4 internal constant SILENCE_NOT_MARKED = bytes4(keccak256("AYC__SilenceNotMarked(address)"));
     bytes4 internal constant FREEZE_NOT_OVER = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
     bytes4 internal constant NOT_SILENT = bytes4(keccak256("AYC__VenueNotSilent(address)"));
+    bytes4 internal constant NOT_BELOW_WATERMARK =
+        bytes4(keccak256("AYC__WriteDownNotBelowWatermark(address,uint256,uint256)"));
     bytes4 internal constant WATERMARK_NOT_ZERO = bytes4(keccak256("AYC__WatermarkNotZero(address,uint256)"));
     uint256 internal constant FREEZE = 7 days;
+    // How long before its freeze window ends a write-down is admitted.
+    uint256 internal constant WRITE_DOWN_LEAD = 1 days;
 
     MockUSDC internal usdc;
     AycMarkOrderHarness internal core;
@@ -192,13 +196,18 @@ contract RetireHandler is Test {
         uint256 watermark = core.markedOf(venue);
         uint256 w = bound(wSeed, 0, watermark);
         uint256 since = core.silentSinceOf(venue);
+        if (w == watermark) {
+            vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, venue, w, watermark));
+            core.writeDown(venue, w);
+            return;
+        }
         if (since == 0) {
             vm.expectRevert(abi.encodeWithSelector(SILENCE_NOT_MARKED, venue));
             core.writeDown(venue, w);
             return;
         }
-        if (block.timestamp < since + FREEZE) {
-            vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, venue, since + FREEZE));
+        if (block.timestamp < since + FREEZE - WRITE_DOWN_LEAD) {
+            vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, venue, since + FREEZE - WRITE_DOWN_LEAD));
             core.writeDown(venue, w);
             return;
         }

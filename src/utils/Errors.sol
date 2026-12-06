@@ -64,7 +64,8 @@ library Errors {
     error AYC__WriteDownAboveWatermark(address venue, uint256 w, uint256 watermark);
     error AYC__VenueNotSilent(address venue);
     error AYC__SilenceNotMarked(address venue);
-    error AYC__FreezeNotOver(address venue, uint256 endsAt);
+    error AYC__FreezeNotOver(address venue, uint256 opensAt);
+    error AYC__WriteDownNotBelowWatermark(address venue, uint256 w, uint256 watermark);
     error AYC__WatermarkNotZero(address venue, uint256 watermark);
     error AYC__NotRetired(address venue);
 

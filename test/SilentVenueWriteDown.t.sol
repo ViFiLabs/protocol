@@ -51,6 +51,8 @@ abstract contract SilentVenueWriteDownBase is ForkFixture {
     bytes32 internal constant EVIDENCE = keccak256("post-mortem");
     bytes4 internal constant NOT_READY = bytes4(keccak256("AccessManagerNotReady(bytes32)"));
     bytes4 internal constant FREEZE_NOT_OVER = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
+    // How long before its freeze window ends a write-down is admitted.
+    uint256 internal constant WRITE_DOWN_LEAD = 1 days;
     bytes4 internal constant GAS_BELOW_FLOOR = bytes4(keccak256("AYC__GasBelowFloor(uint256,uint256)"));
 
     MetaVifiHarness internal meta;
@@ -416,14 +418,14 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), marked, "and recorded the fall");
     }
 
-    /// @dev A Curator whose delay is shorter than the window runs ahead of it, and the core refuses until the
-    /// window is over
-    function test_delayedCurator_aShorterDelayStillWaitsForTheWindow() public {
+    /// @dev A Curator whose delay is shorter than the window by more than the lead runs ahead of it, and the core
+    /// refuses until the write-down is admitted
+    function test_delayedCurator_aShorterDelayStillWaitsForTheLead() public {
         _fillFloat(GENESIS_FLOAT);
         idA = _createCurrency("NGN", PROVISION);
         meta.deployIdle(address(venue), deployableIdleOf(meta));
         address curator = makeAddr("delayedCurator");
-        uint32 delay = uint32(MAX_CURATOR_DELAY - 1 days);
+        uint32 delay = uint32(MAX_CURATOR_DELAY - 2 days);
         governance.grantRole(governance.CURATOR_ROLE(), curator, delay);
         venue.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Revert, 0);
         keeper.markYield();
@@ -435,7 +437,9 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         vm.warp(start + delay);
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, address(venue), start + MAX_CURATOR_DELAY));
+        vm.expectRevert(
+            abi.encodeWithSelector(FREEZE_NOT_OVER, address(venue), start + MAX_CURATOR_DELAY - WRITE_DOWN_LEAD)
+        );
         governance.execute(address(keeper), data);
     }
 

@@ -7,8 +7,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 uint256 constant AYC_KEEP_EXPOSURE_CAP = type(uint256).max;
 // The value of a gas cap in stepAdapterCap that leaves that gas cap as it is.
 uint256 constant AYC_KEEP_GAS_CAP = 0;
-// The longest execution delay a Curator grant may carry. A venue's freeze window is at least this long, so a
-// write-down scheduled when a silence starts lands before the price doors reopen.
+// The longest execution delay a Curator grant may carry. A venue's freeze window is at least this long, and a
+// write-down is admitted one day before the window ends, so a Curator can schedule a write-down to become valid
+// when it is admitted whenever the window is a day longer than the delay.
 uint32 constant MAX_CURATOR_DELAY = 3 days;
 
 /// @notice Interface for the core's registry of AYC venues
@@ -162,9 +163,10 @@ interface IAYCRegistry {
 
     /// @notice Writes a silent venue down to the Curator's estimate of its value and books the fall as a loss
     /// @dev Keeper only: the Curator calls VifiKeeper.writeDown, which runs it in a fresh lock, so it waits the
-    /// Curator delay and the Guardian can cancel it. Reverts unless the venue is listed, w is at most its
-    /// watermark, a mark has seen it silent and its freeze window has ended since, and its read is not trusted
-    /// when the call runs. The fall goes against unrecognized gain first, which books nothing, then against the
+    /// Curator delay and the Guardian can cancel it. Reverts unless the venue is listed, w is below its
+    /// watermark, a mark has seen it silent and one day or less of its freeze window is left, and its read is not
+    /// trusted when the call runs. The price doors stay shut until the window ends, so a call scheduled to become
+    /// valid when it is admitted lands before they reopen. The fall goes against unrecognized gain first, which books nothing, then against the
     /// Vault's claim in the order a mark's loss takes it. A loss past the Vault's claim escalates into forced
     /// realization in the same call. The watermark becomes w, even when unrecognized gain covered the whole fall,
     /// and the fall adds to the venue's written-down amount. The venue stays listed and open and its silence stays
@@ -182,7 +184,7 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Curator. Reads the core's own storage and nothing else, so a venue that
     /// reverts, burns its gas or has no code cannot block its removal. Reverts unless the venue is listed, a mark
     /// has seen it silent, its freeze window has ended since, and its watermark is zero. A venue is written down
-    /// to zero first. A healthy venue has no silence stamped, so this cannot skip the sweep that delistAdapter asks.
+    /// to zero first. The watermark is zero, so no value the core still counts is left behind.
     /// The venue's row, its silence stamp and its written-down amount are cleared and the amount is kept as the
     /// venue's written-off amount. The adapter can never be listed again, so a replacement venue comes in as a
     /// new adapter address. Whatever the adapter holds stays in it, and recoverRetiredVenue is the only way to

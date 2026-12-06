@@ -18,16 +18,8 @@ import {aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 
-/// @notice Pins an acknowledged edge of the freeze clock. A venue's silence clock starts at the first mark
-/// that sees it silent, and only a mark or a deposit that reads the venue answering clears it. A venue that
-/// answers again and goes silent again with no such read in between keeps its first stamp. If that stamp
-/// is older than the freeze window, the second silence gets no freeze, and the vault's `fulfillEpoch` goes
-/// through. One mark while the venue answers gives the second silence a full freeze. These tests pass on
-/// purpose
-/// @dev Local core, vault, keeper and one venue over a mock USDC, with no fork. The venue holds half the
-/// vault's USDC and a redemption is queued for the epoch that falls due while the venue is silent the
-/// second time
-contract AYCSilentStampTest is Test {
+/// @notice Local core, vault, keeper and one venue over a mock USDC, with no fork
+abstract contract AYCSilentStampBase is Test {
     uint256 internal constant START = 1_700_000_000;
     uint256 internal constant DEPOSIT = 20_000e6;
     uint256 internal constant IN_VENUE = 10_000e6;
@@ -101,7 +93,17 @@ contract AYCSilentStampTest is Test {
             DataTypes.AdmissionParams(IN_VENUE, 2_000, MAX_PRICE_AGE, FREEZE_WINDOW, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
+}
 
+/// @notice Pins an acknowledged edge of the freeze clock. A venue's silence clock starts at the first mark
+/// that sees it silent, and only a mark or a deposit that reads the venue answering clears it. A venue that
+/// answers again and goes silent again with no such read in between keeps its first stamp. If that stamp
+/// is older than the freeze window, the second silence gets no freeze, and the vault's `fulfillEpoch` goes
+/// through. One mark while the venue answers gives the second silence a full freeze. These tests pass on
+/// purpose
+/// @dev The venue holds half the vault's USDC and a redemption is queued for the epoch that falls due while
+/// the venue is silent the second time
+contract AYCSilentStampTest is AYCSilentStampBase {
     /// @notice With no mark between the venue answering again and the second silence, the second silence
     /// reuses the first stamp, which is older than the window. The venue is silent and counted at its
     /// watermark, nothing is frozen, and `fulfillEpoch` prices the queued epoch

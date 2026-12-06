@@ -138,6 +138,12 @@ library AycLib {
         mapping(address venue => uint256 amount) writtenOff; // What a retired venue still owes back at its recovery.
     }
 
+    // A write-down is admitted this long before a venue's freeze window ends, while the price doors stay shut until
+    // it ends. An operation scheduled to become valid when the write-down is admitted stays executable for the
+    // Curator's one-day execution window, that is until the doors reopen. The window is at least three days, so a
+    // venue stays frozen at least two days before a write-down can land.
+    uint256 internal constant WRITE_DOWN_LEAD = 1 days;
+
     // The calls a recovery makes: a valuation, a redemption, a principal read and a sweep, each at the compiled
     // maximum of its cap, since a retired venue's row and its caps are gone.
     uint256 internal constant AYC_RECOVERY_BUDGET =
@@ -267,8 +273,9 @@ library AycLib {
     }
 
     /// @dev The forced delisting reads the core's own storage and nothing else: no valuation, no principal and no
-    /// sweep, so a venue that reverts, burns its gas or has no code cannot block it. A healthy venue has no
-    /// silence stamped, so this cannot skip the sweep. The adapter keeps what it holds and is never listed again
+    /// sweep, so a venue that reverts, burns its gas or has no code cannot block it. The watermark must be zero, so
+    /// no value the core still counts is left behind. The adapter keeps what it holds, which the recovery door
+    /// returns, and is never listed again
     function forceDelistAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -727,8 +734,9 @@ library AycLib {
     }
 
     /// @dev Checks a write-down of venue to w and returns the AYC total with the venue counted at w, which is what
-    /// the caller's loss test needs. The silence must have been stamped by a mark, its freeze window must have run
-    /// out since, and the venue's own read must not be trusted now. Reads every venue once under the mark's gas
+    /// the caller's loss test needs. The silence must have been stamped by a mark, its freeze window must be
+    /// within WRITE_DOWN_LEAD of running out, w must be below the watermark, and the venue's own read must not be
+    /// trusted now. Reads every venue once under the mark's gas
     /// floor: the caller then makes at most one more capped read of the venue, the same four a mark counts
     function writeDownTotal(
         DataTypes.AycRegistry storage registry,
@@ -739,10 +747,11 @@ library AycLib {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
         uint256 watermark = marked[venue];
         require(w <= watermark, Errors.AYC__WriteDownAboveWatermark(venue, w, watermark));
+        require(w != watermark, Errors.AYC__WriteDownNotBelowWatermark(venue, w, watermark));
         uint256 since = registry.silentSince[venue];
         require(since != 0, Errors.AYC__SilenceNotMarked(venue));
-        uint256 endsAt = since + registry.params[venue].freezeWindow;
-        require(block.timestamp >= endsAt, Errors.AYC__FreezeNotOver(venue, endsAt));
+        uint256 opensAt = since + registry.params[venue].freezeWindow - WRITE_DOWN_LEAD;
+        require(block.timestamp >= opensAt, Errors.AYC__FreezeNotOver(venue, opensAt));
         _requireGas(_gasTotals(registry, address(0), 0, 0, AYC_NONE_DOUBLED).mark);
         uint256 n = registry.venues.length;
         for (uint256 i = 0; i < n; i++) {

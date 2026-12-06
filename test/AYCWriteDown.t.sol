@@ -28,10 +28,14 @@ contract AYCWriteDownTest is Test {
     uint256 internal constant DEPOSIT = 400e6;
     uint256 internal constant SECOND_DEPOSIT = 50e6;
     uint256 internal constant FREEZE = 7 days;
+    // How long before its freeze window ends a write-down is admitted.
+    uint256 internal constant WRITE_DOWN_LEAD = 1 days;
     bytes32 internal constant EVIDENCE = keccak256("post-mortem");
     // The new errors are written as signatures, so that the suite compiles against the code before them.
     bytes4 internal constant ABOVE_WATERMARK =
         bytes4(keccak256("AYC__WriteDownAboveWatermark(address,uint256,uint256)"));
+    bytes4 internal constant NOT_BELOW_WATERMARK =
+        bytes4(keccak256("AYC__WriteDownNotBelowWatermark(address,uint256,uint256)"));
     bytes4 internal constant NOT_SILENT = bytes4(keccak256("AYC__VenueNotSilent(address)"));
     bytes4 internal constant SILENCE_NOT_MARKED = bytes4(keccak256("AYC__SilenceNotMarked(address)"));
     bytes4 internal constant FREEZE_NOT_OVER = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
@@ -132,7 +136,19 @@ contract AYCWriteDownTest is Test {
         _silentPastTheWindow();
         vm.expectRevert(abi.encodeWithSelector(ABOVE_WATERMARK, address(venue), DEPOSIT + 1, DEPOSIT));
         doors.writeDown(address(venue), DEPOSIT + 1, EVIDENCE);
+        doors.writeDown(address(venue), DEPOSIT - 1, EVIDENCE);
+    }
+
+    /// @dev A write-down to the watermark itself is no write-down: it would stamp nothing and spend the
+    /// Curator's operation
+    function test_writeDown_revertsAtTheWatermark() public {
+        _silentPastTheWindow();
+        vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(venue), DEPOSIT, DEPOSIT));
         doors.writeDown(address(venue), DEPOSIT, EVIDENCE);
+
+        doors.writeDown(address(venue), 0, EVIDENCE);
+        vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(venue), 0, 0));
+        doors.writeDown(address(venue), 0, EVIDENCE);
     }
 
     function test_writeDown_revertsForAVenueWhoseReadIsTrusted() public {
@@ -155,14 +171,15 @@ contract AYCWriteDownTest is Test {
         doors.writeDown(address(venue), 0, EVIDENCE);
     }
 
-    function test_writeDown_revertsBeforeTheFreezeWindowEndsAndRunsAtItsLastSecond() public {
+    function test_writeDown_revertsBeforeTheLeadAndRunsAtItsFirstSecond() public {
         _silence();
         uint256 stamp = vm.getBlockTimestamp();
-        vm.warp(stamp + FREEZE - 1);
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, address(venue), stamp + FREEZE));
+        uint256 opensAt = stamp + FREEZE - WRITE_DOWN_LEAD;
+        vm.warp(opensAt - 1);
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, address(venue), opensAt));
         doors.writeDown(address(venue), 0, EVIDENCE);
 
-        vm.warp(stamp + FREEZE);
+        vm.warp(opensAt);
         doors.writeDown(address(venue), 0, EVIDENCE);
         assertEq(core.aycMarked(address(venue)), 0);
     }
@@ -253,7 +270,7 @@ contract AYCWriteDownTest is Test {
     /// exposure cap is as listed
     function test_writeDown_leavesTheVenueOpenListedAndSilent() public {
         _silentPastTheWindow();
-        doors.writeDown(address(venue), 0, EVIDENCE);
+        doors.writeDown(address(venue), DEPOSIT / 2, EVIDENCE);
 
         assertEq(core.admissionParams(address(venue)).exposureCap, DEPOSIT, "the cap is as listed");
         assertEq(core.adapterCount(), 1, "still listed");
@@ -296,7 +313,7 @@ contract AYCWriteDownTest is Test {
     /// @dev Over any value written down to and any unrecognized gain, the float pays exactly the fall that slack
     /// did not cover, the watermark is w, and the booked claims stay inside the backing
     function test_fuzz_writeDown_booksTheFallPastSlackAndMovesTheWatermark(uint256 w, uint256 slack) public {
-        w = bound(w, 0, DEPOSIT);
+        w = bound(w, 0, DEPOSIT - 1);
         slack = bound(slack, 0, 2 * DEPOSIT);
         _donate(slack);
         _silentPastTheWindow();
@@ -316,7 +333,7 @@ contract AYCWriteDownTest is Test {
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
     /// forge-config: nightly.fuzz.runs = 256
-    /// @dev Over any venue watermark, a write-down above it reverts and one at or below it runs
+    /// @dev Over any venue watermark, a write-down at or above it reverts and one below it runs
     function test_fuzz_writeDown_theWatermarkIsTheCeilingOfW(uint256 deposit, uint256 w) public {
         // The first venue is already listed; a second listing is bounded by the ramp
         deposit = bound(deposit, 1e6, SECOND_DEPOSIT);
@@ -327,8 +344,12 @@ contract AYCWriteDownTest is Test {
         core.markYield();
         vm.warp(vm.getBlockTimestamp() + FREEZE);
         w = bound(w, 0, 2 * deposit);
-        if (w > deposit) vm.expectRevert(abi.encodeWithSelector(ABOVE_WATERMARK, address(fresh), w, deposit));
+        if (w > deposit) {
+            vm.expectRevert(abi.encodeWithSelector(ABOVE_WATERMARK, address(fresh), w, deposit));
+        } else if (w == deposit) {
+            vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(fresh), w, deposit));
+        }
         doors.writeDown(address(fresh), w, EVIDENCE);
-        if (w <= deposit) assertEq(core.aycMarked(address(fresh)), w);
+        if (w < deposit) assertEq(core.aycMarked(address(fresh)), w);
     }
 }
