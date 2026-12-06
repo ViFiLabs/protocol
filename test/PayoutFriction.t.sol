@@ -797,6 +797,19 @@ contract PayoutFrictionFuzzTest is PayoutFrictionBase {
         }
         _book(friction);
 
+        _assertBookedInStageOrder(beforeA, beforeB, floatBefore, free, friction);
+        assertEq(meta.aResU(), reserved, "the reservation");
+        assertEq(meta.tU(), purse, "the purse");
+    }
+
+    /// @dev The stage checks of a friction booked whole, kept out of the fuzz test so the test compiles without via-IR
+    function _assertBookedInStageOrder(
+        DataTypes.Currency memory beforeA,
+        DataTypes.Currency memory beforeB,
+        uint256 floatBefore,
+        uint256 free,
+        uint256 friction
+    ) internal view {
         DataTypes.Currency memory afterA = meta.currency(a);
         DataTypes.Currency memory afterB = meta.currency(b);
         uint256 fromFloat = floatBefore - meta.aU();
@@ -806,8 +819,6 @@ contract PayoutFrictionFuzzTest is PayoutFrictionBase {
 
         assertEq(fromFloat + fromHubs + fromFees + fromHeadroom, friction, "the friction is booked whole");
         assertEq(fromFloat, Math.min(friction, free), "the unreserved float pays first");
-        assertEq(meta.aResU(), reserved, "the reservation");
-        assertEq(meta.tU(), purse, "the purse");
         assertEq(afterA.bU, beforeA.bU, "rent a");
         assertEq(afterB.bU, beforeB.bU, "rent b");
         if (fromHubs != 0) assertEq(_freeFloat(), 0, "a hub paid only once the float was gone");
