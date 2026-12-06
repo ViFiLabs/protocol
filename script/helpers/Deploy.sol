@@ -375,15 +375,20 @@ library Deploy {
     /// @dev `theta_min` ITSELF IS NOT HERE. It is per-VFE and lives in the currency's own file
     /// beside `gamma`: it is the currency's first floor, a fraction of its genesis invariant, which
     /// the Curator can later move inside this band with `setThetaMin`.
+    /// @dev `pendingLossWindow` JOINS THEM BECAUSE IT TRAVELS THE SAME WAY, into the one struct the core's
+    /// constructor takes, though its key sits in `[governance.windows]`: it bounds how long a loss may stay
+    /// pending before the forced termination closes currencies.
     struct TerminationBounds {
         uint256 thetaMinFloor;
         uint256 thetaMinCeiling;
         uint256 graceWindow;
         uint256 graceWindowFloor;
         uint256 graceWindowCeiling;
+        uint256 pendingLossWindow;
     }
 
-    /// @notice Reads that block: the band a theta floor must sit inside and the grace window.
+    /// @notice Reads that block: the band a theta floor must sit inside, the grace window, and the
+    /// pending-loss window.
     /// @dev Unguarded here for `resolveMaxGamma`'s reason: `MetaVifi`'s constructor refuses a
     /// non-range and a window outside it by name, and forge runs that constructor in simulation
     /// before broadcasting.
@@ -393,6 +398,15 @@ library Deploy {
         b.graceWindow = _tolerantUint(toml, ".termination.grace_window");
         b.graceWindowFloor = _tolerantUint(toml, ".termination.grace_window_floor");
         b.graceWindowCeiling = _tolerantUint(toml, ".termination.grace_window_ceiling");
+        b.pendingLossWindow = resolvePendingLossWindow(toml);
+    }
+
+    /// @dev How long a loss above one raw USDC unit may stay unbooked before the raise closes currencies
+    /// to book it, seconds. A missing key reverts the read, and `MetaVifi`'s constructor refuses zero and
+    /// anything outside its compiled range by name (`Core__PendingLossWindowOutOfRange`), so this reads
+    /// and does not guard, the `pause_max` split again.
+    function resolvePendingLossWindow(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.windows.pending_loss_window");
     }
 
     /// @dev `[ayc.ramp]`, the exposure-cap ramp. Unguarded here for `resolveMaxGamma`'s reason:
@@ -944,7 +958,8 @@ library Deploy {
                 thetaMinCeiling: termination.thetaMinCeiling,
                 graceWindow: termination.graceWindow,
                 graceWindowFloor: termination.graceWindowFloor,
-                graceWindowCeiling: termination.graceWindowCeiling
+                graceWindowCeiling: termination.graceWindowCeiling,
+                pendingLossWindow: termination.pendingLossWindow
             }),
             ramp
         );

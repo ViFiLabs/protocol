@@ -162,7 +162,8 @@ contract SepoliaDeploymentTest is Test {
                 thetaMinCeiling: THETA_MIN_CEILING,
                 graceWindow: GRACE_WINDOW,
                 graceWindowFloor: GRACE_WINDOW_FLOOR,
-                graceWindowCeiling: GRACE_WINDOW_CEILING
+                graceWindowCeiling: GRACE_WINDOW_CEILING,
+                pendingLossWindow: 7 days
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );

@@ -102,6 +102,8 @@ abstract contract ForkFixture is Test {
     uint256 internal constant GRACE_WINDOW = 7 days;
     uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
     uint256 internal constant GRACE_WINDOW_CEILING = 30 days;
+    /// @dev The committed `[governance.windows]` `pending_loss_window`.
+    uint256 internal constant PENDING_LOSS_WINDOW = 7 days;
 
     /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
     /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
@@ -435,7 +437,8 @@ abstract contract ForkFixture is Test {
             thetaMinCeiling: THETA_MIN_CEILING,
             graceWindow: GRACE_WINDOW,
             graceWindowFloor: GRACE_WINDOW_FLOOR,
-            graceWindowCeiling: GRACE_WINDOW_CEILING
+            graceWindowCeiling: GRACE_WINDOW_CEILING,
+            pendingLossWindow: PENDING_LOSS_WINDOW
         });
     }
 

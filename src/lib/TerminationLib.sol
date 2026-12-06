@@ -16,7 +16,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
-import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook, AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
 /// claims, Guarantor rent, and each currency's theta and breach clock. Run by delegatecall from MetaVifi
@@ -235,20 +235,39 @@ library TerminationLib {
         return ssAMMMath.readD(r0 * s0, r1 * s1, hook.amplification());
     }
 
-    /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
-    /// books, writes their hubs down by what it raised, and terminates currencies only when the loss passes
-    /// their equity. Returns what was raised, what was not, and the new float for the caller to write back
-    /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the loss stays
-    /// pending, or the forced termination below closes a currency once the loss passes the equity
-    /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down, then the
-    /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
-    /// with no close due it is what the pools could not raise
-    function raise(
+    /// @dev Whether a loss above the rounding dust is unbooked now, read from the books and the venues. Refuses
+    /// below the gas floor of that read, as the claim gates do, since a read cut short would let the caller end
+    /// the pending-loss record on a loss that stands
+    function lossPending(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         DataTypes.AycRegistry storage ayc,
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx
+    ) external view returns (bool) {
+        AycLib.requireResidualGas(ayc);
+        (uint256 residual,) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+        return residual > AYC_ROUNDING_DUST;
+    }
+
+    /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
+    /// books, writes their hubs down by what it raised, and terminates currencies when the loss passes their
+    /// equity or has stood pending past lapseAt. Returns what was raised, what was not, and the new float for the
+    /// caller to write back
+    /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the loss stays
+    /// pending, or the forced termination below closes a currency once the loss passes the equity or lapseAt
+    /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down, then the
+    /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
+    /// with no close due it is what the pools could not raise
+    /// @dev lapseAt is the time after which the open pending-loss record counts as past the window, or zero with
+    /// no record open. It makes the close due only while a loss above the rounding dust still stands at the call
+    function raise(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        uint256 lapseAt
     ) external returns (uint256 realized, uint256 unmet, uint256 newAU) {
         uint256 residual;
         bool closeDue;
@@ -262,8 +281,11 @@ library TerminationLib {
             // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
             // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
             // currencies' exit-value equity. While the oracle rate equals the protocol rate, a VARQ trade moves that
-            // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more
-            closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager);
+            // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more.
+            // A loss that has stood past the window is due whatever the equity covers: the close is then the only
+            // way to book it.
+            closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager)
+                || (lapseAt != 0 && block.timestamp > lapseAt && residual > AYC_ROUNDING_DUST);
 
             unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
             realized = need - unmet;
@@ -275,7 +297,8 @@ library TerminationLib {
         }
 
         // Close what the equity cannot cover; a loss it covers but the pool could not raise stays pending, and
-        // cuts nobody. After the write-down, so the pulls above are not disturbed
+        // cuts nobody, until it has stood past the window. After the write-down, so the pulls above are not
+        // disturbed
         if (closeDue) {
             _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
             // After the closes, so the vault's take is in the float and counts in front of the rent.

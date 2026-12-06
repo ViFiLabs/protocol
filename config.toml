@@ -142,10 +142,22 @@ grant   = 0
 # bound is the minimum - 1 day, canon's own value. Zero falls under the same
 # clause: it would reset the accumulator on every call and the cap would never
 # bind, which is exactly what a missing key would produce.
+#
+# pending_loss_window is how long a loss above one raw USDC unit may stay unbooked
+# before the raise treats a close as due and the forced termination closes
+# currencies, in registry order, until the loss is booked. Until then the vault
+# refuses deposits, mints, epoch pricing and fee changes (Vault__LossNotMarked).
+# It has a compiled range of [1d, 30d], both ends binding: a shorter window could
+# close a currency over a loss the next mark or a venue recovery was about to
+# place, a longer one could leave the vault's share doors refused for over a
+# month. Config may only tighten that range. No role can change the value after
+# deployment. A missing key fails the deploy script's read, and zero is refused
+# by name.
 [governance.windows]
 admission_execution = 86400
 pause_max           = 604800
 defend_window       = 86400
+pending_loss_window = 604800
 
 # Canon's cap table: the RATIOS governance is bounded by, as opposed to the
 # durations above. A separate block because [governance.windows] is a duration
