@@ -10,6 +10,7 @@ import {ForkFixture} from "test/ForkFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {SsammOnlySwapper} from "test/StaleExit.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -583,6 +584,11 @@ contract PauseMatrixTest is PauseMatrixBase {
 
     uint256 internal constant DOORS = 39;
     uint256 internal constant FUZZ_STEPS = 24;
+    /// @dev Past the vault's epoch length and cooldown (2 days and 1 day), so a queued request is eligible
+    uint256 internal constant QUEUE_WAIT = 3 days + 1;
+    uint256 internal constant MAX_STRIKES = 4;
+    uint256 internal constant SMALL = 1e6;
+    uint256 internal constant ONE_USDC_IN_WAD = 1e12;
 
     PauseMatrixHandler.Door internal constant SWAP = PauseMatrixHandler.Door.Swap;
 
@@ -755,6 +761,49 @@ contract PauseMatrixTest is PauseMatrixBase {
         assertEq(handler.violations(), 0, handler.firstViolation());
     }
 
+    /// @dev The Allocator's depth doors run under a global pause until a queued epoch turns eligible. The vault cannot
+    /// strike it while the pause stands, so both doors refuse with `Core__DepthDuringEligibleEpoch` for the rest of the
+    /// pause, and run again once the pause is released and the epoch is struck.
+    function test_globalPause_depthDoorsWaitForAnEligibleEpochUntilItIsStruck() public {
+        _queueARedeemOfTheLp();
+        meta.pause(true, bytes32(0), meta.pauseMax());
+        assertFalse(vault.eligibleUnstruckEpoch(), "not vacuous: nothing is eligible yet");
+
+        vm.warp(block.timestamp + QUEUE_WAIT);
+        assertLt(block.timestamp, meta.pausedUntil(), "not vacuous: still inside the pause");
+        assertTrue(vault.eligibleUnstruckEpoch(), "the queued epoch is eligible and unpriced");
+
+        vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
+        vault.fulfillEpoch();
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.addDepth(idA, SMALL, 1, type(uint160).max);
+        vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
+        keeper.removeDepth(idA, ONE_USDC_IN_WAD);
+
+        meta.pause(true, bytes32(0), 0);
+        for (uint256 i = 0; i < MAX_STRIKES && vault.eligibleUnstruckEpoch(); i++) {
+            vault.fulfillEpoch();
+        }
+        assertFalse(vault.eligibleUnstruckEpoch(), "the epoch is struck after the release");
+        keeper.addDepth(idA, SMALL, 1, type(uint160).max);
+    }
+
+    /// @dev A currency pause does not reach the vault: the queued epoch is struck inside it, so the depth doors keep
+    /// running
+    function test_currencyPause_aQueuedEpochStillStrikesSoTheDepthDoorsRun() public {
+        _queueARedeemOfTheLp();
+        meta.pause(false, idA, meta.pauseMax());
+        vm.warp(block.timestamp + QUEUE_WAIT);
+        assertLt(block.timestamp, meta.pausedUntilOf(idA), "not vacuous: still inside the pause");
+        assertTrue(vault.eligibleUnstruckEpoch(), "the queued epoch is eligible and unpriced");
+
+        for (uint256 i = 0; i < MAX_STRIKES && vault.eligibleUnstruckEpoch(); i++) {
+            vault.fulfillEpoch();
+        }
+        assertFalse(vault.eligibleUnstruckEpoch(), "the epoch is struck inside the currency pause");
+        keeper.addDepth(idA, SMALL, 1, type(uint160).max);
+    }
+
     /// @dev Any script of pauses, releases, time and calls keeps every door in its class, and no handler call
     /// reverts. The same property as the campaign, over short scripts the fuzzer shrinks
     /// forge-config: pr.fuzz.runs = 25
@@ -774,6 +823,16 @@ contract PauseMatrixTest is PauseMatrixBase {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Helpers                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The depositor asks to redeem a tenth of its shares. The vault's epoch is two days and its cooldown one, so
+    /// the request turns eligible within `QUEUE_WAIT`.
+    function _queueARedeemOfTheLp() internal {
+        uint256 shares = vault.balanceOf(lp) / 10;
+        assertGt(shares, 0, "not vacuous: the depositor holds shares");
+        vm.prank(lp);
+        vault.requestRedeem(shares, lp, lp);
+        assertFalse(vault.eligibleUnstruckEpoch(), "not vacuous: nothing is eligible at once");
+    }
 
     /// @dev Pauses for one day under `scopeSeed` (zero is the protocol, one the first currency), then tries `door` on the
     /// first currency inside the pause, one second before the deadline and on it
