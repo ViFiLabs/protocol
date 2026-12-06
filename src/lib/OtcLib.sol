@@ -151,16 +151,21 @@ library OtcLib {
         emit IOTCDesk.OtcFloorsSet(ccy, floorZF, floorZR);
     }
 
-    /// @notice Refuses a hub push that would take the hub past MAX_CAPACITY_BPS of the provision while the reverse
-    /// door is posted
-    function checkHubPush(
+    /// @notice Refuses a Curator or Allocator call that has moved the desk past MAX_CAPACITY_BPS of the provision
+    /// @dev Run after the call's effects, so the revert undoes them. The forward cap is checked while the forward
+    /// price is posted and the parked FT is above zFBefore, the hub cap while the reverse price is posted and the
+    /// call added hubAdded dollars to the hub. A call that raised neither is never refused
+    function checkMove(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32 ccy,
-        uint256 amount
+        uint256 zFBefore,
+        uint256 hubAdded
     ) external view {
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
-        if (otcOf[ccy].pRev != 0) _checkHub(c, c.hU + amount);
+        DataTypes.OtcState storage o = otcOf[ccy];
+        if (o.pFwd != 0 && c.zF > zFBefore) _checkForwardCapacity(c, o.floorZF);
+        if (o.pRev != 0 && hubAdded != 0) _checkHub(c, c.hU);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
