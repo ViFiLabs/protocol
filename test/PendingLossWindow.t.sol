@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -226,24 +225,64 @@ contract PendingLossWindowTest is PendingLossFixture {
         _assertClosedAndCovered();
     }
 
-    // The record and the books agree on the threshold: after a mark, the record is open exactly while more than one
-    // raw unit is unbooked. Remainders of a few units are what the raise's rounding leaves
-    function test_record_theThresholdIsOneRawUnit() public {
+    // The record and the books agree on the threshold: after a mark, the record is open exactly while more than the
+    // claim gates' rounding allowance, two raw units for each registered currency, is unbooked. Remainders of a few
+    // units are what the raise's rounding leaves
+    function test_record_theThresholdIsTheClaimGatesRoundingAllowance() public {
         _leavePending();
         uint256 pending = _unbooked();
         uint256 idle = _idle();
-        uint256[6] memory left = [uint256(2), 3, 4, 5, 10, 100];
+        uint256 allowance = 2 * ids.length;
+        uint256[7] memory left = [uint256(2), 3, 4, 5, 6, 10, 100];
         for (uint256 i = 0; i < left.length; i++) {
             uint256 snap = vm.snapshotState();
             fundUSDC(address(meta), idle + pending - left[i]);
             assertEq(_unbooked(), left[i], "the remainder before the mark");
             keeper.markYield();
-            assertEq(
-                meta.pendingLossSince() != 0, _unbooked() > AYC_ROUNDING_DUST, "the record follows the one-unit dust"
-            );
-            console.log("left, after the mark", left[i], _unbooked());
+            assertEq(meta.pendingLossSince() != 0, _unbooked() > allowance, "the record follows the allowance");
             vm.revertToState(snap);
         }
+    }
+
+    // Dust that no mark places never opens or keeps the record, so it never closes a currency: USDC sent to the core
+    // leaves three raw units, every mark leaves two, and the first mark past the window closes nothing
+    function test_record_dustThatNoMarkPlacesNeverClosesACurrency() public {
+        uint256 stamp = _leavePending();
+        uint256 pending = _unbooked();
+        fundUSDC(address(meta), _idle() + pending - 3);
+        for (uint256 day = 1; day <= 3; day++) {
+            vm.warp(stamp + day * 1 days);
+            keeper.markYield();
+            assertEq(_unbooked(), 2, "two raw units stay unbooked");
+            assertEq(meta.pendingLossSince(), 0, "dust opens no record");
+        }
+        vm.warp(stamp + WINDOW + 1);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "dust closed nothing");
+        assertEq(_unbooked(), 2, "still two raw units");
+    }
+
+    // A venue silent at a mark is counted at its watermark, which hides the loss it carries. The mark is no proof
+    // that the loss is gone, so the record stays and the window keeps running from the first raise
+    function test_record_aVenueSilentAtAMarkKeepsTheRecord() public {
+        uint256 stamp = _leavePending();
+        uint256 pending = _unbooked();
+        vm.warp(stamp + 2 days);
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        keeper.markYield();
+        assertGt(meta.silentSince(meta.adapters(0)), 0, "the mark found the venue silent");
+        assertEq(meta.pendingLossSince(), stamp, "a silent venue does not end the record");
+
+        // The venue answers again with the loss still standing: the old record carries on
+        vm.clearMockedCalls();
+        _impair(pending);
+        vm.warp(stamp + 3 days);
+        keeper.markYield();
+        assertEq(meta.silentSince(meta.adapters(0)), 0, "the silence is over");
+        assertEq(meta.pendingLossSince(), stamp, "the window did not restart");
+        vm.warp(stamp + WINDOW + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "the window from the first raise closed the currency");
     }
 
     // A loss that was placed does not hand its age to the next one: the mark that found it gone ended the record
@@ -297,7 +336,11 @@ contract PendingLossWindowTest is PendingLossFixture {
         keeper.markYield();
         assertFalse(meta.currency(id).terminated, "the equity covers the loss");
         uint256 stamp = meta.pendingLossSince();
-        assertEq(stamp != 0, !_lossMarked(), "the record is open exactly while a loss is pending");
+        assertEq(
+            stamp != 0,
+            _unbooked() > 2 * ids.length,
+            "the record is open exactly while a loss above the allowance is pending"
+        );
 
         // Fee income places part of the loss, from any trade size
         uint256 volume = bound(volumeSeed, 0, 25_000e6);

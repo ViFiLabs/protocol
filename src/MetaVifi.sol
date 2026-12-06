@@ -86,6 +86,10 @@ uint256 constant BUFFER_FLOOR_DIVISOR = 100;
 // One raw USDC unit of valuation residue may be ignored at the vault's pricing and claim gates.
 uint256 constant AYC_ROUNDING_DUST = AYC_ROUNDING_UNIT;
 
+// Each currency's pulls in the raise round down twice, so a loss they cover can leave this many raw units per
+// currency. The claim gates and the pending-loss record let this much through.
+uint256 constant PULL_ROUNDINGS_PER_CURRENCY = 2;
+
 /// @notice The ViFi core ledger: mints each currency's fiat and redemption tokens against an oracle rate,
 /// holds the escrow that backs them and the vault's float, and custodies the core's pool positions
 /// @dev Minting runs through expansion and addDepth (MintLib) and burning through contraction (CoreLib.burn)
@@ -230,7 +234,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     uint256 internal immutable i_graceWindowFloor;
     uint256 internal immutable i_graceWindowCeiling;
 
-    /// @notice How long a loss above AYC_ROUNDING_DUST may stay unbooked before the raise closes currencies to
+    /// @notice How long a loss above the rounding allowance may stay unbooked before the raise closes currencies to
     /// book it, seconds. One value for every currency, fixed at deployment
     uint256 internal immutable i_pendingLossWindow;
 
@@ -961,35 +965,38 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// opens, keeps or ends the pending-loss record
     function _raise() internal returns (uint256 realized, uint256 unmet) {
         uint256 since = pendingLossSince;
-        uint256 lapseAt = since == 0 ? 0 : since + i_pendingLossWindow;
-        (realized, unmet, aU) = TerminationLib.raise(currencies, currencyIds, ayc, aycMarked, _coreContext(), lapseAt);
-        _recordPendingLoss(since, unmet > AYC_ROUNDING_DUST);
-    }
-
-    /// @dev What a mark or a write-down does with a loss the ledgers could not absorb: it escalates into the raise
-    /// in the same transaction (a revert here would throw the absorption away and leave the loss unbooked). With
-    /// nothing to raise, a record that is still open is checked against the books, since a venue recovery or a
-    /// transfer of USDC to the core ends a loss without any call here
-    function _escalate(uint256 shortfall) internal {
-        if (shortfall != 0) {
-            _raise();
-            return;
-        }
-        uint256 since = pendingLossSince;
-        if (since == 0) return;
-        bool pending = TerminationLib.lossPending(currencies, currencyIds, ayc, aycMarked, _coreContext());
-        _recordPendingLoss(since, pending);
-    }
-
-    /// @dev Opens the pending-loss record at now when a loss is pending and none is open, and clears it when no
-    /// loss is pending. since is the record as the caller read it. An open record is otherwise left alone, so the
-    /// window runs from the first read that found the loss
-    function _recordPendingLoss(uint256 since, bool pending) internal {
-        if (pending) {
+        (realized, unmet, aU) = TerminationLib.raise(
+            currencies, currencyIds, ayc, aycMarked, _coreContext(), since == 0 ? 0 : since + i_pendingLossWindow
+        );
+        // What the raise left unplaced opens the record, keeps it, or ends it. The claim gates' rounding allowance is
+        // the dust that no mark places.
+        if (unmet > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
             if (since == 0) pendingLossSince = block.timestamp;
         } else if (since != 0) {
             pendingLossSince = 0;
         }
+    }
+
+    /// @dev What a mark or a write-down does with a loss the ledgers could not absorb: it escalates into the raise
+    /// in the same transaction (a revert here would throw the absorption away and leave the loss unbooked). A mark
+    /// with no shortfall has booked everything the books show, so it ends an open record, since a venue recovery or
+    /// a transfer of USDC to the core ends a loss without any call here. A venue that is silent at the mark is
+    /// counted at its watermark, which hides what it lost, so the record stays open while one is
+    function _escalate(uint256 shortfall) internal {
+        if (shortfall != 0) {
+            _raise();
+        } else if (pendingLossSince != 0 && !_anyVenueSilent()) {
+            pendingLossSince = 0;
+        }
+    }
+
+    /// @dev Whether any listed venue is stamped silent by a mark
+    function _anyVenueSilent() internal view returns (bool) {
+        uint256 n = ayc.venues.length;
+        for (uint256 i = 0; i < n; i++) {
+            if (ayc.silentSince[ayc.venues[i]] != 0) return true;
+        }
+        return false;
     }
 
     /// @inheritdoc ITerminator

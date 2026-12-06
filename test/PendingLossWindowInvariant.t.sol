@@ -10,7 +10,7 @@ import {TestSwapper} from "test/TestSwapper.sol";
 import {PendingLossFixture} from "test/PendingLossWindow.t.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {AYC_ROUNDING_DUST, MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {AYC_ROUNDING_DUST, MetaVifi, PULL_ROUNDINGS_PER_CURRENCY, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -116,6 +116,11 @@ contract PendingLossHandler is Test {
         return booked > held ? booked - held : 0;
     }
 
+    // The loss the record ignores: two raw units for each registered currency, the allowance of the claim gates
+    function allowance() public view returns (uint256) {
+        return PULL_ROUNDINGS_PER_CURRENCY * ids.length;
+    }
+
     function booked() public view returns (uint256) {
         return BackingBound.mU(meta, ids);
     }
@@ -157,7 +162,7 @@ contract PendingLossHandler is Test {
         p.ceiling = _ceiling();
         p.booked = booked();
         p.closed = closedCount();
-        p.lapsed = p.since != 0 && block.timestamp > p.since + WINDOW && p.unbooked > AYC_ROUNDING_DUST;
+        p.lapsed = p.since != 0 && block.timestamp > p.since + WINDOW && p.unbooked > allowance();
     }
 
     function _selector(bytes memory reason) internal pure returns (bytes4 s) {
@@ -356,7 +361,7 @@ contract PendingLossHandler is Test {
         if (now_ > p.booked && now_ > BackingBound.valueAum(meta) + AYC_ROUNDING_DUST) bookedBeyondBacking = true;
 
         if (!governed) {
-            coveredAfterClose = closedNow != 0 && after_ > AYC_ROUNDING_DUST;
+            coveredAfterClose = closedNow != 0 && after_ > allowance();
             if (p.since != 0 && since == p.since) kept++;
             if (p.since != 0 && since == 0 && closedNow == 0) {
                 if (lastCause == CAUSE_RECOVERY) clearedByRecovery++;
@@ -366,7 +371,7 @@ contract PendingLossHandler is Test {
             lastCause = 0;
             if (p.since == 0 && since != 0) opened++;
         } else {
-            coveredAfterClose = after_ > AYC_ROUNDING_DUST;
+            coveredAfterClose = after_ > allowance();
         }
     }
 
@@ -510,14 +515,14 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
     /// left inside the float's claim, which the next mark books
     function invariant_afterAMarkTheRecordFollowsTheBooks() public view {
         if (handler.dirty() || handler.coveredAfterClose()) return;
-        bool pending = handler.unbooked() > AYC_ROUNDING_DUST;
+        bool pending = handler.unbooked() > handler.allowance();
         assertEq(meta.pendingLossSince() != 0, pending, "the record disagrees with the books after a mark");
     }
 
     /// @dev I7: with no loss pending after a mark, the books are backed
     function invariant_i7BackingHoldsOnceNothingIsPending() public view {
         if (handler.dirty() || handler.coveredAfterClose() || meta.pendingLossSince() != 0) return;
-        assertLe(handler.booked(), BackingBound.valueAum(meta) + AYC_ROUNDING_DUST, "the books exceed the backing");
+        assertLe(handler.booked(), BackingBound.valueAum(meta) + handler.allowance(), "the books exceed the backing");
     }
 
     /// @dev The vault refuses entries exactly while a loss above the dust is unbooked, and the record never opens

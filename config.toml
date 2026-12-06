@@ -143,7 +143,7 @@ grant   = 0
 # clause: it would reset the accumulator on every call and the cap would never
 # bind, which is exactly what a missing key would produce.
 #
-# pending_loss_window is how long a loss above one raw USDC unit may stay unbooked
+# pending_loss_window is how long a loss above the claim gates' rounding allowance may stay unbooked
 # before the raise treats a close as due and the forced termination closes
 # currencies, in registry order, until the loss is booked. Until then the vault
 # refuses deposits, mints, epoch pricing and fee changes (Vault__LossNotMarked).

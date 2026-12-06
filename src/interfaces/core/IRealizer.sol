@@ -35,7 +35,8 @@ interface IRealizer {
     /// @notice Pulls depth out of every live currency, pro rata, until the AYC loss is covered
     /// @dev VifiKeeper only. Raises what the pools can give up now. A currency is terminated only when the
     /// loss passes the unreserved float plus the live currencies' equity at exit value, read before the
-    /// pulls, or when a loss above one raw USDC unit has stood pending for longer than pendingLossWindow.
+    /// pulls, or when a loss above the rounding allowance of the claim gates (two raw USDC units for each registered
+    /// currency) has stood pending for longer than pendingLossWindow.
     /// A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
     /// vault refuses share operations until a later mark places it, the venue recovers, or the window ends and
     /// the live currencies close in registry order until it is booked. Once a close was
@@ -52,13 +53,14 @@ interface IRealizer {
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);
 
     /// @notice Returns when the loss that is still unbooked was first found, or zero when none is pending
-    /// @dev A raise that leaves a loss above one raw USDC unit unplaced opens the record, and a raise or a mark
-    /// that finds no such loss ends it. It is read at marks and raises, so it can lag the books until the next
-    /// one. Informational: do not use it to decide a payment
+    /// @dev A raise that leaves a loss above the rounding allowance of the claim gates unplaced opens the record,
+    /// and a raise or a mark that finds no such loss ends it. A mark that finds a venue silent leaves an open
+    /// record alone. It is read at marks and raises, so it can lag the books until the next one. Monitor it: the
+    /// record plus pendingLossWindow is when a currency closes. Informational: do not use it to decide a payment
     /// @return The timestamp the record was opened, or zero
     function pendingLossSince() external view returns (uint256);
 
-    /// @notice Returns how long a loss above one raw USDC unit may stay unbooked before the raise closes
+    /// @notice Returns how long a loss above the rounding allowance may stay unbooked before the raise closes
     /// currencies to book it
     /// @dev Set at deployment inside a compiled range, and no role can change it
     /// @return The window, in seconds

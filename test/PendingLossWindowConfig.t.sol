@@ -58,7 +58,7 @@ contract PendingLossWindowConfigTest is Test {
     /*                  The constructor's compiled range           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    // Zero is what a missing config key parses to: a window of zero would close a currency at the first raise that
+    // Zero is what a mistyped value can be: a window of zero would close a currency at the first raise that
     // leaves a remainder
     function test_constructor_refusesAZeroWindow() public {
         _refused(0);

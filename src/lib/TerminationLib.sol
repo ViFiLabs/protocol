@@ -16,7 +16,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
-import {MetaVifi, USDC_TO_WAD, IssAMMHook, AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook, PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
 /// claims, Guarantor rent, and each currency's theta and breach clock. Run by delegatecall from MetaVifi
@@ -28,10 +28,6 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook, AYC_ROUNDING_DUST} from "src/MetaVifi
 library TerminationLib {
     using SafeERC20 for IERC20;
     using ThetaClockLib for DataTypes.ThetaClock;
-
-    // Each currency's pulls in the raise round down twice, so a loss they cover can leave this many raw units per
-    // currency.
-    uint256 private constant PULL_ROUNDINGS_PER_CURRENCY = 2;
 
     /// @dev Returns the rent earned by holder's ssAMM position and debits it from the Guarantors' fee
     /// share; the door pays it. The hook settles what the holder is owed; the core holds the dollars
@@ -235,32 +231,18 @@ library TerminationLib {
         return ssAMMMath.readD(r0 * s0, r1 * s1, hook.amplification());
     }
 
-    /// @dev Whether a loss above the rounding dust is unbooked now, read from the books and the venues. Refuses
-    /// below the gas floor of that read, as the claim gates do, since a read cut short would let the caller end
-    /// the pending-loss record on a loss that stands
-    function lossPending(
-        mapping(bytes32 => DataTypes.Currency) storage currencies,
-        bytes32[] storage currencyIds,
-        DataTypes.AycRegistry storage ayc,
-        mapping(address => uint256) storage aycMarked,
-        DataTypes.CoreContext memory ctx
-    ) external view returns (bool) {
-        AycLib.requireResidualGas(ayc);
-        (uint256 residual,) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
-        return residual > AYC_ROUNDING_DUST;
-    }
-
     /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
     /// books, writes their hubs down by what it raised, and terminates currencies when the loss passes their
     /// equity or has stood pending past lapseAt. Returns what was raised, what was not, and the new float for the
     /// caller to write back
     /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the loss stays
-    /// pending, or the forced termination below closes a currency once the loss passes the equity or lapseAt
+    /// pending, or the forced termination below closes a currency once the loss passes the equity or the window
     /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down, then the
     /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
     /// with no close due it is what the pools could not raise
-    /// @dev lapseAt is the time after which the open pending-loss record counts as past the window, or zero with
-    /// no record open. It makes the close due only while a loss above the rounding dust still stands at the call
+    /// @dev lapseAt is the time after which the open pending-loss record counts as past the window, or zero with no
+    /// record open. It makes the close due only while a loss above the rounding allowance of the claim gates still
+    /// stands at the call
     function raise(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -285,7 +267,7 @@ library TerminationLib {
             // A loss that has stood past the window is due whatever the equity covers: the close is then the only
             // way to book it.
             closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager)
-                || (lapseAt != 0 && block.timestamp > lapseAt && residual > AYC_ROUNDING_DUST);
+                || _lapsed(currencyIds, lapseAt, residual);
 
             unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
             realized = need - unmet;
@@ -306,6 +288,12 @@ library TerminationLib {
         }
         emit IRealizer.Realized(residual, realized, unmet);
         newAU = ctx.aU;
+    }
+
+    /// @dev Whether the open pending-loss record has stood past lapseAt with more than the rounding allowance
+    /// still unplaced
+    function _lapsed(bytes32[] storage currencyIds, uint256 lapseAt, uint256 residual) private view returns (bool) {
+        return lapseAt != 0 && block.timestamp > lapseAt && residual > _roundingTolerance(currencyIds);
     }
 
     /// @dev Books the loss past the vault's books and every position: the Guarantors' rent first, then, once no
