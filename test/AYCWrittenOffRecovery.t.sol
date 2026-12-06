@@ -84,4 +84,69 @@ contract AYCWrittenOffRecoveryTest is Test {
         core.pay(FIRST_IN + 1e6 - 1);
         assertEq(core.writtenDownOf(address(first)), 0);
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The recovery and the slack               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A recovery that runs while another venue is silent finds no slack, so it books nothing at once. The claim
+    /// is carried into the pending gain, the written-off amount is spent, and the next mark that finds the slack
+    /// books the whole of it
+    function test_recover_whileAnotherVenueIsSilentCarriesTheClaimToTheNextMark() public {
+        _writeDownFirst();
+        core.forceDelist(address(first));
+        uint256 escrowBefore = core.escrow();
+        second.setUnreadable(true);
+
+        (uint256 redeemed, uint256 booked) = core.recover(address(first));
+
+        assertEq(redeemed, FIRST_IN, "the adapter paid");
+        assertEq(booked, 0, "a silent venue backs no gain, so nothing books at once");
+        assertEq(core.escrow(), escrowBefore, "the escrow did not move");
+        assertEq(core.pendingGain(), FIRST_IN, "the claim is carried");
+        assertEq(core.writtenOffOf(address(first)), 0, "the written-off amount is spent");
+
+        second.setUnreadable(false);
+        assertEq(core.mark(), FIRST_IN, "the next mark books the whole claim");
+        assertEq(core.escrow(), escrowBefore + FIRST_IN);
+        assertEq(core.pendingGain(), 0);
+
+        (redeemed, booked) = core.recover(address(first));
+        assertEq(redeemed + booked, 0, "a second recovery finds nothing to redeem or book");
+        assertEq(core.mark(), 0, "and the claim does not book twice");
+    }
+
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
+    /// @dev Over any payout, any donation and a silent second venue at the recovery, what the venue books back over
+    /// its life, through the payout, the recovery and the marks, is at most what was written down, and nothing is left
+    /// to carry once the venues answer
+    function test_fuzz_theBookBackOverTheVenuesLifeIsAtMostWhatWasWrittenDown(
+        uint256 paySeed,
+        uint256 donationSeed,
+        bool secondSilent
+    ) public {
+        _writeDownFirst();
+        // A payout that empties the venue makes it read a trusted zero, which clears its silence, so it pays less.
+        uint256 paid = bound(paySeed, 0, FIRST_IN - 1);
+        uint256 donation = bound(donationSeed, 0, 3e6);
+        uint256 escrowStart = core.escrow();
+        if (paid != 0) core.pay(paid);
+        core.mark();
+        core.forceDelist(address(first));
+        asset.mint(address(first), donation);
+        if (secondSilent) second.setUnreadable(true);
+        core.recover(address(first));
+        second.setUnreadable(false);
+        core.mark();
+
+        // The payout took its amount out of the escrow, so what the venue booked back is the escrow gain plus it.
+        uint256 booked = core.escrow() + paid - escrowStart;
+        assertLe(booked, FIRST_IN, "no more than was written down");
+        assertEq(core.writtenOffOf(address(first)), 0, "the amount is spent");
+        assertEq(core.pendingGain(), 0, "nothing is left to carry");
+        assertEq(core.residual(), 0, "the books stay inside the backing");
+    }
 }

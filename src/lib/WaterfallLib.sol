@@ -133,11 +133,12 @@ library WaterfallLib {
     }
 
     /// @notice Books what a retired venue's recovery brought back against the amount it owed
-    /// @dev At most the written-off amount books, and at most what unrecognized gain backs, to the live currencies'
-    /// headroom as any gain. The written-off amount falls by what booked. The rest of the redeemed USDC stays idle
-    /// and unbooked
+    /// @dev At most the written-off amount is claimed. What unrecognized gain backs books at once, to the live
+    /// currencies' headroom as any gain, and the rest of the claim joins the pending gain, which the next mark books
+    /// against the slack it finds. The written-off amount falls by the whole claim. The rest of the redeemed USDC
+    /// stays idle and unbooked
     /// @param redeemed The USDC the core received from the recovery, USDC 6 dp
-    /// @return booked The gain booked, USDC 6 dp
+    /// @return booked The gain booked at once, USDC 6 dp
     function bookRecovery(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -151,12 +152,14 @@ library WaterfallLib {
     ) external returns (uint256 booked) {
         mapping(address => uint256) storage owedAll = AycLib.aycStore().writtenOff;
         uint256 owed = owedAll[venue];
-        if (owed != 0 && redeemed != 0) {
+        uint256 claim = Math.min(redeemed, owed);
+        if (claim != 0) {
             (MarkContext memory ctx,) = _markContext(aycMarked, aU, tU, usdc, registry);
             uint256 claims = _booked(currencies, currencyIds, aU, tU);
             uint256 slack = ctx.gainBacking > claims ? ctx.gainBacking - claims : 0;
-            booked = _creditGain(currencies, currencyIds, Math.min(Math.min(redeemed, owed), slack));
-            owedAll[venue] = owed - booked;
+            booked = _creditGain(currencies, currencyIds, Math.min(claim, slack));
+            registry.pendingGain += claim - booked;
+            owedAll[venue] = owed - claim;
         }
         emit IAYCRegistry.AdapterRecovered(venue, redeemed, booked);
     }
