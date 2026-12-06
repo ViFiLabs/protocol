@@ -9,6 +9,21 @@ interface IRent {
     /// @param usdcOut The amount paid, in USDC 6 dp
     event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
+    /// @notice Emitted when a currency's fee split between the vault and its Guarantors changes
+    /// @param ccy The currency
+    /// @param oldAlphaBps The vault's share of the fee before the change, in bps
+    /// @param newAlphaBps The vault's share of the fee after the change, in bps
+    event AlphaBpsSet(bytes32 indexed ccy, uint256 oldAlphaBps, uint256 newAlphaBps);
+
+    /// @notice Sets the share of ccy's fee that goes to the vault; the Guarantors get the rest as rent
+    /// @dev Curator only, with the Curator's delay, so the Guardian can cancel it. Reverts for a terminated
+    /// currency. Only fees booked after the call use the new split: rent already accrued and the vault's
+    /// share already booked are not rewritten. Zero sends the whole fee to the Guarantors and 10_000 sends it
+    /// all to the vault
+    /// @param ccy The currency to change
+    /// @param alphaBps The vault's share of the fee, in bps, at most 10_000
+    function setAlphaBps(bytes32 ccy, uint256 alphaBps) external;
+
     /// @notice Pays holder the rent their position in id has accrued
     /// @dev Permissionless; the payout always goes to holder, not the caller. After a loss writes id's rent
     /// down, every Guarantor is paid the same share of its rent. Reverts while rent stands and a loss past the

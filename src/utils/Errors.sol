@@ -21,6 +21,7 @@ library Errors {
     error Core__DeprecatedSelector();
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
+    error Core__AlphaBpsAboveMax(uint256 alphaBps, uint256 max);
 
     error Governance__CuratorDelayAboveMax(uint256 executionDelay, uint256 max);
 

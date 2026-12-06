@@ -199,6 +199,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice The basis-point denominator: 10_000 bps is 100%
     uint256 internal constant BPS = 10_000;
 
+    /// @notice The highest vault share of a fee, bps: all of it
+    uint256 internal constant MAX_ALPHA_BPS = BPS;
+
     /// @inheritdoc IBindings
     IPoolManager public immutable poolManager;
 
@@ -1055,6 +1058,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         thetaMinOf[id] = thetaMin;
         _syncTheta(id);
         emit ITerminator.ThetaMinSet(id, oldFloor, thetaMin);
+    }
+
+    /// @inheritdoc IRent
+    /// @dev Writes the entry's alphaBps only. splitFee reads it at each fee, and no stored bucket is derived
+    /// from it, so the fees booked before the call keep the split they were booked at
+    function setAlphaBps(bytes32 ccy, uint256 alphaBps) external notTerminated(ccy) onlyGovernance {
+        DataTypes.Currency storage c = _currency(ccy);
+        if (alphaBps > MAX_ALPHA_BPS) revert Errors.Core__AlphaBpsAboveMax(alphaBps, MAX_ALPHA_BPS);
+        uint256 oldAlphaBps = c.alphaBps;
+        c.alphaBps = alphaBps;
+        emit IRent.AlphaBpsSet(ccy, oldAlphaBps, alphaBps);
     }
 
     /// @notice Terminates id: marks the ledger, locks the rate, unwinds the vpAMM position, exercises the parked
