@@ -68,6 +68,8 @@ contract OverRoundedAYCAdapter is FractionalQuoteAYCAdapter {
 }
 
 contract AycMarkOrderHarness {
+    uint256 internal constant LIGHT_READ_GAS = 100_000;
+    uint256 internal constant LIGHT_WRITE_GAS = 150_000;
     bytes32 internal constant ID = keccak256("NGN");
     bytes32 internal constant SECOND_ID = keccak256("KES");
     bytes32 internal constant THIRD_ID = keccak256("ARS");
@@ -105,6 +107,17 @@ contract AycMarkOrderHarness {
         );
     }
 
+    /// @dev A venue with light gas caps, so that a third venue fits the one-transaction gas bound
+    function listLight(address venue, uint256 cap) external {
+        AycLib.listAdapter(
+            registry,
+            marked,
+            venue,
+            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, LIGHT_READ_GAS, LIGHT_WRITE_GAS),
+            7 days
+        );
+    }
+
     function listWithGainBps(address venue, uint256 cap, uint256 gainBps) external {
         AycLib.listAdapter(
             registry,
@@ -126,6 +139,37 @@ contract AycMarkOrderHarness {
 
     function delist(address venue) external {
         AycLib.delistAdapter(registry, marked, venue);
+    }
+
+    function writeDown(address venue, uint256 w) external returns (uint256 shortfall) {
+        (aU, shortfall) =
+            WaterfallLib.writeDown(currencies, currencyIds, marked, aU, 0, i_usdc, registry, venue, w, bytes32(0));
+        require(shortfall == 0, "AycMarkOrderHarness: shortfall");
+    }
+
+    function forceDelist(address venue) external {
+        AycLib.forceDelistAdapter(registry, marked, venue);
+    }
+
+    function recover(address venue) external returns (uint256 redeemed, uint256 booked) {
+        redeemed = AycLib.redeemRetired(venue);
+        booked = WaterfallLib.bookRecovery(currencies, currencyIds, marked, aU, 0, i_usdc, registry, venue, redeemed);
+    }
+
+    function silentSinceOf(address venue) external view returns (uint256) {
+        return registry.silentSince[venue];
+    }
+
+    function writtenDownOf(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenDown[venue];
+    }
+
+    function writtenOffOf(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenOff[venue];
+    }
+
+    function retiredOf(address venue) external view returns (bool) {
+        return AycLib.aycStore().retired[venue];
     }
 
     function pay(uint256 amount) external {

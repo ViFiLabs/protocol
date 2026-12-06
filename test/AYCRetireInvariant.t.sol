@@ -6,8 +6,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycMarkOrderHarness} from "test/AYCMarkOrder.t.sol";
 import {WipeableVault} from "test/utils/WipeableVault.sol";
+import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
 /// @notice Drives two venues through losses, closings, delistings and relistings in any order. Each delisting and each
 /// relisting is predicted from the venue's state, and the call either succeeds as predicted or reverts with the
@@ -19,12 +21,25 @@ contract RetireHandler is Test {
     uint256 internal constant FLOAT_MARGIN = 2;
     // The error is written as a signature, so that the suite compiles against the code before it.
     bytes4 internal constant VENUE_RETIRED = bytes4(keccak256("AYC__VenueRetired(address)"));
+    bytes4 internal constant SILENCE_NOT_MARKED = bytes4(keccak256("AYC__SilenceNotMarked(address)"));
+    bytes4 internal constant FREEZE_NOT_OVER = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
+    bytes4 internal constant NOT_SILENT = bytes4(keccak256("AYC__VenueNotSilent(address)"));
+    bytes4 internal constant WATERMARK_NOT_ZERO = bytes4(keccak256("AYC__WatermarkNotZero(address,uint256)"));
+    uint256 internal constant FREEZE = 7 days;
 
     MockUSDC internal usdc;
     AycMarkOrderHarness internal core;
     WipeableVault[2] internal vaults;
     ERC4626Adapter[2] internal adapters;
+    FaultyAYCAdapter internal silent;
 
+    // The sum of the falls the Curator wrote down on the silent venue. What the venue still owes, in the registry or
+    // after it left, never exceeds it.
+    uint256 public writtenDownTotal;
+    bool public silentRetired;
+    uint256 public writeDowns;
+    uint256 public forceDelistings;
+    uint256 public recoveries;
     bool[2] public retired;
     bool[2] public wiped;
     uint256 public retirements;
@@ -35,12 +50,18 @@ contract RetireHandler is Test {
         MockUSDC _usdc,
         AycMarkOrderHarness _core,
         WipeableVault[2] memory _vaults,
-        ERC4626Adapter[2] memory _adapters
+        ERC4626Adapter[2] memory _adapters,
+        FaultyAYCAdapter _silent
     ) {
         usdc = _usdc;
         core = _core;
         vaults = _vaults;
         adapters = _adapters;
+        silent = _silent;
+    }
+
+    function silentAddress() external view returns (address) {
+        return address(silent);
     }
 
     function adapterAt(uint256 index) external view returns (address) {
@@ -78,7 +99,7 @@ contract RetireHandler is Test {
         if (!core.listedOf(adapter) || core.closedOf(adapter) || wiped[i]) return;
         uint256 principal = adapters[i].principal();
         if (principal >= CAP) return;
-        core.deploy(adapter, bound(amountSeed, 1, CAP - principal));
+        core.deploy(adapter, bound(amountSeed, 1, Math.min(CAP - principal, core.aU())));
     }
 
     /// @dev The delisting rule as the registry states it: a venue with no basis must hold no watermark and read zero,
@@ -120,13 +141,13 @@ contract RetireHandler is Test {
         address adapter = address(adapters[i]);
         if (core.listedOf(adapter)) {
             vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AlreadyListed.selector, adapter));
-            core.list(adapter, CAP);
+            core.listLight(adapter, CAP);
         } else if (retired[i]) {
             vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, adapter));
-            core.list(adapter, CAP);
+            core.listLight(adapter, CAP);
             relistRefusals++;
         } else {
-            core.list(adapter, CAP);
+            core.listLight(adapter, CAP);
         }
     }
 
@@ -139,6 +160,112 @@ contract RetireHandler is Test {
         usdc.mint(address(vaults[i]), bound(amountSeed, 1, CAP));
         assertEq(core.mark(), 0, "a retired adapter's value books nothing");
         assertEq(core.escrow(), escrowBefore);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          The silent venue: write-down, removal, recovery   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function silentDeposit(uint256 amountSeed) external {
+        if (!core.listedOf(address(silent)) || silent.unreadable()) return;
+        uint256 principal = silent.principal();
+        uint256 room = Math.min(CAP - Math.min(principal, CAP), core.aU());
+        if (room == 0) return;
+        core.deploy(address(silent), bound(amountSeed, 1, room));
+    }
+
+    function silentToggle(uint256 seed) external {
+        if (silentRetired) return;
+        silent.setUnreadable(seed % 2 == 0);
+    }
+
+    function advance(uint256 seed) external {
+        vm.warp(block.timestamp + bound(seed, 0, 8 days));
+    }
+
+    /// @dev Each call is predicted from the venue's state and either succeeds as predicted or reverts with the
+    /// predicted error. A success lowers the watermark to w, adds the fall to the written-down amount and never
+    /// leaves more unbooked loss than before
+    function writeDownSilent(uint256 wSeed) external {
+        address venue = address(silent);
+        if (!core.listedOf(venue)) return;
+        uint256 watermark = core.markedOf(venue);
+        uint256 w = bound(wSeed, 0, watermark);
+        uint256 since = core.silentSinceOf(venue);
+        if (since == 0) {
+            vm.expectRevert(abi.encodeWithSelector(SILENCE_NOT_MARKED, venue));
+            core.writeDown(venue, w);
+            return;
+        }
+        if (block.timestamp < since + FREEZE) {
+            vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, venue, since + FREEZE));
+            core.writeDown(venue, w);
+            return;
+        }
+        // An empty venue reads as a trusted zero even when its price source fails.
+        if (!silent.unreadable() || silent.principal() == 0) {
+            vm.expectRevert(abi.encodeWithSelector(NOT_SILENT, venue));
+            core.writeDown(venue, w);
+            return;
+        }
+        // The float must cover the fall, as for a wipe, or the harness reports a shortfall.
+        if (watermark - w + core.residual() + FLOAT_MARGIN > core.aU()) return;
+        uint256 residualBefore = core.residual();
+        uint256 owedBefore = core.writtenDownOf(venue);
+        core.writeDown(venue, w);
+        assertEq(core.markedOf(venue), w, "the watermark is w");
+        assertEq(core.writtenDownOf(venue), owedBefore + (watermark - w), "the fall is recorded");
+        assertLe(core.residual(), residualBefore, "no unbooked loss is left behind");
+        writtenDownTotal += watermark - w;
+        writeDowns++;
+    }
+
+    function forceDelistSilent() external {
+        address venue = address(silent);
+        if (!core.listedOf(venue)) return;
+        uint256 since = core.silentSinceOf(venue);
+        uint256 watermark = core.markedOf(venue);
+        if (since == 0) {
+            vm.expectRevert(abi.encodeWithSelector(SILENCE_NOT_MARKED, venue));
+        } else if (block.timestamp < since + FREEZE) {
+            vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, venue, since + FREEZE));
+        } else if (watermark != 0) {
+            vm.expectRevert(abi.encodeWithSelector(WATERMARK_NOT_ZERO, venue, watermark));
+        } else {
+            uint256 owed = core.writtenDownOf(venue);
+            core.forceDelist(venue);
+            assertFalse(core.listedOf(venue), "the row left");
+            assertTrue(core.retiredOf(venue), "and the address is retired");
+            assertEq(core.writtenOffOf(venue), owed, "with the amount it owed");
+            assertEq(core.writtenDownOf(venue), 0);
+            silentRetired = true;
+            forceDelistings++;
+            return;
+        }
+        core.forceDelist(venue);
+    }
+
+    function relistSilent() external {
+        address venue = address(silent);
+        if (core.listedOf(venue)) return;
+        assertTrue(silentRetired, "only a removed venue is unlisted");
+        vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, venue));
+        core.listLight(venue, CAP);
+        relistRefusals++;
+    }
+
+    /// @dev What a recovery books is at most what the adapter paid and at most what was owed, and the owed amount falls by it
+    function recoverSilent(uint256 giftSeed) external {
+        if (!silentRetired) return;
+        address venue = address(silent);
+        silent.setUnreadable(false);
+        usdc.mint(venue, bound(giftSeed, 0, MAX_GIFT));
+        uint256 owed = core.writtenOffOf(venue);
+        (uint256 redeemed, uint256 booked) = core.recover(venue);
+        assertLe(booked, redeemed, "no more than the adapter paid");
+        assertLe(booked, owed, "no more than was owed");
+        assertEq(core.writtenOffOf(venue), owed - booked, "the owed amount fell by what booked");
+        recoveries++;
     }
 }
 
@@ -154,6 +281,7 @@ contract AYCRetireInvariantTest is Test {
     AycMarkOrderHarness internal core;
     WipeableVault[2] internal vaults;
     ERC4626Adapter[2] internal adapters;
+    FaultyAYCAdapter internal silent;
     RetireHandler internal handler;
 
     function setUp() public {
@@ -165,10 +293,12 @@ contract AYCRetireInvariantTest is Test {
             adapters[i] = new ERC4626Adapter(address(core), address(usdc), address(vaults[i]));
         }
         usdc.mint(address(core), 100e6);
-        core.list(address(adapters[0]), CAP);
-        core.list(address(adapters[1]), CAP);
+        core.listLight(address(adapters[0]), CAP);
+        core.listLight(address(adapters[1]), CAP);
         core.deploy(address(adapters[0]), CAP); // the second venue starts empty
-        handler = new RetireHandler(usdc, core, vaults, adapters);
+        silent = new FaultyAYCAdapter(address(core), address(usdc));
+        core.listLight(address(silent), CAP);
+        handler = new RetireHandler(usdc, core, vaults, adapters, silent);
         targetContract(address(handler));
     }
 
@@ -180,7 +310,45 @@ contract AYCRetireInvariantTest is Test {
             if (handler.retired(i)) assertFalse(core.listedOf(adapter), "a retired adapter is listed");
             if (core.listedOf(adapter)) listed++;
         }
+        if (core.listedOf(address(silent))) listed++;
         assertEq(core.venueCount(), listed, "the registry holds the listed venues");
+    }
+
+    /// @dev What the silent venue owes, in the registry or after it left, is at most what the Curator wrote down
+    function invariant_theOwedAmountNeverExceedsWhatWasWrittenDown() public view {
+        uint256 owed = core.writtenDownOf(address(silent)) + core.writtenOffOf(address(silent));
+        assertLe(owed, handler.writtenDownTotal(), "the venue owes more than was written down");
+    }
+
+    /// @dev A removed venue is outside the registry, and a venue still listed owes nothing as written off
+    function invariant_aRemovedSilentVenueIsNeverListed() public view {
+        if (handler.silentRetired()) assertFalse(core.listedOf(address(silent)), "a removed venue is listed");
+        else assertEq(core.writtenOffOf(address(silent)), 0, "a listed venue has a written-off amount");
+    }
+
+    /// @dev The handler writes the silent venue down, removes it, is refused a relisting and recovers it in a fixed
+    /// order, so the campaign does not rely on a seed to reach any of them
+    function test_handler_writesDownRemovesAndRecoversTheSilentVenue() public {
+        handler.silentDeposit(3e6);
+        handler.silentToggle(0); // silent
+        handler.markNow(); // stamps the silence
+        handler.writeDownSilent(0); // before the window: refused as predicted
+        handler.advance(type(uint256).max); // eight days
+        handler.writeDownSilent(0); // to zero
+        assertEq(handler.writeDowns(), 1);
+        assertEq(core.markedOf(address(silent)), 0);
+        handler.forceDelistSilent();
+        assertEq(handler.forceDelistings(), 1);
+        handler.relistSilent();
+        assertEq(handler.relistRefusals(), 1);
+        handler.recoverSilent(0);
+        assertEq(handler.recoveries(), 1);
+        assertLe(
+            core.writtenOffOf(address(silent)),
+            core.roundingReserve(),
+            "the written-off amount is spent but for the reserve"
+        );
+        assertEq(core.venueCount(), 2, "the other two venues are untouched");
     }
 
     /// @dev The handler walks its paths in a fixed order, so the campaign does not rely on a seed to reach a retirement
@@ -197,6 +365,6 @@ contract AYCRetireInvariantTest is Test {
         handler.delist(1); // the venue that never took a deposit leaves by the ordinary rule
         assertEq(handler.ordinaryDelistings(), 1);
         handler.relist(1);
-        assertEq(core.venueCount(), 1);
+        assertEq(core.venueCount(), 2, "the relisted venue and the silent venue");
     }
 }
