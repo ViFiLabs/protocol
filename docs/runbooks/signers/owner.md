@@ -138,6 +138,8 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 
 A proposer updates `[governance.<chainId>]` in `config.toml` and the Governance table in `deployments/<chainId>.md`, through a PR. Until then, the propose scripts build batches for the old Safe, and `make verify-genesis` reports the new holder as holding a role the config does not give it.
 
+When the Curator or the Guardian changes, also clear any oracle anchor reset approval that stands. An approval is kept per currency, not per signer, so it survives the handover for up to seven days. The new Guardian Safe reads `resetApproval(currencyId)` on `OracleGate` for each currency and withdraws any it did not give: see [Approve an oracle anchor reset](approve-an-oracle-reset.md#after-a-change-of-guardian-or-curator).
+
 ### Contacts
 
 | Who | How to reach them |

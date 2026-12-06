@@ -24,9 +24,9 @@ Open a Safe from these addresses, never from a link in a message. Check the netw
 |---|---|---|
 | Admin | `0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4` | The role table and the one-time wiring of the core. Appoints the Owner and the Guardian. Acts with no delay. |
 | Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. Acts with no delay. |
-| Curator | `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0` | Admits currencies, lists, caps and delists yield venues (at most five), sets OTC floors, a currency's theta floor, oracle settings and vault epoch timing, declares a termination. |
+| Curator | `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0` | Admits currencies, lists, caps and delists yield venues (at most five), sets OTC floors, a currency's theta floor, oracle settings and vault epoch timing, declares a termination. Resets an oracle anchor only after the Guardian has approved the range. |
 | Allocator | `0x22e42fBB99C07375360c015978c3d0817e59F3D3` | Moves capital between idle, the hub and the venues. Adds and removes pool depth. Sets the OTC desk's door prices: a price of zero turns a door off. Acts with no delay. |
-| Guardian | `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination. Acts with no delay. |
+| Guardian | `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination. Approves an oracle anchor reset ([Approve an oracle anchor reset](approve-an-oracle-reset.md)). Acts with no delay. |
 
 The Safe's home screen shows how many signatures it needs, for example "2/3". Read it there, since the Safe's signers can change it.
 

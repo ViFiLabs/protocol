@@ -54,7 +54,7 @@ def artifact(name):
     out = {"deployedBytecode": {"object": text, "linkReferences": link,
                                 "immutableReferences": {"1": [{"start": 17, "length": 32}]}}}
     if name == "OracleGate":
-        doors = vd.CURATED_GATE_DOORS
+        doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
         out["methodIdentifiers"] = {f"{door}(bytes32)": format(0x1000 + i, "08x") for i, door in enumerate(doors)}
         out["methodIdentifiers"]["zk()"] = "deadbeef"
     if name == "MetaVifi":
@@ -89,7 +89,9 @@ class FakeCast:
         }
         self.vault_word = int(NAMES["VifiUSDC"], 16) << (8 * VAULT_OFFSET)
         self.chain = CHAIN
-        self.selector_role = 1
+        # None maps every gate door to the role it should hold; a number maps every door to that role.
+        self.selector_role = None
+        self.guardian_door_role = ROLE_IDS["GUARDIAN_ROLE"]
         self.receipts = {}
         self.block = None
         # Genesis: the deploy key holds every role, then hands each one to its configured holder.
@@ -130,7 +132,13 @@ class FakeCast:
         if signature == "hasRole(uint64,address)(bool,uint32)":
             return ["true" if (int(args[0]), args[1].lower()) in self.members else "false", "0"]
         if signature == "getTargetFunctionRole(address,bytes4)(uint64)":
-            return [str(self.selector_role)]
+            if self.selector_role is not None:
+                return [str(self.selector_role)]
+            doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
+            door = doors[int(args[1], 16) - 0x1000]
+            if door in vd.GUARDIAN_GATE_DOORS:
+                return [str(self.guardian_door_role)]
+            return [str(ROLE_IDS["CURATOR_ROLE"])]
         holder = {NAMES["MetaVifi"]: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
                   NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault"}[to]
         return [self.pointers[(holder, signature)]]
@@ -274,6 +282,10 @@ class DeploymentVerifierTest(unittest.TestCase):
     def test_gate_doors_must_map_to_the_curator(self):
         self.cast.selector_role = 0
         self.assertRefused(self.run_verify()[0], "maps to role")
+
+    def test_the_anchor_reset_approval_must_map_to_the_guardian(self):
+        self.cast.guardian_door_role = ROLE_IDS["CURATOR_ROLE"]
+        self.assertRefused(self.run_verify()[0], "OracleGate.approveAnchorReset maps to role")
 
     def test_a_metadata_hash_from_another_checkout_passes_and_an_opcode_does_not(self):
         def code(op, hash_byte):
