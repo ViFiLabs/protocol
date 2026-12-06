@@ -179,6 +179,14 @@ contract AycMarkOrderHarness {
         i_usdc.transfer(msg.sender, amount);
     }
 
+    /// @dev Test-only: a payout the venues alone fund, as if the idle balance were already spoken for
+    function payFromVenues(uint256 amount) external {
+        uint256 friction = AycLib.fund(registry, marked, i_usdc, i_usdc.balanceOf(address(this)) + amount);
+        aU -= friction;
+        currencies[ID].sU -= amount;
+        i_usdc.transfer(msg.sender, amount);
+    }
+
     function mark() external returns (uint256 y) {
         uint256 shortfall;
         (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, marked, aU, 0, i_usdc, registry);
