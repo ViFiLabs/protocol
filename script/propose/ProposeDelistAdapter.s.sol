@@ -13,9 +13,9 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// @dev This script sends no transaction. The simulation runs `delistAdapter` as the configured
 /// Curator Safe, so a venue that still holds value or a watermark, or whose valuation read fails, stops the run
 /// before any batch is written. An open venue with a basis left stops it too. A closed venue that answers zero with
-/// a basis left does not: the batch retires it for good, its shares and basis stay in the adapter, nothing recovers
-/// them and the address can never be listed again, and the run prints a warning for it. Batch shapes match
-/// `ProposeListAdapter`.
+/// a basis left does not: the batch retires it for good, its shares and basis stay in the adapter and the address can
+/// never be listed again, and the run prints a warning for it. `recoverRetiredVenue` can redeem the shares later, and
+/// pays only once the adapter's value reads above zero again. Batch shapes match `ProposeListAdapter`.
 contract ProposeDelistAdapter is ScriptUtils {
     function run(address core, address adapter) external {
         _requireCode(core, "core");
@@ -33,7 +33,8 @@ contract ProposeDelistAdapter is ScriptUtils {
             console.log(
                 "WARNING: this delisting retires the adapter for good. Its principal %s stays in it,", principal
             );
-            console.log("with its shares. Nothing recovers them, and the address can never be listed again.");
+            console.log("with its shares. The address can never be listed again. recoverRetiredVenue redeems");
+            console.log("the shares only once the adapter's value reads above zero again.");
         }
 
         string memory fileStem = string.concat("delist-adapter.", vm.toLowercase(vm.toString(adapter)));

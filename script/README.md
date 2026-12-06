@@ -288,8 +288,9 @@ make propose-delist-adapter      CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 `propose-delist-adapter` simulates `delistAdapter` as the configured `[governance].curator` and
 refuses a venue that still holds value or a watermark, or whose valuation read fails, and an open venue
 that still has a basis. A closed venue that answers zero with a basis left (its watermark at most the core's rounding
-reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter, nothing
-recovers them, and the address can never be listed again, so the proposal prints a `WARNING:` line when the adapter's
+reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter and the address can
+never be listed again. The Curator can redeem the shares later with `recoverRetiredVenue`, which pays only once the
+adapter's value reads above zero again. The proposal prints a `WARNING:` line when the adapter's
 `principal()` is not zero. It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 

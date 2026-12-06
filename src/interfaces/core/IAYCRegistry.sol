@@ -277,8 +277,9 @@ interface IAYCRegistry {
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 
-    /// @notice Returns the venue gain already paid out as USDC that no mark has booked
+    /// @notice Returns the venue gain already paid out as USDC, and the claims of retired venues' recoveries, that no
+    /// mark has booked
     /// @dev The next mark books at most this amount, and credits it only to live currencies
-    /// @return gain The paid-out gain waiting for the next mark, in USDC 6 dp
+    /// @return gain The paid-out gain and recovery claims waiting for the next mark, in USDC 6 dp
     function pendingGain() external view returns (uint256 gain);
 }
