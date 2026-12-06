@@ -9,6 +9,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -359,7 +360,7 @@ contract OtcDeskHandler is Test {
         uint256 s = _street(0);
         uint256 pFwd = _price(seedF, s);
         uint256 pRev = _price(seedR, s);
-        try w[0].core.setOtcPrices(w[0].id, pFwd, pRev) {} catch {}
+        OtcRawPost.post(address(w[0].core), w[0].id, pFwd, pRev);
     }
 
     function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
@@ -371,7 +372,7 @@ contract OtcDeskHandler is Test {
     /// @dev The Curator sets the forward floor of the desk-on core, from nothing to 90 percent of the genesis
     /// parked fiat
     function setFloor(uint256 seed) external {
-        try w[0].core.setOtcFloors(w[0].id, bound(seed, 0, MAX_FLOOR), 0) {} catch {}
+        OtcRawPost.floors(address(w[0].core), w[0].id, bound(seed, 0, MAX_FLOOR));
     }
 
     /// @dev An oracle print up to MAX_PRINT_BPS either way of the start rate, on both cores, which share the
@@ -388,7 +389,7 @@ contract OtcDeskHandler is Test {
     /// forward door fills against a floor, and again with the mint price under the street price
     function prelude() external {
         uint256 s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, s / 2, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, s / 2);
         this.nextBlock();
         this.buy(400e6, false);
         this.nextBlock();
@@ -397,7 +398,7 @@ contract OtcDeskHandler is Test {
         this.buy(2_000e6, true);
         this.warp(30 days);
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, s / 2, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, s / 2);
         this.nextBlock();
         this.sell(50, true);
         this.nextBlock();
@@ -406,13 +407,13 @@ contract OtcDeskHandler is Test {
         // A fall is outwaited until the reverse door is open again; a first sale with the door off lifts the street
         // price inside the band, and a second in the same block fills over the block's price.
         this.nextBlock();
-        w[0].core.setOtcPrices(w[0].id, 0, 0);
+        OtcRawPost.post(address(w[0].core), w[0].id, 0, 0);
         this.buy(8_000e6, false);
         this.warp(60 days);
         this.nextBlock();
         this.sell(3, false);
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, 0, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, 0, s / 2);
         this.sell(3, false);
 
         // A push is made and offered to the reverse door at once; the door is shut while the push is young.
@@ -420,16 +421,16 @@ contract OtcDeskHandler is Test {
         this.buy(3_000e6, false);
         this.nextBlock();
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, 0, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, 0, s / 2);
         this.sell(100, false);
 
         // The forward door with a floor that binds: a large purchase may not take the parked fiat under it.
         this.nextBlock();
-        w[0].core.setOtcFloors(w[0].id, MAX_FLOOR, 0);
+        OtcRawPost.floors(address(w[0].core), w[0].id, MAX_FLOOR);
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, s / 2, 0);
+        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, 0);
         this.buy(MAX_BUY, false);
-        w[0].core.setOtcFloors(w[0].id, 0, 0);
+        OtcRawPost.floors(address(w[0].core), w[0].id, 0);
 
         // The forward door with the mint price under the street price: the fill clears at the mint price.
         this.nextBlock();
@@ -821,10 +822,7 @@ contract OtcCapHandler is Test {
     /// times the live street price
     function post(uint256 seedF, uint256 seedR) external {
         uint256 s = _street();
-        try i_core.setOtcPrices(i_id, _price(seedF, s), _price(seedR, s)) {}
-        catch {
-            reverts++;
-        }
+        OtcRawPost.post(address(i_core), i_id, _price(seedF, s), _price(seedR, s));
     }
 
     function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
@@ -845,7 +843,7 @@ contract OtcCapHandler is Test {
     /// holder redeems, and the router buys again
     function prelude() external {
         uint256 s = _street();
-        i_core.setOtcPrices(i_id, 0, 0);
+        OtcRawPost.post(address(i_core), i_id, 0, 0);
         this.nextBlock();
         this.buy(MAX_BUY, false);
         DataTypes.OtcSnapshot memory sn = i_core.otcSnapshot(i_id);
@@ -857,7 +855,7 @@ contract OtcCapHandler is Test {
         }
         this.nextBlock();
         s = _street();
-        i_core.setOtcPrices(i_id, s / 2, s / 2);
+        OtcRawPost.post(address(i_core), i_id, s / 2, s / 2);
         this.sell(100, false);
         this.nextBlock();
         this.buy(MAX_BUY, false);

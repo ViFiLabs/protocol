@@ -10,7 +10,8 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {Slot0Stub, SupplyStub, MetaVifiOtcProbe} from "test/utils/OtcProbe.sol";
+import {Slot0Stub, SupplyStub, FreshRateStub, MetaVifiOtcProbe} from "test/utils/OtcProbe.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Vm} from "@forge-std/Vm.sol";
@@ -36,7 +37,7 @@ contract OtcPricingTest is OtcDeskFixture {
 
     /// @dev The two setter errors, by their signatures
     bytes4 internal constant PRICE_TOO_LOW = bytes4(keccak256("Core__OtcPriceTooLow(uint256,uint256)"));
-    bytes4 internal constant NEEDS_FEE = bytes4(keccak256("Core__OtcNeedsFee()"));
+    bytes4 internal constant FEE_TOO_LOW = bytes4(keccak256("Core__OtcFeeTooLow(uint256,uint256)"));
 
     /// @dev The most USDC one forward fill can be in this fixture with the desk's cap on its effect on nav(); the
     /// parked book alone would allow about 35,000
@@ -400,42 +401,45 @@ contract OtcPricingTest is OtcDeskFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_setter_recordsAndEmits() public {
+        _withinCapacity();
         vm.expectEmit(address(meta));
         emit IOTCDesk.OtcPricesSet(id, s0, s0 * 2);
-        _post(s0, s0 * 2);
+        meta.setOtcPrices(id, s0, s0 * 2);
         assertEq(meta.otc(id).pFwd, s0, "pFwd");
         assertEq(meta.otc(id).pRev, s0 * 2, "pRev");
 
-        _post(0, 0);
+        meta.setOtcPrices(id, 0, 0);
         assertEq(meta.otc(id).pFwd, 0, "zero turns the forward door off");
         assertEq(meta.otc(id).pRev, 0, "zero turns the reverse door off");
     }
 
     function test_setter_lowerEdgeOnly() public {
+        _withinCapacity();
         uint256 s = _street(id);
         uint256 minPrice = s / 2;
         bytes memory low = abi.encodeWithSelector(PRICE_TOO_LOW, minPrice - 1, minPrice);
         vm.expectRevert(low);
-        _post(minPrice - 1, 0);
+        meta.setOtcPrices(id, minPrice - 1, 0);
         vm.expectRevert(low);
-        _post(0, minPrice - 1);
+        meta.setOtcPrices(id, 0, minPrice - 1);
         vm.expectRevert(abi.encodeWithSelector(PRICE_TOO_LOW, s / 1e12, minPrice));
-        _post(0, s / 1e12); // a price in 6 dp
+        meta.setOtcPrices(id, 0, s / 1e12); // a price in 6 dp
         vm.expectRevert(abi.encodeWithSelector(PRICE_TOO_LOW, 1, minPrice));
-        _post(1, 0);
+        meta.setOtcPrices(id, 1, 0);
 
-        _post(minPrice, minPrice);
-        _post(s * 25 / 10, s * 3);
-        _post(1e30, 1e30);
+        // The forward door's lower edge is half the street price; the reverse door's is its reference, higher still.
+        meta.setOtcPrices(id, minPrice, 0);
+        meta.setOtcPrices(id, s * 25 / 10, s * 3);
+        meta.setOtcPrices(id, 1e30, 1e30);
         assertEq(meta.otc(id).pFwd, 1e30, "no upper edge");
     }
 
-    function test_setter_refusesAtZeroGamma() public {
+    function test_setter_refusesBelowTheFeeFloor() public {
         rateSource = _gateFor("NGZ");
         _fillFloat(GENESIS_FLOAT);
         bytes32 zid = _createCurrency("NGZ", PROVISION, 0, ALPHA_BPS);
         uint256 s = _street(zid);
-        bytes memory fee = abi.encodeWithSelector(NEEDS_FEE);
+        bytes memory fee = abi.encodeWithSelector(FEE_TOO_LOW, 0, GAMMA_20BPS);
         vm.expectRevert(fee);
         meta.setOtcPrices(zid, s, 0);
         vm.expectRevert(fee);
@@ -444,13 +448,17 @@ contract OtcPricingTest is OtcDeskFixture {
     }
 
     function test_setter_neverWritesTheMark() public {
-        _post(s0, s0);
+        _withinCapacity();
+        meta.setOtcPrices(id, s0, s0);
         _nextBlock();
         _buy(10e6);
         DataTypes.OtcSnapshot memory before_ = meta.otcSnapshot(id);
         assertGt(before_.mark, 0, "not vacuous: the observer set a mark");
-        _post(0, 0);
-        _post(s0, s0 * 2);
+        meta.setOtcPrices(id, 0, 0);
+        // The forward fill added to the hub, past the cap; the Allocator can post the reverse price again once the
+        // excess is back in the float
+        meta.pullFromHub(id, _hU(id) - _maxCapacity(id));
+        meta.setOtcPrices(id, s0, s0 * 2);
         DataTypes.OtcSnapshot memory after_ = meta.otcSnapshot(id);
         assertEq(after_.mark, before_.mark, "the mark");
         assertEq(after_.markTime, before_.markTime, "the mark's time");
@@ -737,7 +745,7 @@ contract OtcPricingTest is OtcDeskFixture {
         bytes32 bid = _createCurrency("BIG", PROVISION, GAMMA_20BPS, ALPHA_BPS, bigRate / 20);
         meta.pushToHub(bid, 10_000e6);
         assertGt(_street(bid), type(uint96).max, "not vacuous: the street price overflows the word");
-        meta.setOtcPrices(bid, _street(bid) / 2, _street(bid) / 2);
+        OtcRawPost.post(address(meta), bid, _street(bid) / 2, _street(bid) / 2);
 
         uint256 hUBefore = _hU(bid);
         uint256 fiat = _asRouter(bid, 1_000e6, address(router), true);
@@ -765,6 +773,9 @@ contract OtcPricingTest is OtcDeskFixture {
         g.bindMetaVifi(address(probe));
         bytes32 pid = keccak256("PROBE");
         probe.seedCurrency(pid, address(ft), address(rt), false, GAMMA_20BPS);
+        // A genesis the setter's capacity and reference checks can read: no parked FT and no hub, a rate of 1 and a
+        // premium of 0.1, so the reverse reference is far below the street price the stub pool gives
+        probe.seedGenesis(pid, address(new FreshRateStub(1e18)), 1_000e6, 0.1e18, 1e18, 0.5e18);
 
         uint256 street = 2_000e18 + 1e18; // the protocol rate plus the pool price
         uint256 minPrice = street / 2;
@@ -788,7 +799,7 @@ contract OtcPricingTest is OtcDeskFixture {
         uint256 sB = _street(id2);
         assertGt(sB, sA + 100e18, "not vacuous: the two street prices differ");
         _post(sA / 2, sA / 2);
-        meta.setOtcPrices(id2, sB / 2, sB / 2);
+        OtcRawPost.post(address(meta), id2, sB / 2, sB / 2);
         _nextBlock();
 
         vm.recordLogs();

@@ -5,6 +5,7 @@ import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {CallbackCaller} from "./VARQ.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -419,7 +420,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function _openForward(bytes32 cid) internal {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 2);
-        core.setOtcPrices(cid, _street(cid) / 2, 0);
+        OtcRawPost.post(address(core), cid, _street(cid) / 2, 0);
     }
 
     /// @dev Opens the reverse door a block and a month later, with the rate kept fresh, so the reverse mark has
@@ -428,7 +429,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 30 days);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
-        core.setOtcPrices(cid, 0, _street(cid) / 2);
+        OtcRawPost.post(address(core), cid, 0, _street(cid) / 2);
     }
 
     /// @dev The fees both buckets have booked, USDC 6 dp
@@ -440,8 +441,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice A target the parked book covers fills OTC alone: nothing is minted, the vpAMM is not
     /// touched, the recipient gets exactly the target and the fill's surplus returns to `Z_F`.
     function test_otcForward_exactOutFillsWholeWithoutMinting() public {
+        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
-        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 supplyBefore = _ft(idFee).totalSupply();
         vm.recordLogs();
         (uint256 usdcIn, uint256 ftOut) = caller.expandIO(idFee, int256(100_000e18), alice);
@@ -456,8 +457,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice A target past the OTC cap fills the cap and sends the rest of the OUTPUT through the
     /// VARQ leg; the output is still exact and the input is the cap plus the VARQ leg's least gross.
     function test_otcForward_exactOutPartialFillSendsTheRestThroughVARQ() public {
+        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
-        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
         uint256 supplyBefore = _ft(idFee).totalSupply();
@@ -724,8 +725,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice An OTC fill is not an expansion: a partial fill's `Expansion` carries only the VARQ
     /// leg, and `OtcFilled` carries the rest.
     function test_expansion_eventExcludesTheOtcShare() public {
+        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
-        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
