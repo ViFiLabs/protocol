@@ -11,7 +11,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @notice Genesis of a ViFi deployment, in one broadcast: the eight delegatecalled libraries,
 /// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
 /// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, and the `VifiUSDC`
-/// share vault bound by `setVault`, and the chain's `OracleGate` with its Curator doors mapped.
+/// share vault bound by `setVault`, and the chain's `OracleGate` with its Curator and Guardian doors mapped.
 /// Its last calls sweep every role to `[governance.<chainId>]`. No AYC venue is listed here --
 /// that is the Curator Safe's own delayed call, afterward (`ProposeListAdapter`
 /// writes the batch). After it, admitting a currency is also the Curator Safe's

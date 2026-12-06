@@ -14,10 +14,11 @@ from pathlib import Path
 
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}\Z")
 GENESIS = "DeployVifi.s.sol"
-# The gate doors genesis maps to the Curator. The names mirror Deploy.bindOracleGate; the selectors come
-# from the build, so the policy does not depend on what the record says.
+# The gate doors genesis maps to the Curator, and the one it maps to the Guardian. The names mirror
+# Deploy.bindOracleGate; the selectors come from the build, so the policy does not depend on what the record says.
 CURATED_GATE_DOORS = ("registerCurrency", "bindProofRequest", "setGuard", "setBandBps", "setMoveBudgetBps",
                       "setTauO", "setTauM", "setTauStale", "resetAnchor")
+GUARDIAN_GATE_DOORS = ("approveAnchorReset",)
 LIBRARIES = (
     "AycLib", "AirlockLib", "WaterfallLib", "TerminationLib", "OtcLib", "GuarantorLib", "VARQLib", "MintLib"
 )
@@ -344,13 +345,15 @@ def check_gate_doors(cast, root, names, errors):
     identifiers = find_artifact(root, "OracleGate").get("methodIdentifiers", {})
     governance, gate = names["VifiGovernance"], names["OracleGate"]
     curator = int(cast.call(governance, "CURATOR_ROLE()(uint64)")[0].split()[0])
-    for door in CURATED_GATE_DOORS:
-        selectors = [selector for signature, selector in identifiers.items() if signature.split("(")[0] == door]
-        if len(selectors) != 1:
-            raise ValueError(f"the OracleGate build has no single {door}")
-        actual = cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", gate, "0x" + selectors[0])[0]
-        if int(actual.split()[0]) != curator:
-            errors.append(f"OracleGate.{door} maps to role {actual}, not the Curator's {curator}")
+    guardian = int(cast.call(governance, "GUARDIAN_ROLE()(uint64)")[0].split()[0])
+    for doors, role, holder in ((CURATED_GATE_DOORS, curator, "Curator"), (GUARDIAN_GATE_DOORS, guardian, "Guardian")):
+        for door in doors:
+            selectors = [selector for signature, selector in identifiers.items() if signature.split("(")[0] == door]
+            if len(selectors) != 1:
+                raise ValueError(f"the OracleGate build has no single {door}")
+            actual = cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", gate, "0x" + selectors[0])[0]
+            if int(actual.split()[0]) != role:
+                errors.append(f"OracleGate.{door} maps to role {actual}, not the {holder}'s {role}")
 
 
 def check_roles(cast, record, governance, config_text, chain, errors):

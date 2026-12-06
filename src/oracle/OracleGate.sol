@@ -158,8 +158,21 @@ contract OracleGate is OracleGateStorage {
     }
 
     /// @inheritdoc IOracleGate
+    function approveAnchorReset(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external onlyGovernance {
+        _registered(currencyId);
+        require(minPrint <= maxPrint, Errors.OracleGate__ApprovalRangeInverted(minPrint, maxPrint));
+
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
+        uint64 approvedAt = uint64(block.timestamp);
+        s_resetApprovals[currencyId] =
+            DataTypes.OracleResetApproval({minPrint: minPrint, maxPrint: maxPrint, approvedAt: approvedAt});
+        emit IOracleGate.AnchorResetApproved(currencyId, minPrint, maxPrint, approvedAt + RESET_APPROVAL_LAPSE);
+    }
+
+    /// @inheritdoc IOracleGate
     function resetAnchor(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external onlyGovernance {
         DataTypes.OracleGateState storage state = _registered(currencyId);
+        _requireApproval(currencyId, minPrint, maxPrint);
         (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
         require(printRate != 0, Errors.OracleGate__ResetNoPrint(currencyId));
         require(_admitted(printRate), Errors.OracleGate__ResetPrintOutsideAdmittedRates(printRate));
@@ -180,6 +193,8 @@ contract OracleGate is OracleGateStorage {
             Errors.OracleGate__ResetPrintInBand(printRate, live)
         );
 
+        // The approval is used up once every check has passed, so a second reset needs a new approval.
+        delete s_resetApprovals[currencyId];
         _activate(currencyId, state);
         // An ordinary pending print gives its charge back first. The reset then holds the whole budget of
         // the current window, so no ordinary print moves the rate before that window ends. It records no
@@ -271,6 +286,11 @@ contract OracleGate is OracleGateStorage {
     }
 
     /// @inheritdoc IOracleGate
+    function resetApproval(bytes32 currencyId) external view returns (DataTypes.OracleResetApproval memory) {
+        return s_resetApprovals[currencyId];
+    }
+
+    /// @inheritdoc IOracleGate
     function zk() external view returns (address) {
         return i_zk;
     }
@@ -296,6 +316,24 @@ contract OracleGate is OracleGateStorage {
         state.guard = limits;
         emit IOracleGate.GuardTuned(
             currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale
+        );
+    }
+
+    /// @dev Reverts unless the Guardian's approval of this currency stands, has not lapsed and names exactly
+    /// this range.
+    function _requireApproval(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) internal view {
+        DataTypes.OracleResetApproval storage approval = s_resetApprovals[currencyId];
+        uint64 approvedAt = approval.approvedAt;
+        require(approvedAt != 0, Errors.OracleGate__ResetNotApproved(currencyId));
+        require(
+            block.timestamp - approvedAt < RESET_APPROVAL_LAPSE,
+            Errors.OracleGate__ResetApprovalExpired(currencyId, approvedAt)
+        );
+        uint256 approvedMin = approval.minPrint;
+        uint256 approvedMax = approval.maxPrint;
+        require(
+            approvedMin == minPrint && approvedMax == maxPrint,
+            Errors.OracleGate__ResetApprovalRangeMismatch(currencyId, approvedMin, approvedMax)
         );
     }
 

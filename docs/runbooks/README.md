@@ -16,6 +16,6 @@ The pages state what the code on `main` does. The Base Sepolia record is from an
 | Role | Start with |
 |---|---|
 | Any signer | [How to check and sign a ViFi Safe transaction](signers/how-to-sign.md) |
-| Guardian signer | [Emergency pause](signers/emergency-pause.md), [Cancel a scheduled Curator action](signers/cancel-a-scheduled-action.md) |
+| Guardian signer | [Emergency pause](signers/emergency-pause.md), [Cancel a scheduled Curator action](signers/cancel-a-scheduled-action.md), [Approve an oracle anchor reset](signers/approve-an-oracle-reset.md) |
 | Owner signer | [Owner Safe: roles and fees](signers/owner.md) |
 | Proposer (engineer) | [Prepare and post a ViFi Safe transaction](operators/prepare-a-safe-transaction.md), [Write down or remove a silent yield venue](operators/write-down-a-silent-venue.md), [Post the OTC desk's door prices](operators/post-otc-door-prices.md) |

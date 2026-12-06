@@ -414,6 +414,76 @@ contract GovernanceDelayTest is ForkFixture {
         governance.execute(calls[0].to, calls[0].data);
     }
 
+    /// @dev The call to schedule, with its target, value and calldata checked against calldata written out here, so a
+    /// helper that encoded another function would fail at once
+    function _alphaCall(bytes32 ccy, uint256 alphaBps) internal view returns (bytes memory data) {
+        SafeBatch.Call[] memory calls = Deploy.setAlphaBpsCall(meta, ccy, alphaBps);
+        assertEq(calls.length, 1, "one call");
+        assertEq(calls[0].to, address(meta), "aimed at the core");
+        assertEq(calls[0].value, 0, "no value");
+        data = calls[0].data;
+        assertEq(data, abi.encodeWithSelector(MetaVifi.setAlphaBps.selector, ccy, alphaBps), "the call is setAlphaBps");
+    }
+
+    /// @dev The fee split setter takes the Curator's delay: the Curator, the Owner, the Admin, the Allocator, the
+    /// Guardian and a stranger are all refused when they call it directly
+    function test_setAlphaBps_noOneCanCallItDirectly() public {
+        address[6] memory callers = [curator, owner, admin, allocator, guardian, makeAddr("stranger")];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(
+                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.setAlphaBps.selector)
+            );
+            meta.setAlphaBps(keccak256("NGN"), 5_000);
+        }
+    }
+
+    function test_setAlphaBps_onlyTheCuratorCanScheduleIt() public {
+        bytes memory data = _alphaCall(keccak256("NGN"), 5_000);
+        address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert();
+            governance.schedule(address(meta), data, 0);
+        }
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+    }
+
+    /// @dev A scheduled change is refused one second early, and after the delay it reaches the core, which names the
+    /// currency it does not know: the queue got through and the core's own check was what stopped it
+    function test_setAlphaBps_aScheduledCallReachesTheCoreAfterTheDelay() public {
+        bytes32 id = keccak256("NGN");
+        bytes memory data = _alphaCall(id, 5_000);
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.warp(block.timestamp + CURATOR_DELAY - 1);
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+
+        vm.warp(block.timestamp + 1);
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        governance.execute(address(meta), data);
+    }
+
+    /// @dev The Guardian cancels the scheduled change inside the Curator's delay, and it can no longer run
+    function test_setAlphaBps_theGuardianVetoCancelsIt() public {
+        bytes memory data = _alphaCall(keccak256("NGN"), 5_000);
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.prank(guardian);
+        governance.cancel(curator, address(meta), data);
+
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             The venue gas caps on stepAdapterCap           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
