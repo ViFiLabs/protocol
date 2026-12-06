@@ -4,13 +4,13 @@ pragma solidity 0.8.30;
 import {VifiUSDCFixture} from "test/VifiUSDC.t.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 
-/// @notice The Guardian's global pause on the vault: every mutating entry a user can call refuses while it is on,
-/// the role-only timing setter and the share token's own transfers do not, and it ends at its deadline.
+/// @notice The Guardian's global pause on the vault: every mutating entry refuses while it is on, the role setters
+/// included, the share token's own transfers do not, and it ends at its deadline.
 /// @dev The core here is a mock that answers the one question the vault asks, the global deadline. The vault never
 /// reads a currency pause, which `test/PauseMatrix.t.sol` shows against the real core. A refusal is matched as exact
 /// bytes, and the call that refuses is the one made next after `vm.expectRevert`.
 contract VifiUSDCPauseTest is VifiUSDCFixture {
-    /// @dev The user-callable mutating entries of the vault, in the order a user meets them.
+    /// @dev The mutating entries of the vault, the user doors first and the Curator's setter last.
     enum Door {
         Deposit,
         Mint,
@@ -22,11 +22,15 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
         Withdraw,
         ClearDust,
         SetFees,
-        SetOperator
+        SetOperator,
+        SetEpochTiming
     }
 
     uint256 internal constant PAUSE_FOR = 1 days;
     uint256 internal constant DEPOSIT = 10_000 * ONE_USDC;
+    /// @dev The timing `setEpochTiming` is asked for, distinct from the fixture's
+    uint64 internal constant SET_COOLDOWN = 2 days;
+    uint64 internal constant SET_EPOCH_LENGTH = 3 days;
 
     /// @dev What the door's call uses, set by `_ready` so that the call itself is the next call after the expectation.
     uint256 internal requestShares;
@@ -78,26 +82,38 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
         _checkDoor(Door.SetFees);
     }
 
-    function test_setOperator_followsTheGlobalPause() public {
-        _checkDoor(Door.SetOperator);
+    /// @dev The Curator's timing setter follows the global pause like every other mutating entry. It is refused with
+    /// no change to the timing or the epoch cursors, one second before the deadline too, and it sets the timing at the
+    /// deadline and at once after a release.
+    /// Killed by: the gate removed from `setEpochTiming`; a deadline test of `<=`; the release not read.
+    function test_setEpochTiming_followsTheGlobalPause() public {
+        _checkDoor(Door.SetEpochTiming);
+
+        (uint64 cooldown, uint64 length) = vault.epochTiming();
+        assertEq(cooldown, SET_COOLDOWN, "the cooldown was set once the pause was released");
+        assertEq(length, SET_EPOCH_LENGTH, "and so was the epoch length");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   What stays open                          */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The Curator's timing setter is role-only, so a pause does not stop it, and the roll it makes inside is not
-    /// the permissionless entry's gate.
-    /// @dev Killed by: the pause gate put on the roll that `setEpochTiming` calls.
-    function test_setEpochTiming_runsWhilePaused() public {
+    /// @dev The vault reads only the global deadline, so a currency pause, which the core answers for one currency id,
+    /// does not stop the Curator's timing setter.
+    function test_setEpochTiming_runsUnderACurrencyPause() public {
         _deposit(alice, DEPOSIT);
-        _pause(block.timestamp + PAUSE_FOR);
+        _pause(0);
+        vm.mockCall(
+            address(metaVifi),
+            abi.encodeWithSignature("pausedUntilOf(bytes32)"),
+            abi.encode(block.timestamp + PAUSE_FOR)
+        );
 
-        vault.setEpochTiming(2 days, 3 days);
+        vault.setEpochTiming(SET_COOLDOWN, SET_EPOCH_LENGTH);
 
         (uint64 cooldown, uint64 length) = vault.epochTiming();
-        assertEq(cooldown, 2 days, "the cooldown was set inside the pause");
-        assertEq(length, 3 days, "and so was the epoch length");
+        assertEq(cooldown, SET_COOLDOWN, "the cooldown was set under a currency pause");
+        assertEq(length, SET_EPOCH_LENGTH, "and so was the epoch length");
     }
 
     /// @dev The vault shares are a token: they transfer and approve inside the pause.
@@ -179,6 +195,8 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
             vault.clearDust(alice);
         } else if (door == Door.SetFees) {
             vault.setFees(100, 100, 0, 0);
+        } else if (door == Door.SetEpochTiming) {
+            vault.setEpochTiming(SET_COOLDOWN, SET_EPOCH_LENGTH);
         } else {
             vm.prank(bob);
             vault.setOperator(carol, true);
@@ -219,20 +237,16 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
         _call(door);
     }
 
-    /// @dev What a vault entry could move: supply, the holders' balances, the fees, the epoch cursors, an operator
-    /// flag and the vault's and the float's USDC.
+    /// @dev What a vault entry could move: supply, the holders' balances, the fees, the epoch timing and cursors, an
+    /// operator flag and the vault's and the float's USDC.
     function _stateOf() internal view returns (bytes32) {
-        (uint16 entry, uint16 exit, uint16 mgmt, uint16 perf) = vault.fees();
         return keccak256(
             abi.encode(
                 vault.totalSupply(),
                 vault.balanceOf(alice),
                 vault.balanceOf(bob),
                 vault.balanceOf(address(vault)),
-                entry,
-                exit,
-                mgmt,
-                perf,
+                _settingsOf(),
                 vault.openEpochIndex(),
                 vault.settlementEpochIndex(),
                 vault.isOperator(bob, carol),
@@ -241,5 +255,12 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
                 metaVifi.aU()
             )
         );
+    }
+
+    /// @dev The four fees and the epoch timing, as one hash
+    function _settingsOf() internal view returns (bytes32) {
+        (uint16 entry, uint16 exit, uint16 mgmt, uint16 perf) = vault.fees();
+        (uint64 cooldown, uint64 length) = vault.epochTiming();
+        return keccak256(abi.encode(entry, exit, mgmt, perf, cooldown, length));
     }
 }

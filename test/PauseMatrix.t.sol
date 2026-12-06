@@ -27,8 +27,9 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 /// door surfaces it: raw from the keeper and the core, wrapped by the v4 pool manager when it comes out of a hook.
 /// The campaign records a violation instead of reverting, so the handlers themselves never revert.
 contract PauseMatrixHandler is Test {
-    /// @dev Table A (the ssAMM user doors), table C (the core user doors) and `claimFiat`, then the vault entries of
-    /// table B, then the role doors of table D and the always-open doors of table E.
+    /// @dev Table A (the ssAMM user doors), table C (the core user doors) and `claimFiat`, then every mutating vault
+    /// entry of table B (the Curator's timing setter last), then the role doors of table D and the always-open doors
+    /// of table E.
     enum Door {
         Swap,
         AddLiquidity,
@@ -52,6 +53,7 @@ contract PauseMatrixHandler is Test {
         VaultClearDust,
         VaultSetFees,
         VaultSetOperator,
+        VaultSetEpochTiming,
         AddDepth,
         RemoveDepth,
         PushToHub,
@@ -62,7 +64,6 @@ contract PauseMatrixHandler is Test {
         PutFloat,
         DrawFloat,
         RegisterCurrency,
-        VaultSetEpochTiming,
         MarkYield,
         RealizeForLoss,
         ConvertExcessHeadroom,
@@ -229,7 +230,7 @@ contract PauseMatrixHandler is Test {
 
     function classOf(Door d) public pure returns (Class) {
         if (d <= Door.ClaimFiat) return Class.Currency;
-        if (d <= Door.VaultSetOperator) return Class.GlobalOnly;
+        if (d <= Door.VaultSetEpochTiming) return Class.GlobalOnly;
         return Class.Open;
     }
 
@@ -391,10 +392,8 @@ contract PauseMatrixHandler is Test {
                 return c;
             }
             c = Call(trader, address(meta), abi.encodeCall(MetaVifi.claimFiat, (id, held)), false);
-        } else if (d <= Door.VaultSetOperator) {
+        } else if (d <= Door.VaultSetEpochTiming) {
             c = _buildVault(d);
-        } else if (d == Door.VaultSetEpochTiming) {
-            c = Call(self, address(vault), abi.encodeCall(VifiUSDC.setEpochTiming, (1 days, 2 days)), false);
         } else if (d == Door.AddDepth) {
             c = Call(
                 self, address(keeper), abi.encodeCall(VifiKeeper.addDepth, (id, SMALL, 1, type(uint160).max)), false
@@ -471,8 +470,10 @@ contract PauseMatrixHandler is Test {
             c = Call(trader, v, abi.encodeCall(VifiUSDC.clearDust, (alice)), false);
         } else if (d == Door.VaultSetFees) {
             c = Call(address(this), v, abi.encodeCall(VifiUSDC.setFees, (25, 25, 0, 0)), false);
-        } else {
+        } else if (d == Door.VaultSetOperator) {
             c = Call(alice, v, abi.encodeCall(VifiUSDC.setOperator, (bob, true)), false);
+        } else {
+            c = Call(address(this), v, abi.encodeCall(VifiUSDC.setEpochTiming, (1 days, 2 days)), false);
         }
     }
 }
@@ -603,7 +604,7 @@ contract PauseMatrixTest is PauseMatrixBase {
         for (uint256 d = 0; d < DOORS; d++) {
             assertEq(handler.refused(d), 0, "a door was refused with no pause on");
         }
-        PauseMatrixHandler.Door[24] memory expected = _doorsThatRunUnpaused();
+        PauseMatrixHandler.Door[25] memory expected = _doorsThatRunUnpaused();
         for (uint256 i = 0; i < expected.length; i++) {
             assertGt(handler.ran(uint256(expected[i])), before[uint256(expected[i])], "a door did not run unpaused");
         }
@@ -631,7 +632,7 @@ contract PauseMatrixTest is PauseMatrixBase {
                 assertGt(handler.refused(d), 0, "a user door or a vault entry ran under the global pause");
             }
         }
-        PauseMatrixHandler.Door[12] memory roleDoors = _roleDoorsThatRun();
+        PauseMatrixHandler.Door[11] memory roleDoors = _roleDoorsThatRun();
         for (uint256 i = 0; i < roleDoors.length; i++) {
             assertGt(handler.ran(uint256(roleDoors[i])), before[uint256(roleDoors[i])], "a role door did not run");
         }
@@ -658,7 +659,7 @@ contract PauseMatrixTest is PauseMatrixBase {
             }
             assertEq(handler.refused(d), refusedAfterA[d], "the sibling or a non-currency door was refused");
         }
-        PauseMatrixHandler.Door[24] memory runs = _doorsThatRunUnpaused();
+        PauseMatrixHandler.Door[25] memory runs = _doorsThatRunUnpaused();
         for (uint256 i = 0; i < runs.length; i++) {
             PauseMatrixHandler.Door door = runs[i];
             if (handler.classOf(door) == PauseMatrixHandler.Class.Currency) continue;
@@ -735,7 +736,7 @@ contract PauseMatrixTest is PauseMatrixBase {
 
     /// @dev The doors that succeed on a live, unpaused currency in this fixture. The others need a state the scripts do
     /// not build (a matured request, a closed currency, a loss, a listed venue) and are judged for the pause only.
-    function _doorsThatRunUnpaused() internal pure returns (PauseMatrixHandler.Door[24] memory doors) {
+    function _doorsThatRunUnpaused() internal pure returns (PauseMatrixHandler.Door[25] memory doors) {
         doors = [
             PauseMatrixHandler.Door.Swap,
             PauseMatrixHandler.Door.AddLiquidity,
@@ -753,6 +754,7 @@ contract PauseMatrixTest is PauseMatrixBase {
             PauseMatrixHandler.Door.VaultClearDust,
             PauseMatrixHandler.Door.VaultSetFees,
             PauseMatrixHandler.Door.VaultSetOperator,
+            PauseMatrixHandler.Door.VaultSetEpochTiming,
             PauseMatrixHandler.Door.AddDepth,
             PauseMatrixHandler.Door.PushToHub,
             PauseMatrixHandler.Door.PullFromHub,
@@ -765,7 +767,7 @@ contract PauseMatrixTest is PauseMatrixBase {
     }
 
     /// @dev The role doors and wind-down doors that run under every pause
-    function _roleDoorsThatRun() internal pure returns (PauseMatrixHandler.Door[12] memory doors) {
+    function _roleDoorsThatRun() internal pure returns (PauseMatrixHandler.Door[11] memory doors) {
         doors = [
             PauseMatrixHandler.Door.AddDepth,
             PauseMatrixHandler.Door.PushToHub,
@@ -774,7 +776,6 @@ contract PauseMatrixTest is PauseMatrixBase {
             PauseMatrixHandler.Door.CollectManagerFee,
             PauseMatrixHandler.Door.PutFloat,
             PauseMatrixHandler.Door.DrawFloat,
-            PauseMatrixHandler.Door.VaultSetEpochTiming,
             PauseMatrixHandler.Door.MarkYield,
             PauseMatrixHandler.Door.ConvertExcessHeadroom,
             PauseMatrixHandler.Door.CosignTermination,
