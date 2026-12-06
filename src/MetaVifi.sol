@@ -42,7 +42,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
@@ -490,6 +490,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
+        // A venue's freeze window is at most the pause ceiling and at least MIN_FREEZE_WINDOW, so a lower
+        // ceiling would refuse every listing.
+        if (pauseMax_ < MIN_FREEZE_WINDOW) revert Errors.AYC__PauseMaxBelowFreezeFloor(pauseMax_, MIN_FREEZE_WINDOW);
         if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);
@@ -608,8 +611,37 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    /// @dev Keeper only, as markYield: a loss past the vault's claim escalates into the raise, which unwinds depth
+    /// and so needs the keeper's lock. The float moves as in _markLedger
+    function writeDown(address venue, uint256 w, bytes32 evidence) external nonReentrant onlyKeeper {
+        uint256 reserved = aResU;
+        (uint256 free, uint256 shortfall) = WaterfallLib.writeDown(
+            currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, w, evidence
+        );
+        aU = free + reserved;
+        // A revert here would throw the absorption away and leave the loss unbooked.
+        if (shortfall != 0) _raise();
+    }
+
+    /// @inheritdoc IAYCRegistry
     function delistAdapter(address venue) external onlyGovernance {
         AycLib.delistAdapter(ayc, aycMarked, venue);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function forceDelistAdapter(address venue) external onlyGovernance {
+        AycLib.forceDelistAdapter(ayc, aycMarked, venue);
+    }
+
+    /// @inheritdoc IAYCRegistry
+    /// @dev Books nothing: the claim joins the pending gain and the next mark books it, never to the float
+    function recoverRetiredVenue(address venue)
+        external
+        onlyGovernance
+        nonReentrant
+        returns (uint256 redeemed, uint256 claimed)
+    {
+        (redeemed, claimed) = AycLib.redeemRetired(ayc, venue);
     }
 
     /// @inheritdoc IVARQ
@@ -1245,6 +1277,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return ayc.params[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function writtenDown(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenDown[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function writtenOff(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenOff[venue];
+    }
+
+    /// @inheritdoc IAYCRegistry
+    function silentSince(address venue) external view returns (uint256) {
+        return ayc.silentSince[venue];
     }
 
     /// @inheritdoc IAYCRegistry

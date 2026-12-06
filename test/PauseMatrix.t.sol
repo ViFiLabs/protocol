@@ -30,7 +30,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 contract PauseMatrixHandler is Test {
     /// @dev Table A (the ssAMM user doors), table C (the core user doors) and `claimFiat`, then every mutating vault
     /// entry of table B (the Curator's timing setter last), then the role doors of table D and the always-open doors
-    /// of table E.
+    /// of table E, then the Curator's three doors for a silent venue, which no pause stops.
     enum Door {
         Swap,
         AddLiquidity,
@@ -70,7 +70,10 @@ contract PauseMatrixHandler is Test {
         ConvertExcessHeadroom,
         DeclareTermination,
         CosignTermination,
-        SyncTheta
+        SyncTheta,
+        WriteDown,
+        ForceDelistAdapter,
+        RecoverRetiredVenue
     }
 
     enum Class {
@@ -89,6 +92,10 @@ contract PauseMatrixHandler is Test {
     }
 
     uint256 internal constant DOOR_COUNT = uint256(type(Door).max) + 1;
+    /// @dev A venue the core never listed: the silent-venue doors refuse it by their own check, which is how the
+    /// matrix sees that no pause gate stands in front of them
+    address internal constant UNLISTED_VENUE = address(0xBEEF);
+    bytes32 internal constant EVIDENCE = keccak256("matrix");
     uint256 internal constant SWAP_FIAT_IN = 100_000e6;
     uint256 internal constant EXPAND_IN = 10_000e6;
     uint256 internal constant VAULT_USDC_IN = 5_000e6;
@@ -119,8 +126,8 @@ contract PauseMatrixHandler is Test {
     address internal bob = makeAddr("matrixBob");
 
     /// @dev What a run did, for the deterministic tests and the log. No campaign asserts a count.
-    uint256[39] public ran;
-    uint256[39] public refused;
+    uint256[42] public ran;
+    uint256[42] public refused;
     uint256 public warped;
     uint256 public violations;
     Door public firstViolationDoor;
@@ -431,6 +438,12 @@ contract PauseMatrixHandler is Test {
             c = Call(self, address(keeper), abi.encodeCall(VifiKeeper.declareTermination, (id)), false);
         } else if (d == Door.CosignTermination) {
             c = Call(self, address(meta), abi.encodeCall(MetaVifi.cosignTermination, (id)), false);
+        } else if (d == Door.WriteDown) {
+            c = Call(self, address(keeper), abi.encodeCall(VifiKeeper.writeDown, (UNLISTED_VENUE, 0, EVIDENCE)), false);
+        } else if (d == Door.ForceDelistAdapter) {
+            c = Call(self, address(meta), abi.encodeCall(MetaVifi.forceDelistAdapter, (UNLISTED_VENUE)), false);
+        } else if (d == Door.RecoverRetiredVenue) {
+            c = Call(self, address(meta), abi.encodeCall(MetaVifi.recoverRetiredVenue, (UNLISTED_VENUE)), false);
         } else {
             c = Call(
                 address(meta.currency(id).ssammKey.hooks),
@@ -582,7 +595,7 @@ contract PauseMatrixTest is PauseMatrixBase {
         assertEq(handler.violations(), 0, handler.firstViolation());
     }
 
-    uint256 internal constant DOORS = 39;
+    uint256 internal constant DOORS = 42;
     uint256 internal constant FUZZ_STEPS = 24;
     /// @dev Past the vault's epoch length and cooldown (2 days and 1 day), so a queued request is eligible
     uint256 internal constant QUEUE_WAIT = 3 days + 1;
@@ -603,7 +616,7 @@ contract PauseMatrixTest is PauseMatrixBase {
 
     /// @dev Positive control: with no pause on, every door the rule leaves open for a caller runs and none is refused
     function test_noPause_everyDoorRunsAndNoneIsRefused() public {
-        uint256[39] memory before = _ranCounts();
+        uint256[DOORS] memory before = _ranCounts();
         _runAll(0);
 
         assertEq(handler.violations(), 0, handler.firstViolation());
@@ -623,7 +636,7 @@ contract PauseMatrixTest is PauseMatrixBase {
         handler.terminateB();
         assertTrue(meta.currency(idB).terminated, "not vacuous: the second currency is closed");
 
-        uint256[39] memory before = _ranCounts();
+        uint256[DOORS] memory before = _ranCounts();
         handler.pause(0, 2);
         assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
         _runAll(0);
@@ -651,9 +664,9 @@ contract PauseMatrixTest is PauseMatrixBase {
         assertTrue(_isPaused(meta, idA), "not vacuous: the first currency is stopped");
         assertFalse(_isPaused(meta, idB), "and the second is not");
 
-        uint256[39] memory ranBefore = _ranCounts();
+        uint256[DOORS] memory ranBefore = _ranCounts();
         _runAll(0);
-        uint256[39] memory refusedAfterA = _refusedCounts();
+        uint256[DOORS] memory refusedAfterA = _refusedCounts();
         _runAll(1);
 
         assertEq(handler.violations(), 0, handler.firstViolation());
@@ -721,9 +734,9 @@ contract PauseMatrixTest is PauseMatrixBase {
         handler.pause(0, 3);
         assertTrue(_isPausedGlobal(meta) && _isPaused(meta, idA), "not vacuous: both pauses stand");
 
-        uint256[39] memory refusedBefore = _refusedCounts();
+        uint256[DOORS] memory refusedBefore = _refusedCounts();
         _runAll(0);
-        uint256[39] memory refusedUnderBoth = _refusedCounts();
+        uint256[DOORS] memory refusedUnderBoth = _refusedCounts();
         assertEq(handler.violations(), 0, handler.firstViolation());
 
         handler.pause(0, 0);
@@ -804,6 +817,37 @@ contract PauseMatrixTest is PauseMatrixBase {
         keeper.addDepth(idA, SMALL, 1, type(uint160).max);
     }
 
+    /// @dev The Curator's three doors for a silent venue run under every pause. Under a global pause and under a
+    /// currency pause each reaches its own check on a venue the core never listed, so no pause gate stands in front
+    /// of it, and a Guardian pause cannot hold up a write-down
+    function test_pause_theSilentVenueDoorsReachTheirOwnChecks() public {
+        bytes4 notListed = bytes4(keccak256("AYC__NotListed(address)"));
+        bytes4 notRetired = bytes4(keccak256("AYC__NotRetired(address)"));
+        address venue = address(0xBEEF);
+
+        handler.pause(0, 2);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
+        _assertTheSilentVenueDoorsReachTheirOwnChecks(venue, notListed, notRetired);
+
+        handler.pause(0, 0);
+        handler.pause(1, 2);
+        assertTrue(_isPaused(meta, idA), "not vacuous: the first currency is stopped");
+        _assertTheSilentVenueDoorsReachTheirOwnChecks(venue, notListed, notRetired);
+    }
+
+    function _assertTheSilentVenueDoorsReachTheirOwnChecks(address venue, bytes4 notListed, bytes4 notRetired)
+        internal
+    {
+        vm.startPrank(address(handler));
+        vm.expectRevert(abi.encodeWithSelector(notListed, venue));
+        keeper.writeDown(venue, 0, keccak256("matrix"));
+        vm.expectRevert(abi.encodeWithSelector(notListed, venue));
+        meta.forceDelistAdapter(venue);
+        vm.expectRevert(abi.encodeWithSelector(notRetired, venue));
+        meta.recoverRetiredVenue(venue);
+        vm.stopPrank();
+    }
+
     /// @dev Any script of pauses, releases, time and calls keeps every door in its class, and no handler call
     /// reverts. The same property as the campaign, over short scripts the fuzzer shrinks
     /// forge-config: pr.fuzz.runs = 25
@@ -863,13 +907,13 @@ contract PauseMatrixTest is PauseMatrixBase {
         }
     }
 
-    function _ranCounts() internal view returns (uint256[39] memory out) {
+    function _ranCounts() internal view returns (uint256[DOORS] memory out) {
         for (uint256 d = 0; d < DOORS; d++) {
             out[d] = handler.ran(d);
         }
     }
 
-    function _refusedCounts() internal view returns (uint256[39] memory out) {
+    function _refusedCounts() internal view returns (uint256[DOORS] memory out) {
         for (uint256 d = 0; d < DOORS; d++) {
             out[d] = handler.refused(d);
         }

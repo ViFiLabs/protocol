@@ -246,8 +246,10 @@ Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
 `[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
 `[ayc.gas.<chainId>.<venue>]` (`read_gas`, `write_gas`). The default cap is zero and
 disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
-maximum age accepts 1..30 days. The freeze window accepts 0..`pause_max`; zero means a silent venue
-closes no door. Listing fixes the gain ceiling, the maximum age and the freeze window for that
+maximum age accepts 1..30 days. The freeze window accepts 4 days (`MAX_CURATOR_DELAY` plus the one-day write-down lead) to `pause_max`. A
+write-down is admitted one day before the window ends, and the price doors reopen when it ends, so a write-down
+scheduled when the silence is stamped becomes valid at its admission and lands before the doors reopen, at any
+Curator delay up to 3 days. `pause_max` must be at least 4 days or the core refuses to deploy. Listing fixes the gain ceiling, the maximum age and the freeze window for that
 venue. The Curator changes the cap later with `stepAdapterCap`, inside the `[ayc.ramp]` bounds
 (see Config keys). The ramp does not change the freeze window, so set it for the venue's final size.
 
@@ -286,8 +288,9 @@ make propose-delist-adapter      CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 `propose-delist-adapter` simulates `delistAdapter` as the configured `[governance].curator` and
 refuses a venue that still holds value or a watermark, or whose valuation read fails, and an open venue
 that still has a basis. A closed venue that answers zero with a basis left (its watermark at most the core's rounding
-reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter, nothing
-recovers them, and the address can never be listed again, so the proposal prints a `WARNING:` line when the adapter's
+reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter and the address can
+never be listed again. The Curator can redeem the shares later with `recoverRetiredVenue`, which pays only once the
+adapter's value reads above zero again. The proposal prints a `WARNING:` line when the adapter's
 `principal()` is not zero. It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 

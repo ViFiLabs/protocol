@@ -435,6 +435,8 @@ contract VifiUSDCIntegrationTest is ForkFixture {
 /// @notice The vault's previews against its calls on the real core, with one currency admitted so a venue's
 /// gain books, and venues listed that a test can fund, load with a gain, lose from, silence or close
 contract VifiUSDCPreviewIntegrationTest is ForkFixture {
+    // The shortest freeze window a listing admits: the Curator longest delay plus the write-down lead.
+    uint256 internal constant FREEZE_FLOOR = 4 days;
     uint256 internal constant FLOAT = 400_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -697,11 +699,14 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     /// @dev An unreadable venue adds nothing, and the mark defers the other venue's gain while it is silent
     function test_previews_stayOnTheSafeSideWithAnUnreadableVenue() public {
         core.delistAdapter(address(second));
-        FaultyAYCAdapter silent = _listFaulty(0);
+        FaultyAYCAdapter silent = _listFaulty(FREEZE_FLOOR);
         core.deployIdle(address(first), DEPLOYED);
         core.deployIdle(address(silent), DEPLOYED / 2);
         _gain(first, GAIN / 2);
         silent.setUnreadable(true);
+        // A silent venue closes the price doors until its freeze window has run from the first mark that saw it
+        keeper.markYield();
+        vm.warp(block.timestamp + FREEZE_FLOOR);
         _assertOnTheSafeSide("with an unreadable venue");
     }
 

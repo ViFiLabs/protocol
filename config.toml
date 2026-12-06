@@ -242,7 +242,8 @@ max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
 # ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.
 max_age = 2_592_000
-# How long a silent venue closes the vault's price doors, seconds, at most pause_max.
+# How long a silent venue closes the vault's price doors, seconds, at least 4 days (the Curator's longest
+# delay plus the one-day write-down lead) and at most pause_max.
 # A lending venue that reverts can hide bad debt, so this is the full window (7 days).
 # The window is fixed at listing and does not follow a later rise of the cap. The ramp can take
 # a venue from 0 to the ceiling while this value stays as listed, so set it for the venue's

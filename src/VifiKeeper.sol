@@ -40,8 +40,8 @@ __      ___  __ _ _  __
 /// @dev The Guarantor entries carry no role gate, only the Guardian pause, and pass msg.sender to the core as
 /// the owner, so an account can move only its own shares.
 /// @dev The core admits this contract by the address MetaVifi.setKeeper binds once, not by a role, and the
-/// factory's createCurrency admits that address alone. VifiGovernance.bindKeeper gives createCurrency to the
-/// Curator and addDepth and removeDepth to the Allocator.
+/// factory's createCurrency admits that address alone. VifiGovernance.bindKeeper gives createCurrency and
+/// writeDown to the Curator and addDepth and removeDepth to the Allocator.
 contract VifiKeeper is IUnlockCallback {
     using SafeERC20 for IERC20;
 
@@ -63,7 +63,8 @@ contract VifiKeeper is IUnlockCallback {
         RequestRemoveLiquidity,
         RemoveLiquidity,
         ClaimBook,
-        SweepssAMM
+        SweepssAMM,
+        WriteDown
     }
 
     /// @notice The Issuer's signed consent to fund one currency's genesis: a Permit2 batch witness transfer of
@@ -214,6 +215,14 @@ contract VifiKeeper is IUnlockCallback {
         y = abi.decode(_run(Op.MarkYield, ""), (uint256));
     }
 
+    /// @notice Runs MetaVifi.writeDown inside a fresh lock. Curator only, so it waits the Curator delay and the
+    /// Guardian can cancel it.
+    /// @dev A write-down past the vault's claim escalates into the raise, which unwinds depth, so it runs in a
+    /// lock as markYield does.
+    function writeDown(address venue, uint256 w, bytes32 evidence) external onlyGovernance {
+        _run(Op.WriteDown, abi.encode(venue, w, evidence));
+    }
+
     /// @notice The Curator terminates a currency the Guardian has co-signed. The core requires this contract
     /// and the co-sign; this entry requires a Curator and emits its address, so the chain shows both roles.
     /// @dev Checks isCurator rather than canCall: termination is not a timelocked action, so the
@@ -343,6 +352,11 @@ contract VifiKeeper is IUnlockCallback {
             return abi.encode(realized, unmet);
         }
         if (op == Op.MarkYield) return abi.encode(metaVifi.markYield());
+        if (op == Op.WriteDown) {
+            (address venue, uint256 w, bytes32 evidence) = abi.decode(args, (address, uint256, bytes32));
+            metaVifi.writeDown(venue, w, evidence);
+            return "";
+        }
         if (op == Op.DeclareTermination) return abi.encode(metaVifi.declareTermination(abi.decode(args, (bytes32))));
         (DataTypes.ThetaOutcome outcome, uint256 vaultTake) = metaVifi.enforceTermination(abi.decode(args, (bytes32)));
         return abi.encode(outcome, vaultTake);

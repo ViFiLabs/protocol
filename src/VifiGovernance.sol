@@ -3,7 +3,8 @@ pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {IAYCRegistry, MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
@@ -44,7 +45,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 /// with no execution delay, and the Guardian's veto covers only the Curator and the Allocator.
 ///
 /// Set the grant delay at least as long as the Curator's delay. The Owner may revoke a Curator and re-grant
-/// it with any execution delay, waiting only the grant delay.
+/// it with any execution delay up to MAX_CURATOR_DELAY, waiting only the grant delay.
 ///
 /// Grant delays take effect five days after deployment, OpenZeppelin's minimum setback, which also applies
 /// to the constructor's first setting. Until then every grant delay reads zero.
@@ -69,7 +70,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @dev Only the Curator is delayed. The Guardian acts at once because a stop must not wait, the
     /// Allocator because a defend responds to a market move, and the Admin and Owner because each is
     /// expected to be a timelock contract itself. The Curator's delay is also the Guardian's window to
-    /// cancel; keep it at most the grant delay, as the contract header explains.
+    /// cancel; keep it at most the grant delay, as the contract header explains. It is at most MAX_CURATOR_DELAY.
     struct Delays {
         uint32 curator;
         uint32 grant; // before a new holder of any role takes effect; applies 5 days after deploy
@@ -192,7 +193,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // listAdapter is the delayed Curator admission. delistAdapter is its inverse for a fully
         // unwound venue, and stepAdapterCap moves a listed venue's cap and raises its gas caps; both take the
         // same delay.
-        bytes4[] memory curatorSelectors = new bytes4[](5);
+        bytes4[] memory curatorSelectors = new bytes4[](7);
         curatorSelectors[0] = MetaVifi.listAdapter.selector;
         curatorSelectors[1] = MetaVifi.delistAdapter.selector;
         // The parked-book floors are risk parameters, which is the Curator's column; the OTC door
@@ -202,6 +203,10 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // The theta floor is a risk parameter too: raising it can start a termination clock, so it takes the
         // Curator's delay and stays open to the Guardian's cancel.
         curatorSelectors[4] = MetaVifi.setThetaMin.selector;
+        // The forced delisting needs no answer from the venue, so it is the Curator's too, with the same delay.
+        curatorSelectors[5] = MetaVifi.forceDelistAdapter.selector;
+        // The recovery of a retired venue redeems it to the core, so it is the Curator's with the same delay.
+        curatorSelectors[6] = MetaVifi.recoverRetiredVenue.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy and withdraw functions, and the OTC door prices. Only an Allocator passes these
@@ -223,8 +228,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, guardianSelectors, GUARDIAN_ROLE);
     }
 
-    /// @notice Maps VifiKeeper's gated entries to roles: createCurrency to the Curator, addDepth and
-    /// removeDepth to the Allocator. Runs once; see bindMetaVifi for why that does not freeze the mapping.
+    /// @notice Maps VifiKeeper's gated entries to roles: createCurrency and writeDown to the Curator, addDepth
+    /// and removeDepth to the Allocator. Runs once; see bindMetaVifi for why that does not freeze the mapping.
     /// @dev Grants the keeper nothing. The core and the factory admit it by the address MetaVifi.setKeeper
     /// binds once, so no lever here can take its functions away.
     /// @dev The keeper's other entries stay unmapped. realizeForLoss, markYield, enforceTermination and the
@@ -236,8 +241,11 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         if (keeper.code.length == 0) revert TargetHasNoCode(keeper);
         keeperBound = true;
 
-        bytes4[] memory curatorSelectors = new bytes4[](1);
+        // writeDown takes the Curator's delay, so the Guardian can cancel it. It sits on the keeper and not on the
+        // core because a write-down past the vault's claim raises, which needs a lock.
+        bytes4[] memory curatorSelectors = new bytes4[](2);
         curatorSelectors[0] = VifiKeeper.createCurrency.selector;
+        curatorSelectors[1] = VifiKeeper.writeDown.selector;
         _bind(keeper, curatorSelectors, CURATOR_ROLE);
 
         bytes4[] memory allocatorSelectors = new bytes4[](2);
@@ -277,6 +285,21 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// target-admin-delay changes, not a role's execution delay.
     function expiration() public view override returns (uint32) {
         return i_executionWindow;
+    }
+
+    /// @dev Every grant passes here: the constructor's, a new member's, and a re-grant of a member, which
+    /// OpenZeppelin applies at once. A Curator delay above MAX_CURATOR_DELAY reverts, so a venue's freeze window,
+    /// at least a day longer, leaves room to schedule a write-down for the day it is admitted.
+    function _grantRole(uint64 roleId, address account, uint32 grantDelay, uint32 executionDelay)
+        internal
+        override
+        returns (bool)
+    {
+        require(
+            roleId != CURATOR_ROLE || executionDelay <= MAX_CURATOR_DELAY,
+            Errors.Governance__CuratorDelayAboveMax(executionDelay, MAX_CURATOR_DELAY)
+        );
+        return super._grantRole(roleId, account, grantDelay, executionDelay);
     }
 
     /// @dev Uses the internal _setTargetFunctionRole: the binder has already passed onlyAuthorized, and the

@@ -47,7 +47,12 @@ contract PauseTest is ForkFixture {
     /// @dev The configured ceiling this suite's core is built with, inside the compiled 7-day
     /// one. Deliberately shorter than the compiled max so the two bounds are distinguishable:
     /// a test that refused at 7 days could not tell which of them fired.
-    uint256 internal constant SUITE_PAUSE_MAX = 3 days;
+    // The lowest ceiling the core deploys with: the Curator's longest delay (3 days) plus the write-down lead.
+    uint256 internal constant PAUSE_MAX_FLOOR = 4 days;
+    uint256 internal constant SUITE_PAUSE_MAX = PAUSE_MAX_FLOOR;
+    // The error is written as a signature, so that the suite compiles against the code before it.
+    bytes4 internal constant PAUSE_MAX_BELOW_FREEZE_FLOOR =
+        bytes4(keccak256("AYC__PauseMaxBelowFreezeFloor(uint256,uint256)"));
 
     function setUp() public override {
         super.setUp();
@@ -621,6 +626,37 @@ contract PauseTest is ForkFixture {
             _terminationParams(),
             _rampParams()
         );
+    }
+
+    /// @dev A venue's freeze window is at least the Curator delay cap plus the write-down lead and at most
+    /// `pause_max`, so a lower ceiling would refuse every listing for good. A ceiling equal to the floor deploys
+    function test_constructor_refusesAPauseMaxBelowTheShortestFreezeWindow() public {
+        address gov = address(_deployGovernance(address(this)));
+        uint256 tooShort = PAUSE_MAX_FLOOR - 1;
+        vm.expectRevert(abi.encodeWithSelector(PAUSE_MAX_BELOW_FREEZE_FLOOR, tooShort, PAUSE_MAX_FLOOR));
+        new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            tooShort,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
+        );
+        MetaVifi atTheFloor = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX_FLOOR,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams(),
+            _rampParams()
+        );
+        assertGt(address(atTheFloor).code.length, 0);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

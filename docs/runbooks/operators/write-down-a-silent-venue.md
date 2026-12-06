@@ -1,0 +1,90 @@
+# Write down or remove a silent yield venue
+
+**For:** proposers, the engineers who build the Curator Safe's transactions.
+**You need:** the same setup as [Prepare and post a ViFi Safe transaction](prepare-a-safe-transaction.md), the venue's address, and the evidence for the value you will state.
+**Checked against:** the branch that adds `writeDown`, before its release tag.
+
+A silent venue is one whose value read reverts, or whose price time is stale or in the future. The core holds it at its watermark, the last value it booked. The vault's price doors close for the venue's `freezeWindow`, counted from the first mark that saw the silence (the stamp). After the window the doors reopen with the venue still counted at its watermark. If the venue is dead, that counts money that does not exist. A write-down is admitted one day before the window ends, so it can land while the doors are still shut.
+
+## Quick reference
+
+| | |
+|---|---|
+| Who | The Curator Safe, through the Curator execution delay (at most 3 days, `MAX_CURATOR_DELAY`). The Guardian can cancel a scheduled call. |
+| Write down | `VifiKeeper.writeDown(venue, w, evidence)`. `w` is the USDC (6 decimals) the whole position can still be turned into, from 0 to just below the watermark. `evidence` is a hash of the basis for `w`. |
+| When it works | The venue is listed, `w` is below the watermark, a mark has stamped the silence, `silentSince + freezeWindow - 1 day` has passed (`WRITE_DOWN_LEAD`), and the venue is still not trusted when the call runs. Otherwise it reverts. A `w` equal to the watermark reverts `AYC__WriteDownNotBelowWatermark`. |
+| Doors | `fulfillEpoch`, `deposit` and `mint` stay shut until `silentSince + freezeWindow` while the venue is counted above 0. A write-down to a `w` above 0 leaves them shut to the end of the window. A write-down to 0 leaves nothing at the venue to price, so they open at once. |
+| Remove | `MetaVifi.forceDelistAdapter(venue)` removes a venue whose watermark is 0 with no call to the venue, once its window has ended. |
+| Recover | `MetaVifi.recoverRetiredVenue(venue)` redeems what a retired or force-delisted adapter still holds and claims the written-off amount into the pending gain, which the next mark books. |
+| Never | List a retired or force-delisted address again. `listAdapter` refuses it for good. |
+
+## Step 1: Decide whether the venue is dead or only stale
+
+1. Check the cause. A stopped sUSDS rate relay is not a loss: relay a fresh rate and the venue reads trusted again. Do not write down.
+2. If the venue is paused or upgrading with funds intact, wait, or write down a small part.
+3. If the venue was hacked or is insolvent, take `w` from the post-mortem, the recovery plan or the share token's market price. With no code, `w` is 0.
+4. When unsure, state the lower value. A value too high keeps phantom value in the vault's price, and nothing on chain corrects it. A value too low comes back as a gain when the venue answers.
+
+## Step 2: Choose `w` against the last trusted read
+
+A fall that unrecognized gain (slack) covered leaves the watermark above the venue's last trusted read. While the venue is silent, that gap counts as backing, so a later real loss on another venue, up to the gap, is absorbed and never booked.
+
+1. Read the venue's last trusted value, and the watermark with `aycMarked(venue)`.
+2. If the watermark is above the last trusted read, write down to at most that read. A write-down to the last read removes the gap, and a later loss on another venue books at once.
+
+## Step 3: Schedule the write-down for the day it is admitted
+
+The write-down is admitted from `opensAt = silentSince + freezeWindow - 1 day` (`WRITE_DOWN_LEAD`). The doors reopen at `endsAt = opensAt + 1 day`. `silentSince` is the venue's stamp, read with `MetaVifi.silentSince(venue)`, and `freezeWindow` is the venue's admission row, read with `MetaVifi.admissionParams(venue)`. A write-down that lands from `opensAt` moves the watermark while the doors are shut, so no price is struck at the old watermark. A listing refuses a window below 4 days (`MAX_CURATOR_DELAY` plus the one-day lead), so a venue stays frozen at least 3 days before a write-down can land, and a schedule posted in the block of the stamp is valid at `opensAt` at any Curator delay.
+
+Do not schedule with the default timing. An operation scheduled with the default `when` becomes valid when the delay has passed and expires one day later (`VifiGovernance.expiration()`). With a 7-day window and a 3-day delay, an operation posted at the stamp is valid on day 3 and expired on day 4, long before the window ends. Set `when` to `opensAt`. The operation is then executable from `opensAt` to `endsAt`.
+
+1. Read `MetaVifi.silentSince(venue)`. A value of 0 means no mark has found the silence yet: call `markYield` on the keeper, which anyone can do, and read it again. The write-down reverts `AYC__SilenceNotMarked` until a mark has stamped it. Do not take the time from `AdapterUnreadable` logs: a payout emits that event too and does not stamp. The value is the stamp, in unix seconds.
+2. Read `freezeWindow` from `MetaVifi.admissionParams(venue)`. Work out `opensAt = silentSince + freezeWindow - 86,400` and `endsAt = opensAt + 86,400`. If `opensAt` is at least the delay from now, schedule with `when = opensAt`. If it is not, the schedule is late: `schedule` accepts no `when` before now plus the delay. The write-down then lands before the doors reopen only if now plus the delay is before `endsAt`. If it is not, go to "When the delay leaves no room" below.
+3. Build the call: `VifiKeeper.writeDown(venue, w, evidence)`. On a chain with a Curator delay, a direct simulation as the Curator Safe reverts `NotAuthorized` before the core runs, because the call is not immediate, and a simulation from the `VifiGovernance` address fails for the same reason outside `execute`. The two getters in steps 1 and 2 give the timing instead. Simulate the `execute` transaction in Safe{Wallet} once it can run.
+4. Post the schedule transaction through `VifiGovernance.schedule(keeper, data, opensAt)`, with the signers' request message, as for every delayed Curator action. The third argument is `when`, not zero: `opensAt`, or now plus the delay when that is later.
+5. Execute it between `opensAt` and `endsAt`. Before `opensAt` the call reverts `AccessManagerNotReady`.
+6. When the Curator execution delay is 0, as on Base Sepolia, `schedule` reverts. Call `VifiKeeper.writeDown` directly from the Curator Safe between `opensAt` and `endsAt`.
+
+The write-down books `watermark - w` through the same stages as a mark: unrecognized gain, then the float, then each currency's hub, fee share and headroom. A loss past that escalates into the forced realization. The watermark becomes `w` and the venue stays listed. A later write-down can go lower, never higher.
+
+### When the delay leaves no room
+
+If the schedule is posted late, the operation cannot be valid at `opensAt`. With the longest delay of 3 days and the shortest window of 4 days, that is a schedule posted a day or more after the stamp. The operation becomes valid when the delay has run, which can be at or after `endsAt`, when the doors have reopened. Close the doors yourself for that time:
+
+1. The Guardian pauses the core globally before `endsAt`: `MetaVifi.pause(true, 0x0, duration)`, as in [Emergency pause](../signers/emergency-pause.md). The pause shuts `fulfillEpoch`, `deposit` and `mint`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
+2. The Curator executes the write-down.
+3. The Guardian ends the pause: `MetaVifi.pause(true, 0x0, 0)`.
+
+A listing refuses a window below 4 days, so this case arises only when a schedule is posted late.
+
+## Step 4: If the venue answers again
+
+A trusted mark books a recovery back to the live currencies' headroom, up to the written-down amount, and lowers that amount. A payout that pulls from the venue above its lowered watermark does the same: the gain it carries to the pending gain lowers the amount too. The read of `writtenDown(venue)` shows what is outstanding.
+
+## Step 5: A second silence with no freeze (a stale stamp)
+
+A venue that answers again and goes silent again keeps its first stamp if no mark ran while it answered. If that stamp is older than the venue's `freezeWindow`, the second silence has no freeze: the doors stay open and the vault prices the venue at its watermark at once. A read does not clear the stamp. A mark that reads the venue trusted does, and so does a deposit into it.
+
+1. Run a keeper bot. The bot watches every venue that has a silence stamp (`silentSince != 0`) and calls the permissionless `VifiKeeper.markYield()` as soon as that venue reads trusted again. That clears the stamp, and a later silence gets a full freeze window. The bot reads `MetaVifi.silentSince(venue)` for each listed venue. A venue with `silentSince != 0` that `aycStatus()` does not list as unreadable reads trusted again: the bot sends `markYield()` and reads `silentSince(venue)` again, which must be 0.
+2. The doors are open on a venue's old watermark only when all four of these hold. The Guardian pauses the core globally at once when they do: `MetaVifi.pause(true, 0x0, duration)`. This closes the vault's doors and does not stop the write-down.
+   1. `aycStatus()` lists the venue as unreadable.
+   2. `silentSince(venue)` is not 0.
+   3. `silentSince(venue) + freezeWindow` is already in the past (`freezeWindow` from `admissionParams(venue)`).
+   4. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince(venue)`, and `aycMarked(venue)` is above 0. A write-down needs the stamp to be at least three days old, so a log after the stamp belongs to this silence.
+
+   Two states look like this but need no pause. With `silentSince(venue) == 0` the doors are shut, not open, because no mark has found the silence yet: send `markYield()` (item 1) so that a mark stamps it. A venue already written down for this silence is priced at the Curator's value after `endsAt`, so the doors hold no old watermark. A second write-down to the same value reverts `AYC__WriteDownNotBelowWatermark`, so do not pause to wait for one.
+3. The Curator writes the venue down (Step 3). The write-down is admitted at once, because the stamp is older than the window. If the Curator delay is not 0, the operation still waits the delay, so set the pause duration longer than the delay.
+4. The Guardian ends the pause: `MetaVifi.pause(true, 0x0, 0)`.
+
+## Step 6: Remove a venue that stays dead
+
+1. Write the venue down to 0 (steps 1 to 3).
+2. Wait for the window to be over and the watermark to read 0.
+3. Call `MetaVifi.forceDelistAdapter(venue)` from the Curator Safe. It needs no answer from the venue, so a venue that reverts, burns its gas or has no code cannot block it.
+4. The address is retired for good. To use a replacement venue, list a new adapter address.
+
+## Step 7: Recover what a removed venue still holds
+
+If a removed venue's adapter pays again, the Curator calls `MetaVifi.recoverRetiredVenue(venue)`. The call takes no amount. It asks the adapter for its whole value in one pull, so an adapter that can pay only part makes the call revert. Call again when it can pay in full.
+
+Of what comes back, at most the amount stored when the venue left is claimed, once. The recovery books nothing itself: the claim joins the pending gain, and the next mark books it to the live currencies' headroom against the slack that mark finds, as it books any gain that a venue paid out. A mark books only what slack it finds. While another venue is silent its value is left out of the backing, so the mark may book part of the claim or none of it, and the rest waits for a later mark. A Safe batch may run `VifiKeeper.markYield()` right after the recovery. The stored amount falls by the whole claim. Anything above the claim stays as idle USDC and is not booked as gain.
