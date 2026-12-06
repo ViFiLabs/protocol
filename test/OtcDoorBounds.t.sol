@@ -470,22 +470,31 @@ contract OtcDoorBoundsTest is OtcDeskFixture {
     /*                      A zero post is free                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev In a state that breaks every bound at once (a stale rate, a fee under the floor, a hub and forward capacity
-    /// over the cap) a zero post is recorded and emits, so the Allocator can always turn the desk off
+    /// @dev In a state that breaks every bound at once (a stale rate, a hub and a forward capacity over the cap, a
+    /// reverse price under the reference) a zero post is recorded and emits, so the Allocator can always turn the
+    /// desk off. The state is one a valid post reaches: forward fills grow the hub, reverse fills grow the parked
+    /// FT, a later print raises the reference, and the rate then goes stale
     function test_zeroPost_isAlwaysAllowed() public {
-        bytes32 low = _currencyAtFee("GZERO", GAMMA_20BPS - 1);
-        meta.pushToHub(low, HUB);
         vm.warp(vm.getBlockTimestamp() + 4 days);
-        assertTrue(IRateSource(rateSource).isStale(low), "not vacuous: stale");
-        assertGt(_forwardCapacity(low, 0), CAP, "not vacuous: capacity over the cap");
-        assertGt(_hU(low), CAP, "not vacuous: hub over the cap");
-        OtcRawPost.post(address(meta), low, 1e21, 1e21);
+        assertTrue(IRateSource(rateSource).isStale(id), "not vacuous: stale");
+        assertGt(_forwardCapacity(id, 0), CAP, "not vacuous: capacity over the cap");
+        assertGt(_hU(id), CAP, "not vacuous: hub over the cap");
+        OtcRawPost.post(address(meta), id, 1e21, _minPRev(id) / 2);
 
+        vm.expectEmit(address(meta));
+        emit IOTCDesk.OtcPricesSet(id, 0, 0);
+        meta.setOtcPrices(id, 0, 0);
+        assertEq(meta.otc(id).pFwd, 0, "forward off");
+        assertEq(meta.otc(id).pRev, 0, "reverse off");
+    }
+
+    /// @dev A currency under the fee floor cannot have a price posted, so a zero post there records nothing new but
+    /// is not refused
+    function test_zeroPost_isAllowedUnderTheFeeFloor() public {
+        bytes32 low = _currencyAtFee("GZERO", GAMMA_20BPS - 1);
         vm.expectEmit(address(meta));
         emit IOTCDesk.OtcPricesSet(low, 0, 0);
         meta.setOtcPrices(low, 0, 0);
-        assertEq(meta.otc(low).pFwd, 0, "forward off");
-        assertEq(meta.otc(low).pRev, 0, "reverse off");
     }
 
     /// @dev Turning one door off and keeping the other counts as a non-zero post: the bounds apply to it
@@ -494,6 +503,91 @@ contract OtcDoorBoundsTest is OtcDeskFixture {
         vm.warp(vm.getBlockTimestamp() + 4 days);
         vm.expectRevert(abi.encodeWithSelector(RATE_NOT_USABLE));
         meta.setOtcPrices(id, _street(id), 0);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Depth moves the desk too                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Both doors posted at the cap through the real setter
+    function _postAtTheCap(bytes32 ccy) internal {
+        _withinCapacity(ccy);
+        meta.setOtcPrices(ccy, _street(ccy), _minPRev(ccy));
+    }
+
+    /// @dev addDepth mints a pair against the hub and pools only the pool's ratio of the fiat, so the rest stays
+    /// parked: with the forward price posted at the cap it would take the forward capacity past it, and it reverts
+    /// with the capacity it would have left. With the forward door off it is not refused
+    function test_depth_addDepthIsHeldToTheForwardCap() public {
+        bytes32[2] memory ids = _ids();
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 ccy = ids[i];
+            _postAtTheCap(ccy);
+            uint256 atTheCap = _forwardCapacity(ccy, meta.otc(ccy).floorZF);
+            assertLe(atTheCap, CAP, "not vacuous: at the cap");
+
+            uint256 snap = vm.snapshotState();
+            meta.setOtcPrices(ccy, 0, _minPRev(ccy)); // forward door off
+            keeper.addDepth(ccy, 500e6, 0, type(uint160).max);
+            uint256 over = _forwardCapacity(ccy, meta.otc(ccy).floorZF);
+            assertGt(over, CAP, "not vacuous: the call takes the capacity past the cap");
+            if (i == 0) assertEq(over, 25_452_380_953, "the capacity the call leaves, USDC 6 dp");
+            vm.revertToState(snap);
+
+            vm.expectRevert(abi.encodeWithSelector(FORWARD_CAPACITY_TOO_HIGH, over, CAP));
+            keeper.addDepth(ccy, 500e6, 0, type(uint160).max);
+        }
+    }
+
+    /// @dev removeDepth books its dollars to the hub: with the reverse price posted at the cap it reverts with the
+    /// hub it would have left. With the reverse door off it is not refused
+    function test_depth_removeDepthIsHeldToTheHubCap() public {
+        bytes32[2] memory ids = _ids();
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 ccy = ids[i];
+            _postAtTheCap(ccy);
+            assertEq(_hU(ccy), CAP, "not vacuous: the hub is at the cap");
+
+            uint256 snap = vm.snapshotState();
+            meta.setOtcPrices(ccy, _street(ccy), 0); // reverse door off
+            (, uint256 usdcToHub) = keeper.removeDepth(ccy, 100e18);
+            assertGt(usdcToHub, 0, "not vacuous: the call adds to the hub");
+            uint256 over = _hU(ccy);
+            assertEq(over, CAP + usdcToHub, "the hub after the call");
+            if (i == 0) assertEq(over, 25_099_999_999, "the hub the call leaves, USDC 6 dp");
+            vm.revertToState(snap);
+
+            vm.expectRevert(abi.encodeWithSelector(HUB_TOO_HIGH, over, CAP));
+            keeper.removeDepth(ccy, 100e18);
+        }
+    }
+
+    /// @dev The Allocator who must remove depth while the reverse price is posted posts the forward price alone
+    /// first, removes the depth, and then fits the hub before posting the reverse price again
+    function test_depth_removeDepthAfterTurningTheReverseDoorOff() public {
+        _postAtTheCap(id);
+        meta.setOtcPrices(id, _street(id), 0);
+        keeper.removeDepth(id, 100e18);
+        assertGt(_hU(id), CAP, "the hub is past the cap with the reverse door off");
+        vm.expectRevert(abi.encodeWithSelector(HUB_TOO_HIGH, _hU(id), CAP));
+        meta.setOtcPrices(id, 0, _minPRev(id));
+        meta.pullFromHub(id, _hU(id) - CAP);
+        meta.setOtcPrices(id, 0, _minPRev(id));
+    }
+
+    /// @dev A depth call that does not raise the balance the posted door reads is not refused: addDepth with only
+    /// the reverse price posted, and removeDepth with only the forward price posted, past the cap
+    function test_depth_aCallIsNotRefusedForADoorItDoesNotTouch() public {
+        _postAtTheCap(id);
+        uint256 snap = vm.snapshotState();
+        meta.setOtcPrices(id, 0, _minPRev(id)); // reverse only: the hub is at the cap and addDepth lowers it
+        keeper.addDepth(id, 500e6, 0, type(uint160).max);
+        assertLt(_hU(id), CAP, "addDepth spent hub dollars");
+        vm.revertToState(snap);
+
+        meta.setOtcPrices(id, _street(id), 0); // forward only: removeDepth does not raise the parked FT past the cap
+        (uint256 rExercised,) = keeper.removeDepth(id, 100e18);
+        assertGt(rExercised, 0, "removeDepth ran");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

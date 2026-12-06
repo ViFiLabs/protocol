@@ -1133,6 +1133,7 @@ contract OtcPricingTest is OtcDeskFixture {
     function test_otherPaths_addDepthRunsTheObserver() public {
         _strengthen(800);
         _nextBlock();
+        meta.setOtcFloors(id, 0.6e18, 0); // leaves room under the capacity cap for what addDepth parks
         _post(_street(id) / 2, 0);
         uint256 sBefore = _street(id);
         keeper.addDepth(id, 500e6, 0, type(uint160).max);
