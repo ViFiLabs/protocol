@@ -279,7 +279,7 @@ contract OracleResetApprovalTest is OracleFixture {
         uint256 belowSeed,
         uint256 aboveSeed,
         uint256 ageSeed,
-        bool exactRange
+        uint8 variant
     ) public {
         uint256 stepBps = bound(stepSeed, guard.bandBps + 1, rises ? 90_000 : 9_000);
         uint256 printRate = rises ? at(10_000 + stepBps) : at(10_000 - stepBps);
@@ -292,25 +292,27 @@ contract OracleResetApprovalTest is OracleFixture {
         vm.warp(approvedAt + age);
         _store(printRate);
 
-        uint256 calledMax = exactRange ? maxPrint : maxPrint + 1;
+        // Variant 0 names the approved range; 1 moves the maximum by one wei; 2 moves the minimum by one wei.
+        uint256 calledMin = variant % 3 == 2 ? minPrint + 1 : minPrint;
+        uint256 calledMax = variant % 3 == 1 ? maxPrint + 1 : maxPrint;
         if (age >= lapse) {
             _resetReverting(
                 abi.encodeWithSelector(Errors.OracleGate__ResetApprovalExpired.selector, CCY, approvedAt),
-                minPrint,
+                calledMin,
                 calledMax
             );
-        } else if (!exactRange) {
+        } else if (variant % 3 != 0) {
             _resetReverting(
                 abi.encodeWithSelector(Errors.OracleGate__ResetApprovalRangeMismatch.selector, CCY, minPrint, maxPrint),
-                minPrint,
+                calledMin,
                 calledMax
             );
         } else {
-            _reset(minPrint, calledMax);
+            _reset(calledMin, calledMax);
             assertEq(gate.currencyState(CCY).pendingRate, printRate, "the reset adopted the proven print");
             assertEq(gate.resetApproval(CCY).approvedAt, 0, "the approval is used up");
             _resetReverting(
-                abi.encodeWithSelector(Errors.OracleGate__ResetNotApproved.selector, CCY), minPrint, calledMax
+                abi.encodeWithSelector(Errors.OracleGate__ResetNotApproved.selector, CCY), calledMin, calledMax
             );
         }
     }
