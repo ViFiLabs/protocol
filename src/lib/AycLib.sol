@@ -135,7 +135,7 @@ library AycLib {
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
         mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
-        mapping(address venue => uint256 amount) writtenDown; // Curator write-downs a later gain has not booked back.
+        mapping(address venue => uint256 amount) writtenDown; // Losses the books took on the venue, less gains booked back.
         mapping(address venue => uint256 amount) writtenOff; // What a retired venue still owes back at its recovery.
     }
 
@@ -322,9 +322,10 @@ library AycLib {
         AycStorage storage store = aycStore();
         if (retiring) {
             store.retired[venue] = true;
-            // The basis is what the venue was funded with and a write-down is what the books already took out, so
-            // the larger of the two is the most the venue can owe back. A loss a mark booked is inside the basis.
-            store.writtenOff[venue] = Math.max(principal, store.writtenDown[venue]);
+            // The written-down amount is every loss the books took on the venue, by a write-down, a mark or a
+            // raise, less what a gain booked back. The basis may exceed it, since a loss that slack absorbed was
+            // paid by nobody, so the amount alone is what the venue owes.
+            store.writtenOff[venue] = store.writtenDown[venue];
             delete marked[venue];
         }
         delete store.writtenDown[venue];
@@ -685,10 +686,10 @@ library AycLib {
     }
 
     /// @dev Assigns a stage-3 write-down to venues with losses that remain after stages 1 and 2,
-    /// in proportion to each venue's loss. A venue with no trusted loss keeps its mark. Any amount
-    /// caused by another asset stays unassigned: a later AYC recovery cannot restore a loss that did
-    /// not come from AYC. It reads every venue twice, once to total the losses and once to assign them, and the
-    /// gas floor covers both passes
+    /// in proportion to each venue's loss. A venue with no trusted loss keeps its mark. Each assigned amount also
+    /// adds to the venue's written-down amount. Any amount caused by another asset stays unassigned: a later AYC
+    /// recovery cannot restore a loss that did not come from AYC. It reads every venue twice, once to total the
+    /// losses and once to assign them, and the gas floor covers both passes
     function lowerWatermarksForRaise(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -710,6 +711,8 @@ library AycLib {
             if (loss == 0) continue;
             uint256 reduction = Math.min(Math.mulDiv(assigned, loss, totalLoss, Math.Rounding.Ceil), remaining);
             marked[venue] -= reduction;
+            // The raise took this from the positions and the holders, so the venue owes it back.
+            aycStore().writtenDown[venue] += reduction;
             remaining -= reduction;
         }
     }

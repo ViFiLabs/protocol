@@ -83,6 +83,10 @@ contract AycLibHarness {
         AycLib.lowerWatermarksForRaise(registry, aycMarked, realized);
     }
 
+    function writtenDownOf(address venue) external view returns (uint256) {
+        return AycLib.aycStore().writtenDown[venue];
+    }
+
     function requireResidualGas() external view {
         AycLib.requireResidualGas(registry);
     }

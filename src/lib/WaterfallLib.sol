@@ -52,6 +52,8 @@ library WaterfallLib {
     /// at all for a loss set against unrecognized gain, so a later recovery is not booked as income. An
     /// emptied venue settles its remaining loss at this mark and clears the watermark when backing covers
     /// it. A nonempty unreadable venue keeps its watermark and is skipped, and its value cannot fund a gain
+    /// @dev A loss the vault's claim absorbed adds to the venue's written-down amount, which a later gain from the
+    /// venue lowers. A loss that unrecognized gain absorbed adds nothing
     /// @dev Gain paid out above a venue's watermark remains pending until readable backing has slack and
     /// a live currency can receive it. A mark only removes the amount it actually credited
     /// @param aU The float that can absorb a loss, USDC 6 dp
@@ -85,8 +87,12 @@ library WaterfallLib {
             ctx.live = snapshot.values[i];
             if (ctx.live < ctx.marked) {
                 uint256 unmet;
-                (ctx.aU, unmet,) = _markLoss(currencies, currencyIds, aycMarked, ctx);
+                uint256 residual;
+                (ctx.aU, unmet, residual) = _markLoss(currencies, currencyIds, aycMarked, ctx);
                 shortfall += unmet;
+                // What the vault's claim absorbed was paid by the LPs, so the venue owes it back. A loss that
+                // slack absorbed, or that only forced realization can meet, is not booked here.
+                _addOwed(ctx.venue, residual - unmet);
             } else {
                 uint256 bookedGain;
                 (bookedGain, ctx.aU) = _markGain(currencies, currencyIds, aycMarked, ctx);
@@ -130,6 +136,11 @@ library WaterfallLib {
         aycMarked[venue] = w;
         AycLib.aycStore().writtenDown[venue] += ctx.marked - w;
         emit IAYCRegistry.AdapterWrittenDown(venue, w, booked, evidence);
+    }
+
+    /// @dev Adds a loss the books took to the venue's written-down amount, which a later gain lowers
+    function _addOwed(address venue, uint256 amount) private {
+        if (amount != 0) AycLib.aycStore().writtenDown[venue] += amount;
     }
 
     /// @dev markYield's pending-gain branch: credits what readable backing has slack for and removes it from

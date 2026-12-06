@@ -112,6 +112,9 @@ contract AYCRetireVenueTest is Test {
         ERC4626Adapter adapter = adapters[index];
         core.stepAdapterCap(address(adapter), 0, 0, 0);
         uint256 shares = vaults[index].balanceOf(address(adapter));
+        // The mark booked the venue's fall in value: what the watermark lost is what the venue owes, and what is left
+        // of it sits inside the rounding reserve.
+        uint256 watermark = core.aycMarked(address(adapter));
         vm.recordLogs();
         core.delistAdapter(address(adapter));
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -123,8 +126,8 @@ contract AYCRetireVenueTest is Test {
         assertEq(core.aycMarked(address(adapter)), 0);
         assertEq(
             IRetiredVenueViews(address(core)).writtenOff(address(adapter)),
-            VENUE_DEPOSIT,
-            "the written-off amount is the principal the venue kept"
+            VENUE_DEPOSIT - watermark,
+            "the written-off amount is the loss the mark booked"
         );
     }
 
@@ -220,12 +223,14 @@ contract AYCRetireVenueTest is Test {
         core.markYield();
         _retire(0);
         IRetiredVenueViews doors = IRetiredVenueViews(address(core));
+        uint256 stored = doors.writtenOff(address(adapters[0]));
+        assertGt(stored, 0, "fixture: the mark booked the loss, so the venue owes it");
 
         (uint256 redeemed, uint256 claimed) = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertEq(redeemed, 0);
         assertEq(claimed, 0);
-        assertEq(doors.writtenOff(address(adapters[0])), VENUE_DEPOSIT, "the stored amount stays");
+        assertEq(doors.writtenOff(address(adapters[0])), stored, "the stored amount stays");
         assertEq(adapters[0].principal(), VENUE_DEPOSIT, "and so does the principal");
     }
 
