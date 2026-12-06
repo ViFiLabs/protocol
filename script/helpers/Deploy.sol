@@ -304,12 +304,13 @@ library Deploy {
     /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. A zero
     /// bound is accepted by `SusdsAdapter`'s constructor — the floor then sits at par, which no
     /// honest rate can clear, so every deploy into the venue refuses and the failure would
-    /// surface on the first `deployIdle` rather than at the deploy that caused it. (A missing
-    /// key never reaches here: the parser refuses it, naming the path.) The upper end DOES revert in the constructor
+    /// surface on the first `deployIdle` rather than at the deploy that caused it. A missing key is
+    /// refused by the same label as a zero one. The upper end DOES revert in the constructor
     /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
     /// one place and names the key in the failure. `susdsAdapter` also refuses a bound the live
     /// rate has already passed.
-    function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
+    function resolveSusdsMaxPremiumBps(string memory toml) internal view returns (uint256 bps) {
+        require(StdConstants.VM.keyExistsToml(toml, ".ayc.susds_max_premium_bps"), "susds_max_premium_bps");
         bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }

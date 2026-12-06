@@ -238,7 +238,7 @@ rr_max = "1500000000000000000"
 # Deploy.resolveSusdsMaxPremiumBps refuses zero and anything past
 # SUSDS_MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
 # bounds nothing worth bounding). A missing or misspelled key is refused by the
-# parser, which names the path.
+# same label.
 [ayc]
 # Per-venue principal cap in USDC6; zero disables deposits. The first listing in the core's life
 # skips the ramp below, once, so give that venue its intended cap here. Every later listing is

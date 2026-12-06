@@ -153,10 +153,8 @@ contract DeploySusdsAdapterTest is ForkFixture {
         wrapper.susdsAdapter(core, _bound("0"), Addresses.BASE);
         vm.expectRevert(bytes("susds_max_premium_bps"));
         wrapper.susdsAdapter(core, _bound("5001"), Addresses.BASE);
-        // A missing key does not parse to zero: the parser refuses it, naming the path
-        vm.expectRevert(
-            bytes("vm.parseTomlString: path \".ayc.susds_max_premium_bps\" must return exactly one JSON value")
-        );
+        // A missing key is refused by the same label
+        vm.expectRevert(bytes("susds_max_premium_bps"));
         wrapper.susdsAdapter(core, "[ayc]\nmax_gain_bps = 2000\n", Addresses.BASE);
         wrapper.susdsAdapter(core, _bound("5000"), Addresses.BASE);
     }
