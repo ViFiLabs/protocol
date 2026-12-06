@@ -37,9 +37,12 @@ contract RetireHandler is Test {
     ERC4626Adapter[2] internal adapters;
     FaultyAYCAdapter internal silent;
 
-    // The sum of the falls the Curator wrote down on the silent venue. What the venue still owes, in the registry or
-    // after it left, never exceeds it.
+    // The sum of the losses the books took on the silent venue: the falls the Curator wrote down and the losses a mark
+    // booked. What the venue still owes, in the registry or after it left, never exceeds it.
     uint256 public writtenDownTotal;
+    // The part of it that marks booked, and how many marks booked one.
+    uint256 public markBookedTotal;
+    uint256 public markLosses;
     bool public silentRetired;
     uint256 public writeDowns;
     uint256 public forceDelistings;
@@ -102,14 +105,31 @@ contract RetireHandler is Test {
         _mark();
     }
 
-    /// @dev A mark lowers what the silent venue owes by no more than it booked, and the handler counts what fell
+    /// @dev A mark that books a loss on the silent venue adds it to what the venue owes, and the watermark falls by the
+    /// same amount. A mark that books a gain lowers what the venue owes by no more than it booked. The handler counts
+    /// both
     function _mark() internal returns (uint256 y) {
         address venue = address(silent);
         uint256 owedBefore = core.writtenDownOf(venue);
+        uint256 markedBefore = core.markedOf(venue);
         y = core.mark();
-        uint256 spent = owedBefore - core.writtenDownOf(venue);
-        assertLe(spent, y, "a mark lowers the amount by no more than it booked");
-        owedSpent += spent;
+        uint256 owedAfter = core.writtenDownOf(venue);
+        if (owedAfter >= owedBefore) {
+            uint256 booked = owedAfter - owedBefore;
+            if (booked != 0) {
+                uint256 fall = markedBefore - core.markedOf(venue);
+                // An empty venue clears its watermark whole, so the fall can exceed what the books took.
+                if (silent.principal() != 0) assertEq(fall, booked, "the watermark fell by what the mark booked");
+                else assertLe(booked, fall, "no more than the watermark held");
+                writtenDownTotal += booked;
+                markBookedTotal += booked;
+                markLosses++;
+            }
+        } else {
+            uint256 spent = owedBefore - owedAfter;
+            assertLe(spent, y, "a mark lowers the amount by no more than it booked");
+            owedSpent += spent;
+        }
     }
 
     function close(uint256 seed) external {
@@ -148,6 +168,7 @@ contract RetireHandler is Test {
             return;
         }
         uint256 shares = vaults[i].balanceOf(address(adapter));
+        uint256 owed = core.writtenDownOf(address(adapter));
         core.delist(address(adapter));
         assertFalse(core.listedOf(address(adapter)), "the row left");
         if (principal == 0) {
@@ -156,6 +177,7 @@ contract RetireHandler is Test {
         }
         retired[i] = true;
         retirements++;
+        assertEq(core.writtenOffOf(address(adapter)), owed, "a retired venue keeps what the books took on it");
         assertEq(adapter.principal(), principal, "a retired adapter keeps its basis");
         assertEq(vaults[i].balanceOf(address(adapter)), shares, "and its shares");
         assertEq(core.markedOf(address(adapter)), 0, "and holds no watermark");
@@ -197,6 +219,18 @@ contract RetireHandler is Test {
         uint256 room = Math.min(CAP - Math.min(principal, CAP), core.aU());
         if (room == 0) return;
         core.deploy(address(silent), bound(amountSeed, 1, room));
+    }
+
+    /// @dev The silent venue loses part of what it holds while it answers, and a mark books the loss: what the books
+    /// took is owed, and a loss that slack covered is not. The float must cover the loss, as for a wipe, or the harness
+    /// reports a shortfall
+    function silentLose(uint256 seed) external {
+        address venue = address(silent);
+        if (!core.listedOf(venue) || silent.unreadable()) return;
+        uint256 amount = bound(seed, 0, usdc.balanceOf(venue));
+        if (amount + core.residual() + FLOAT_MARGIN > core.aU()) return;
+        silent.lose(amount);
+        _mark();
     }
 
     function silentToggle(uint256 seed) external {
@@ -382,7 +416,8 @@ contract AYCRetireInvariantTest is Test {
         assertEq(core.venueCount(), listed, "the registry holds the listed venues");
     }
 
-    /// @dev What the silent venue owes, in the registry or after it left, is at most what the Curator wrote down
+    /// @dev What the silent venue owes, in the registry or after it left, is at most the loss the books took on it:
+    /// the Curator's write-downs and the losses a mark booked
     function invariant_theOwedAmountNeverExceedsWhatWasWrittenDown() public view {
         uint256 owed = core.writtenDownOf(address(silent)) + core.writtenOffOf(address(silent));
         assertLe(owed, handler.writtenDownTotal(), "the venue owes more than was written down");
@@ -463,6 +498,29 @@ contract AYCRetireInvariantTest is Test {
         assertEq(core.writtenOffOf(address(silent)), 0, "the second recovery claims the rest");
         assertEq(core.pendingGain(), 3e6);
         assertEq(handler.owedSpent(), handler.writtenDownTotal(), "the whole write-down was claimed");
+    }
+
+    /// @dev A mark takes the silent venue's watermark to zero while its principal stands, the venue goes silent, is
+    /// force-delisted, and the recovery claims what the mark booked. No write-down is involved
+    function test_handler_aMarkBookedLossIsCarriedThroughAForcedDelistAndRecovered() public {
+        handler.silentDeposit(3e6);
+        handler.silentLose(3e6); // the mark books the whole loss
+        assertEq(handler.markLosses(), 1);
+        assertEq(core.markedOf(address(silent)), 0, "the watermark is zero");
+        assertEq(core.writtenDownOf(address(silent)), 3e6, "the mark's loss is owed");
+        assertEq(handler.markBookedTotal(), 3e6);
+        handler.silentToggle(0); // silent
+        handler.markNow(); // stamps the silence
+        handler.advance(type(uint256).max); // eight days
+        handler.forceDelistSilent();
+        assertEq(handler.forceDelistings(), 1);
+        assertEq(core.writtenOffOf(address(silent)), 3e6, "the removal stores the booked loss");
+        usdc.mint(address(silent), 3e6); // the venue pays later
+        handler.recoverSilent(0);
+        assertEq(handler.recoveries(), 1);
+        assertEq(core.writtenOffOf(address(silent)), 0, "the recovery claimed the booked loss");
+        assertEq(core.pendingGain(), 3e6);
+        assertEq(handler.owedSpent(), handler.writtenDownTotal(), "the whole booked loss was claimed");
     }
 
     /// @dev The silent venue is written down, answers again and pays out above its lowered watermark: the pull is

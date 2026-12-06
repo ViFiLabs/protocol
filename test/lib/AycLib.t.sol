@@ -63,6 +63,58 @@ contract AycLibTest is Test {
         assertEq(core.aycMarked(address(second)), 62.5e6, "an unreadable venue keeps its mark");
     }
 
+    /// @dev What the raise takes off a venue's mark is what the venue owes back: its share of the 60 is 22.5 and 37.5,
+    /// and the later 20 goes only to the venue that still answers.
+    function test_lowerWatermarksForRaise_eachAssignedShareIsOwedByItsOwnVenue() public {
+        _fundBoth();
+        first.lose(30e6);
+        second.lose(50e6);
+
+        core.lowerWatermarksForRaise(60e6);
+        assertEq(core.writtenDownOf(address(first)), 22.5e6, "the first venue owes its share");
+        assertEq(core.writtenDownOf(address(second)), 37.5e6, "and the second its own");
+
+        second.setUnreadable(true);
+        core.lowerWatermarksForRaise(20e6);
+        assertEq(core.writtenDownOf(address(first)), 30e6, "the rest goes to the venue that answers");
+        assertEq(
+            core.writtenDownOf(address(second)), 37.5e6, "an unreadable venue is assigned nothing and owes nothing more"
+        );
+    }
+
+    function test_lowerWatermarksForRaise_aHealthyVenueOwesNothing() public {
+        _fundBoth();
+        first.lose(30e6);
+        core.lowerWatermarksForRaise(40e6);
+        assertEq(core.writtenDownOf(address(first)), 30e6, "only the loss it has is assigned");
+        assertEq(core.writtenDownOf(address(second)), 0, "a venue with no loss owes nothing");
+    }
+
+    /// @dev Over the losses and the amount raised, a venue owes exactly what its mark fell by, and the venues together owe
+    /// the amount assigned: the smaller of the raise and the losses
+    function test_fuzz_lowerWatermarksForRaise_theOwedAmountIsTheFallOfTheMark(
+        uint256 firstSeed,
+        uint256 secondSeed,
+        uint256 raiseSeed
+    ) public {
+        _fundBoth();
+        uint256 firstLoss = bound(firstSeed, 0, CAP - 1);
+        uint256 secondLoss = bound(secondSeed, 0, CAP - 1);
+        uint256 realized = bound(raiseSeed, 0, 2 * CAP);
+        first.lose(firstLoss);
+        second.lose(secondLoss);
+
+        core.lowerWatermarksForRaise(realized);
+
+        uint256 owedFirst = core.writtenDownOf(address(first));
+        uint256 owedSecond = core.writtenDownOf(address(second));
+        assertEq(owedFirst, CAP - core.aycMarked(address(first)), "the first venue owes the fall of its mark");
+        assertEq(owedSecond, CAP - core.aycMarked(address(second)), "and the second its own");
+        assertEq(owedFirst + owedSecond, realized < firstLoss + secondLoss ? realized : firstLoss + secondLoss);
+        assertLe(owedFirst, firstLoss, "no venue owes more than it lost");
+        assertLe(owedSecond, secondLoss);
+    }
+
     function test_lowerWatermarksForRaise_leavesHealthyVenueUnchanged() public {
         _fundBoth();
         first.lose(30e6);
