@@ -15,7 +15,7 @@ A silent venue is one whose value read reverts, or whose price time is stale or 
 | When it works | The venue is listed, `w` is below the watermark, a mark has stamped the silence, `silentSince + freezeWindow - 1 day` has passed (`WRITE_DOWN_LEAD`), and the venue is still not trusted when the call runs. Otherwise it reverts. A `w` equal to the watermark reverts `AYC__WriteDownNotBelowWatermark`. |
 | Doors | `fulfillEpoch`, `deposit` and `mint` stay shut until `silentSince + freezeWindow` while the venue is counted above 0. A write-down to a `w` above 0 leaves them shut to the end of the window. A write-down to 0 leaves nothing at the venue to price, so they open at once. |
 | Remove | `MetaVifi.forceDelistAdapter(venue)` removes a venue whose watermark is 0 with no call to the venue, once its window has ended. |
-| Recover | `MetaVifi.recoverRetiredVenue(venue)` redeems what a retired or force-delisted adapter still holds. |
+| Recover | `MetaVifi.recoverRetiredVenue(venue)` redeems what a retired or force-delisted adapter still holds and claims the written-off amount into the pending gain, which the next mark books. |
 | Never | List a retired or force-delisted address again. `listAdapter` refuses it for good. |
 
 ## Step 1: Decide whether the venue is dead or only stale
@@ -87,4 +87,4 @@ A venue that answers again and goes silent again keeps its first stamp if no mar
 
 If a removed venue's adapter pays again, the Curator calls `MetaVifi.recoverRetiredVenue(venue)`. The call takes no amount. It asks the adapter for its whole value in one pull, so an adapter that can pay only part makes the call revert. Call again when it can pay in full.
 
-Of what comes back, at most the amount stored when the venue left is claimed, once. Value from the claim that unrecognized gain backs books at once to the live currencies' headroom. The rest of the claim is carried, and the next mark books it as the slack allows. A recovery that runs while another venue is silent therefore books nothing at once and the next mark books it when that venue answers. The stored amount falls by the whole claim. Anything above the claim stays as idle USDC and is not booked as gain.
+Of what comes back, at most the amount stored when the venue left is claimed, once. The recovery books nothing itself: the claim joins the pending gain, and the next mark books it to the live currencies' headroom against the slack that mark finds, as it books any gain that a venue paid out. A mark that runs while another venue is silent finds no slack, so the claim waits for the first mark that does. A Safe batch may run `VifiKeeper.markYield()` right after the recovery. The stored amount falls by the whole claim. Anything above the claim stays as idle USDC and is not booked as gain.
