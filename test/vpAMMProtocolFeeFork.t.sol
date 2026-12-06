@@ -10,10 +10,15 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
-/// @notice What Base's protocol fee controller says about the vpAMM pool today, read at the chain head. The
-/// vpAMM hook refuses every swap while the pool carries a protocol fee, so a controller that starts pricing the
-/// vpAMM's key shape above zero stops every currency's VARQ the moment anyone calls `triggerFeeUpdate`. These
-/// tests fail on the day that policy changes, so the change is seen before the trigger is
+/// @notice What Base's protocol fee controller says about a vpAMM-shaped key today, read at the chain head: the
+/// controller is still the one the PoolManager names, it prices a hooked, zero-LP-fee key with a made-up hook
+/// address at zero, and its policy's hooked native-math switch is off. The vpAMM hook refuses every swap while the
+/// pool carries a protocol fee, so a fee on the vpAMM stops that currency's VARQ
+/// @dev This pin does NOT see a fee set for the real vpAMM hook or a real vpAMM key. The policy can also price by
+/// hook family (`setHookFamily`), by token pair (`setPairClassFee`) and by pool override (`setPoolOverride`), and
+/// the key here carries an address no one has classified, so a fee set through those levers leaves it green. The
+/// real hook's family id and `getFee` for each live vpAMM key are a post-deploy check and a monitoring target
+/// (AUDIT_READINESS sections 10 and 14)
 /// @dev Forks the latest Base block on purpose, so it needs `RPC_BASE` and reads live state: it is not
 /// reproducible at a pinned block, and a failure here is a change in the world, not in this repository
 contract vpAMMProtocolFeeForkTest is Test {
@@ -39,8 +44,8 @@ contract vpAMMProtocolFeeForkTest is Test {
     /// @dev A vpAMM-shaped key: two ascending tokens, a zero LP fee, a tick spacing, and a hook whose address
     /// carries the vpAMM hook's four permission bits
     function _vpammShapedKey(int24 tickSpacing) internal pure returns (PoolKey memory) {
-        // The high bits only make the address distinct from every other hooked key; the policy reads the
-        // key's shape, and the low 14 bits are the hook's permissions.
+        // A made-up hook address: the high bits only make it distinct, and the low 14 bits are the vpAMM hook's
+        // permissions. No one has classified this address in the policy, so only the shape-based answer is read.
         address hook = address((uint160(0xC0FFEE) << 20) | VPAMM_HOOK_FLAGS);
         return PoolKey({
             currency0: V4Currency.wrap(Addresses.CNGN < Addresses.USDC ? Addresses.CNGN : Addresses.USDC),
@@ -57,8 +62,9 @@ contract vpAMMProtocolFeeForkTest is Test {
         assertEq(controller.POOL_MANAGER(), Addresses.POOL_MANAGER, "which serves this PoolManager");
     }
 
-    /// @dev The controller prices a hooked, zero-LP-fee pool at zero, whatever the tick spacing. A nonzero answer
-    /// here means `triggerFeeUpdate` would switch a fee on for every vpAMM, and every VARQ would stop
+    /// @dev The controller prices a hooked, zero-LP-fee key with an unclassified hook address at zero, whatever the
+    /// tick spacing. A nonzero answer here means the policy now charges hooked native-math pools by shape, and
+    /// `triggerFeeUpdate` would put a fee on every vpAMM
     function test_theControllerPricesTheVpammKeyShapeAtZero() public view {
         for (uint256 i = 0; i < spacings.length; i++) {
             assertEq(controller.getFee(_vpammShapedKey(spacings[i])), 0, "the vpAMM key shape carries no protocol fee");

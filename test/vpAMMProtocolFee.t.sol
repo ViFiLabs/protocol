@@ -48,6 +48,12 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
     uint256 internal constant CONTRACT_USDC = 50e6;
     uint256 internal constant DOOR_USDC = 1_000_000e6;
     uint256 internal constant DOOR_FT = 10_000_000e18;
+    /// @dev The fuzzed swap sizes. The floors are small enough that the vpAMM swap is far under 1e18 of R, so a guard that
+    /// let small swaps through fails here; the ceilings sit well inside the pool and the float
+    uint256 internal constant MIN_SWAP_USDC = 1e4;
+    uint256 internal constant MAX_SWAP_USDC = 10_000e6;
+    uint256 internal constant MIN_SWAP_FT = 1e17;
+    uint256 internal constant MAX_SWAP_FT = 1_000_000e18;
     /// @dev A reverse request just past what the desk fills at the street in this state, measured: the desk takes
     /// about 8.48M FT of it and the exit takes the rest
     uint256 internal constant REVERSE_PARTIAL_FT = 10_000_000e18;
@@ -201,24 +207,36 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         }
     }
 
-    /// @dev The refusal is the whole range of valid fees, not the six values above: any nonzero low or high field
-    /// stops every mode, and the error carries the packed value as the PoolManager stores it
+    /// @dev The refusal is the whole range of valid fees and of swap sizes, not the six fees and fixed amounts
+    /// above: any nonzero low or high field stops an exact-in expansion, an exact-in contraction and an exact-out
+    /// contraction at any size that still swaps, and the error carries the packed value as the PoolManager stores it
     /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 64
-    function test_fuzz_door_revertsForAnyNonzeroFee(uint256 zeroForOne, uint256 oneForZero) public {
+    function test_fuzz_door_revertsForAnyNonzeroFeeAtAnySwapSize(
+        uint256 zeroForOne,
+        uint256 oneForZero,
+        uint256 usdcIn,
+        uint256 ftIn,
+        uint256 usdcOut
+    ) public {
         zeroForOne = bound(zeroForOne, 0, MAX_FIELD);
         oneForZero = bound(oneForZero, 0, MAX_FIELD);
         if (zeroForOne == 0 && oneForZero == 0) zeroForOne = 1;
+        usdcIn = bound(usdcIn, MIN_SWAP_USDC, MAX_SWAP_USDC);
+        ftIn = bound(ftIn, MIN_SWAP_FT, MAX_SWAP_FT);
+        usdcOut = bound(usdcOut, 1, MAX_SWAP_USDC);
         // forge-lint: disable-next-line(unsafe-typecast) , both fields are at most 1000, so the packed value fits 24 bits
         uint24 fee = uint24(zeroForOne | (oneForZero << 12));
         _setFee(fee);
         bytes memory refusal = _vpammRefusal(fee);
         vm.expectRevert(refusal);
-        door.expand(id, -int256(EXPAND_USDC), user);
+        door.expand(id, -int256(usdcIn), user);
         vm.expectRevert(refusal);
-        door.contract_(id, -int256(CONTRACT_FT), user);
+        door.contract_(id, -int256(ftIn), user);
+        vm.expectRevert(refusal);
+        door.contractIO(id, int256(usdcOut), user);
     }
 
     /// @dev Setting the fee back to zero reopens all four modes. Nothing else changed, so the same calls that were
@@ -341,7 +359,8 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         assertGt(fiatOut, 0, "the desk paid");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "no issuance");
         assertEq(_sqrtPrice(), priceBefore, "the vpAMM price did not move");
-        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).ft))), 0, "and no fee accrued");
+        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).ft))), 0, "no FT fee accrued");
+        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).rt))), 0, "and no RT fee accrued");
     }
 
     /// @dev The reverse desk's whole fill is served while the fee is set, for the same reason
@@ -354,6 +373,8 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
 
         assertGt(usdOut, 0, "the hub paid");
         assertEq(_sqrtPrice(), priceBefore, "the vpAMM price did not move");
+        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).ft))), 0, "no FT fee accrued");
+        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).rt))), 0, "and no RT fee accrued");
     }
 
     /// @dev A reverse request past what the desk fills runs the rest through the vpAMM exit, which is refused
