@@ -149,7 +149,7 @@ COVERAGE_MIN ?= 95
 .PHONY: propose-rebind-proof-request bind-proof-request propose-retune-oracle-guard
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
-.PHONY: propose-step-adapter-cap propose-set-theta-min
+.PHONY: propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build safe-tx-hash
@@ -164,7 +164,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	propose-currency-admission propose-rebind-proof-request propose-retune-oracle-guard \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
-	propose-step-adapter-cap propose-set-theta-min
+	propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -553,6 +553,17 @@ propose-set-theta-min: check-rpc check-core
 	@test -n "$(THETA_MIN)" || { echo "error: set THETA_MIN (WAD, e.g. 100000000000000000 for 10%)"; exit 1; }
 	@$(FORGE) script script/propose/ProposeSetThetaMin.s.sol:ProposeSetThetaMin \
 		--sig "run(address,string,uint256)" $(CORE) $(CURRENCY_NAME) $(THETA_MIN) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Simulates the Curator setting a live currency's fee split to ALPHA_BPS (the vault's share of the fee, in bps,
+# 0 to 10000; the Guarantors get the rest) and writes the Safe batch, in the same shapes as propose-list-adapter.
+# CURRENCY_NAME is the name the currency was admitted under, upper case. An unknown or terminated currency, or a
+# value above 10000, fails the simulation. The proposal is a simulation and sends no transaction, so it has no
+# broadcast twin.
+propose-set-alpha-bps: check-rpc check-core
+	@test -n "$(ALPHA_BPS)" || { echo "error: set ALPHA_BPS (bps, e.g. 7000 for a 70% vault share)"; exit 1; }
+	@$(FORGE) script script/propose/ProposeSetAlphaBps.s.sol:ProposeSetAlphaBps \
+		--sig "run(address,string,uint256)" $(CORE) $(CURRENCY_NAME) $(ALPHA_BPS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).

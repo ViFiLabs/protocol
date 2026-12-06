@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
@@ -171,7 +172,7 @@ contract AlphaBpsTest is OtcDeskFixture {
     /// @notice A scheduled change is refused one second early and lands after the Curator delay, and the event
     /// names the old and the new value
     function test_setAlphaBps_runsBehindTheCuratorDelay() public {
-        bytes memory data = abi.encodeCall(IRent.setAlphaBps, (id, ALPHA_FIRST));
+        bytes memory data = Deploy.setAlphaBpsCall(meta, id, ALPHA_FIRST)[0].data;
         vm.prank(delayedCurator);
         governance.schedule(address(meta), data, 0);
         assertEq(meta.currency(id).alphaBps, ALPHA_BPS, "unchanged while queued");
@@ -191,7 +192,7 @@ contract AlphaBpsTest is OtcDeskFixture {
 
     /// @notice The Guardian cancels a queued change, and it can no longer run
     function test_setAlphaBps_theGuardianCancelsItWhileItWaits() public {
-        bytes memory data = abi.encodeCall(IRent.setAlphaBps, (id, ALPHA_FIRST));
+        bytes memory data = Deploy.setAlphaBpsCall(meta, id, ALPHA_FIRST)[0].data;
         vm.prank(delayedCurator);
         governance.schedule(address(meta), data, 0);
 

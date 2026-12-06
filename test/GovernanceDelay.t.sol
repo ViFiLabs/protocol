@@ -13,7 +13,6 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {IRent} from "src/interfaces/core/IRent.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
@@ -429,7 +428,7 @@ contract GovernanceDelayTest is ForkFixture {
     }
 
     function test_setAlphaBps_onlyTheCuratorCanScheduleIt() public {
-        bytes memory data = abi.encodeCall(IRent.setAlphaBps, (keccak256("NGN"), 5_000));
+        bytes memory data = Deploy.setAlphaBpsCall(meta, keccak256("NGN"), 5_000)[0].data;
         address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
@@ -444,7 +443,7 @@ contract GovernanceDelayTest is ForkFixture {
     /// currency it does not know: the queue got through and the core's own check was what stopped it
     function test_setAlphaBps_aScheduledCallReachesTheCoreAfterTheDelay() public {
         bytes32 id = keccak256("NGN");
-        bytes memory data = abi.encodeCall(IRent.setAlphaBps, (id, 5_000));
+        bytes memory data = Deploy.setAlphaBpsCall(meta, id, 5_000)[0].data;
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
 
@@ -461,7 +460,7 @@ contract GovernanceDelayTest is ForkFixture {
 
     /// @dev The Guardian cancels the scheduled change inside the Curator's delay, and it can no longer run
     function test_setAlphaBps_theGuardianVetoCancelsIt() public {
-        bytes memory data = abi.encodeCall(IRent.setAlphaBps, (keccak256("NGN"), 5_000));
+        bytes memory data = Deploy.setAlphaBpsCall(meta, keccak256("NGN"), 5_000)[0].data;
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
 

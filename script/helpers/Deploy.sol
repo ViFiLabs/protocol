@@ -27,6 +27,7 @@ import {
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -1194,6 +1195,20 @@ library Deploy {
         calls[0] = SafeBatch.Call({
             to: address(meta), value: 0, data: abi.encodeCall(ITerminator.setThetaMin, (id, thetaMin))
         });
+    }
+
+    /// @notice The Curator's change of one live currency's fee split, as one call for one Safe transaction.
+    /// @dev `alphaBps` is the vault's share of the fee in bps, at most 10_000, and the Guarantors' rent takes the
+    /// rest. The core refuses an unknown or terminated currency and a value above the cap, so the proposal
+    /// simulates the call first.
+    function setAlphaBpsCall(MetaVifi meta, bytes32 id, uint256 alphaBps)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] =
+            SafeBatch.Call({to: address(meta), value: 0, data: abi.encodeCall(IRent.setAlphaBps, (id, alphaBps))});
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
