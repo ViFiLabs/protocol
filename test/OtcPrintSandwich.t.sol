@@ -6,14 +6,15 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @notice A proof holder who fills the OTC desk on both sides of its own oracle print never profits, and the hub
-/// never pays. The attacker is the router: it buys, publishes a real signed print through `OracleZk.publishRate`,
-/// then sells everything it holds. The desk's fills read the core's street price and the mint-price cap, never the
-/// printed rate alone, so a print moves neither the street price nor the reverse fill price
-/// @dev Fork tests with the real core, gate, `OracleZk` and desk at `gamma` 20 bps and a funded hub. Each fixed case
-/// asserts the attacker's USDC change is at most zero and the hub's USDC does not fall. It does not assert the hub
-/// is unchanged: when the reverse door stays shut the fiat leaves through VARQ and the hub keeps what the forward
-/// leg booked
+/// @notice A proof holder who fills the OTC desk on both sides of its own oracle print never profits. The attacker
+/// is the router: it buys, publishes a real signed print through `OracleZk.publishRate`, then sells everything it
+/// holds. The desk's fills read the core's street price and the mint-price cap, never the printed rate alone, so a
+/// print moves neither the street price nor the reverse fill price
+/// @dev Fork tests with the real core, gate, `OracleZk` and desk at `gamma` 20 bps and a funded hub. Every case
+/// asserts the attacker's USDC change is at most zero. The fixed vectors also assert the hub's USDC does not fall,
+/// without asserting it is unchanged: when the reverse door stays shut the fiat leaves through VARQ and the hub keeps
+/// what the forward leg booked. The fuzz does not assert it, since a large fill can lower the hub's USDC with or
+/// without a print
 contract OtcPrintSandwichTest is OtcDeskFixture {
     /// @dev What one run of the scenario returns. Amounts are 6 dp USDC unless named otherwise
     struct Out {
@@ -102,8 +103,11 @@ contract OtcPrintSandwichTest is OtcDeskFixture {
             _printAndCommit(newRate);
         } else {
             _publish(newRate);
-            assertTrue(oracleGate.isPending(id), "a print published in the block is pending");
-            assertEq(oracleGate.rate(id), o.rateBefore, "a pending print prices nothing");
+            // a print that moves the rate waits for the activation delay; a zero-move print goes live at once
+            if (moveBps != 0) {
+                assertTrue(oracleGate.isPending(id), "a rate-moving print published in the block is pending");
+                assertEq(oracleGate.rate(id), o.rateBefore, "a pending print prices nothing");
+            }
         }
         o.rateAfter = oracleGate.rate(id);
         o.streetAfter = _street(id);
@@ -254,13 +258,7 @@ contract OtcPrintSandwichTest is OtcDeskFixture {
 
     /// @dev The print size, direction, fill size and door posts are fuzzed. Only the attacker's result is asserted:
     /// with a large fill the nav bound sends the rest through VARQ and the reverse door can buy that fiat back at the
-    /// street price, which lowers the hub's USDC with or without a print. Each run forks the real core, so the run
-    /// count is capped
-    /// forge-config: default.fuzz.runs = 256
-    /// forge-config: pr.fuzz.runs = 256
-    /// forge-config: ci.fuzz.runs = 256
-    /// forge-config: nightly.fuzz.runs = 256
-    /// forge-config: debug.fuzz.runs = 256
+    /// street price, which lowers the hub's USDC with or without a print
     function test_fuzz_publishRate_acrossDelay_neverProfits(
         uint256 moveBps,
         bool up,
