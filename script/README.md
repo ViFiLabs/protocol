@@ -707,7 +707,7 @@ which is why their hashes are recorded there.
 |---|---|---|---|
 | `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 3, 6, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
 | `config.toml` | `[governance.<chainId>.delays]` `curator`, `grant` | step 1 | the Curator execution delay and the delay before a new appointment takes effect |
-| `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window`, `pending_loss_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over; how long a loss above one raw USDC unit may stay unbooked before the raise closes currencies to book it (7 days, compiled range 1 to 30 days) |
+| `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window`, `pending_loss_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over; how long a loss above the claim gates' rounding allowance may stay unbooked before the raise closes currencies to book it (7 days, compiled range 1 to 30 days) |
 | `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
