@@ -32,7 +32,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 
 The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises.
 
-Every other action has no script yet: the Guardian's pause, cancel and termination co-sign, the Allocator's capital moves and OTC door prices, the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). For `resetAnchor`, follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md).
+Every other action has no script yet: the Guardian's pause, cancel and termination co-sign, the Allocator's capital moves and OTC door prices (see [Post the OTC desk's door prices](post-otc-door-prices.md) for the limits the setters enforce), the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). For `resetAnchor`, follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md).
 
 ## Step 1: Prepare the checkout
 
