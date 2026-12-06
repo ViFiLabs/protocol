@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
-import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
 import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
@@ -53,7 +52,7 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
     function _stampAndWait() internal {
         keeper.markYield();
         silentStart = vm.getBlockTimestamp();
-        vm.warp(silentStart + MAX_CURATOR_DELAY);
+        vm.warp(silentStart + FREEZE_FLOOR);
     }
 
     function _writeDownToZero() internal {
@@ -80,7 +79,7 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(venue)));
         door.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(DEPOSIT, 2_000, 21 days, MAX_CURATOR_DELAY, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(DEPOSIT, 2_000, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -146,7 +145,7 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         GasScriptedVenue other = new GasScriptedVenue(address(meta), Addresses.USDC);
         meta.listAdapter(
             address(other),
-            DataTypes.AdmissionParams(5_000e6, 2_000, 21 days, MAX_CURATOR_DELAY, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(5_000e6, 2_000, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         meta.deployIdle(address(other), 1_000e6);
         uint256 otherMarked = meta.aycMarked(address(other));
@@ -187,11 +186,11 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         uint256 start = vm.getBlockTimestamp();
         // The watermark is above zero too, so write down first at the window's end, then check the boundary on a
         // second venue state: the window check comes before the watermark check.
-        vm.warp(start + MAX_CURATOR_DELAY - 1);
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER_ERR, address(venue), start + MAX_CURATOR_DELAY));
+        vm.warp(start + FREEZE_FLOOR - 1);
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER_ERR, address(venue), start + FREEZE_FLOOR));
         door.forceDelistAdapter(address(venue));
 
-        vm.warp(start + MAX_CURATOR_DELAY);
+        vm.warp(start + FREEZE_FLOOR);
         _writeDownToZero();
         door.forceDelistAdapter(address(venue));
         assertEq(meta.adapterCount(), 0);

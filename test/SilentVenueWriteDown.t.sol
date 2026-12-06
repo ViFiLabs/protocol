@@ -53,6 +53,8 @@ abstract contract SilentVenueWriteDownBase is ForkFixture {
     bytes4 internal constant FREEZE_NOT_OVER = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
     // How long before its freeze window ends a write-down is admitted.
     uint256 internal constant WRITE_DOWN_LEAD = 1 days;
+    // The shortest freeze window a listing admits: the Curator's longest delay plus the lead.
+    uint256 internal constant FREEZE_FLOOR = 4 days;
     bytes4 internal constant GAS_BELOW_FLOOR = bytes4(keccak256("AYC__GasBelowFloor(uint256,uint256)"));
 
     MetaVifiHarness internal meta;
@@ -90,7 +92,7 @@ abstract contract SilentVenueWriteDownBase is ForkFixture {
         meta.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
-                type(uint256).max, MAX_GAIN_BPS, 21 days, MAX_CURATOR_DELAY, TEST_READ_GAS, TEST_WRITE_GAS
+                type(uint256).max, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
     }
@@ -202,7 +204,7 @@ abstract contract SilentVenueWriteDownBase is ForkFixture {
         venue.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Revert, 0);
         keeper.markYield();
         silentStart = vm.getBlockTimestamp();
-        vm.warp(silentStart + MAX_CURATOR_DELAY);
+        vm.warp(silentStart + FREEZE_FLOOR);
     }
 
     function _writeDownBy(uint256 loss) internal {
@@ -408,9 +410,9 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
     /*              The Curator's delay and the veto              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A Curator at the compiled maximum delay: scheduled when the silence is stamped, the write-down lands
-    /// at the end of the freeze window and not before
-    function test_delayedCurator_schedulesAtTheSilenceAndLandsAtTheEndOfTheWindow() public {
+    /// @dev A Curator at the compiled maximum delay on a venue listed at the shortest window: scheduled when the
+    /// silence is stamped, the write-down lands when it is admitted, a lead before the window ends, and not before
+    function test_delayedCurator_schedulesAtTheSilenceAndLandsWhenItIsAdmitted() public {
         _fillFloat(GENESIS_FLOAT);
         idA = _createCurrency("NGN", PROVISION);
         meta.deployIdle(address(venue), deployableIdleOf(meta));
@@ -430,6 +432,7 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         governance.execute(address(keeper), data);
 
         vm.warp(start + MAX_CURATOR_DELAY);
+        assertEq(vm.getBlockTimestamp(), start + FREEZE_FLOOR - WRITE_DOWN_LEAD, "the delay ends when it is admitted");
         uint256 marked = meta.aycMarked(address(venue));
         vm.prank(curator);
         governance.execute(address(keeper), data);
@@ -457,9 +460,7 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         vm.warp(start + delay);
 
         vm.prank(curator);
-        vm.expectRevert(
-            abi.encodeWithSelector(FREEZE_NOT_OVER, address(venue), start + MAX_CURATOR_DELAY - WRITE_DOWN_LEAD)
-        );
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_NOT_OVER, address(venue), start + FREEZE_FLOOR - WRITE_DOWN_LEAD));
         governance.execute(address(keeper), data);
     }
 

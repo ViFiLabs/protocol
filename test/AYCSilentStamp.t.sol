@@ -37,13 +37,19 @@ abstract contract AYCSilentStampBase is Test {
     MetaVifi internal core;
     VifiUSDC internal vault;
     VifiKeeper internal keeper;
+    VifiGovernance internal governance;
     FaultyAYCAdapter internal venue;
     address internal lp = makeAddr("lp");
+
+    /// @dev The freeze window the suite's venue is listed with
+    function _freezeWindow() internal view virtual returns (uint256) {
+        return FREEZE_WINDOW;
+    }
 
     function setUp() public {
         vm.warp(START);
         usdc = new MockUSDC();
-        VifiGovernance governance = new VifiGovernance(
+        governance = new VifiGovernance(
             VifiGovernance.Appointment({
                 admin: address(this),
                 owner: address(this),
@@ -90,7 +96,7 @@ abstract contract AYCSilentStampBase is Test {
         venue = new FaultyAYCAdapter(address(core), address(usdc));
         core.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(IN_VENUE, 2_000, MAX_PRICE_AGE, FREEZE_WINDOW, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(IN_VENUE, 2_000, MAX_PRICE_AGE, _freezeWindow(), TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 }

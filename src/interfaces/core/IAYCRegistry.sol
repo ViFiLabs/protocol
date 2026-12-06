@@ -7,10 +7,15 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 uint256 constant AYC_KEEP_EXPOSURE_CAP = type(uint256).max;
 // The value of a gas cap in stepAdapterCap that leaves that gas cap as it is.
 uint256 constant AYC_KEEP_GAS_CAP = 0;
-// The longest execution delay a Curator grant may carry. A venue's freeze window is at least this long, and a
-// write-down is admitted one day before the window ends, so a Curator can schedule a write-down to become valid
-// when it is admitted whenever the window is a day longer than the delay.
+// The longest execution delay a Curator grant may carry.
 uint32 constant MAX_CURATOR_DELAY = 3 days;
+// A write-down is admitted this long before a venue's freeze window ends, while the price doors stay shut until
+// it ends. An operation scheduled to become valid when the write-down is admitted stays executable for the
+// Curator's one-day execution window, that is until the doors reopen.
+uint256 constant WRITE_DOWN_LEAD = 1 days;
+// The shortest freeze window a listing admits, and the lowest pause ceiling the core deploys with. A write-down
+// scheduled when the silence is stamped is valid when it is admitted, at any Curator delay the grant allows.
+uint256 constant MIN_FREEZE_WINDOW = MAX_CURATOR_DELAY + WRITE_DOWN_LEAD;
 
 /// @notice Interface for the core's registry of AYC venues
 interface IAYCRegistry {
@@ -117,7 +122,7 @@ interface IAYCRegistry {
     /// that delistAdapter retired with a basis left in it is never listed again
     /// @param venue The venue's adapter
     /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
-    /// seconds (1 day to 30 days), freeze window, in seconds (3 days to the pause maximum), read gas cap
+    /// seconds (1 day to 30 days), freeze window, in seconds (4 days to the pause maximum), read gas cap
     /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 

@@ -289,7 +289,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
 
     /// @dev Every grant passes here: the constructor's, a new member's, and a re-grant of a member, which
     /// OpenZeppelin applies at once. A Curator delay above MAX_CURATOR_DELAY reverts, so a venue's freeze window,
-    /// at least that long, leaves room to schedule a write-down for the day it is admitted.
+    /// at least a day longer, leaves room to schedule a write-down for the day it is admitted.
     function _grantRole(uint64 roleId, address account, uint32 grantDelay, uint32 executionDelay)
         internal
         override

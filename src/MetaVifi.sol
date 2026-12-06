@@ -42,7 +42,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
-import {IAYCRegistry, MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
+import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
 import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
@@ -490,9 +490,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
-        // A venue's freeze window is at most the pause ceiling and at least the Curator delay cap, so a lower
+        // A venue's freeze window is at most the pause ceiling and at least MIN_FREEZE_WINDOW, so a lower
         // ceiling would refuse every listing.
-        if (pauseMax_ < MAX_CURATOR_DELAY) revert Errors.AYC__PauseMaxBelowCuratorDelay(pauseMax_, MAX_CURATOR_DELAY);
+        if (pauseMax_ < MIN_FREEZE_WINDOW) revert Errors.AYC__PauseMaxBelowCuratorDelay(pauseMax_, MIN_FREEZE_WINDOW);
         if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);

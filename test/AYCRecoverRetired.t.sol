@@ -2,7 +2,6 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {SilentVenueWriteDownBase, IKeeperWriteDown} from "test/SilentVenueWriteDown.t.sol";
 import {IForceDelistDoor} from "test/AYCForceDelist.t.sol";
@@ -37,7 +36,7 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
         meta.deployIdle(address(venue), DEPOSIT);
         venue.scriptReads(GasScriptedVenue.Mode.Revert, 0);
         keeper.markYield();
-        vm.warp(vm.getBlockTimestamp() + MAX_CURATOR_DELAY);
+        vm.warp(vm.getBlockTimestamp() + FREEZE_FLOOR);
         IKeeperWriteDown(address(keeper)).writeDown(address(venue), 0, EVIDENCE);
         owed = IKeeperWriteDown(address(meta)).writtenDown(address(venue));
         delistDoor.forceDelistAdapter(address(venue));

@@ -19,7 +19,8 @@ import {
     AYC_KEEP_EXPOSURE_CAP,
     AYC_KEEP_GAS_CAP,
     IAYCRegistry,
-    MAX_CURATOR_DELAY
+    MIN_FREEZE_WINDOW,
+    WRITE_DOWN_LEAD
 } from "src/interfaces/core/IAYCRegistry.sol";
 import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 
@@ -138,12 +139,6 @@ library AycLib {
         mapping(address venue => uint256 amount) writtenOff; // What a retired venue still owes back at its recovery.
     }
 
-    // A write-down is admitted this long before a venue's freeze window ends, while the price doors stay shut until
-    // it ends. An operation scheduled to become valid when the write-down is admitted stays executable for the
-    // Curator's one-day execution window, that is until the doors reopen. The window is at least three days, so a
-    // venue stays frozen at least two days before a write-down can land.
-    uint256 internal constant WRITE_DOWN_LEAD = 1 days;
-
     // The calls a recovery makes: a valuation, a redemption, a principal read and a sweep, each at the compiled
     // maximum of its cap, since a retired venue's row and its caps are gone.
     uint256 internal constant AYC_RECOVERY_BUDGET =
@@ -179,8 +174,8 @@ library AycLib {
             Errors.AYC__MaxAgeOutOfRange(params.maxAge)
         );
         require(
-            params.freezeWindow >= MAX_CURATOR_DELAY,
-            Errors.AYC__FreezeWindowBelowCuratorDelay(params.freezeWindow, MAX_CURATOR_DELAY)
+            params.freezeWindow >= MIN_FREEZE_WINDOW,
+            Errors.AYC__FreezeWindowBelowCuratorDelay(params.freezeWindow, MIN_FREEZE_WINDOW)
         );
         require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
         _requireGasCaps(params.readGas, params.writeGas);

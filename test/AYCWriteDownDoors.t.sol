@@ -39,13 +39,13 @@ contract AYCWriteDownDoorsTest is AYCSilentStampBase {
         core.deployIdle(address(venue), IN_VENUE);
         (, eligible,,,,) = vault.epochAt(1);
 
-        uint256 stamp = eligible - FREEZE_WINDOW + WRITE_DOWN_LEAD / 2;
+        uint256 stamp = eligible - _freezeWindow() + WRITE_DOWN_LEAD / 2;
         assertGt(stamp, vm.getBlockTimestamp(), "setup: the silence starts after the request");
         vm.warp(stamp);
         venue.setUnreadable(true);
         keeper.markYield();
-        opensAt = stamp + FREEZE_WINDOW - WRITE_DOWN_LEAD;
-        endsAt = stamp + FREEZE_WINDOW;
+        opensAt = stamp + _freezeWindow() - WRITE_DOWN_LEAD;
+        endsAt = stamp + _freezeWindow();
         assertLt(opensAt, eligible, "setup: the epoch falls due after the write-down is admitted");
         assertLt(eligible, endsAt, "setup: and before the window ends");
     }
@@ -129,5 +129,50 @@ contract AYCWriteDownDoorsTest is AYCSilentStampBase {
         vault.fulfillEpoch();
         (,,, uint256 price,,) = vault.epochAt(1);
         assertGt(price, 0, "the epoch is priced on the venue's written-down value");
+    }
+}
+
+/// @notice The same suite on a venue listed at the shortest freeze window, 4 days: the Curator's longest delay, 3
+/// days, plus the write-down lead. An operation scheduled in the block that stamps the silence is valid when the
+/// write-down is admitted, whatever delay the Curator carries
+contract AYCWriteDownAtTheFloorTest is AYCWriteDownDoorsTest {
+    uint32 internal constant LONGEST_CURATOR_DELAY = 3 days;
+    bytes4 internal constant NOT_READY = bytes4(keccak256("AccessManagerNotReady(bytes32)"));
+
+    function _freezeWindow() internal pure override returns (uint256) {
+        return 4 days;
+    }
+
+    /// @dev A Curator at the longest delay schedules the write-down in the block that stamps the silence. It is not
+    /// ready one second before it is admitted, executes at the first second, which is a lead before the window
+    /// ends, and the three price doors stay shut at the lowered watermark until the window ends
+    function test_writeDown_scheduledAtTheStampLandsWhenItIsAdmittedWhileTheDoorsStayShut() public {
+        address curator = makeAddr("delayedCurator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, LONGEST_CURATOR_DELAY);
+        _silenceAroundTheEpoch();
+        uint256 w = IN_VENUE / 2;
+
+        bytes memory data = abi.encodeCall(IWriteDownKeeperDoor.writeDown, (address(venue), w, EVIDENCE));
+        vm.prank(curator);
+        governance.schedule(address(keeper), data, 0);
+        assertEq(vm.getBlockTimestamp() + LONGEST_CURATOR_DELAY, opensAt, "the delay ends when it is admitted");
+
+        bytes32 operation = governance.hashOperation(curator, address(keeper), data);
+        vm.warp(opensAt - 1);
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(NOT_READY, operation));
+        governance.execute(address(keeper), data);
+
+        vm.warp(opensAt);
+        vm.prank(curator);
+        governance.execute(address(keeper), data);
+        assertEq(core.aycMarked(address(venue)), w, "the scheduled write-down landed when it was admitted");
+
+        vm.warp(eligible);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, w));
+        vault.fulfillEpoch();
+        vm.warp(endsAt - 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, w));
+        vault.fulfillEpoch();
     }
 }

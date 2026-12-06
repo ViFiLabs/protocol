@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
-import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
+import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -39,6 +39,8 @@ abstract contract AYCMarkPathBase is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216;
     // The 21,000 a transaction costs and the calldata of the largest call here, at most 16 gas a byte
     uint256 internal constant TX_EXTRA = 21_000 + 400 * 16;
+    // The shortest freeze window a listing admits: the Curator longest delay plus the write-down lead.
+    uint256 internal constant FREEZE_FLOOR = 4 days;
     uint256 internal constant FLOAT = 400_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -121,7 +123,7 @@ abstract contract AYCMarkPathBase is ForkFixture {
             _listAboveTheRamp(
                 meta,
                 address(v),
-                DataTypes.AdmissionParams(EACH, 2_000, 21 days, MAX_CURATOR_DELAY, _readCap(i), _writeCap(i))
+                DataTypes.AdmissionParams(EACH, 2_000, 21 days, FREEZE_FLOOR, _readCap(i), _writeCap(i))
             );
             meta.deployIdle(address(v), EACH);
             venues.push(v);
@@ -162,7 +164,7 @@ abstract contract AYCMarkPathBase is ForkFixture {
             venues[i].script(IBaseAYCAdapter.principal.selector, GasScriptedVenue.Mode.Spend, cap - 20_000);
         }
         keeper.markYield();
-        vm.warp(block.timestamp + MAX_CURATOR_DELAY);
+        vm.warp(block.timestamp + FREEZE_FLOOR);
     }
 
     /// @dev The call through `frames` relay contracts in front of target, started with gas g

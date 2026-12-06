@@ -130,25 +130,26 @@ contract AycLibTest is Test {
         assertEq(core.admissionParams(address(second)).maxAge, 30 days);
     }
 
-    /// @dev The freeze window runs from the Curator's longest delay to the pause maximum, both ends inclusive
+    /// @dev The freeze window runs from the Curator's longest delay plus the write-down lead (4 days) to the pause
+    /// maximum, both ends inclusive
     function test_listAdapter_refusesAFreezeWindowOutsideItsRange() public {
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 0, 3 days));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 0, 4 days));
         core.listAdapter(address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS));
-        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 3 days - 1, 3 days));
+        vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_CURATOR_DELAY, 4 days - 1, 4 days));
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 3 days - 1, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 4 days - 1, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
         core.listAdapter(
             address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days + 1, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 3 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first), DataTypes.AdmissionParams(CAP, 500, 21 days, 4 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.listAdapter(
             address(second), DataTypes.AdmissionParams(CAP, 500, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        assertEq(core.admissionParams(address(first)).freezeWindow, 3 days);
+        assertEq(core.admissionParams(address(first)).freezeWindow, 4 days);
         assertEq(core.admissionParams(address(second)).freezeWindow, 7 days);
     }
 

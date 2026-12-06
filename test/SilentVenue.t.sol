@@ -33,7 +33,8 @@ contract SilentVenueTest is AycFixture {
     uint256 internal constant VENUE_DEPOSIT = 10_000e6;
     // The shortest freeze window a listing admits. The error is written as a signature, so that the suite
     // compiles against the code before it.
-    uint256 internal constant FREEZE_FLOOR = 3 days;
+    // The Curator's longest delay (3 days) plus the write-down lead (1 day).
+    uint256 internal constant FREEZE_FLOOR = 4 days;
     bytes4 internal constant FREEZE_WINDOW_BELOW_CURATOR_DELAY =
         bytes4(keccak256("AYC__FreezeWindowBelowCuratorDelay(uint256,uint256)"));
     uint256 internal constant RESERVE = 5_000e6;
@@ -396,8 +397,8 @@ contract SilentVenueTest is AycFixture {
         assertEq(aycFrozenHeldOf(meta), held);
     }
 
-    /// @dev A freeze shorter than the Curator's longest delay would reopen the price doors at a silent venue's
-    /// watermark before a write-down scheduled at the start of the silence can land.
+    /// @dev A freeze shorter than the Curator's longest delay plus the write-down lead would reopen the price
+    /// doors at a silent venue's watermark before a write-down scheduled at the start of the silence can land
     function test_listAdapter_refusesAFreezeWindowBelowTheCuratorCeiling() public {
         meta.delistAdapter(address(adapter));
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(meta), Addresses.USDC);

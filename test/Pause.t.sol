@@ -9,7 +9,6 @@ import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
-import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
@@ -48,7 +47,9 @@ contract PauseTest is ForkFixture {
     /// @dev The configured ceiling this suite's core is built with, inside the compiled 7-day
     /// one. Deliberately shorter than the compiled max so the two bounds are distinguishable:
     /// a test that refused at 7 days could not tell which of them fired.
-    uint256 internal constant SUITE_PAUSE_MAX = 3 days;
+    // The lowest ceiling the core deploys with: the Curator's longest delay (3 days) plus the write-down lead.
+    uint256 internal constant PAUSE_MAX_FLOOR = 4 days;
+    uint256 internal constant SUITE_PAUSE_MAX = PAUSE_MAX_FLOOR;
     // The error is written as a signature, so that the suite compiles against the code before it.
     bytes4 internal constant PAUSE_MAX_BELOW_CURATOR_DELAY =
         bytes4(keccak256("AYC__PauseMaxBelowCuratorDelay(uint256,uint256)"));
@@ -627,12 +628,12 @@ contract PauseTest is ForkFixture {
         );
     }
 
-    /// @dev A venue's freeze window is at least the Curator delay cap and at most `pause_max`, so a lower
-    /// ceiling would refuse every listing for good. A ceiling equal to the cap deploys
-    function test_constructor_refusesAPauseMaxBelowTheCuratorDelayCap() public {
+    /// @dev A venue's freeze window is at least the Curator delay cap plus the write-down lead and at most
+    /// `pause_max`, so a lower ceiling would refuse every listing for good. A ceiling equal to the floor deploys
+    function test_constructor_refusesAPauseMaxBelowTheShortestFreezeWindow() public {
         address gov = address(_deployGovernance(address(this)));
-        uint256 tooShort = MAX_CURATOR_DELAY - 1;
-        vm.expectRevert(abi.encodeWithSelector(PAUSE_MAX_BELOW_CURATOR_DELAY, tooShort, MAX_CURATOR_DELAY));
+        uint256 tooShort = PAUSE_MAX_FLOOR - 1;
+        vm.expectRevert(abi.encodeWithSelector(PAUSE_MAX_BELOW_CURATOR_DELAY, tooShort, PAUSE_MAX_FLOOR));
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
@@ -649,7 +650,7 @@ contract PauseTest is ForkFixture {
             Addresses.POOL_MANAGER,
             RR_MAX,
             gov,
-            MAX_CURATOR_DELAY,
+            PAUSE_MAX_FLOOR,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
             _terminationParams(),
