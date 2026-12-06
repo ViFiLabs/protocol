@@ -7,6 +7,7 @@ import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
+import {AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -176,8 +177,11 @@ contract AYCSecondVenueForkTest is ForkFixture {
         vm.prank(lp);
         vault.redeem(shares, lp, lp);
 
-        // The venue's own rounding may leave a few raw units unpaid
-        assertApproxEqAbs(IERC20(Addresses.USDC).balanceOf(lp) - before, owed, 10, "the claim is paid");
+        // The last claim is paid less the venue's own rounding, never more: one raw unit short was measured, and
+        // the adapters bound a pull's loss at AYC_WITHDRAW_FRICTION_MAX
+        uint256 received = IERC20(Addresses.USDC).balanceOf(lp) - before;
+        assertLe(received, owed, "never more than owed");
+        assertGe(received + AYC_WITHDRAW_FRICTION_MAX, owed, "the claim is paid to within the venue rounding");
         assertLt(prime.valuationInUSDC(), primeBefore, "Prime paid");
         assertLt(susds.valuationInUSDC(), susdsBefore, "and so did sUSDS");
         (, address[] memory unreadable,) = core.aycStatus();
