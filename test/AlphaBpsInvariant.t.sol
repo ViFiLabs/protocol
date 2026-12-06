@@ -7,6 +7,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
@@ -159,7 +160,9 @@ contract AlphaBpsHandler is Test {
     /// @dev A forward desk fill, then the doors shut again
     function forward(uint256 seed) external {
         _nextBlock();
-        i_core.setOtcPrices(i_id, _street() / 2, 0);
+        // Raw post: the campaign tests the fee split on a desk fill, not the setter, and the fixture's default
+        // floor and hub are past the caps the setter holds a posted door to
+        OtcRawPost.post(address(i_core), i_id, _street() / 2, 0);
         uint256 usd = bound(seed, 1e6, MAX_FILL);
         Books memory pre = _books();
         i_router.expansion(i_id, usd, address(i_router));
@@ -175,7 +178,8 @@ contract AlphaBpsHandler is Test {
         uint256 held = _fiat();
         if (held < 2 * MIN_FIAT) return;
         _nextBlock();
-        i_core.setOtcPrices(i_id, 0, _street() / 2);
+        // Raw post, for the same reason as the forward door's
+        OtcRawPost.post(address(i_core), i_id, 0, _street() / 2);
         uint256 fiatIn = bound(seed, MIN_FIAT, held / 2);
         Books memory pre = _books();
         uint256 usdcOut = i_router.contraction(i_id, fiatIn, address(i_router));
