@@ -59,7 +59,7 @@ A listing refuses a window below 4 days, so this case arises only when a schedul
 
 ## Step 4: If the venue answers again
 
-A trusted mark books a recovery back to the live currencies' headroom, up to the written-down amount, and lowers that amount. A payout that pulls from the venue above its lowered watermark does the same: the gain it carries to the pending gain lowers the amount too. The read of `writtenDown(venue)` shows what is outstanding. The amount is every loss the books took on the venue: a write-down's fall, the part of a mark's loss that the Vault's claim absorbed, and the part of the watermark a raise took off. A loss that unrecognized gain absorbed at a mark is not in it, because nobody paid it.
+A trusted mark books a recovery back to the live currencies' headroom, up to the written-down amount, and lowers that amount. A payout that pulls from the venue above its lowered watermark does the same: the gain it carries to the pending gain lowers the amount too. The read of `writtenDown(venue)` shows what is outstanding. The amount is every loss the books took on the venue: a write-down's fall, the part of a mark's loss that the vault's claim absorbed, and the part of the watermark a raise took off. A loss that unrecognized gain absorbed at a mark is not in it, because nobody paid it.
 
 ## Step 5: A second silence with no freeze (a stale stamp)
 

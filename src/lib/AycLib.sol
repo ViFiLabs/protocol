@@ -571,7 +571,7 @@ library AycLib {
         if (pull > consumed && pull - consumed > AYC_WITHDRAW_FRICTION_MAX) gain += pull - consumed;
         if (gain == 0) return;
         registry.pendingGain += gain;
-        // The gain books back what a Curator write-down took out, so the written-down amount falls by it as a
+        // The gain books back loss the books took on the venue, so the written-down amount falls by it as a
         // mark's booking lowers it.
         mapping(address => uint256) storage owed = aycStore().writtenDown;
         owed[venue] -= Math.min(owed[venue], gain);
@@ -711,7 +711,7 @@ library AycLib {
             if (loss == 0) continue;
             uint256 reduction = Math.min(Math.mulDiv(assigned, loss, totalLoss, Math.Rounding.Ceil), remaining);
             marked[venue] -= reduction;
-            // The raise took this from the positions and the holders, so the venue owes it back.
+            // The raise took this from the positions, the Guarantors' rent and the holders' claims, so the venue owes it back.
             aycStore().writtenDown[venue] += reduction;
             remaining -= reduction;
         }

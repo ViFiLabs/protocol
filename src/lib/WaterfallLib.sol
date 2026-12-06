@@ -243,8 +243,8 @@ library WaterfallLib {
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
         y = _creditGain(currencies, currencyIds, gain);
         aycMarked[ctx.venue] = ctx.marked + y; // not live: the floored remainder stays unrecognized
-        // What books back first spends the venue's written-down amount, so the amount is what a Curator
-        // write-down took out and the venue has not yet paid back.
+        // What books back first spends the venue's written-down amount, so the amount is the loss the books took
+        // on the venue, by a write-down, a mark or a raise, that the venue has not yet paid back.
         mapping(address => uint256) storage owed = AycLib.aycStore().writtenDown;
         uint256 outstanding = owed[ctx.venue];
         if (outstanding != 0) owed[ctx.venue] = outstanding - Math.min(outstanding, y);

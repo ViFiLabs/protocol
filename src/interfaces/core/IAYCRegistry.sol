@@ -191,8 +191,8 @@ interface IAYCRegistry {
     /// @notice Removes a silent venue whose watermark is zero, with no call to the venue
     /// @dev Governance only, through the Curator. Reads the core's own storage and nothing else, so a venue that
     /// reverts, burns its gas or has no code cannot block its removal. Reverts unless the venue is listed, a mark
-    /// has seen it silent, its freeze window has ended since, and its watermark is zero. A write-down, or a mark
-    /// that booked the venue's whole value as a loss, takes it there. The watermark is zero, so no value the core
+    /// has seen it silent, its freeze window has ended since, and its watermark is zero. A write-down, a mark that
+    /// booked the venue's whole value as a loss, or a raise, takes it there. The watermark is zero, so no value the core
     /// still counts is left behind.
     /// The venue's row, its silence stamp and its written-down amount are cleared and the amount is kept as the
     /// venue's written-off amount. The adapter can never be listed again, so a replacement venue comes in as a
@@ -205,8 +205,8 @@ interface IAYCRegistry {
     /// @dev Governance only, through the Curator, so it waits the Curator delay and the Guardian can cancel it. This
     /// is the only way back for a retired venue, and it never goes through listAdapter. It reads the adapter's
     /// value, redeems it to the core, and then sweeps what is left once the adapter's principal is zero. What the
-    /// core received is idle USDC. Of it, at most the venue's written-off amount is claimed: what the LPs paid for
-    /// the venue's loss and no gain has booked back, never more. The claim joins the
+    /// core received is idle USDC. Of it, at most the venue's written-off amount is claimed: the loss the books
+    /// took on the venue that no gain has booked back. The claim joins the
     /// pending gain and books at the next mark, against the slack that mark finds, as a gain paid out by a venue
     /// does, so nothing is credited by this call. The written-off amount falls by the whole claim. A second call,
     /// or value sent to the adapter since, claims nothing more once the written-off amount is spent, and the USDC it
@@ -237,7 +237,7 @@ interface IAYCRegistry {
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
 
     /// @notice Returns how much of the loss the books took on a venue a later gain has not yet booked back
-    /// @dev A write-down, a mark whose loss the Vault's claim absorbed, and a raise that lowers the venue's
+    /// @dev A write-down, a mark whose loss the vault's claim absorbed, and a raise that lowers the venue's
     /// watermark each add to it. A loss that unrecognized gain absorbed adds nothing. A mark that reads the venue
     /// trusted and books a gain for it lowers this amount by what it booked, so a recovery books back at once. A
     /// venue that leaves the registry takes it along as its written-off amount
