@@ -573,7 +573,12 @@ library AycLib {
         uint256 paidFromValue = Math.min(consumed, pull);
         uint256 gain = paidFromValue > prior ? paidFromValue - prior : 0;
         if (pull > consumed && pull - consumed > AYC_WITHDRAW_FRICTION_MAX) gain += pull - consumed;
-        if (gain != 0) registry.pendingGain += gain;
+        if (gain == 0) return;
+        registry.pendingGain += gain;
+        // The gain books back what a Curator write-down took out, so the written-down amount falls by it as a
+        // mark's booking lowers it.
+        mapping(address => uint256) storage owed = aycStore().writtenDown;
+        owed[venue] -= Math.min(owed[venue], gain);
     }
 
     /// @dev Warns while a trusted venue's price age is at least 70% of maxAge. The caller passes
