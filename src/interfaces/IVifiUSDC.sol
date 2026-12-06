@@ -99,7 +99,7 @@ interface IVifiUSDC {
     /// @dev Curator only, under the Curator's execution delay. Applies from the next epoch to open; the open
     /// epoch keeps its deadlines. Each value must lie within 1 to 30 days, and the cooldown cannot exceed the
     /// epoch length. The Curator must also keep the cooldown longer than the slowest admitted AYC venue takes
-    /// to pay out, which the vault cannot check
+    /// to pay out, which the vault cannot check. Reverts while the protocol is paused
     /// @param cooldown Seconds from an epoch's cutoff to its earliest fulfilment
     /// @param epochLength Seconds between cutoffs
     function setEpochTiming(uint64 cooldown, uint64 epochLength) external;

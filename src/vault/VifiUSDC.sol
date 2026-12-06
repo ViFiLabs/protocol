@@ -115,6 +115,7 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyGovernance nonReentrant {
+        _requireNotPaused();
         _checkEpochTiming(_cooldown, _epochLength);
         // Roll first, so the open epoch keeps the deadlines it opened with and the new timing applies
         // from the next one. A retiming must never move a cutoff a requester already relied on.
