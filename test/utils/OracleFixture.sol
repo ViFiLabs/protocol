@@ -124,6 +124,13 @@ abstract contract OracleFixture is Test {
         gate.poke(currencyId);
     }
 
+    /// @dev The Guardian's approval of the range, then the Curator's reset. Under the plain AccessManager
+    /// this contract holds every role, so one caller does both.
+    function approveAndReset(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) internal {
+        gate.approveAnchorReset(currencyId, minPrint, maxPrint);
+        gate.resetAnchor(currencyId, minPrint, maxPrint);
+    }
+
     /// @dev Publishes a print and, if the gate accepted it, makes it the stored live rate.
     function publishLive(bytes32 currencyId, uint256 rate, uint64 timestamp) internal returns (bool accepted) {
         accepted = publish(currencyId, rate, timestamp);

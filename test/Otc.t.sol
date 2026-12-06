@@ -298,6 +298,7 @@ contract OtcTest is OtcDeskFixture {
         assertLt(meta.currency(id).zF, zFBefore, "control: with nothing pending the desk fills");
         vm.revertToState(snapshot);
 
+        oracleGate.approveAnchorReset(id, step, step);
         oracleGate.resetAnchor(id, step, step);
         assertTrue(oracleGate.isPending(id), "the reset is pending");
         _assertForwardFallsThrough();

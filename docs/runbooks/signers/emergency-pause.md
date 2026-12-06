@@ -60,7 +60,7 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | The Allocator's depth moves (`addDepth`, `removeDepth`) | **runs, until a queued vault redemption epoch is eligible; then they revert (`Core__DepthDuringEligibleEpoch`) until the pause has ended and someone has called `fulfillEpoch` on the vault to strike it** | runs |
 | Yield and loss marking (`markYield`, `realizeForLoss`), `convertExcessHeadroom`, the Guardian's co-sign and the Curator's `declareTermination` | **runs** | runs |
 | The Curator's doors for a silent yield venue (`writeDown`, `forceDelistAdapter`, `recoverRetiredVenue`) | **runs** | runs |
-| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, venue listing, capping and delisting) | **runs** | runs |
+| Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setAlphaBps`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
 A pause does not stop the pending-loss window. While a loss stays pending, the window (`pendingLossWindow()`, 7 days from `pendingLossSince()`) runs on through a pause, and past it the next `markYield` or `realizeForLoss` closes currencies in registry order until the loss is booked, as the table row for marking says.

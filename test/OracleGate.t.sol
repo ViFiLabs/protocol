@@ -572,6 +572,7 @@ contract OracleGateTest is OracleFixture {
                 abi.encodeCall(IOracleZk.latestPrint, (id)),
                 abi.encode(refused[i], uint64(vm.getBlockTimestamp()))
             );
+            gate.approveAnchorReset(id, 0, type(uint256).max);
             vm.expectRevert(abi.encodeWithSelector(RESET_OUTSIDE_SELECTOR, refused[i]));
             gate.resetAnchor(id, 0, type(uint256).max);
         }
@@ -589,7 +590,7 @@ contract OracleGateTest is OracleFixture {
             abi.encodeCall(IOracleZk.latestPrint, (hiId)),
             abi.encode(ceiling - 1, uint64(vm.getBlockTimestamp()))
         );
-        gate.resetAnchor(hiId, 0, type(uint256).max);
+        approveAndReset(hiId, 0, type(uint256).max);
         assertEq(gate.currencyState(hiId).pendingRate, ceiling - 1, "one wei below the ceiling is adopted");
     }
 
@@ -604,7 +605,7 @@ contract OracleGateTest is OracleFixture {
             abi.encodeCall(IOracleZk.latestPrint, (id)),
             abi.encode(3e18, uint64(vm.getBlockTimestamp()))
         );
-        gate.resetAnchor(id, 0, type(uint256).max);
+        approveAndReset(id, 0, type(uint256).max);
         assertTrue(gate.isPending(id), "a reset is pending");
         vm.warp(vm.getBlockTimestamp() + 10);
         vm.mockCall(
@@ -1066,6 +1067,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(gate.rate(CCY), genesisRate, "the finding: the gate keeps the pre-step rate");
         assertTrue(gate.isStale(CCY), "and the currency is stale");
 
+        gate.approveAnchorReset(CCY, at(16_000), at(17_000));
         vm.expectEmit(true, false, false, true, address(gate));
         emit IOracleGate.AnchorReset(CCY, newLevel, last);
         gate.resetAnchor(CCY, at(16_000), at(17_000));
@@ -1106,6 +1108,7 @@ contract OracleGateTest is OracleFixture {
         vm.warp(t);
         assertFalse(publish(CCY, edge, t), "the edge print is refused by the spent budget");
         assertEq(_state().pendingRate, 0);
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintInBand.selector, edge, live));
         gate.resetAnchor(CCY, 0, type(uint256).max);
 
@@ -1125,6 +1128,7 @@ contract OracleGateTest is OracleFixture {
         // 9.2% above the served rate, and 19% above the stored live rate.
         uint256 printRate = at(11_900);
         vm.mockCall(address(oracle), abi.encodeCall(IOracleZk.latestPrint, (CCY)), abi.encode(printRate, t + delay));
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintInBand.selector, printRate, at(10_900)));
         gate.resetAnchor(CCY, 0, type(uint256).max);
     }
@@ -1132,20 +1136,23 @@ contract OracleGateTest is OracleFixture {
     function test_resetAnchor_refusesAPrintOutsideTheApprovedRange() public {
         uint256 step = at(13_000);
         _storeAStep(step);
+        gate.approveAnchorReset(CCY, step + 1, at(14_000));
         vm.expectRevert(
             abi.encodeWithSelector(Errors.OracleGate__ResetPrintOutOfRange.selector, step, step + 1, at(14_000))
         );
         gate.resetAnchor(CCY, step + 1, at(14_000));
+        gate.approveAnchorReset(CCY, at(12_000), step - 1);
         vm.expectRevert(
             abi.encodeWithSelector(Errors.OracleGate__ResetPrintOutOfRange.selector, step, at(12_000), step - 1)
         );
         gate.resetAnchor(CCY, at(12_000), step - 1);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         assertEq(_state().pendingRate, step, "both ends of the range are inside it");
     }
 
     function test_resetAnchor_refusesAPrintOlderThanTauO() public {
         uint64 t = _storeAStep(at(13_000));
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         uint256 snapshot = vm.snapshotState();
         vm.warp(t + guard.tauO + 1);
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintStale.selector, t));
@@ -1162,12 +1169,14 @@ contract OracleGateTest is OracleFixture {
     function test_resetAnchor_refusesAPrintThatIsNotNewer() public {
         uint64 t = uint64(vm.getBlockTimestamp());
         assertTrue(publish(CCY, at(10_500), t));
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintNotNewer.selector, t, t));
         gate.resetAnchor(CCY, 0, type(uint256).max);
 
         vm.warp(t + 1);
         _storeAStep(at(13_000));
         gate.resetAnchor(CCY, 0, type(uint256).max);
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetPrintNotNewer.selector, t + 1, t + 1));
         gate.resetAnchor(CCY, 0, type(uint256).max);
 
@@ -1183,6 +1192,7 @@ contract OracleGateTest is OracleFixture {
         vm.warp(t);
         bytes memory older = abi.encode(proofFor(rateText(at(10_200)), uint32(t - 10 minutes)));
         _storeAStep(at(13_000));
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         uint256 snapshot = vm.snapshotState();
         oracle.publishRate(CCY, older);
         assertEq(_state().pendingRate, at(10_200), "control: before the reset the older reading publishes");
@@ -1203,7 +1213,7 @@ contract OracleGateTest is OracleFixture {
         uint64 end = _state().windowEnd;
         uint256 step = at(13_000);
         uint64 t = _storeAStep(step);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         assertEq(_state().moveAccumBps, guard.moveBudgetBps);
 
         uint64 t2 = t + delay;
@@ -1229,7 +1239,7 @@ contract OracleGateTest is OracleFixture {
     function test_resetAnchor_waitsAFullDelayAndNoPokeReplacesIt() public {
         uint256 step = at(13_000);
         uint64 t = _storeAStep(step);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         DataTypes.OracleGateState memory state = _state();
         assertEq(state.pendingRate, step);
         assertEq(state.pendingDeadline, t + delay);
@@ -1288,7 +1298,7 @@ contract OracleGateTest is OracleFixture {
         vm.warp(t + 30 minutes);
         uint256 step = live * 13_000 / 10_000;
         _storeAStep(step);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         DataTypes.OracleGateState memory state = _state();
         assertEq(state.pendingRate, step, "the reset replaced the pending print");
         assertEq(state.pendingDeadline, t + 30 minutes + delay, "with a full delay of its own");
@@ -1303,10 +1313,10 @@ contract OracleGateTest is OracleFixture {
     /// @dev A reset pending its delay can be replaced only by another reset, which waits a delay of its own.
     function test_resetAnchor_aNewerResetReplacesAPendingOneWithAFullDelay() public {
         uint64 t = _storeAStep(at(13_000));
-        gate.resetAnchor(CCY, at(13_000), at(13_000));
+        approveAndReset(CCY, at(13_000), at(13_000));
         vm.warp(t + 30 minutes);
         assertFalse(publish(CCY, at(13_100), t + 30 minutes));
-        gate.resetAnchor(CCY, at(13_100), at(13_100));
+        approveAndReset(CCY, at(13_100), at(13_100));
         DataTypes.OracleGateState memory state = _state();
         assertEq(state.pendingRate, at(13_100));
         assertEq(state.pendingPublishedAt, t + 30 minutes);
@@ -1324,7 +1334,7 @@ contract OracleGateTest is OracleFixture {
     function test_resetAnchor_aRebindInsideTheDelayDeletesItAndKeepsTheCharge() public {
         uint256 step = at(13_000);
         uint64 t = _storeAStep(step);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         uint256 snapshot = vm.snapshotState();
 
         vm.warp(t + delay - 1);
@@ -1364,7 +1374,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(gate.rate(CCY), at(10_500), "the matured print is served");
         assertEq(_state().pendingRate, at(10_500), "and no poke has committed it");
 
-        gate.resetAnchor(CCY, at(14_000), at(14_000));
+        approveAndReset(CCY, at(14_000), at(14_000));
         assertEq(gate.rate(CCY), at(10_500), "the served rate does not step back during the reset's hour");
         DataTypes.OracleGateState memory state = _state();
         assertEq(state.acceptedRate, at(10_500), "the matured print was committed");
@@ -1387,7 +1397,7 @@ contract OracleGateTest is OracleFixture {
         assertFalse(publish(CCY, step, t), "the step is refused and stored");
         assertEq(_state().windowEnd, end, "a refused print does not roll the window");
 
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         DataTypes.OracleGateState memory state = _state();
         assertEq(state.windowEnd, end + tauM, "the window rolled to the one holding the reset");
         assertEq(state.moveAccumBps, guard.moveBudgetBps);
@@ -1411,7 +1421,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(_state().moveAccumBps, 1_000);
         uint256 step = gate.rate(CCY) * 16_000 / 10_000;
         _storeAStep(step);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         assertEq(_state().moveAccumBps, guard.moveBudgetBps, "the total rises to the budget");
 
         // Over-spent through a retune with nothing pending: the total stays.
@@ -1423,7 +1433,7 @@ contract OracleGateTest is OracleFixture {
         assertFalse(gate.isPending(CCY));
         step = gate.rate(CCY) * 16_000 / 10_000;
         _storeAStep(step);
-        gate.resetAnchor(CCY, step, step);
+        approveAndReset(CCY, step, step);
         assertEq(_state().moveAccumBps, 2_000, "the total stays above the budget");
         gate.setMoveBudgetBps(CCY, 2_100);
         assertEq(_state().moveAccumBps, 2_000);
@@ -1461,7 +1471,7 @@ contract OracleGateTest is OracleFixture {
         uint256 maxAge = withPending ? delay - 2 : limits.tauO;
         vm.warp(publishedAt + uint256(keccak256(abi.encode(stateSeed, 3))) % (maxAge + 1));
 
-        gate.resetAnchor(id, printRate, printRate);
+        approveAndReset(id, printRate, printRate);
         DataTypes.OracleGateState memory state = gate.currencyState(id);
         assertEq(state.moveAccumBps, limits.moveBudgetBps, "the window holds exactly the budget");
         uint64 chargedEnd = state.windowEnd;
@@ -1479,8 +1489,13 @@ contract OracleGateTest is OracleFixture {
 
     function test_resetAnchor_gas() public {
         _storeAStep(at(13_000));
-        gate.resetAnchor(CCY, at(13_000), at(13_000));
+        approveAndReset(CCY, at(13_000), at(13_000));
         vm.snapshotGasLastCall("OracleGate.resetAnchor");
+    }
+
+    function test_approveAnchorReset_gas() public {
+        gate.approveAnchorReset(CCY, at(13_000), at(13_000));
+        vm.snapshotGasLastCall("OracleGate.approveAnchorReset");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1547,6 +1562,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(stored, step, "stored before the rotation");
 
         _rotate();
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetNoPrint.selector, CCY));
         gate.resetAnchor(CCY, 0, type(uint256).max);
         assertEq(_state().pendingRate, 0);
@@ -1859,6 +1875,9 @@ contract OracleResetGovernanceTest is OracleFixture {
         bytes4[] memory curated = new bytes4[](1);
         curated[0] = IOracleGate.resetAnchor.selector;
         vifiGovernance.setTargetFunctionRole(address(gate), curated, vifiGovernance.CURATOR_ROLE());
+        bytes4[] memory guarded = new bytes4[](1);
+        guarded[0] = IOracleGate.approveAnchorReset.selector;
+        vifiGovernance.setTargetFunctionRole(address(gate), guarded, vifiGovernance.GUARDIAN_ROLE());
     }
 
     /// @dev The Curator cannot call the reset at once. A scheduled reset waits the Curator delay, and the
@@ -1899,6 +1918,8 @@ contract OracleResetGovernanceTest is OracleFixture {
         assertFalse(publish(CCY, at(13_000), t + 1 hours), "the step is refused by the band");
         bytes memory data = abi.encodeCall(IOracleGate.resetAnchor, (CCY, at(12_500), at(13_500)));
         safe.schedule(vifiGovernance, address(gate), data);
+        vm.prank(guardian);
+        gate.approveAnchorReset(CCY, at(12_500), at(13_500));
 
         uint64 executeAt = t + 1 hours + CURATOR_DELAY;
         vm.warp(executeAt - 10 minutes);
@@ -1923,6 +1944,66 @@ contract OracleResetGovernanceTest is OracleFixture {
         oracle.publishRate(CCY, preStep);
         vm.warp(executeAt + gate.ACTIVATION_DELAY());
         assertEq(gate.rate(CCY), at(13_050));
+    }
+
+    /// @dev A delayed Curator that executes its scheduled reset with no Guardian approval standing reverts
+    /// with the approval error, and the gate keeps its rate. The same schedule executes once the Guardian
+    /// approves the range, as long as the approval is given inside its lapse before the execution.
+    function test_resetAnchor_aDelayedCuratorNeedsTheGuardiansApprovalAtExecution() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, at(13_000), t));
+        bytes memory data = abi.encodeCall(IOracleGate.resetAnchor, (CCY, at(12_500), at(13_500)));
+        safe.schedule(vifiGovernance, address(gate), data);
+        vm.warp(t + CURATOR_DELAY);
+        bytes memory fresh = abi.encode(proofFor(rateText(at(13_000)), uint32(t + CURATOR_DELAY)));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetNotApproved.selector, CCY));
+        safe.publishAndExecute(oracle, CCY, fresh, vifiGovernance, address(gate), data);
+        assertFalse(gate.isPending(CCY));
+        assertEq(gate.rate(CCY), genesisRate);
+
+        vm.prank(guardian);
+        gate.approveAnchorReset(CCY, at(12_500), at(13_500));
+        safe.publishAndExecute(oracle, CCY, fresh, vifiGovernance, address(gate), data);
+        assertTrue(gate.isPending(CCY));
+        assertEq(gate.currencyState(CCY).pendingRate, at(13_000));
+        assertEq(gate.resetApproval(CCY).approvedAt, 0, "the approval is used up");
+    }
+
+    /// @dev The Guardian's approval does not bypass its veto: a scheduled reset the Guardian approved and then
+    /// cancelled never executes.
+    function test_resetAnchor_anApprovedResetStillFallsToTheGuardiansCancel() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, at(13_000), t));
+        bytes memory data = abi.encodeCall(IOracleGate.resetAnchor, (CCY, at(12_500), at(13_500)));
+        bytes32 operation = vifiGovernance.hashOperation(address(safe), address(gate), data);
+        safe.schedule(vifiGovernance, address(gate), data);
+        vm.startPrank(guardian);
+        gate.approveAnchorReset(CCY, at(12_500), at(13_500));
+        vifiGovernance.cancel(address(safe), address(gate), data);
+        vm.stopPrank();
+
+        vm.warp(t + CURATOR_DELAY);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, operation));
+        safe.execute(vifiGovernance, address(gate), data);
+        assertFalse(gate.isPending(CCY));
+    }
+
+    /// @dev Each signer holds only its own door: the Guardian cannot reset, the Curator cannot approve.
+    function test_resetAnchor_noSignerHoldsBothDoors() public {
+        vm.prank(guardian);
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Oracle__NotAuthorized.selector, guardian, IOracleGate.resetAnchor.selector)
+        );
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+
+        vm.prank(address(safe));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.Oracle__NotAuthorized.selector, address(safe), IOracleGate.approveAnchorReset.selector
+            )
+        );
+        gate.approveAnchorReset(CCY, 0, type(uint256).max);
     }
 }
 
@@ -2029,6 +2110,7 @@ contract OraclePendingHandler is Test {
     Reclaim internal immutable i_verifier;
     bytes32 internal immutable i_currency;
     address internal immutable i_curator;
+    address internal immutable i_guardian;
     uint256 internal immutable i_genesis;
     string internal s_url;
     string internal s_request;
@@ -2047,12 +2129,23 @@ contract OraclePendingHandler is Test {
     uint256 public resets;
     uint256 public resetSteps;
     uint256 public resetMisses;
+    /// @dev Guardian approvals given, by the approving actions and by the approved resets.
+    uint256 public approvals;
+    /// @dev Curator resets refused for want of a standing, fresh approval of their exact range.
+    uint256 public refusedResets;
+    /// @dev Curator resets that went through with no such approval standing. Must stay zero.
+    uint256 public unapprovedResets;
+    /// @dev Refused resets whose error was not the one the approval's state calls for. Must stay zero.
+    uint256 public wrongRefusals;
+    /// @dev Approved resets after which the approval still stood. Must stay zero.
+    uint256 public reusableApprovals;
 
     constructor(
         OracleGate _gate,
         Reclaim _verifier,
         bytes32 _currency,
         address _curator,
+        address _guardian,
         string memory _url,
         string memory _request
     ) {
@@ -2061,6 +2154,7 @@ contract OraclePendingHandler is Test {
         i_verifier = _verifier;
         i_currency = _currency;
         i_curator = _curator;
+        i_guardian = _guardian;
         s_url = _url;
         s_request = _request;
         (servedRate, servedPublishedAt) = _served();
@@ -2119,24 +2213,114 @@ contract OraclePendingHandler is Test {
         _observe();
     }
 
-    /// @dev The source steps beyond the band of the served rate, and the Curator adopts that proof in the
-    /// same transaction, the way the Safe batches the two.
+    /// @dev The source steps beyond the band of the served rate, the Guardian approves a range around that
+    /// print, and the Curator adopts the proof in the same transaction, the way the Safes batch the two.
     function reset(uint256 stepSeed, uint256 directionSeed) external {
-        uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
-        if (vm.getBlockTimestamp() <= floor) vm.warp(uint256(floor) + 1);
-        uint256 live = i_gate.rate(i_currency);
-        uint256 bandBps = i_gate.currencyState(i_currency).guard.bandBps;
-        bool rises = live < i_genesis / DRIFT_LIMIT || (live <= i_genesis * DRIFT_LIMIT && directionSeed % 2 == 0);
-        uint256 stepBps = bound(stepSeed, bandBps + 1, MAX_STEP_BPS);
-        uint256 printRate = rises ? live * (BPS + stepBps) / BPS : live * (BPS - stepBps) / BPS;
-        uint64 publishedAt = uint64(vm.getBlockTimestamp());
+        _approvedReset(stepSeed, directionSeed);
+        _observe();
+    }
 
+    /// @dev The Guardian approves an arbitrary range and no reset follows, so approvals stand, lapse and
+    /// are replaced between the resets.
+    function approveOnly(uint256 minSeed, uint256 maxSeed) external {
+        uint256 minPrint = bound(minSeed, 0, i_gate.RATE_CEILING());
+        uint256 maxPrint = bound(maxSeed, minPrint, i_gate.RATE_CEILING());
+        vm.prank(i_guardian);
+        i_gate.approveAnchorReset(i_currency, minPrint, maxPrint);
+        approvals++;
+    }
+
+    /// @dev The source steps beyond the band and the Curator tries to adopt it without the Guardian's
+    /// approval: with whatever approval stands (none, or one for another range), with one that has
+    /// lapsed, and with one a reset has already used up. Each attempt must be refused with the error the
+    /// approval's state calls for, and the rate must not move.
+    function resetUnapproved(uint256 stepSeed, uint256 directionSeed, uint256 kindSeed) external {
+        uint256 kind = kindSeed % 4;
+        if (kind == 1) {
+            // An approval one wei off the print the Curator then names.
+            (uint256 preview,) = _step(stepSeed, directionSeed);
+            vm.prank(i_guardian);
+            i_gate.approveAnchorReset(i_currency, preview + 1, preview + 1);
+            approvals++;
+        } else if (kind == 2) {
+            // A wide approval that lapses before the Curator acts.
+            uint256 ceiling = i_gate.RATE_CEILING();
+            vm.prank(i_guardian);
+            i_gate.approveAnchorReset(i_currency, 1, ceiling);
+            approvals++;
+            vm.warp(vm.getBlockTimestamp() + i_gate.RESET_APPROVAL_LAPSE());
+        }
+        uint256 printRate;
+        if (kind == 3) {
+            // The first reset is approved and uses its approval up; the second has none.
+            printRate = _approvedReset(stepSeed, directionSeed);
+            _observe();
+            vm.warp(vm.getBlockTimestamp() + 1);
+        }
+        uint64 publishedAt = _timeAboveFloor();
+        if (kind != 3) (printRate,) = _step(stepSeed, directionSeed);
         i_zk.publishRate(i_currency, abi.encode(_proof(printRate, uint32(publishedAt))));
+
+        bytes4 expected = _expectedRefusal(printRate, printRate);
+        // A matching, fresh approval is a legitimate reset, which reset() drives.
+        if (expected != bytes4(0)) {
+            vm.prank(i_curator);
+            try i_gate.resetAnchor(i_currency, printRate, printRate) {
+                unapprovedResets++;
+            } catch (bytes memory reason) {
+                refusedResets++;
+                if (bytes4(reason) != expected) wrongRefusals++;
+            }
+        }
+        _observe();
+    }
+
+    /// @dev Approves a range around a print beyond the band, publishes it and resets to it. Afterwards the
+    /// approval must be used up.
+    function _approvedReset(uint256 stepSeed, uint256 directionSeed) internal returns (uint256 printRate) {
+        uint64 publishedAt = _timeAboveFloor();
+        (printRate,) = _step(stepSeed, directionSeed);
+        uint256 slack = uint256(keccak256(abi.encode(stepSeed, directionSeed))) % (printRate / 10);
+        i_zk.publishRate(i_currency, abi.encode(_proof(printRate, uint32(publishedAt))));
+        vm.prank(i_guardian);
+        i_gate.approveAnchorReset(i_currency, printRate - slack, printRate + slack);
+        approvals++;
         vm.prank(i_curator);
-        i_gate.resetAnchor(i_currency, printRate, printRate);
+        i_gate.resetAnchor(i_currency, printRate - slack, printRate + slack);
+        if (i_gate.resetApproval(i_currency).approvedAt != 0) reusableApprovals++;
         (s_resetRate, s_resetPublishedAt) = (printRate, publishedAt);
         resets++;
-        _observe();
+    }
+
+    /// @dev A print beyond the band of the served rate, so the band alone refuses it; a reset towards genesis
+    /// once the served rate has drifted far from it.
+    function _step(uint256 stepSeed, uint256 directionSeed) internal view returns (uint256 printRate, bool rises) {
+        uint256 live = i_gate.rate(i_currency);
+        uint256 bandBps = i_gate.currencyState(i_currency).guard.bandBps;
+        rises = live < i_genesis / DRIFT_LIMIT || (live <= i_genesis * DRIFT_LIMIT && directionSeed % 2 == 0);
+        uint256 stepBps = bound(stepSeed, bandBps + 1, MAX_STEP_BPS);
+        printRate = rises ? live * (BPS + stepBps) / BPS : live * (BPS - stepBps) / BPS;
+    }
+
+    /// @dev Moves now past the newest accepted print's signed time, and returns it as the next print's time.
+    function _timeAboveFloor() internal returns (uint64) {
+        uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
+        if (vm.getBlockTimestamp() <= floor) vm.warp(uint256(floor) + 1);
+        return uint64(vm.getBlockTimestamp());
+    }
+
+    /// @dev The error selector a reset to this range must revert with given the approval that stands, or
+    /// zero when the approval would let it through.
+    function _expectedRefusal(uint256 minPrint, uint256 maxPrint) internal view returns (bytes4) {
+        DataTypes.OracleResetApproval memory approval = i_gate.resetApproval(i_currency);
+        if (approval.approvedAt == 0) return Errors.OracleGate__ResetNotApproved.selector;
+        if (vm.getBlockTimestamp() - approval.approvedAt >= i_gate.RESET_APPROVAL_LAPSE()) {
+            return Errors.OracleGate__ResetApprovalExpired.selector;
+        }
+        if (approval.minPrint != minPrint || approval.maxPrint != maxPrint) {
+            return Errors.OracleGate__ResetApprovalRangeMismatch.selector;
+        }
+        return bytes4(0);
     }
 
     /// @dev Records one step of the served rate: an ordinary step must stay within one band of the rate it
@@ -2201,17 +2385,35 @@ contract OraclePendingHandler is Test {
 /// forge-config: debug.invariant.fail-on-revert = true
 contract OraclePendingInvariantTest is OracleFixture {
     OraclePendingHandler internal handler;
+    address internal curator;
+    address internal guardian;
 
     function setUp() public {
-        deployOracle();
-        handler = new OraclePendingHandler(gate, verifier, CCY, address(this), url, request);
-        bytes4[] memory selectors = new bytes4[](6);
+        curator = makeAddr("curator");
+        guardian = makeAddr("guardian");
+        VifiGovernance.Appointment memory appointment = VifiGovernance.Appointment({
+            admin: address(this), owner: address(this), curator: curator, allocator: address(this), guardian: guardian
+        });
+        VifiGovernance roles = new VifiGovernance(appointment, VifiGovernance.Delays({curator: 0, grant: 0}), 7 days);
+        deployOracleUnder(roles);
+        bytes4[] memory curated = new bytes4[](2);
+        curated[0] = IOracleGate.bindProofRequest.selector;
+        curated[1] = IOracleGate.resetAnchor.selector;
+        roles.setTargetFunctionRole(address(gate), curated, roles.CURATOR_ROLE());
+        bytes4[] memory guarded = new bytes4[](1);
+        guarded[0] = IOracleGate.approveAnchorReset.selector;
+        roles.setTargetFunctionRole(address(gate), guarded, roles.GUARDIAN_ROLE());
+
+        handler = new OraclePendingHandler(gate, verifier, CCY, curator, guardian, url, request);
+        bytes4[] memory selectors = new bytes4[](8);
         selectors[0] = OraclePendingHandler.publish.selector;
         selectors[1] = OraclePendingHandler.publishPair.selector;
         selectors[2] = OraclePendingHandler.poke.selector;
         selectors[3] = OraclePendingHandler.wait.selector;
         selectors[4] = OraclePendingHandler.rebind.selector;
         selectors[5] = OraclePendingHandler.reset.selector;
+        selectors[6] = OraclePendingHandler.approveOnly.selector;
+        selectors[7] = OraclePendingHandler.resetUnapproved.selector;
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
@@ -2231,6 +2433,17 @@ contract OraclePendingInvariantTest is OracleFixture {
         uint256 deviation = state.pendingRate > live ? state.pendingRate - live : live - state.pendingRate;
         assertLe(deviation, Math.mulDiv(live, state.guard.bandBps, 10_000), "the pending print is in band");
         assertEq(state.pendingChargeBps, Math.mulDiv(deviation, 10_000, live, Math.Rounding.Ceil));
+    }
+
+    /// @dev No rate moves beyond the band without a Guardian approval. A Curator reset with no standing,
+    /// fresh approval of its exact range is always refused with the error that approval's state calls for.
+    /// An approved reset uses its approval up, and every served reset is one the Guardian approved.
+    function invariant_noResetMovesTheRateWithoutAnApproval() public view {
+        assertEq(handler.unapprovedResets(), 0, "a reset went through without an approval");
+        assertEq(handler.wrongRefusals(), 0, "a refusal named the wrong approval error");
+        assertEq(handler.reusableApprovals(), 0, "an approval survived its reset");
+        assertLe(handler.resetSteps(), handler.resets(), "a reset step was served without an approved reset");
+        assertLe(handler.resets(), handler.approvals(), "more resets than approvals");
     }
 
     function invariant_theLiveRateNeverGoesBackInPublicationTime() public view {
@@ -2287,6 +2500,16 @@ contract OraclePendingInvariantTest is OracleFixture {
         _checkInvariants();
         handler.poke();
         _checkInvariants();
+        // The Curator alone, each time against the approval approveOnly just left: kind 0 a standing approval
+        // for another range, kind 1 one a wei off the print, kind 2 one that has lapsed, kind 3 a used-up one,
+        // which reads as no approval.
+        uint256 refusedResets = handler.refusedResets();
+        for (uint256 kind = 0; kind < 4; kind++) {
+            handler.approveOnly(kind, kind + 1);
+            _checkInvariants();
+            handler.resetUnapproved(3_000, kind, kind);
+            _checkInvariants();
+        }
 
         // Each path is reached from this run's end state, not only somewhere in the campaign.
         assertGt(handler.steps(), steps, "the run moved the served rate");
@@ -2295,11 +2518,13 @@ contract OraclePendingInvariantTest is OracleFixture {
         assertGt(handler.rebinds(), rebinds, "the run rebound the source");
         assertGt(handler.resets(), resets, "the run reset the anchor");
         assertGt(handler.resetSteps(), resetSteps, "the run served a reset");
+        assertEq(handler.refusedResets(), refusedResets + 4, "the Curator alone was refused four times");
     }
 
     function _checkInvariants() internal view {
         invariant_aWindowNeverSpendsMoreThanItsBudget();
         invariant_oneActivationMovesTheLiveRateByAtMostOneBand();
+        invariant_noResetMovesTheRateWithoutAnApproval();
         invariant_theLiveRateNeverGoesBackInPublicationTime();
         invariant_aResetLandsOnItsPrintAndHoldsTheBudget();
     }

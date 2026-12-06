@@ -165,7 +165,8 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
    (a bound vault takes deposits from anyone, so the fees go in first);
 9. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
-   registration, proof-request and guard doors to the Curator;
+   registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
+   door to the Guardian;
 10. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
     revoked, Admin last.
 
@@ -189,7 +190,7 @@ real check.
 
 ### If genesis stops part way
 
-Genesis is about 25 transactions, and the deploy key holds all five roles until the last ones. A stop
+Genesis is about 26 transactions, and the deploy key holds all five roles until the last ones. A stop
 can be a dropped RPC, an underpriced transaction or a closed laptop. The record lists every transaction,
 the receipts so far and what is pending, and `make verify-genesis` reports it as "did not finish".
 
@@ -200,7 +201,8 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
 | `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
-| `OracleGate`, `setTargetFunctionRole` | Gate mapped to the Curator | Same |
+| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
+| the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
 | the `grantRole` and `revokeRole` calls | Roles moving to the Safes | The deploy key and a Safe can both hold a role until the last revoke |
 
 Resume. Do not start again:
@@ -342,6 +344,20 @@ make propose-set-theta-min    CORE=<MetaVifi> CHAIN_ID=8453 CURRENCY_NAME=NGN TH
 `propose-set-theta-min` simulates the change as the configured Curator, prints the old floor, the new floor and theta
 now, and writes `set-theta-min.<currency>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json`
 pair for a delayed Curator. It sends no transaction, so it has no broadcast twin.
+
+The Curator sets a live currency's fee split with `setAlphaBps`. `ALPHA_BPS` is the vault's share of the fee in basis
+points, from 0 to 10,000, and the Guarantors' rent takes the rest while the currency has live Guarantor shares (with none, the vault takes the
+whole fee); `alpha_bps` in the currency file is only the value at admission. The change waits the Curator delay and the Guardian can cancel it while it waits. The core refuses an unknown
+or terminated currency and a value above 10,000. Only fees booked after the call use the new split: the rent and the
+vault's share already booked stay as they are.
+
+```
+make propose-set-alpha-bps    CORE=<MetaVifi> CHAIN_ID=8453 CURRENCY_NAME=NGN ALPHA_BPS=<bps>
+```
+
+`propose-set-alpha-bps` simulates the change as the configured Curator, prints the old and the new split, and writes
+`set-alpha-bps.<currency>.curator.json`, or the `.schedule.curator.json` and `.execute.curator.json` pair for a delayed
+Curator. It sends no transaction, so it has no broadcast twin.
 
 The Curator watches each venue's gas against its caps. `test/AYCGasMonitor.t.sol` measures, for the launch venues,
 the cold callee-frame gas of `valuationInUSDC`, `priceUpdatedAt`, `withdrawableNow` and `principal` against the read
@@ -553,28 +569,43 @@ valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `
 
 `OracleGate.poke` refuses a print that is more than the band from the live rate, and the band is
 at most 25%. When the official source steps further, no guard lets the print through, and the
-currency turns stale after `tau_stale`. The Curator Safe then adopts the proven print with
-`OracleGate.resetAnchor(id, minPrint, maxPrint)`.
+currency turns stale after `tau_stale`. The reset needs two signers. The Guardian Safe approves the
+currency and the price range with `OracleGate.approveAnchorReset(id, minPrint, maxPrint)`. The
+Curator Safe then adopts the proven print with `OracleGate.resetAnchor(id, minPrint, maxPrint)`.
+Neither call moves the rate alone. An approval covers one currency and one exact range, is used
+once, and lapses after `RESET_APPROVAL_LAPSE` (7 days).
 
-1. Set the range `[minPrint, maxPrint]` (fiat per USD, 18 decimals) to hold every rate the Curator
-   accepts, including the drift during the Curator delay. The reset reverts if the stored print is
-   outside the range.
-2. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
-   can cancel it in that time.
-3. Execute in one Safe transaction (one batch): first `OracleZk.publishRate(id, <fresh official
+1. Set the range `[minPrint, maxPrint]` (fiat per USD, 18 decimals) to hold every rate both Safes
+   accept, including the drift during the Curator delay. Both calls carry the same range. The reset
+   reverts if the stored print is outside the range.
+2. The Guardian Safe sends `approveAnchorReset(id, minPrint, maxPrint)` and the proposer waits for its
+   `AnchorResetApproved` event. The Guardian acts at once. A later approval for the same currency
+   replaces the earlier one, so a Guardian that changes its mind approves the range 0 to 0, which no
+   print lies in, and the Curator's call then reverts. That withdrawal emits `AnchorResetApproved`
+   with `minPrint` and `maxPrint` both 0: a monitor must read that as a withdrawal, not an approval.
+   An approval is kept per currency, not per signer, so it survives a change of Guardian or Curator:
+   after a handover the new Guardian reads `resetApproval(id)` for each currency and withdraws any
+   standing approval it did not give.
+3. A delayed Curator schedules the call on `VifiGovernance` and waits the Curator delay. The Guardian
+   can cancel it in that time. The approval must still stand when the call executes, so approve
+   after the Curator schedules, or inside the 7 days before the execution.
+4. Execute in one Safe transaction (one batch): first `OracleZk.publishRate(id, <fresh official
    proof>)`, then `VifiGovernance.execute(<OracleGate>, <resetAnchor calldata>)`. An immediate Curator
    calls `resetAnchor` directly in the second step. The reset adopts the print stored when it
    executes, not when it was scheduled. Anyone can publish a proof during the delay, and an older
    reading in band of the live rate makes a bare execute revert. The proof published in the same
-   transaction is the print the reset adopts.
-4. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
+   transaction is the print the reset adopts. Without a standing approval for the currency and
+   the range, the call reverts with `OracleGate__ResetNotApproved`,
+   `OracleGate__ResetApprovalExpired` or `OracleGate__ResetApprovalRangeMismatch`. A successful
+   reset uses the approval up. A reset that reverts leaves it in place.
+5. The reset waits the one-hour activation delay. The gate serves it from its deadline, and the OTC
    desk stays shut until someone calls `poke(id)`. A newer fresh print in that hour is refused with
    `PENDING_RESET` (`OUT_OF_RANGE` if it lies outside the admitted rates) and stays stored. The reset charges the window's whole move budget for ordinary
-   prints; another Curator reset can move the rate in that window after its own delay. If the reset
+   prints; another co-signed reset can move the rate in that window after its own delay. If the reset
    executes in the window's last hour, the charge expires before the reset goes live. Do not rebind
    the proof request in that hour: a rebind deletes the reset and keeps its charge.
-5. Record the Safe and on-chain transaction hashes and the adopted rate (the `AnchorReset` event) in
-   `deployments/<chainId>.md`.
+6. Record the Safe and on-chain transaction hashes of both Safes and the adopted rate (the
+   `AnchorResetApproved` and `AnchorReset` events) in `deployments/<chainId>.md`.
 
 ## Adding a currency
 
