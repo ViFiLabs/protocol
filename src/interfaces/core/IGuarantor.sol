@@ -15,6 +15,32 @@ interface IGuarantor {
     /// @param fiatToIssuer The rwaFiat paid to the currency's Issuer, in the token's own decimals
     event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
 
+    /// @notice Emitted when a Guarantor's share balance in a currency's ssAMM changes: on a deposit, which
+    /// includes the Issuer's genesis seed, on a payout of pending shares, and on a claim of a terminated book
+    /// @dev The sign of sharesDelta gives the direction: positive for a deposit, negative for a payout or a
+    /// claim. The two legs are unsigned and are the amounts that moved between the book and the owner: paid in
+    /// on a deposit, paid out on a payout or a claim. A claim burns active and pending shares together and
+    /// reports their sum. Moving shares from active to pending emits CooldownInitiated, not this event
+    /// @param ccy The currency whose ssAMM holds the shares
+    /// @param owner The Guarantor whose shares changed
+    /// @param sharesDelta The change in the owner's shares, signed, 18d
+    /// @param ftAmount The FT leg moved, WAD
+    /// @param fiatAmount The rwaFiat leg moved, in the token's own decimals
+    event LiquidityModified(
+        bytes32 indexed ccy, address indexed owner, int256 sharesDelta, uint256 ftAmount, uint256 fiatAmount
+    );
+
+    /// @notice Emitted when a Guarantor starts an exit: shares leave the active book and become withdrawable
+    /// at unlockAt
+    /// @dev The shares stop earning rent at once and keep their slice of the reserves until they are paid. A
+    /// second request adds to the pending balance and restarts the lock for all of it, so unlockAt covers every
+    /// pending share the owner has, not only the shares of this event
+    /// @param ccy The currency whose ssAMM holds the shares
+    /// @param owner The Guarantor leaving
+    /// @param shares The active shares moved to pending by this request, 18d
+    /// @param unlockAt The first timestamp removeLiquidity pays the owner's pending shares
+    event CooldownInitiated(bytes32 indexed ccy, address indexed owner, uint256 shares, uint256 unlockAt);
+
     /// @notice Deposits both legs into id's ssAMM for shares credited to owner
     /// @dev Reverts for a terminated currency. The core has no pause gate on it: VifiKeeper refuses a user deposit
     /// while the protocol or id is paused, and the genesis deposit is not refused. The first deposit a pool takes,

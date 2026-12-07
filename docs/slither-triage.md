@@ -1,6 +1,6 @@
 # Slither triage
 
-**Run**: Slither 0.11.5 on 2026-10-19 over `src/` without `src/mocks/`, at `main` commit `5707ca6`. The PR that added this file changed nothing in `src/`, so the result described the code. Issue #312 asked for this triage. Issue #322 then dealt with the follow-ups: the dispositions below show their state after it. Slither is not installed in the build environment of that change, so the tool was not re-run: the new count of 111 results is the arithmetic of the dispositions, not a measurement, and it counts removals only: a new result, such as `reentrancy-events` on `CurrencyRegistered`, may appear. Re-run it on the audit commit (issue #305).
+**Run**: Slither 0.11.5 on 2026-10-19 over `src/` without `src/mocks/`, at `main` commit `5707ca6`. The PR that added this file changed nothing in `src/`, so the result described the code. Issue #312 asked for this triage. Issues #322 and #238 then dealt with the follow-ups: the dispositions below show their state after them. Slither is not installed in the build environment of that change, so the tool was not re-run: the new count of 110 results is the arithmetic of the dispositions, not a measurement, and it counts removals only: a new result, such as `reentrancy-events` on `CurrencyRegistered`, may appear. Re-run it on the audit commit (issue #305).
 
 ```bash
 forge build --build-info --skip 'test/**' --skip 'script/**'
@@ -11,16 +11,16 @@ Slither analysed 142 contracts with 101 detectors and gave 121 results. Each res
 
 - **Accepted**: reviewed, the code stays, and the reason is given.
 - **Tracked**: an open issue or PR owns it.
-- **Fixed**: issue #322 changed `src/` and the result goes away.
+- **Fixed**: issue #322 or #238 changed `src/` and the result goes away.
 
 | Impact | Results | Accepted | Tracked | Fixed |
 |--------|---------|----------|---------|-------|
 | High | 1 | 0 | 1 | 0 |
 | Medium | 57 | 56 | 1 | 0 |
-| Low | 44 | 31 | 4 | 9 |
+| Low | 44 | 31 | 3 | 10 |
 | Informational | 18 | 14 | 3 | 1 |
 | Optimization | 1 | 1 | 0 | 0 |
-| **Total** | **121** | **102** | **9** | **10** |
+| **Total** | **121** | **102** | **8** | **11** |
 
 ## High
 
@@ -51,7 +51,7 @@ Slither analysed 142 contracts with 101 detectors and gave 121 results. Each res
 | `timestamp` | 19: pause and epoch checks in `MetaVifi`, `ViFiLens`, `VifiUSDC` and `ssAMMHook`; staleness and rate-window checks in `OracleGate` and `OracleZk` | Accepted: the protocol is time based (epochs, pause deadlines, oracle staleness, the `tau` lock). A validator can skew a timestamp by seconds only |
 | `events-maths` | 4: `drawFloat`, `releaseFloat`, `accrueManagerFee`, `registerCurrency` | Fixed (issue #322): `FloatDrawn`, `FloatReleased` and `ManagerFeeAccrued` in `ICustodian`, and `CurrencyRegistered` in `IRegistry`. No other event carried what these doors change |
 | `events-maths` | 2: `putFloat`, `reserveFloat` | Accepted: the only caller is the vault, and the same transaction emits the vault's `Deposit` (its `assets` is the `putFloat` amount) and `EpochFunded` (its `assets` is what `reserveFloat` reserved). An event on the core would repeat them |
-| `events-maths` | 1: `requestRemoveLiquidity` | Tracked: issue #238 adds `CooldownInitiated` for it |
+| `events-maths` | 1: `requestRemoveLiquidity` | Fixed (issue #238): `CooldownInitiated` in `IGuarantor`, emitted from `GuarantorLib.requestRemoveLiquidity` |
 | `reentrancy-events` | 3 in `VifiUSDC`: `_settleDeposit`, `_deliver`, `_fund` | Accepted: reached only through `nonReentrant` entries |
 | `reentrancy-events` | 2: `VARQHook._beforeSwap`, `ssAMMHook._moveLegs` | Tracked: issue #56 |
 | `reentrancy-benign` | 2 in `VifiUSDC`: `_fund`, `_prepareDeposit` | Accepted: reached only through `nonReentrant` entries |

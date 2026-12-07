@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -22,6 +23,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// depends on the FT's address
 library GuarantorLib {
     using SafeERC20 for IERC20;
+    using SafeCast for uint256;
 
     /// @notice addLiquidity minted fewer shares than the caller's floor
     /// @param shares The shares the deposit minted
@@ -65,6 +67,7 @@ library GuarantorLib {
         );
         shares = hook.shares(owner) - held;
         if (shares < minShares) revert SharesBelowMinimum(shares, minShares);
+        emit IGuarantor.LiquidityModified(id, owner, shares.toInt256(), ftAmount, fiatAmount);
     }
 
     /// @dev Moves owner's shares to pending and starts the commitment lock. Moves no token
@@ -74,7 +77,9 @@ library GuarantorLib {
         address owner,
         uint256 shares
     ) external returns (uint256 unlockAt) {
-        return ssAMMHook(address(CoreLib.currency(currencies, id).ssammKey.hooks)).requestRemoveLiquidity(owner, shares);
+        unlockAt = ssAMMHook(address(CoreLib.currency(currencies, id).ssammKey.hooks))
+            .requestRemoveLiquidity(owner, shares);
+        emit IGuarantor.CooldownInitiated(id, owner, shares, unlockAt);
     }
 
     /// @dev Pays out owner's pending shares once the commitment lock has run. The hook pays the owner
@@ -89,6 +94,8 @@ library GuarantorLib {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         PoolKey memory key = c.ssammKey;
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);
+        // The hook pays out the whole pending balance, so that balance is what is burned.
+        uint256 burnt = ssAMMHook(address(key.hooks)).pendingShares(owner);
         BalanceDelta delta = ssAMMHook(address(key.hooks))
             .removeLiquidity(
                 BaseCustomAccounting.RemoveLiquidityParams({
@@ -104,6 +111,7 @@ library GuarantorLib {
         // forge-lint: disable-next-line(unsafe-typecast) , ssAMMHook.removeLiquidity's own documented contract is "positive received" (ssAMMHook.sol _moveLegs), so both legs are non-negative here
         (uint256 out0, uint256 out1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
         (ftOut, fiatOut) = ftIs0 ? (out0, out1) : (out1, out0);
+        emit IGuarantor.LiquidityModified(id, owner, -burnt.toInt256(), ftOut, fiatOut);
     }
 
     /// @dev Pays owner's share of a terminated currency's ssAMM book. Reverts with NotTerminated on a live
@@ -115,8 +123,12 @@ library GuarantorLib {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (!c.terminated) revert MetaVifi.NotTerminated(id);
         PoolKey memory key = c.ssammKey;
-        (uint256 out0, uint256 out1) = ssAMMHook(address(key.hooks)).claimBook(owner);
+        ssAMMHook hook = ssAMMHook(address(key.hooks));
+        // The claim burns the owner's active and pending shares together.
+        uint256 burnt = hook.shares(owner) + hook.pendingShares(owner);
+        (uint256 out0, uint256 out1) = hook.claimBook(owner);
         (ftOut, fiatOut) = V4Currency.unwrap(key.currency0) == address(c.ft) ? (out0, out1) : (out1, out0);
+        emit IGuarantor.LiquidityModified(id, owner, -burnt.toInt256(), ftOut, fiatOut);
     }
 
     /// @dev Sweeps the ssAMM value no Guarantor share owns: the fiat tokens to the core's parked fiat, and
