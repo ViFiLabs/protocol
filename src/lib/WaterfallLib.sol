@@ -59,7 +59,8 @@ library WaterfallLib {
     /// redemptions, USDC 6 dp
     /// @return y The gain booked, USDC 6 dp
     /// @return newAU The loss-absorbing float after the mark, USDC 6 dp
-    /// @return shortfall The loss the vault's claim could not absorb, USDC 6 dp
+    /// @return shortfall Nonzero when a loss stands past the vault's claim, USDC 6 dp. Use it as a flag only:
+    /// with several venues it can exceed that loss, whose size is read from the books
     /// @return backing The idle USDC and the venues' value the mark read, USDC 6 dp: what the books are measured
     /// against after the mark, without another read of the venues
     function markYield(
