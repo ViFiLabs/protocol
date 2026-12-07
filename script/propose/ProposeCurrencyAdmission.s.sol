@@ -95,6 +95,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
             varqSalt,
             c.core
         );
+        Deploy.checkHooksAttested(c.keeper.factory(), c.params.ssammHook, c.params.varqHook);
         require(c.gate.rate(c.oracle.currencyId) == 0, "currency already registered on the gate");
         // The gate `registerCurrency` applies is `deployableFloat()`, which is never above `maxDraw()`.
         require(

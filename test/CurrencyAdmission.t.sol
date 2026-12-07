@@ -20,7 +20,7 @@ import {ProposeCurrencyAdmission} from "script/propose/ProposeCurrencyAdmission.
 import {SignIssuerPermit} from "script/interactions/SignIssuerPermit.s.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {LookAlikeHook} from "test/utils/LookAlikeHook.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
@@ -63,31 +63,6 @@ contract IssuerPermitFileWrapper is ScriptUtils {
 contract CuratorSimulationWrapper is ScriptUtils {
     function simulate(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls, uint32 delay) external {
         _simulateCuratorBatch(gov, curator, calls, delay);
-    }
-}
-
-/// @dev A contract that reports an honest hook's settings through the getters the factory and the
-/// core read, and is not the first-party hook. Its code is etched at an address whose low bits are
-/// the hook's permission flags.
-contract LookAlikeHook {
-    uint256 public immutable amplification;
-    uint256 public immutable commitmentLock;
-    address public immutable metaVifi;
-    address public immutable usdc;
-
-    constructor(uint256 a, uint256 tau, address core, address usdc_) {
-        amplification = a;
-        commitmentLock = tau;
-        metaVifi = core;
-        usdc = usdc_;
-    }
-
-    function currencyId() external pure returns (bytes32) {
-        return bytes32(0);
-    }
-
-    function poolKey() external pure returns (PoolKey memory key) {
-        return key;
     }
 }
 
@@ -211,13 +186,15 @@ contract CurrencyAdmissionTest is Test {
         Deploy.checkIssuerPermit(g.keeper, p, oracle.genesisRate, lastPermit, approved, delay);
     }
 
-    /// @dev What `deploy-currency-hooks` does: mine and deploy both hooks through the CREATE2 proxy.
+    /// @dev What `deploy-currency-hooks` does: mine and deploy both hooks through the CREATE2 proxy, then
+    /// record both with the factory.
     function _deployHooks(uint256 a, uint256 tau) internal returns (address ssammHook, address varqHook) {
         address pm = address(g.metaVifi.poolManager());
         (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
         ssammHook = address(Deploy.ssammHookViaProxy(a, tau, bytes32(ssammSalt)));
         (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
         varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+        Deploy.attestHooks(g.factory, ssammHook, ssammSalt, varqHook, varqSalt);
     }
 
     function test_proposal_readsTheFactoryOracleGate() public {
@@ -387,6 +364,7 @@ contract CurrencyAdmissionTest is Test {
         h.ssamm = address(Deploy.ssammHookViaProxy(h.a, h.tau, bytes32(h.ssammSalt)));
         (, h.varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
         h.varq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(h.varqSalt)));
+        Deploy.attestHooks(g.factory, h.ssamm, h.ssammSalt, h.varq, h.varqSalt);
     }
 
     /// @dev A look-alike of a hook of `h`, at an address with the permission bits `flags`.
@@ -455,6 +433,24 @@ contract CurrencyAdmissionTest is Test {
         Deploy.checkAdmissionHooks(fakeSsamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
         vm.expectRevert(bytes("varq hook address"));
         Deploy.checkAdmissionHooks(h.ssamm, fakeVarq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+    }
+
+    /// @dev The proposal refuses hooks the factory has not recorded, before the batch would revert at
+    /// `createCurrency`. `deploy-currency-hooks` records both in its own broadcast.
+    function test_checkHooksAttested_refusesAHookTheFactoryHasNotRecorded() public {
+        string memory toml = vm.readFile("config/ngn.config.toml");
+        HookSet memory h = _honestHooks(toml);
+        Deploy.checkHooksAttested(g.factory, h.ssamm, h.varq);
+
+        address pm = address(g.metaVifi.poolManager());
+        (, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, h.a, h.tau + 1, 0);
+        address other = address(Deploy.ssammHookViaProxy(h.a, h.tau + 1, bytes32(salt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
+        address otherVarq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+        vm.expectRevert(bytes("ssamm hook not attested: run deploy-currency-hooks"));
+        Deploy.checkHooksAttested(g.factory, other, h.varq);
+        vm.expectRevert(bytes("varq hook not attested: run deploy-currency-hooks"));
+        Deploy.checkHooksAttested(g.factory, h.ssamm, otherVarq);
     }
 
     function test_admission_delayedCuratorSchedulesThenCreatesAtomically() public {

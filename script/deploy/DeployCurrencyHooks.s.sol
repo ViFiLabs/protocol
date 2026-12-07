@@ -46,6 +46,7 @@ contract DeployCurrencyHooks is ScriptUtils {
         varqHook = address(
             Deploy.varqHookViaProxy(address(core.poolManager()), address(core), address(core.usdc()), bytes32(varqSalt))
         );
+        Deploy.attestHooks(VifiKeeper(keeper).factory(), ssammHook, ssammSalt, varqHook, varqSalt);
         vm.stopBroadcast();
 
         console.log("ssAMMHook:      %s", ssammHook);
@@ -53,8 +54,9 @@ contract DeployCurrencyHooks is ScriptUtils {
         console.log("VARQHook:       %s", varqHook);
         console.log("  salt:         %s", varqSalt);
         console.log("tau:            %s", tau);
-        console.log("pass both salts to propose-currency-admission (SSAMM_SALT=, VARQ_SALT=):");
-        console.log("  it recomputes the CREATE2 address from them and refuses a mismatch.");
+        console.log("both hooks are recorded with the factory, which admits no other hook.");
+        console.log("pass both salts to sign-issuer-permit and propose-currency-admission (SSAMM_SALT=, VARQ_SALT=):");
+        console.log("  each recomputes the CREATE2 address from them and refuses a mismatch.");
         console.log("if a front-run reverted this call, rerun with the SAME salts to reuse it.");
     }
 }

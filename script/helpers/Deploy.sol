@@ -1667,6 +1667,20 @@ library Deploy {
         require(address(varqKey.hooks) == address(0), "varq pool bound");
     }
 
+    /// @notice Records both hooks with the core's factory, which admits a hook only after this.
+    /// @dev Anyone can send it, and a second call changes nothing. The hooks were deployed through the
+    /// CREATE2 proxy, so the proxy is the deployer the factory recomputes against.
+    function attestHooks(ViFiFactory f, address ssamm, uint256 ssammSalt, address varq, uint256 varqSalt) internal {
+        f.attestHook(ssamm, Addresses.CREATE2_PROXY, bytes32(ssammSalt));
+        f.attestHook(varq, Addresses.CREATE2_PROXY, bytes32(varqSalt));
+    }
+
+    /// @notice Check that the factory has recorded both hooks, so the admission does not revert at `createCurrency`.
+    function checkHooksAttested(ViFiFactory f, address ssamm, address varq) internal view {
+        require(f.isFirstPartyHook(ssamm), "ssamm hook not attested: run deploy-currency-hooks");
+        require(f.isFirstPartyHook(varq), "varq hook not attested: run deploy-currency-hooks");
+    }
+
     /// @notice `checkHookAddresses` for the currency `toml` describes: the amplification and the commitment
     /// lock the hooks were built with come from the currency's own file.
     function checkCurrencyHooks(
