@@ -64,8 +64,8 @@ interface IViFiLens {
     /// @notice Returns id's escrowed dollars plus its fee and hub books
     /// @dev The sum of the four dollar books that books returns
     /// @param id The currency id
-    /// @return amount The amount, in USDC 6 dp
-    function eU(bytes32 id) external view returns (uint256 amount);
+    /// @return escrow The escrowed dollars plus the fee and hub books, in USDC 6 dp
+    function eU(bytes32 id) external view returns (uint256 escrow);
 
     /// @notice Returns id's convergence purse: its escrowed dollars above its redemption-token supply
     /// @dev The purse pays for issuance above par and refills from issuance below it. Zero for a terminated
