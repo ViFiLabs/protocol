@@ -356,9 +356,15 @@ def check_gate_doors(cast, root, names, errors):
                 errors.append(f"OracleGate.{door} maps to role {actual}, not the {holder}'s {role}")
 
 
-def check_roles(cast, record, governance, config_text, chain, errors):
+def check_roles(cast, record, governance, config_text, chain, errors, check_delay=False):
+    """The configured holders hold their roles and the deploy key holds none.
+
+    The Curator's execution delay is compared with the config only when check_delay is set, which is the genesis
+    verification. The config sets that delay once, at genesis. Later the Owner can change it on the role, and the
+    per-recipe input checks and the propose scripts read the live value, so they must not hold it to the file.
+    """
     holders = read_table(config_text, f"governance.{chain}")
-    delays = read_table(config_text, f"governance.{chain}.delays")
+    delays = read_table(config_text, f"governance.{chain}.delays") if check_delay else {}
     deployer = address(record["transactions"][0]["transaction"]["from"])
     for role_name, key in ROLES.items():
         role = int(cast.call(governance, f"{role_name}()(uint64)")[0].split()[0])
@@ -366,7 +372,7 @@ def check_roles(cast, record, governance, config_text, chain, errors):
         member = cast.call(governance, "hasRole(uint64,address)(bool,uint32)", str(role), holder)
         if member[0] != "true":
             errors.append(f"{key} {holder} does not hold {role_name}")
-        elif key == "curator" and int(member[1].split()[0]) != int(delays["curator"].replace("_", "")):
+        elif check_delay and key == "curator" and int(member[1].split()[0]) != int(delays["curator"].replace("_", "")):
             errors.append(f"curator {holder} carries execution delay {member[1]}, the config says {delays['curator']}")
         if cast.call(governance, "hasRole(uint64,address)(bool,uint32)", str(role), deployer)[0] == "true":
             errors.append(f"the deploy key {deployer} still holds {role_name}")
@@ -456,7 +462,8 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
     section(errors, "receipts", check_receipts, cast, record, errors)
     section(errors, "wiring", check_wiring, cast, root, record, names, errors)
     config_text = (root / config_path).read_text(encoding="utf-8")
-    section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors)
+    section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors,
+            replay_events)
     # Reads every log since genesis, so only verify-genesis asks for it. After the role sweep only the Safes can
     # change governance, so the per-recipe input checks do not repeat it.
     if replay_events:
