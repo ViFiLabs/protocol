@@ -13,12 +13,12 @@ The signers' side of every transaction is [How to check and sign a ViFi Safe tra
 | What you produce | A transaction queued in the right Safe, and one request message in the signers' channel that matches it exactly. |
 | What you never do | Sign for the signers, post a request whose hashes you have not computed, or queue a call you have not simulated. |
 | Hashes | `make safe-tx-hash` gives the domain hash, message hash and safeTxHash. Signers compare these with their hardware wallets. |
-| Delays | Only the Curator is delayed. A delayed Curator action is two transactions, schedule then execute, each with its own request. Base Sepolia sets the delay to 0. The Curator's `declareTermination` is not delayed. |
+| Delays | Only the Curator is delayed. A delayed Curator action is two transactions, schedule then execute, each with its own request. Base Sepolia sets the delay to 0 and the mainnet delay is expected to be 1 day. Do not rely on either number: the propose scripts read the delay from the live Curator role (`VifiGovernance.getAccess(1, curatorSafe)`), and a hand-built batch must do the same. The Curator's `declareTermination` is not delayed. |
 | Record | Every executed transaction goes into `deployments/<chainId>.md`. |
 
 ## Scripted and hand-built transactions
 
-Some Curator actions have a propose script. It checks the inputs against the chain's genesis record, simulates the calls as the Curator Safe, and writes the Safe batch to `output/safe/<chainId>/`. Use the script whenever one exists.
+Some actions have a propose script. It checks the inputs against the chain's genesis record, simulates the calls as the Safe that sends them, and writes the Safe batch to `output/safe/<chainId>/`. Use the script whenever one exists.
 
 | Action | Safe | Command | Runbook |
 |---|---|---|---|
@@ -30,6 +30,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Set a currency's fee split | Curator | `make propose-set-alpha-bps CORE=… CURRENCY_NAME=… ALPHA_BPS=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
+| Set the Curator's delay (Owner batch) and the grant delays (Admin batch) | Owner and Admin | `make propose-set-role-delays CORE=… CURATOR_DELAY=… GRANT_DELAY=…` | [`script/README.md`](../../../script/README.md), step 1b |
 
 A currency admission is scripted for a reason beyond convenience. `propose-currency-admission` recomputes each hook's CREATE2 address from the first-party initcode and the salt `deploy-currency-hooks` printed, and refuses a hook that only copies the getters of the real one. The Issuer's `sign-issuer-permit` runs the same recompute before it signs. Never queue an admission batch written by hand without that check.
 
@@ -37,7 +38,7 @@ The core allows at most five listed venues. `propose-list-adapter` reads the ven
 
 The sUSDS adapter refuses every deposit once sUSDS is priced above par by more than its premium bound, and withdrawals keep working. Compare `getConversionRate()` on the rate provider that PSM3 names (`rateProvider()`) with `1e27 * (10,000 + bound) / 10,000`. At the shipped 2,000 bps and the 3.80% savings rate read on 2026-12-06 the rate reaches 1.2 around 2028-10-22, if the savings rate holds. Before then, deploy a new adapter (`make deploy-susds-adapter`) with a new `[ayc].susds_max_premium_bps` from a release tag, list it with `make propose-list-adapter`, and delist the old one when it is empty.
 
-Every other action has no script yet: the Guardian's pause, cancel, termination co-sign and oracle anchor reset approval (`approveAnchorReset`), the Allocator's capital moves and OTC door prices (see [Post the OTC desk's door prices](post-otc-door-prices.md) for the limits the setters enforce), the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). `resetAnchor` reverts unless the Guardian Safe has approved the same currency and range with `approveAnchorReset`: build the Guardian's batch first and the Curator's second. Follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md), and give the Guardian signers [Approve an oracle anchor reset](../signers/approve-an-oracle-reset.md).
+Every other action has no script yet: the Guardian's pause, cancel, termination co-sign and oracle anchor reset approval (`approveAnchorReset`), the Allocator's capital moves and OTC door prices (see [Post the OTC desk's door prices](post-otc-door-prices.md) for the limits the setters enforce), the Owner's fees and appointments, the Admin's other role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). `resetAnchor` reverts unless the Guardian Safe has approved the same currency and range with `approveAnchorReset`: build the Guardian's batch first and the Curator's second. Follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md), and give the Guardian signers [Approve an oracle anchor reset](../signers/approve-an-oracle-reset.md).
 
 ## Step 1: Prepare the checkout
 
