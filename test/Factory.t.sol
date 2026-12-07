@@ -6,6 +6,8 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
+import {IRegistry} from "src/interfaces/core/IRegistry.sol";
+import {Vm} from "@forge-std/Vm.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
@@ -1203,6 +1205,35 @@ contract FactoryTest is ForkFixture {
         assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 360_000e6, ceiling));
         _create(400_000e6, PREMIUM, BUFFER, h);
+    }
+
+    /// @dev The registration publishes the id, both tokens, the theta floor and the float the genesis drew. The draw
+    /// is rebuilt from the genesis maths and not read off the core, so an event that agreed with a wrong ledger would
+    /// not pass
+    function test_registerCurrency_emitsTheRegistration() public {
+        vm.recordLogs();
+        bytes32 id = _createNgn();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        DataTypes.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, c.genesisOr, PREMIUM, BUFFER);
+        uint256 drawn = g.xR / 1e12 + g.cU / 1e12 - GenesisMath.issuerUsdc(PROVISION);
+
+        uint256 found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != IRegistry.CurrencyRegistered.selector) {
+                continue;
+            }
+            found++;
+            assertEq(logs[i].topics[1], id, "the id");
+            assertEq(address(uint160(uint256(logs[i].topics[2]))), address(c.ft), "the fiat token");
+            assertEq(address(uint160(uint256(logs[i].topics[3]))), address(c.rt), "the redemption token");
+            (uint256 thetaMin, uint256 emittedDrawn) = abi.decode(logs[i].data, (uint256, uint256));
+            assertEq(thetaMin, THETA_MIN, "the theta floor");
+            assertEq(emittedDrawn, drawn, "the float the genesis drew");
+        }
+        assertEq(found, 1, "one registration, one event");
+        assertGt(drawn, 0, "not vacuous: the genesis drew float");
     }
 
     /// @dev THE ONLY-FACTORY GATE: only the

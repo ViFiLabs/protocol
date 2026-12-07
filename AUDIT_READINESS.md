@@ -423,7 +423,7 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Check | State |
 |-------|-------|
 | Latest Solidity, libraries, tests, fuzz | Solc `0.8.30`. OpenZeppelin and Uniswap v4. Tests, fuzz and invariants: section 4. |
-| Static analysis (Slither) | Run once, on 2026-10-19 at `5707ca6`: 121 results over `src/` without mocks. Each is accepted, tracked by an issue, or a follow-up in issue #322. See [docs/slither-triage.md](./docs/slither-triage.md). It is not a CI gate. Re-run it on the audit commit. |
+| Static analysis (Slither) | Run once, on 2026-10-19 at `5707ca6`: 121 results over `src/` without mocks. Issue #322 fixed 10 of them in `src/`; of the rest, 102 are accepted with a reason and 9 are tracked by an issue (121 less 10 leaves 111 results: a count taken from the triage, not a re-run of Slither, which was not re-measured; a new result such as `reentrancy-events` on `CurrencyRegistered` may appear). See [docs/slither-triage.md](./docs/slither-triage.md). It is not a CI gate. Re-run it on the audit commit. |
 | Other automated checks | `forge fmt --check`, event-surface and layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
 | NatSpec | The core, lens, vault, governance, oracle and AYC have interfaces with NatSpec. `VifiKeeper`, `ViFiFactory` and the hooks have none (issue #221). A scan of the 406 external and public function declarations in `src/`, interfaces included, finds 10 with no NatSpec. Two of them, `SplitLeg.mint` and `burn`, have it since issue #311. The others are `vpAMMHook.getHookPermissions` and the small interfaces declared inline in `MetaVifi.sol` and `VifiUSDC.sol`. |
 | Compiler warnings | 11: three in `src/`, three in `script/` (out of scope), five in vendored code (below). |
@@ -476,4 +476,3 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Before mainnet deploy | Create the mainnet Safes and fill in the five role holders in `[governance.8453]`, and rule the grant delay. After genesis the Owner Safe sets the Curator delay (ruled at 1 day) and the Admin Safe sets the grant delay, with `make propose-set-role-delays` (section 6) | issue #307 |
 | Medium | Fix the three compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Decide on interfaces for `VifiKeeper` and `ViFiFactory` (section 12) | issue #221 |
-| Low | Act on the Slither findings that need a change to `src/` (section 12) | issue #322 |
