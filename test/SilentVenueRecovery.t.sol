@@ -11,7 +11,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 /// core. Nothing records the write-down as owed: the booking is the mark's own gain rule
 contract SilentVenueRecoveryTest is SilentVenueWriteDownBase {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Recovery book-back                       */
+    /*                 A venue that answers again                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _answerAgain() internal {

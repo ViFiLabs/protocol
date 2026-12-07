@@ -174,9 +174,10 @@ interface IAYCRegistry {
     /// valid when it is admitted lands before they reopen. The fall goes against unrecognized gain first, which books nothing, then against the
     /// Vault's claim in the order a mark's loss takes it. A loss past the Vault's claim escalates into forced
     /// realization in the same call. The watermark becomes w, even when unrecognized gain covered the whole fall.
-    /// The loss is final: nothing keeps it outstanding, and whatever the venue pays out later is slack, not a
-    /// gain. The venue stays listed and open and its silence stays stamped. No token moves: whatever the venue
-    /// holds stays in it
+    /// The loss is final: nothing keeps it outstanding. While the venue stays listed, a later read above the
+    /// lowered watermark books as an ordinary gain at a mark; only a retired venue's recovery lands as slack. The
+    /// venue stays listed and open and its silence stays stamped. No token moves: whatever the venue holds stays
+    /// in it
     /// @dev w is a judgment the core cannot check. A value too high keeps value that may not exist in the NAV, and
     /// nothing on chain corrects it. A value too low comes back as a gain at a later mark. When the venue's
     /// watermark sits above its last trusted read, write it down to at most that read, or a later loss on another
@@ -260,9 +261,9 @@ interface IAYCRegistry {
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 
-    /// @notice Returns the venue gain already paid out as USDC, and the claims of retired venues' recoveries, that no
-    /// mark has booked
-    /// @dev The next mark books at most this amount, and credits it only to live currencies
-    /// @return gain The paid-out gain and recovery claims waiting for the next mark, in USDC 6 dp
+    /// @notice Returns the venue gain already paid out as USDC that no mark has booked
+    /// @dev The next mark books at most this amount, and credits it only to live currencies. A retired venue's
+    /// recovery adds nothing to it
+    /// @return gain The paid-out gain waiting for the next mark, in USDC 6 dp
     function pendingGain() external view returns (uint256 gain);
 }

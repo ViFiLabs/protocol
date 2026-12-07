@@ -103,7 +103,8 @@ library WaterfallLib {
     /// @notice Books the Curator's write-down of one silent venue to w through the mark's loss branch
     /// @dev The venue counts at w in the backing, so unrecognized gain absorbs first, then the vault's claim. The
     /// watermark becomes w even when unrecognized gain covers the whole fall. The fall is final: nothing records it
-    /// as owed, and a later payout from the venue is slack. The float arrives and returns as in markYield
+    /// as owed. While the venue stays listed a later read above w books by the mark's ordinary gain rule. The float
+    /// arrives and returns as in markYield
     /// @return newAU The loss-absorbing float after the write-down, USDC 6 dp
     /// @return shortfall The loss the vault's claim could not absorb, USDC 6 dp
     function writeDown(
