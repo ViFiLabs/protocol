@@ -94,7 +94,9 @@ The new holder can act only after the role's grant delay (Base Sepolia: 0). A gr
 
 ## Change the Curator's delay
 
-The Curator's delay is the time the Guardian has to cancel a Curator action. To change it, call `grantRole` again for the existing Curator, with the new delay:
+The Curator's delay is the time the Guardian has to cancel a Curator action. Deployment grants the Curator with a delay of 0 and no config file holds a delay, so **the first request after deployment is this one**: the proposer builds it with `make propose-set-role-delays` (mainnet: 1 day, 86,400 seconds). Until it has run, the Curator acts with no delay. The grant delay is not yours to set: it is the Admin Safe's call, `setGrantDelay`, and it applies five days after that call.
+
+To change the delay, call `grantRole` again for the existing Curator, with the new delay:
 
 - **A longer delay** takes effect at once.
 - **A shorter delay** takes effect only after the difference: cutting 7 days to 2 days takes 5 days to apply.
