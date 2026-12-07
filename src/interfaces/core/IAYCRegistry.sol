@@ -106,7 +106,7 @@ interface IAYCRegistry {
     /// @notice Emitted once for each venue a payout withdraws from to cover a shortfall of idle USDC
     /// @dev Emitted after the venue paid, in the order the venues pay. Not emitted for a venue that is skipped or
     /// whose withdrawal reverts. A venue that refuses a part and then pays its whole counted value emits once, for
-    /// the whole. A venue asked again after later venues paid emits again
+    /// the whole. A venue that refused its first ask emits only if it pays when asked again after later venues paid
     /// @param adapter The venue's adapter
     /// @param paid The USDC the venue delivered to the core, in USDC 6 dp
     /// @param consumed The venue value the withdrawal used up, as the adapter reports it, in USDC 6 dp

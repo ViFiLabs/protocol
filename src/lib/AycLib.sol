@@ -550,8 +550,8 @@ library AycLib {
         }
     }
 
-    /// @dev A successful pull is announced with AdapterWithdrawn and moves the watermark by the value consumed. A remaining watermark
-    /// records an unmarked loss even if the venue is empty; the next mark settles it. Paid value
+    /// @dev A successful pull is announced with AdapterWithdrawn and moves the watermark by the value consumed. A
+    /// remaining watermark records an unmarked loss even if the venue is empty; the next mark settles it. Paid value
     /// above the old watermark is carried until the mark can credit live currencies. So is a payment above the value
     /// the venue's valuation fell by, beyond the friction a pull may show: the venue recognised that gain inside
     /// the withdrawal, so the watermark never sees it. A pull that empties the venue leaves nothing to carry
