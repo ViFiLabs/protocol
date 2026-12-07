@@ -35,6 +35,16 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         uint256 fiatAmount;
     }
 
+    /// @dev Whether the suite's currency lists the FT first in its ssAMM key. The fixture's currency sorts the FT
+    /// second, and the subclass below flips it, so the legs are mapped both ways round.
+    function _ftFirst() internal pure virtual returns (bool) {
+        return false;
+    }
+
+    function test_currencyOrder_isTheOneTheSuiteRunsUnder() public view {
+        assertEq(_ftIs0(id), _ftFirst(), "the ssAMM key lists the FT where the suite says");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        Deposits                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -91,7 +101,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         assertEq(_admit(p), ghs, "the same currency is admitted the second time");
     }
 
-    /// @dev A deposit refused for a short mint logs nothing.
+    /// @dev A deposit refused for a short mint logs nothing. A reverted call leaves no log on chain whatever the order; this pins the emit after the check.
     function test_addLiquidity_refusedMintLogsNothing() public {
         uint256 expected = _expectedShares(JOIN, JOIN / 1e12);
         _fund(bob, JOIN, JOIN / 1e12);
@@ -149,7 +159,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         keeper.requestRemoveLiquidity(id, held);
     }
 
-    /// @dev A request for more than the owner holds reverts and logs nothing.
+    /// @dev A request for more than the owner holds reverts and logs nothing. A reverted call leaves no log on chain whatever the order; this pins the emit after the check.
     function test_requestRemoveLiquidity_refusedRequestLogsNothing() public {
         uint256 shares = _join(bob, JOIN);
         vm.recordLogs();
@@ -199,7 +209,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         assertEq(_ssamm(id).shares(bob), shares - pending, "the active remainder stays and is not in the event");
     }
 
-    /// @dev A payout before the cooldown reverts and logs nothing.
+    /// @dev A payout before the cooldown reverts and logs nothing. A reverted call leaves no log on chain whatever the order; this pins the emit after the check.
     function test_removeLiquidity_lockedPayoutLogsNothing() public {
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
@@ -259,7 +269,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         keeper.claimBook(id);
     }
 
-    /// @dev A claim on a live currency reverts and logs nothing.
+    /// @dev A claim on a live currency reverts and logs nothing. A reverted call leaves no log on chain whatever the order; this pins the emit after the check.
     function test_claimBook_liveCurrencyLogsNothing() public {
         _join(bob, JOIN);
         vm.recordLogs();
@@ -275,6 +285,24 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
 
     /// @dev For any pair of legs the deposit logs exactly the hook's share change and the book's reserve change.
     function test_fuzz_addLiquidity_eventMatchesTheLedgers(uint256 ftSeed, uint256 fiatSeed) public {
+        _depositAndCheck(ftSeed, fiatSeed);
+    }
+
+    /// @dev The same from a non-zero balance: the event carries the shares this deposit minted, not the
+    /// balance the owner holds after it.
+    function test_fuzz_addLiquidity_secondDepositLogsTheChangeNotTheBalance(
+        uint256 firstSeed,
+        uint256 ftSeed,
+        uint256 fiatSeed
+    ) public {
+        uint256 held = _join(bob, bound(firstSeed, 1e15, 1e24));
+        assertGt(held, 0, "not vacuous: bob already holds shares");
+        _depositAndCheck(ftSeed, fiatSeed);
+    }
+
+    /// @dev One deposit by bob with fuzzed legs, and the event checked against the hook's share ledger and the
+    /// book's reserves.
+    function _depositAndCheck(uint256 ftSeed, uint256 fiatSeed) internal {
         uint256 ftAmount = bound(ftSeed, 1e15, 1e24);
         uint256 fiatAmount = bound(fiatSeed, ftAmount / 1e12 / 4 + 1, ftAmount / 1e12 * 4 + 1);
         ssAMMHook hook = _ssamm(id);
@@ -450,5 +478,34 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
                 (shares, unlockAt) = abi.decode(logs[i].data, (uint256, uint256));
             }
         }
+    }
+}
+
+/// @notice The whole suite again on a currency whose FT sorts below the rwaFiat, so the ssAMM key lists the FT as
+/// currency0 and every leg is mapped the other way round.
+/// @dev The order follows the token addresses and the FT's address follows the factory's nonce, so no name picks
+/// it: names are tried until one comes up FT first.
+contract GuarantorLibEventsFtFirstTest is GuarantorLibEventsTest {
+    uint256 internal constant ORDER_TRIES = 12;
+
+    function setUp() public override {
+        super.setUp();
+        for (uint256 i = 0; i < ORDER_TRIES; i++) {
+            fundUSDC(lp, GENESIS_FLOAT);
+            vm.startPrank(lp);
+            IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+            core.putFloat(GENESIS_FLOAT);
+            vm.stopPrank();
+            bytes32 candidate = _admit(_params(string.concat("FZ", vm.toString(i)), _deployHookFor(SSAMM_A)));
+            if (_ftIs0(candidate)) {
+                id = candidate;
+                return;
+            }
+        }
+        revert("no currency came up with the FT first");
+    }
+
+    function _ftFirst() internal pure override returns (bool) {
+        return true;
     }
 }
