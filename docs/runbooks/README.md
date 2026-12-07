@@ -18,4 +18,5 @@ The pages state what the code on `main` does. The Base Sepolia record is from an
 | Any signer | [How to check and sign a ViFi Safe transaction](signers/how-to-sign.md) |
 | Guardian signer | [Emergency pause](signers/emergency-pause.md), [Cancel a scheduled Curator action](signers/cancel-a-scheduled-action.md), [Approve an oracle anchor reset](signers/approve-an-oracle-reset.md) |
 | Owner signer | [Owner Safe: roles and fees](signers/owner.md) |
-| Proposer (engineer) | [Prepare and post a ViFi Safe transaction](operators/prepare-a-safe-transaction.md), [Write down or remove a silent yield venue](operators/write-down-a-silent-venue.md), [Respond to a Uniswap protocol fee on a vpAMM](operators/respond-to-a-vpamm-protocol-fee.md) |
+| Allocator signer | [How to check and sign a ViFi Safe transaction](signers/how-to-sign.md), and for `addDepth` [the price band rule](operators/prepare-a-safe-transaction.md#step-2c-the-price-band-of-an-adddepth) |
+| Proposer (engineer) | [Prepare and post a ViFi Safe transaction](operators/prepare-a-safe-transaction.md) (including [the `addDepth` price band](operators/prepare-a-safe-transaction.md#step-2c-the-price-band-of-an-adddepth)), [Write down or remove a silent yield venue](operators/write-down-a-silent-venue.md), [Respond to a Uniswap protocol fee on a vpAMM](operators/respond-to-a-vpamm-protocol-fee.md) |

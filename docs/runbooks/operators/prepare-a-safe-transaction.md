@@ -70,6 +70,23 @@ Read its output. It prints the Safe, the chain, the arguments and the path of ea
 4. In Safe{Wallet}, open the Safe → **Apps** → **Transaction Builder**. For each call, enter the target address, turn on **Custom data**, and paste the calldata. Use custom data, not the ABI form: the hash tool reads the raw calldata in the batch file, and the ABI form leaves it empty.
 5. Save the batch, then download its JSON into `output/safe/<chainId>/`. The hash tool needs this file.
 
+## Step 2c: The price band of an `addDepth`
+
+**Applies to** the Allocator's `VifiKeeper.addDepth(id, usdcFromHub, minSqrtPriceX96, maxSqrtPriceX96)`. **Checked against:** `main` at `48192c7`.
+
+Before the lock opens, the keeper reads the vpAMM's current `sqrtPriceX96`. If it is outside the inclusive band, the call reverts with `Keeper__PoolPriceOutOfBand(sqrtPriceX96, minSqrtPriceX96, maxSqrtPriceX96)` and nothing moves.
+
+**Rule: set the band tight around the price you intend to add at. Never use `1` to `type(uint160).max`.**
+
+Why: when a currency's pool holds only dust, for example after a `removeDepth` took out its depth, the pool keeps its price, and anyone can move that price for a few raw units with an `expansion`. A wide band accepts the moved price. Then the call either reverts with `liquidity overflow`, or it succeeds and opens the depth at `rho = 0`, with no premium. A tight band refuses the call with `Keeper__PoolPriceOutOfBand` and spends nothing.
+
+1. Take the intended price from a reading the pool could not have changed since. For a pool that was drained, that is the `sqrtPriceX96` you recorded before the `removeDepth`. Do not centre the band on a fresh read of a dust pool: that read can be the moved price.
+2. Read the live price. The vpAMM's pool state slot is `cast index bytes32 <poolId> 6`, with `<poolId>` as in [Step 1 of the protocol fee runbook](respond-to-a-vpamm-protocol-fee.md#step-1-confirm-the-fee-is-set-on-the-vpamm). `cast call <PoolManager> "extsload(bytes32)(bytes32)" <slot>` returns the packed word. Its low 160 bits are `sqrtPriceX96`.
+3. Compare the two. If the live price is outside the band you mean, do not widen the band to make the call pass. Do not queue the call. Post both readings in the signers' channel.
+4. Write the band, and the price it is centred on, in the request message ([Step 5](#step-5-post-the-request)). Signers must see a band they can check against the reading.
+
+A bad add can be unwound with `removeDepth`, but both depth moves share one 7-day cooldown, so the unwind waits for it. The band keeps the bad add from happening.
+
 ## Step 3: Queue it in the Safe
 
 1. Open the Safe from its address in `deployments/<chainId>.md`, on the right network.
