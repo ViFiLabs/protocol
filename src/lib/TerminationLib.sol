@@ -272,7 +272,8 @@ library TerminationLib {
             unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
             realized = need - unmet;
             // Write the hubs down by what was raised, spread over the live currencies in proportion to
-            // their escrow. The pulls above only moved dollars into the hubs.
+            // their escrow. The pulls above only moved dollars into the hubs, so the live hubs hold at least
+            // realized and the stage takes all of it: the amount it returns is not read.
             WaterfallLib.absorbStage(currencies, currencyIds, realized, MetaVifi.VaultStage.HubUsd);
             // Lower the marks of the venues still carrying losses.
             AycLib.lowerWatermarksForRaise(ayc, aycMarked, realized);
