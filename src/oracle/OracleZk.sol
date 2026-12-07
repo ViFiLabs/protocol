@@ -49,7 +49,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             Errors.OracleZk__InvalidProofRequest()
         );
         require(
-            request.maxSourceAge != 0 && request.maxSourceAge <= MAX_SOURCE_AGE_LIMIT,
+            request.maxSourceAge >= MIN_SOURCE_AGE && request.maxSourceAge <= MAX_SOURCE_AGE_LIMIT,
             Errors.OracleZk__SourceAgeOutOfRange(request.maxSourceAge)
         );
         s_proofRequests[currencyId] = request;

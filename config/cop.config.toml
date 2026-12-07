@@ -80,16 +80,20 @@ trusted_url_prefix = "https://www.datos.gov.co/"
 # date, so one hash still covers every day's proof. `vigenciadesde` is the day a rate takes effect and
 # is written 2026-12-05T00:00:00.000. The bank can publish the rate for the next day before that day
 # starts, and OracleZk refuses a date later than the proof's signed time, so run the feeder before the
-# day's publication, or check a live proof, before COP is admitted on a real chain.
+# day's publication, or check a live proof, before COP is admitted on a real chain. The bank reloads
+# its table about 55 minutes before the next date begins (the row dated 2026-12-05 was served at
+# 23:05 UTC on 2026-12-04), so a proof signed between about 23:00 and 00:00 UTC carries a date after
+# its signed time and reverts. Do not schedule the COP feed in that window.
 request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"valor\":\"(?<rate>[^\"]+)\"[^{}]*\"vigenciadesde\":\"(?<date>[^\"]+)\""}],"responseRedactions":[],"url":"https://www.datos.gov.co/resource/mcec-87by.json?$limit=1&$order=vigenciadesde%20DESC"}'
 # How the source writes its date (`iso`: 2026-12-04; `month_name`: December-04-2026), and the oldest
 # source observation a print may carry, in seconds. OracleZk refuses a proof with no date, a date it
-# cannot read, or a date older than this. 604800 = 7 days. In the open-data table's last two years
-# (473 dates, 2024-12-03 to 2026-12-04) the longest gap between two dates is 5 days (2025-04-17 to
-# 2025-04-22 and 2026-04-02 to 2026-04-07); 7 days is that gap plus a day for the bank to publish
-# and a day of margin. Allowed range: above 0 and up to 14 days.
+# cannot read, or a date older than this. 691200 = 8 days. DRAFT: in the open-data table's last two
+# years (473 dates, 2024-12-03 to 2026-12-04) the longest gap between two dates is 5 days (2025-04-17
+# to 2025-04-22 and 2026-04-02 to 2026-04-07), which leaves 3 days for the bank's publication lag and
+# a margin. The table is served ahead of each row date, so no lag above zero was seen. Measure the
+# lag again before COP is admitted. Allowed range: from 1 day up to 14 days.
 date_format = "iso"
-max_source_age = 604800
+max_source_age = 691200
 # The rate the gate starts from, COP per USD with 18 decimals (3306e18 = 3,306 COP per USD).
 genesis_rate = "3306000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.
@@ -103,7 +107,8 @@ move_budget_bps = 2500
 tau_o = 86400
 # Move-budget window, seconds. 86400 = 1 day. Allowed range: 6 hours to 7 days.
 tau_m = 86400
-# Staleness, seconds. With no accepted print for this long, the core prices at lambda = 1.
+# Staleness, seconds. With no accepted print for this long, the currency is stale: isStale reads true and the
+# OTC desk shuts for it. Lambda is unaffected.
 # 259200 = 3 days. Must be above tau_o. Allowed range: 24 hours to 14 days.
 tau_stale = 259200
 

@@ -34,6 +34,7 @@ move_budget_bps = 2500
 tau_o = 86400
 # Move-budget window, seconds. 86400 = 1 day. Allowed range: 6 hours to 7 days.
 tau_m = 86400
-# Staleness, seconds. With no accepted print for this long, the core prices at lambda = 1.
+# Staleness, seconds. With no accepted print for this long, the currency is stale: isStale reads true and the
+# OTC desk shuts for it. Lambda is unaffected.
 # 259200 = 3 days. Must be above tau_o. Allowed range: 24 hours to 14 days.
 tau_stale = 259200

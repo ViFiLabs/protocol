@@ -41,8 +41,10 @@ interface IOracleZk {
     /// date, next to the rate, with a pattern that matches any date, so one hash covers every day's proof.
     /// The request names how the source writes that date and how old the date may be, so a source that
     /// publishes on working days can carry a longer age than one that publishes daily. Reverts when the
-    /// age is zero or above MAX_SOURCE_AGE_LIMIT. A valid proof establishes where a rate came from, not
-    /// that it is economically correct; the gate applies policy
+    /// age is below MIN_SOURCE_AGE (one day, because dates have a one-day resolution, so an age written in
+    /// days instead of seconds is refused) or above MAX_SOURCE_AGE_LIMIT (the gate's longest tauStale). A
+    /// valid proof establishes where a rate came from, not that it is economically correct; the gate applies
+    /// policy
     /// @param currencyId The currency, as keccak256(bytes(currencyName)), as in ViFiFactory
     /// @param request The Reclaim verifier (a proof it reverts on is invalid; it must expose currentEpoch,
     /// or every publish reverts), the date format of the source, the oldest source observation a print may
@@ -54,9 +56,8 @@ interface IOracleZk {
     /// @dev Permissionless: anyone holding a valid proof may submit. Reverts on any provenance failure: a bad
     /// proof, the wrong request, a missing or malformed rate, a missing or malformed observation date, a
     /// date after the claim time or older than the request's maxSourceAge at this block, a signed time in the
-    /// future or
-    /// not newer than the gate's last accepted print (lastAcceptedPublishedAt), or a claim that does not
-    /// name the verifier's current epoch, so a proof signed before a witness rotation must be fetched
+    /// future or not newer than the gate's last accepted print (lastAcceptedPublishedAt), or a claim that does
+    /// not name the verifier's current epoch, so a proof signed before a witness rotation must be fetched
     /// again. A proof signed today that carries an old observation date is refused, so a stalled source
     /// cannot keep the gate's rate fresh. Applies no other ViFi policy: a print that fails the gate's
     /// guard stays stored and rejected. An accepted print does not change the gate's rate in this call; it

@@ -10,6 +10,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {Claims} from "@reclaim/Claims.sol";
 import {StringUtils} from "@reclaim/StringUtils.sol";
@@ -635,6 +636,7 @@ contract OracleZkTest is OracleFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     bytes4 internal constant SOURCE_AGE_OUT_OF_RANGE = bytes4(keccak256("OracleZk__SourceAgeOutOfRange(uint64)"));
     uint64 internal constant AGE_CAP = 14 days;
+    uint64 internal constant AGE_FLOOR = 1 days;
 
     function _bind(bytes32 id, DataTypes.SourceDateFormat format, uint64 age) internal {
         gate.bindProofRequest(
@@ -662,21 +664,27 @@ contract OracleZkTest is OracleFixture {
 
     function test_registerProofRequest_refusesAnAgeOutsideTheRange() public {
         assertEq(oracle.MAX_SOURCE_AGE_LIMIT(), AGE_CAP);
-        uint64[3] memory bad = [uint64(0), AGE_CAP + 1, type(uint64).max];
+        assertEq(oracle.MIN_SOURCE_AGE(), AGE_FLOOR);
+        assertEq(gate.TAU_STALE_MAX(), AGE_CAP, "the cap is the gate's longest tauStale");
+        // 7 stands for an age written in days instead of seconds
+        uint64[5] memory bad = [uint64(0), 7, AGE_FLOOR - 1, AGE_CAP + 1, type(uint64).max];
         for (uint256 i = 0; i < bad.length; i++) {
             vm.expectRevert(abi.encodeWithSelector(SOURCE_AGE_OUT_OF_RANGE, bad[i]));
             _bind(CCY, DataTypes.SourceDateFormat.IsoDate, bad[i]);
         }
-        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, 1);
-        _bind(CCY, DataTypes.SourceDateFormat.MonthNameDayYear, AGE_CAP);
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, AGE_FLOOR);
         (, uint64 age) = oracle.sourceDatePolicy(CCY);
+        assertEq(age, AGE_FLOOR);
+        _bind(CCY, DataTypes.SourceDateFormat.MonthNameDayYear, AGE_CAP);
+        (, age) = oracle.sourceDatePolicy(CCY);
         assertEq(age, AGE_CAP);
     }
 
-    function test_fuzz_registerProofRequest_acceptsExactlyTheAgesUnderTheCap(uint64 age) public {
-        if (age == 0 || age > AGE_CAP) vm.expectRevert(abi.encodeWithSelector(SOURCE_AGE_OUT_OF_RANGE, age));
+    function test_fuzz_registerProofRequest_acceptsExactlyTheAgesInRange(uint64 age) public {
+        bool inRange = age >= AGE_FLOOR && age <= AGE_CAP;
+        if (!inRange) vm.expectRevert(abi.encodeWithSelector(SOURCE_AGE_OUT_OF_RANGE, age));
         _bind(CCY, DataTypes.SourceDateFormat.IsoDate, age);
-        if (age != 0 && age <= AGE_CAP) {
+        if (inRange) {
             (, uint64 stored) = oracle.sourceDatePolicy(CCY);
             assertEq(stored, age);
         }
@@ -943,7 +951,7 @@ contract OracleZkNgnRequestTest is OracleFixture {
     function test_request_bindsTheShippedDateFormatAndAge() public view {
         (DataTypes.SourceDateFormat format, uint64 age) = oracle.sourceDatePolicy(CCY);
         assertEq(uint8(format), uint8(DataTypes.SourceDateFormat.MonthNameDayYear));
-        assertEq(age, 7 days);
+        assertEq(age, 8 days);
     }
 
     /// @dev One hash covers every day: only the captured values change with the day.
@@ -988,12 +996,12 @@ contract OracleZkNgnRequestTest is OracleFixture {
         assertEq(gate.currencyState(CCY).pendingRate, 1385.5655e18);
     }
 
-    /// @dev A source that has stopped: the proof is fresh by claim time and the record is a week old.
+    /// @dev A source that has stopped: the proof is fresh by claim time and the record is past the age limit.
     function test_publishRate_aStalledSourceIsRefused() public {
         uint256 stalled = DEC_04_2026 + SOURCE_AGE_LIMIT + 12 hours;
         vm.warp(stalled);
         (string memory rate, string memory date) = _extract(string(vm.ffi(_cat(RESPONSE_PATH))));
-        vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, DEC_04_2026, stalled - 7 days));
+        vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, DEC_04_2026, stalled - SOURCE_AGE_LIMIT));
         oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(stalled))));
     }
 
@@ -1057,5 +1065,188 @@ contract OracleZkNgnRequestTest is OracleFixture {
             rate,
             '","simpleAvgRate":"1388.3337","noOfDeals":"0","noOfDeals_InterBank":"142","nfeM_Total_Turnover":"0.0000","interBank_Total_Turnover":"325012839.3600"}]'
         );
+    }
+}
+
+/// @notice OracleZk against the request in a currency's config file and a recorded response of its source.
+/// @dev Each fixture is the source's live response as fetched on 2026-12-07 from the request's URL. The
+/// request's regex is run over the response by a regex engine outside the EVM, its captures become the
+/// proof's extractedParameters as the attestor builds them, and the oracle's own readers turn them into
+/// the published rate and observation date.
+abstract contract OracleZkRecordedResponseTest is OracleFixture {
+    function responsePath() internal pure virtual returns (string memory);
+    function expectedRateText() internal pure virtual returns (string memory);
+    function expectedDateText() internal pure virtual returns (string memory);
+    function expectedRate() internal pure virtual returns (uint256);
+    function expectedObservedAt() internal pure virtual returns (uint256);
+    function expectedFormat() internal pure virtual returns (DataTypes.SourceDateFormat);
+    function expectedAge() internal pure virtual returns (uint64);
+
+    function setUp() public {
+        deployOracle();
+    }
+
+    function test_recorded_requestCapturesTheRateAndDateOfTheResponse() public {
+        (string memory rate, string memory date) = _extract(_response());
+        assertEq(rate, expectedRateText());
+        assertEq(date, expectedDateText());
+    }
+
+    function test_recorded_oracleReadsTheExactRateAndDate() public {
+        (string memory rate, string memory date) = _extract(_response());
+        assertEq(ReclaimProofUtils.parseRate(rate), expectedRate());
+        assertEq(ReclaimProofUtils.parseDate(date, expectedFormat()), expectedObservedAt());
+    }
+
+    function test_recorded_bindsTheShippedDateFormatAndAge() public view {
+        (DataTypes.SourceDateFormat format, uint64 age) = oracle.sourceDatePolicy(CCY);
+        assertEq(uint8(format), uint8(expectedFormat()));
+        assertEq(age, expectedAge());
+    }
+
+    /// @dev The recorded response signed on the day of its observation publishes the exact rate and date.
+    function test_recorded_publishRateEmitsTheExactRateAndDate() public {
+        uint256 claimTime = expectedObservedAt() + 12 hours;
+        vm.warp(claimTime);
+        (string memory rate, string memory date) = _extract(_response());
+        vm.expectEmit(true, false, false, true, address(oracle));
+        emit RatePublished(CCY, expectedRate(), uint64(claimTime), expectedObservedAt(), address(this));
+        oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(claimTime))));
+    }
+
+    /// @dev A response that is not in the source's shape gives no capture, so no proof can be built from it.
+    function test_recorded_requestCapturesNothingFromAnotherShape() public {
+        (string memory rate, string memory date) = _extract('{"unrelated":"1.0"}');
+        assertEq(rate, "");
+        assertEq(date, "");
+    }
+
+    function _response() internal returns (string memory) {
+        string[] memory command = new string[](2);
+        command[0] = "cat";
+        command[1] = responsePath();
+        return string(vm.ffi(command));
+    }
+
+    /// @dev Python's regex engine runs the request's pattern over the response, as the attestor's does.
+    function _extract(string memory response) internal returns (string memory rate, string memory date) {
+        string[] memory command = new string[](6);
+        command[0] = "python3";
+        command[1] = "-I";
+        command[2] = "-c";
+        command[3] =
+            "import re,sys,json;m=re.search(sys.argv[1].replace('(?<','(?P<'),sys.argv[2]);print(json.dumps(m.groupdict() if m else {'rate':'','date':''}))";
+        command[4] = vm.parseJsonString(request, ".responseMatches[0].value");
+        command[5] = response;
+        string memory out = string(vm.ffi(command));
+        rate = vm.parseJsonString(out, ".rate");
+        date = vm.parseJsonString(out, ".date");
+    }
+}
+
+/// @notice The Central Bank of Argentina's latest official quote, `config/ars.config.toml`.
+contract OracleZkArsRequestTest is OracleZkRecordedResponseTest {
+    function configPath() internal pure override returns (string memory) {
+        return "config/ars.config.toml";
+    }
+
+    function responsePath() internal pure override returns (string memory) {
+        return "test/fixtures/ars_bcra_latest.json";
+    }
+
+    function expectedRateText() internal pure override returns (string memory) {
+        return "1621.00000000";
+    }
+
+    function expectedDateText() internal pure override returns (string memory) {
+        return "2026-12-04";
+    }
+
+    function expectedRate() internal pure override returns (uint256) {
+        return 1621e18;
+    }
+
+    function expectedObservedAt() internal pure override returns (uint256) {
+        return 1_796_342_400;
+    }
+
+    function expectedFormat() internal pure override returns (DataTypes.SourceDateFormat) {
+        return DataTypes.SourceDateFormat.IsoDate;
+    }
+
+    function expectedAge() internal pure override returns (uint64) {
+        return 8 days;
+    }
+}
+
+/// @notice The Colombian official exchange rate (TRM) table, `config/cop.config.toml`.
+/// @dev The record's date is the start of its validity, written with a time of day.
+contract OracleZkCopRequestTest is OracleZkRecordedResponseTest {
+    function configPath() internal pure override returns (string memory) {
+        return "config/cop.config.toml";
+    }
+
+    function responsePath() internal pure override returns (string memory) {
+        return "test/fixtures/cop_trm_latest.json";
+    }
+
+    function expectedRateText() internal pure override returns (string memory) {
+        return "3523.12";
+    }
+
+    function expectedDateText() internal pure override returns (string memory) {
+        return "2026-12-05T00:00:00.000";
+    }
+
+    function expectedRate() internal pure override returns (uint256) {
+        return 3523.12e18;
+    }
+
+    function expectedObservedAt() internal pure override returns (uint256) {
+        return 1_796_428_800;
+    }
+
+    function expectedFormat() internal pure override returns (DataTypes.SourceDateFormat) {
+        return DataTypes.SourceDateFormat.IsoDate;
+    }
+
+    function expectedAge() internal pure override returns (uint64) {
+        return 8 days;
+    }
+}
+
+/// @notice The Central Bank of Brazil's PTAX quote, `config/brl.config.toml`.
+/// @dev The record's date is the quote's date and time, written with a space between them.
+contract OracleZkBrlRequestTest is OracleZkRecordedResponseTest {
+    function configPath() internal pure override returns (string memory) {
+        return "config/brl.config.toml";
+    }
+
+    function responsePath() internal pure override returns (string memory) {
+        return "test/fixtures/brl_ptax_latest.json";
+    }
+
+    function expectedRateText() internal pure override returns (string memory) {
+        return "5.69340";
+    }
+
+    function expectedDateText() internal pure override returns (string memory) {
+        return "2026-12-04 13:09:23.81406";
+    }
+
+    function expectedRate() internal pure override returns (uint256) {
+        return 5.6934e18;
+    }
+
+    function expectedObservedAt() internal pure override returns (uint256) {
+        return 1_796_342_400;
+    }
+
+    function expectedFormat() internal pure override returns (DataTypes.SourceDateFormat) {
+        return DataTypes.SourceDateFormat.IsoDate;
+    }
+
+    function expectedAge() internal pure override returns (uint64) {
+        return 8 days;
     }
 }

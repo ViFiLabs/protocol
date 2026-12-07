@@ -22,7 +22,7 @@ abstract contract OracleFixture is Test {
 
     // The ruled source-age limit and the new errors as literals, so the regressions below compile and fail
     // on an OracleZk that has none of them.
-    uint64 internal constant SOURCE_AGE_LIMIT = 7 days;
+    uint64 internal constant SOURCE_AGE_LIMIT = 8 days;
 
     // The publication event with the observation date, declared here so the suites compile on a build without it.
     event RatePublished(

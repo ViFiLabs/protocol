@@ -23,12 +23,14 @@ trusted_url_prefix = "https://olinda.bcb.gov.br/"
 request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"cotacaoVenda\":(?<rate>[\\d.]+)[^{}]*\"dataHoraCotacao\":\"(?<date>[^\"]+)\""}],"responseRedactions":[],"url":"https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial=%2701-01-2025%27&@dataFinalCotacao=%2712-31-2099%27&$top=1&$orderby=dataHoraCotacao%20desc&$format=json"}'
 # How the source writes its date (`iso`: 2026-12-04; `month_name`: December-04-2026), and the oldest
 # source observation a print may carry, in seconds. OracleZk refuses a proof with no date, a date it
-# cannot read, or a date older than this. 604800 = 7 days. In the bank's last two years of quotes
-# (504 dates, 2024-12-02 to 2026-12-04) the longest gap between two dates is 5 days (2025-02-28 to
-# 2025-03-05, 2025-04-17 to 2025-04-22 and 2026-02-13 to 2026-02-18); 7 days is that gap plus a day
-# for the bank to publish and a day of margin. Allowed range: above 0 and up to 14 days.
+# cannot read, or a date older than this. 691200 = 8 days. DRAFT: in the bank's last two years of
+# quotes (504 dates, 2024-12-02 to 2026-12-04) the longest gap between two dates is 5 days (2025-02-28
+# to 2025-03-05, 2025-04-17 to 2025-04-22 and 2026-02-13 to 2026-02-18), which leaves 3 days for the
+# bank's publication lag and a margin. Quotes are stamped between 13:04 and 18:40 UTC, so the worst
+# gap plus that lag is about 5.78 days. Measure the lag again before BRL is admitted. Allowed range:
+# from 1 day up to 14 days.
 date_format = "iso"
-max_source_age = 604800
+max_source_age = 691200
 # The rate the gate starts from, BRL per USD with 18 decimals (5e18 = 5 BRL per USD).
 genesis_rate = "5000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.
@@ -42,6 +44,7 @@ move_budget_bps = 2500
 tau_o = 86400
 # Move-budget window, seconds. 86400 = 1 day. Allowed range: 6 hours to 7 days.
 tau_m = 86400
-# Staleness, seconds. With no accepted print for this long, the core prices at lambda = 1.
+# Staleness, seconds. With no accepted print for this long, the currency is stale: isStale reads true and the
+# OTC desk shuts for it. Lambda is unaffected.
 # 259200 = 3 days. Must be above tau_o. Allowed range: 24 hours to 14 days.
 tau_stale = 259200

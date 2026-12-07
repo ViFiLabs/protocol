@@ -12,7 +12,7 @@ import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
-import {ORACLE_MAX_SOURCE_AGE_LIMIT} from "src/oracle/OracleZkStorage.sol";
+import {ORACLE_MIN_SOURCE_AGE, ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -270,7 +270,7 @@ contract OracleZkDeployTest is Test {
         assertEq(source.trustedUrlPrefix, "https://www.cbn.gov.ng/");
         assertEq(source.parametersHash, keccak256(bytes(vm.parseTomlString(toml, ".zk_oracle.request_parameters"))));
         assertEq(uint8(source.dateFormat), uint8(DataTypes.SourceDateFormat.MonthNameDayYear));
-        assertEq(source.maxSourceAge, 7 days);
+        assertEq(source.maxSourceAge, 8 days);
     }
 
     /// @dev Each source states its own date format and age: the Central Bank of Nigeria writes month names
@@ -283,7 +283,7 @@ contract OracleZkDeployTest is Test {
             DataTypes.SourceDateFormat.IsoDate,
             DataTypes.SourceDateFormat.IsoDate
         ];
-        uint64[4] memory ages = [uint64(7 days), 8 days, 7 days, 7 days];
+        uint64[4] memory ages = [uint64(8 days), 8 days, 8 days, 8 days];
         for (uint256 i = 0; i < names.length; i++) {
             (, DataTypes.RateProofRequestParams memory source) =
                 configWrapper.resolveProofRequest(vm.readFile(string.concat("config/", names[i], ".config.toml")));
@@ -313,24 +313,36 @@ contract OracleZkDeployTest is Test {
         configWrapper.resolveProofRequest(vm.replace(toml, 'date_format = "iso"', ""));
 
         vm.expectRevert(bytes("max_source_age"));
-        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 604800", "max_source_age = 0"));
+        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 691200", "max_source_age = 0"));
         vm.expectRevert(bytes("max_source_age"));
-        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 604800", ""));
+        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 691200", ""));
         string memory above = vm.replace(
-            toml,
-            "max_source_age = 604800",
-            string.concat("max_source_age = ", vm.toString(ORACLE_MAX_SOURCE_AGE_LIMIT + 1))
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_TAU_STALE_MAX + 1))
         );
         vm.expectRevert(bytes("max_source_age"));
         configWrapper.resolveProofRequest(above);
 
+        // An age under one day refuses almost every honest proof, and an age written in days passes a
+        // bare non-zero check, so both fall under the floor.
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 691200", "max_source_age = 7"));
+        string memory belowFloor = vm.replace(
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_MIN_SOURCE_AGE - 1))
+        );
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(belowFloor);
+
+        string memory floor = vm.replace(
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_MIN_SOURCE_AGE))
+        );
+        (, DataTypes.RateProofRequestParams memory floored) = configWrapper.resolveProofRequest(floor);
+        assertEq(floored.maxSourceAge, ORACLE_MIN_SOURCE_AGE);
+
         string memory limit = vm.replace(
-            toml,
-            "max_source_age = 604800",
-            string.concat("max_source_age = ", vm.toString(ORACLE_MAX_SOURCE_AGE_LIMIT))
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_TAU_STALE_MAX))
         );
         (, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(limit);
-        assertEq(source.maxSourceAge, ORACLE_MAX_SOURCE_AGE_LIMIT);
+        assertEq(source.maxSourceAge, ORACLE_TAU_STALE_MAX);
     }
 
     /// @dev Each shipped request is the feeder's fixed request: these are the hashes its

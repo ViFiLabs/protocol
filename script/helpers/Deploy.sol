@@ -49,7 +49,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ORACLE_ACTIVATION_DELAY, ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
-import {ORACLE_MAX_SOURCE_AGE_LIMIT} from "src/oracle/OracleZkStorage.sol";
+import {ORACLE_MIN_SOURCE_AGE, ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -1594,7 +1594,7 @@ library Deploy {
         request.dateFormat = _sourceDateFormat(toml);
         require(StdConstants.VM.keyExistsToml(toml, ".zk_oracle.max_source_age"), "max_source_age");
         uint256 maxSourceAge = _tolerantUint(toml, ".zk_oracle.max_source_age");
-        require(maxSourceAge != 0 && maxSourceAge <= ORACLE_MAX_SOURCE_AGE_LIMIT, "max_source_age");
+        require(maxSourceAge >= ORACLE_MIN_SOURCE_AGE && maxSourceAge <= ORACLE_TAU_STALE_MAX, "max_source_age");
         // forge-lint: disable-next-line(unsafe-typecast) , the require above caps the age at a uint64 constant
         request.maxSourceAge = uint64(maxSourceAge);
     }

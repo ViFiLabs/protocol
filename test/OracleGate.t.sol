@@ -865,7 +865,7 @@ contract OracleGateTest is OracleFixture {
         uint256 observed = start / 1 days * 1 days;
         string memory date = DateText.format(observed);
         uint256 lastRenewed = start;
-        for (uint256 day = 1; day <= 10; day++) {
+        for (uint256 day = 1; day <= 11; day++) {
             vm.warp(start + day * 1 days);
             bytes memory proof = abi.encode(proofForDate(rateText(genesisRate), date, uint32(vm.getBlockTimestamp())));
             if (vm.getBlockTimestamp() - observed > limit) {
@@ -878,7 +878,7 @@ contract OracleGateTest is OracleFixture {
             assertEq(_state().acceptedAt, lastRenewed, "only a proof inside the limit renews the live rate");
             assertEq(gate.isStale(CCY), vm.getBlockTimestamp() - lastRenewed > guard.tauStale);
         }
-        assertEq(lastRenewed, start + 6 days, "the last renewal");
+        assertEq(lastRenewed, start + 7 days, "the last renewal");
         assertTrue(gate.isStale(CCY), "the stale fallback starts");
         // A proof of a new record renews it at once.
         oracle.publishRate(CCY, abi.encode(proofFor(rateText(genesisRate), uint32(vm.getBlockTimestamp()))));
@@ -2153,8 +2153,9 @@ contract OraclePendingHandler is Test {
     /// @dev The longest gap between the two prints of a pair, well inside the activation delay.
     uint256 internal constant MAX_GAP = 30 minutes;
     /// @dev The source age the handler's requests carry, and the most days back an in-age date may name: five
-    /// whole days plus the print's own age stay under it.
-    uint256 internal constant SOURCE_AGE = 7 days;
+    /// whole days plus the print's own age stay under it. It equals the age the fixture binds, so a request carries
+    /// the same age before and after a rebind.
+    uint256 internal constant SOURCE_AGE = 8 days;
     uint256 internal constant MAX_DAYS_BACK = 5;
     /// @dev How far past the age a stale source's date may sit, in days.
     uint256 internal constant MAX_EXTRA_STALE_DAYS = 30;
