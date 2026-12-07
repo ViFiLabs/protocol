@@ -88,6 +88,9 @@ contract NetworkConfigWrapper {
 contract NetworkConfigTest is Test {
     string internal constant CURRENCY_CONFIG_PATH = "config/ngn.config.toml";
 
+    /// @dev A chain id with no `[governance.<chainId>]` table in the committed config: Ethereum mainnet.
+    uint256 internal constant UNLISTED_CHAIN = 1;
+
     NetworkConfigWrapper internal wrapper;
     string internal currencyToml;
     string internal config;
@@ -358,7 +361,75 @@ contract NetworkConfigTest is Test {
     /// than parsed into five zero appointments.
     function test_resolveGovernance_refusesAChainWithNoTable() public {
         vm.expectRevert(bytes("governance: no table for this chain"));
+        wrapper.resolveGovernance(config, UNLISTED_CHAIN);
+    }
+
+    /// @dev Base mainnet has a table whose five holders are the zero placeholder, because its Safes do not
+    /// exist yet. The shipped file must not deploy: a mainnet run stops here until all five are filled in.
+    function test_resolveGovernance_baseMainnetPlaceholdersAreRefused() public {
+        vm.expectRevert(bytes("governance: zero holder"));
         wrapper.resolveGovernance(config, Addresses.BASE);
+    }
+
+    /// @dev One zero among five filled holders is refused as well, so a half-filled table cannot deploy.
+    function test_resolveGovernance_halfFilledTableIsRefused() public {
+        string memory toml = string.concat(
+            "[governance.8453]\n",
+            "admin = \"0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4\"\n",
+            "owner = \"0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129\"\n",
+            "curator = \"0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0\"\n",
+            "allocator = \"0x22e42fBB99C07375360c015978c3d0817e59F3D3\"\n",
+            "guardian = \"0x0000000000000000000000000000000000000000\"\n"
+        );
+        vm.expectRevert(bytes("governance: zero holder"));
+        wrapper.resolveGovernance(toml, Addresses.BASE);
+    }
+
+    /// @dev A table that exists but leaves a holder out is refused by the holder's name, for each of the five.
+    function test_resolveGovernance_refusesEachMissingHolder() public {
+        string[5] memory roles = ["admin", "owner", "curator", "allocator", "guardian"];
+        for (uint256 i = 0; i < roles.length; i++) {
+            string memory toml = _governanceToml(Addresses.BASE, roles[i]);
+            vm.expectRevert(bytes(string.concat("governance: no ", roles[i], " for this chain")));
+            wrapper.resolveGovernance(toml, Addresses.BASE);
+        }
+    }
+
+    /// @dev All five present and non-zero: the table reads back as written.
+    function test_resolveGovernance_aFilledTableIsRead() public view {
+        VifiGovernance.Appointment memory a =
+            wrapper.resolveGovernance(_governanceToml(Addresses.BASE, ""), Addresses.BASE);
+        assertEq(a.admin, address(0xA1), "admin");
+        assertEq(a.owner, address(0xA2), "owner");
+        assertEq(a.curator, address(0xA3), "curator");
+        assertEq(a.allocator, address(0xA4), "allocator");
+        assertEq(a.guardian, address(0xA5), "guardian");
+    }
+
+    /// @dev `[governance.<chainId>]` with the five holders as `0xA1` to `0xA5`, leaving out the role named in
+    /// `omit` (an empty string leaves none out).
+    function _governanceToml(uint256 chainId, string memory omit) internal pure returns (string memory toml) {
+        string[5] memory roles = ["admin", "owner", "curator", "allocator", "guardian"];
+        toml = string.concat("[governance.", vm.toString(chainId), "]\n");
+        for (uint256 i = 0; i < roles.length; i++) {
+            if (keccak256(bytes(roles[i])) == keccak256(bytes(omit))) continue;
+            toml = string.concat(toml, roles[i], " = \"", vm.toString(address(uint160(0xA1 + i))), "\"\n");
+        }
+    }
+
+    /// @dev The committed mainnet value, owner ruling 2026-12-07: a one-day Curator delay, inside the compiled
+    /// cap, with a grant delay that covers it.
+    function test_resolveDelays_baseMainnetCuratorIsOneDay() public view {
+        VifiGovernance.Delays memory d = wrapper.resolveDelays(config, Addresses.BASE);
+        assertEq(d.curator, 1 days, "mainnet Curator execution delay");
+        assertLe(d.curator, 3 days, "inside MAX_CURATOR_DELAY");
+        assertGe(d.grant, d.curator, "grant covers the Curator delay, or the delay is only a starting value");
+    }
+
+    function test_resolveDelays_baseSepoliaCuratorStaysImmediate() public view {
+        VifiGovernance.Delays memory d = wrapper.resolveDelays(config, Addresses.BASE_SEPOLIA);
+        assertEq(d.curator, 0, "testnet Curator acts at once");
+        assertEq(d.grant, 0, "testnet grant delay");
     }
 
     function test_resolveDelays_readsOnlyTheSelectedChain() public view {
@@ -375,7 +446,7 @@ contract NetworkConfigTest is Test {
 
     function test_resolveDelays_refusesAnUnlistedChain() public {
         vm.expectRevert(bytes("governance: no delays for this chain"));
-        wrapper.resolveDelays(config, Addresses.BASE);
+        wrapper.resolveDelays(config, UNLISTED_CHAIN);
     }
 
     /// @dev The deploy key, not the appointment, is what `VifiGovernance` is constructed with, so

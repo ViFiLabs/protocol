@@ -282,6 +282,8 @@ library Deploy {
     /// @dev ZERO IS REFUSED HERE BECAUSE NOTHING DOWNSTREAM SEES IT. `VifiGovernance` is constructed
     /// with the deploy key in every seat (`soloAppointment`), so its `ZeroAppointment` refusal never
     /// reads these; the sweep would grant a role to the zero address and strand it.
+    /// @dev A chain whose Safes are not created yet keeps the zero address in its table as the placeholder,
+    /// and a holder key left out is refused by name too. Either way the deploy stops before it broadcasts.
     function resolveGovernance(string memory toml, uint256 chainId)
         internal
         view
@@ -289,16 +291,22 @@ library Deploy {
     {
         string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId));
         require(StdConstants.VM.keyExistsToml(toml, table), "governance: no table for this chain");
-        a.admin = toml.readAddress(string.concat(table, ".admin"));
-        a.owner = toml.readAddress(string.concat(table, ".owner"));
-        a.curator = toml.readAddress(string.concat(table, ".curator"));
-        a.allocator = toml.readAddress(string.concat(table, ".allocator"));
-        a.guardian = toml.readAddress(string.concat(table, ".guardian"));
+        a.admin = _holder(toml, table, "admin");
+        a.owner = _holder(toml, table, "owner");
+        a.curator = _holder(toml, table, "curator");
+        a.allocator = _holder(toml, table, "allocator");
+        a.guardian = _holder(toml, table, "guardian");
         require(
             a.admin != address(0) && a.owner != address(0) && a.curator != address(0) && a.allocator != address(0)
                 && a.guardian != address(0),
             "governance: zero holder"
         );
+    }
+
+    function _holder(string memory toml, string memory table, string memory role) private view returns (address) {
+        string memory key = string.concat(table, ".", role);
+        require(StdConstants.VM.keyExistsToml(toml, key), string.concat("governance: no ", role, " for this chain"));
+        return toml.readAddress(key);
     }
 
     /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,

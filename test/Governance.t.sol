@@ -633,6 +633,25 @@ contract VifiGovernanceTest is Test {
         assertGe(d.grant, d.curator, "grant >= curator, or the Curator timelock is only a starting value");
     }
 
+    /// @dev The mainnet delays in the committed file build a real `VifiGovernance`, so the compiled
+    /// Curator ceiling accepts them, and the Curator role carries the one-day delay from genesis. The
+    /// holders are test addresses because the mainnet Safes are not created yet (the file keeps zeros).
+    function test_config_baseMainnetDelaysBuildARealGovernance() public {
+        string memory config = vm.readFile("config.toml");
+        VifiGovernance.Delays memory d = Deploy.resolveDelays(config, Addresses.BASE);
+
+        VifiGovernance g = _deploy(_appointment(), d, Deploy.resolveExecutionWindow(config));
+
+        (, uint32 executionDelay,,) = g.getAccess(g.CURATOR_ROLE(), curator);
+        assertEq(executionDelay, 1 days, "the Curator holds a one-day execution delay from genesis");
+        assertGe(d.grant, d.curator, "grant >= curator, or the Curator timelock is only a starting value");
+
+        // Grant delays apply five days after deployment, so each reads zero until then.
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), 0, "grant delay reads zero at first");
+        vm.warp(block.timestamp + OZ_MIN_SETBACK);
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), d.grant, "and the configured value after five days");
+    }
+
     /// @dev The remaining governance numbers, each bounded against the contract that carries its
     /// compiled range. The bounds are written out rather than read off the contracts: they are
     /// `internal`, and a test that asked the contract under test for its bound would agree with it
