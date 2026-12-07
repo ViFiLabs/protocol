@@ -339,25 +339,17 @@ contract CurrencyAdmissionTest is Test {
     /// function of its exact creation code and constructor arguments, so a mismatched salt (the
     /// same salt a counterfeit's deployer would need to guess) must refuse, not merely mismatch
     /// a getter.
-    function test_checkAdmissionHooks_refusesAnAddressTheSaltDidNotProduce() public {
-        string memory toml = vm.readFile("config/ngn.config.toml");
-        ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0));
-        uint256 tau = Deploy.resolveCommitmentLock(toml);
-        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
-        p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(
-            Addresses.CREATE2_PROXY, address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), 0
-        );
-        p.varqHook = address(
-            Deploy.varqHookViaProxy(
-                address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), bytes32(varqSalt)
-            )
-        );
+    function test_checkAdmissionHooks_refusesAnSsammAddressTheSaltDidNotProduce() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         vm.expectRevert(bytes("ssamm hook address"));
-        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt + 1, varqSalt, g.metaVifi);
+        Deploy.checkAdmissionHooks(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt + 1, h.varqSalt, g.metaVifi);
+    }
+
+    /// @dev One refusal per test: a second `expectRevert` after an internal call that reverted is never reached.
+    function test_checkAdmissionHooks_refusesAVarqAddressTheSaltDidNotProduce() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         vm.expectRevert(bytes("varq hook address"));
-        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt + 1, g.metaVifi);
+        Deploy.checkAdmissionHooks(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt + 1, g.metaVifi);
     }
 
     struct HookSet {
@@ -440,14 +432,18 @@ contract CurrencyAdmissionTest is Test {
     }
 
     /// @dev The Curator's proposal refuses a look-alike that reports the honest getters.
-    function test_checkAdmissionHooks_refusesALookAlikeThatReportsTheHonestGetters() public {
+    function test_checkAdmissionHooks_refusesALookAlikeSsammThatReportsTheHonestGetters() public {
         HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
-        address fakeSsamm = _lookAlike(h, Deploy.SSAMM_HOOK_FLAGS, "look-alike ssamm");
-        address fakeVarq = _lookAlike(h, Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
+        address fake = _lookAlike(h, Deploy.SSAMM_HOOK_FLAGS, "look-alike ssamm");
         vm.expectRevert(bytes("ssamm hook address"));
-        Deploy.checkAdmissionHooks(fakeSsamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+        Deploy.checkAdmissionHooks(fake, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+    }
+
+    function test_checkAdmissionHooks_refusesALookAlikeVarqThatReportsTheHonestGetters() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        address fake = _lookAlike(h, Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
         vm.expectRevert(bytes("varq hook address"));
-        Deploy.checkAdmissionHooks(h.ssamm, fakeVarq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+        Deploy.checkAdmissionHooks(h.ssamm, fake, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
     }
 
     /// @dev The proposal refuses hooks the factory has not recorded, before the batch would revert at
