@@ -15,6 +15,9 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
 
 /// @notice Two currencies, three vault holders and a router against the real core, keeper, vault and Morpho venue.
 /// Every action is bounded to what the core accepts. A refusal the design makes by name is counted apart, and any
@@ -34,6 +37,23 @@ contract MoneyFlowHandler is Test {
     /// @dev Under this many shares a claim can price to zero raw units once the exit fee is taken off
     uint256 internal constant DUST_SHARES = 2 * SHARES_PER_UNIT;
     uint256 internal constant ACTOR_COUNT = 3;
+    IERC4626 internal constant MORPHO = IERC4626(Addresses.MORPHO_PRIME_USDC);
+    uint256 internal constant MAX_GAIN = 5_000e6; // a gain the venue's 20% ceiling over principal can show
+    uint256 internal constant MIN_LOSS = 1e6;
+    /// @dev A loss the float and hubs absorb alone, so no mark reaches the Guarantors or a raise
+    uint256 internal constant MAX_LOSS_BPS = 500;
+    /// @dev Raw USDC units a call may move the vault's value by through floors and venue rounding: two for each
+    /// currency the call can touch
+    uint256 internal constant ROUNDING_UNITS = 2 * CURRENCY_COUNT;
+
+    /// @dev The vault's price and the fee books before a call, and each currency's headroom
+    struct Snap {
+        uint256 price; // `sharePrice()`, WAD of USDC per share
+        uint256 supply; // `totalSupply()`
+        uint256 pending; // `pendingManagerFees()`, USDC 6 dp
+        uint256 purse; // `tU`
+        uint256[CURRENCY_COUNT] headroom; // `sU - S_R / 1e12`, USDC 6 dp
+    }
 
     MetaVifi internal immutable i_core;
     VifiUSDC internal immutable i_vault;
@@ -63,6 +83,19 @@ contract MoneyFlowHandler is Test {
     /// @dev The widest gap seen between the redemption supply and the escrow, in redemption-token wei. The core's
     /// check floors the supply to USDC, so a gap under 1e12 is its rounding, not a shortfall
     uint256 public maxCanonGap;
+    /// @dev A venue loss is dirty from the drop until the next mark: the books are not backed in between, by design.
+    /// `pendingLoss` is what the venue lost since the last mark, USDC 6 dp
+    bool public dirty;
+    uint256 public pendingLoss;
+    /// @dev Calls that left the vault's price lower than the fees, marked losses and rounding explain, the first of
+    /// them, and the largest unexplained fall
+    uint256 public navBreaches;
+    bytes4 public firstBreachAction;
+    uint256 public firstBreachFall; // WAD of USDC
+    uint256 public firstBreachAllowed; // WAD of USDC
+    uint256 public maxFallUnits; // the largest fall past fees and losses, raw USDC units
+    /// @dev Expansions the price rule leaves out because the oracle rate stood above the protocol rate
+    uint256 public repricedExpansions;
 
     constructor(
         MetaVifi core,
@@ -131,7 +164,10 @@ contract MoneyFlowHandler is Test {
         if (action == this.deployHubToHeadroom.selector) return s == MetaVifi.DefendCapExceeded.selector;
         if (action == this.convertExcessHeadroom.selector) return s == MetaVifi.HeadroomWithinCap.selector;
         if (action == this.deployIdle.selector) return s == MetaVifi.FrictionExceedsFloat.selector;
-        if (action == this.fulfillEpoch.selector) return s == VifiUSDC.AlreadyFulfilled.selector;
+        if (action == this.deposit.selector) return dirty && s == Errors.Vault__LossNotMarked.selector;
+        if (action == this.fulfillEpoch.selector) {
+            return s == VifiUSDC.AlreadyFulfilled.selector || (dirty && s == Errors.Vault__LossNotMarked.selector);
+        }
         if (action == this.redeem.selector) {
             return (s == VifiUSDC.ZeroAssets.selector && size < DUST_SHARES)
                 || s == VifiUSDC.ClaimFrictionTooHigh.selector || s == MetaVifi.VenueCannotPay.selector
@@ -168,13 +204,77 @@ contract MoneyFlowHandler is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      The vault's price                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev What a call is measured against. Public, so a test can measure a call it makes itself
+    function snapshot() public view returns (Snap memory s) {
+        s.price = i_vault.sharePrice();
+        s.supply = i_vault.totalSupply();
+        s.pending = i_vault.pendingManagerFees();
+        s.purse = i_core.tU();
+        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
+            s.headroom[i] = _headroom(ids[i]);
+        }
+    }
+
+    function _headroom(bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = i_core.currency(id);
+        return c.sU - c.rt.totalSupply() / USDC_TO_WAD;
+    }
+
+    /// @dev The headroom the currencies spent across a call, USDC 6 dp. An expansion at an oracle rate below the
+    /// protocol rate issues redemption tokens above par from it, and the vault's price may fall by up to that: the
+    /// market-making channel, which the design lets move the vault's value
+    function _headroomSpent(Snap memory s) internal view returns (uint256 spent) {
+        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
+            uint256 now_ = _headroom(ids[i]);
+            if (s.headroom[i] > now_) spent += s.headroom[i] - now_;
+        }
+    }
+
+    /// @dev Measures a call against its snapshot: the vault's price may fall only by the fees the holders bore, the
+    /// loss the call marked, the headroom it spent and rounding. `ownerFees` is the fee the transacting user paid
+    /// itself, an entry or an exit fee, which the holders do not bear
+    /// @dev The fall is in WAD of USDC: `(p0 - p1) * min(s0, s1) / 1e18`, the shares that stood before and after the call.
+    /// A deposit's new shares are priced after the fee that accrued, and a redeemer's burned shares are paid at it, so
+    /// neither bore it
+    function settle(bytes4 action, Snap memory s, uint256 channel, uint256 loss, uint256 ownerFees) public {
+        _observe();
+        uint256 p1 = i_vault.sharePrice();
+        if (p1 >= s.price) return;
+        uint256 fall = Math.mulDiv(s.price - p1, Math.min(s.supply, i_vault.totalSupply()), 1e18);
+        int256 booked = int256(i_vault.pendingManagerFees()) + int256(i_core.tU()) - int256(s.pending) - int256(s.purse)
+            - int256(ownerFees);
+        uint256 fees = booked > 0 ? uint256(booked) : 0;
+        uint256 explained = (fees + loss + channel) * USDC_TO_WAD;
+        uint256 unexplained = fall > explained ? fall - explained : 0;
+        if (unexplained / USDC_TO_WAD > maxFallUnits) maxFallUnits = unexplained / USDC_TO_WAD;
+        uint256 allowed = explained + ROUNDING_UNITS * USDC_TO_WAD;
+        if (fall > allowed) {
+            if (navBreaches == 0) {
+                firstBreachAction = action;
+                firstBreachFall = fall;
+                firstBreachAllowed = allowed;
+            }
+            navBreaches++;
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Expansion, contraction                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The router buys vFiat through the VARQ pool, exact-in or exact-out
+    /// @dev With the oracle rate above the protocol rate, an expansion re-prices the protocol rate toward the
+    /// oracle and the vault's price falls by more than the fee share. That is designed behaviour (owner ruling
+    /// 2026-12-07), so the price rule leaves out exactly that case. At an oracle rate at or below the protocol rate
+    /// the price must rise by the fee share and nothing else
     function expansion(uint256 seed, uint256 which, bool exactOut) external {
+        Snap memory s = snapshot();
         bytes32 id = _id(which);
         uint256 usd = bound(seed, 1e6, MAX_BUY);
+        bool repriced = i_core.currency(id).rateSource.rate(id) > i_lens.pR(id);
         if (exactOut) {
             // The fiat the dollars would buy at the street price, WAD
             uint256 fiat = Math.mulDiv(usd, i_lens.dMark(id), 1e6);
@@ -191,11 +291,17 @@ contract MoneyFlowHandler is Test {
             }
         }
         _topUpRouter();
-        _observe();
+        if (repriced) {
+            repricedExpansions++;
+            _observe();
+        } else {
+            settle(this.expansion.selector, s, _headroomSpent(s), 0, 0);
+        }
     }
 
     /// @dev The router sells part of the vFiat it holds back through the VARQ pool, exact-in or exact-out
     function contraction(uint256 seed, uint256 which, bool exactOut) external {
+        Snap memory s = snapshot();
         bytes32 id = _id(which);
         uint256 fiat = Math.mulDiv(i_core.currency(id).ft.balanceOf(address(i_router)), bound(seed, 1, 100), 100);
         if (fiat == 0) return;
@@ -216,7 +322,7 @@ contract MoneyFlowHandler is Test {
                 _refusal(this.contraction.selector, reason);
             }
         }
-        _observe();
+        settle(this.contraction.selector, s, 0, 0, 0);
     }
 
     function _topUpRouter() internal {
@@ -231,6 +337,7 @@ contract MoneyFlowHandler is Test {
 
     /// @dev Moves float into a hub, at most the deployable float
     function pushToHub(uint256 seed, uint256 which) external {
+        Snap memory s = snapshot();
         uint256 room = i_core.deployableFloat();
         if (room == 0) return;
         try i_core.pushToHub(_id(which), bound(seed, 1, Math.min(room, MAX_HUB_MOVE))) {
@@ -238,11 +345,12 @@ contract MoneyFlowHandler is Test {
         } catch (bytes memory reason) {
             _refusal(this.pushToHub.selector, reason);
         }
-        _observe();
+        settle(this.pushToHub.selector, s, 0, 0, 0);
     }
 
     /// @dev Moves a hub's dollars back to the float
     function pullFromHub(uint256 seed, uint256 which) external {
+        Snap memory s = snapshot();
         bytes32 id = _id(which);
         uint256 hub = i_core.currency(id).hU;
         if (hub == 0) return;
@@ -251,11 +359,12 @@ contract MoneyFlowHandler is Test {
         } catch (bytes memory reason) {
             _refusal(this.pullFromHub.selector, reason);
         }
-        _observe();
+        settle(this.pullFromHub.selector, s, 0, 0, 0);
     }
 
     /// @dev Moves a hub's dollars into the escrow, as the Allocator, so the defend cap applies
     function deployHubToHeadroom(uint256 seed, uint256 which) external {
+        Snap memory s = snapshot();
         bytes32 id = _id(which);
         uint256 hub = i_core.currency(id).hU;
         if (hub == 0) return;
@@ -264,21 +373,23 @@ contract MoneyFlowHandler is Test {
         } catch (bytes memory reason) {
             _refusal(this.deployHubToHeadroom.selector, reason);
         }
-        _observe();
+        settle(this.deployHubToHeadroom.selector, s, 0, 0, 0);
     }
 
     /// @dev Moves the escrow above the reserve cap back to the hub. Anyone may call it
     function convertExcessHeadroom(uint256 which) external {
+        Snap memory s = snapshot();
         try i_core.convertExcessHeadroom(_id(which)) {
             landed[this.convertExcessHeadroom.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.convertExcessHeadroom.selector, reason);
         }
-        _observe();
+        settle(this.convertExcessHeadroom.selector, s, 0, 0, 0);
     }
 
     /// @dev Deploys idle USDC to the venue, leaving the buffer floor idle
     function deployIdle(uint256 seed) external {
+        Snap memory s = snapshot();
         uint256 idle = IERC20(Addresses.USDC).balanceOf(address(i_core));
         uint256 floor_ = i_core.navL() / BUFFER_FLOOR_DIVISOR;
         if (idle <= floor_) return;
@@ -288,23 +399,72 @@ contract MoneyFlowHandler is Test {
         } catch (bytes memory reason) {
             _refusal(this.deployIdle.selector, reason);
         }
-        _observe();
+        settle(this.deployIdle.selector, s, 0, 0, 0);
     }
 
-    /// @dev Books the venue's gain. The check is on the books right after the mark
+    /// @dev Books the venue's gain and any loss since the last mark. The check is on the books right after the mark
     function mark() external {
+        _mark(this.mark.selector, snapshot());
+    }
+
+    /// @dev The venue gains and a mark books it
+    function gainAndMark(uint256 seed) external {
+        Snap memory s = snapshot();
+        uint256 amount = bound(seed, MIN_LOSS, MAX_GAIN);
+        deal(Addresses.USDC, address(this), amount);
+        IERC20(Addresses.USDC).approve(address(MORPHO), amount);
+        MORPHO.deposit(amount, address(i_adapter));
+        _mark(this.gainAndMark.selector, s);
+    }
+
+    /// @dev The venue loses a part of its value and a mark books it
+    function loseAndMark(uint256 seed) external {
+        Snap memory s = snapshot();
+        if (!_venueLoss(seed)) return;
+        _mark(this.loseAndMark.selector, s);
+    }
+
+    /// @dev The venue loses a part of its value and no mark follows, so the books are not backed until one does
+    function loseOnly(uint256 seed) external {
+        Snap memory s = snapshot();
+        if (!_venueLoss(seed)) return;
+        landed[this.loseOnly.selector]++;
+        settle(this.loseOnly.selector, s, 0, 0, 0);
+    }
+
+    /// @dev Moves a share of the venue's Morpho position to a dead address, so its value falls with no ledger write.
+    /// Returns whether the venue lost anything
+    function _venueLoss(uint256 seed) internal returns (bool) {
+        uint256 valuation = i_adapter.valuationInUSDC();
+        if (valuation < MIN_LOSS) return false;
+        uint256 loss = bound(seed, MIN_LOSS, Math.min(valuation, valuation * MAX_LOSS_BPS / BPS + MIN_LOSS));
+        uint256 shares = Math.min(MORPHO.convertToShares(loss), IERC20(address(MORPHO)).balanceOf(address(i_adapter)));
+        vm.prank(address(i_adapter));
+        IERC20(address(MORPHO)).transfer(address(0xdead), shares);
+        uint256 lost = valuation - i_adapter.valuationInUSDC();
+        if (lost == 0) return false;
+        pendingLoss += lost;
+        dirty = true;
+        return true;
+    }
+
+    function _mark(bytes4 action, Snap memory s) internal {
+        uint256 loss = pendingLoss;
         try i_keeper.markYield() returns (uint256 y) {
-            landed[this.mark.selector]++;
+            landed[action]++;
             yieldMarked += y;
+            dirty = false;
+            pendingLoss = 0;
             uint256 gap = unbacked();
             if (gap > maxUnbackedAfterMark) maxUnbackedAfterMark = gap;
             uint256 live = i_adapter.valuationInUSDC();
             uint256 marked = i_core.aycMarked(address(i_adapter));
             if (live > marked && live - marked > maxUnrecognizedAfterMark) maxUnrecognizedAfterMark = live - marked;
+            settle(action, s, 0, loss, 0);
         } catch (bytes memory reason) {
-            _refusal(this.mark.selector, reason);
+            _refusal(action, reason);
+            settle(action, s, 0, 0, 0);
         }
-        _observe();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -312,22 +472,27 @@ contract MoneyFlowHandler is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function deposit(uint256 seed, uint256 who) external {
+        Snap memory s = snapshot();
         address actor = _actor(who);
         uint256 amount = bound(seed, 1_000e6, MAX_DEPOSIT);
+        uint256 entryFee;
         deal(Addresses.USDC, actor, amount, true);
         vm.startPrank(actor);
         IERC20(Addresses.USDC).approve(address(i_vault), amount);
         try i_vault.deposit(amount, actor) {
             landed[this.deposit.selector]++;
+            (uint16 entryBps,,,) = i_vault.fees();
+            entryFee = Math.mulDiv(amount, entryBps, BPS, Math.Rounding.Ceil);
         } catch (bytes memory reason) {
             _refusal(this.deposit.selector, reason);
         }
         vm.stopPrank();
-        _observe();
+        settle(this.deposit.selector, s, 0, 0, entryFee);
     }
 
     /// @dev A holder queues a part of its shares
     function requestRedeem(uint256 seed, uint256 who) external {
+        Snap memory s = snapshot();
         address actor = _actor(who);
         uint256 shares = Math.mulDiv(i_vault.balanceOf(actor), bound(seed, 1, 20), 100);
         if (shares == 0) return;
@@ -338,25 +503,33 @@ contract MoneyFlowHandler is Test {
             _refusal(this.requestRedeem.selector, reason);
         }
         vm.stopPrank();
-        _observe();
+        settle(this.requestRedeem.selector, s, 0, 0, 0);
     }
 
     /// @dev Waits for the settlement epoch to become eligible and prices it
     function fulfillEpoch() external {
+        Snap memory s = snapshot();
         i_vault.rollOpenEpoch();
-        (, uint64 eligible,,,,) = i_vault.epochAt(i_vault.settlementEpochIndex());
+        uint64 epoch = i_vault.settlementEpochIndex();
+        (, uint64 eligible,,,,) = i_vault.epochAt(epoch);
         if (vm.getBlockTimestamp() < eligible) vm.warp(eligible);
         vm.roll(block.number + 1);
+        uint256 exitFee;
         try i_vault.fulfillEpoch() {
             landed[this.fulfillEpoch.selector]++;
+            // The exit fee the redeemers pay: the rate on what their shares were priced at
+            (,, uint256 requested, uint256 price,,) = i_vault.epochAt(epoch);
+            (, uint16 exitBps,,) = i_vault.fees();
+            exitFee = Math.mulDiv(Math.mulDiv(requested, price, SHARE_PRICE_TO_USDC), exitBps, BPS, Math.Rounding.Ceil);
         } catch (bytes memory reason) {
             _refusal(this.fulfillEpoch.selector, reason);
         }
-        _observe();
+        settle(this.fulfillEpoch.selector, s, 0, 0, exitFee);
     }
 
     /// @dev A holder claims a part of what its priced requests have been funded
     function redeem(uint256 seed, uint256 who) external {
+        Snap memory s = snapshot();
         address actor = _actor(who);
         uint256 claimable = i_vault.maxRedeem(actor);
         if (claimable < SHARES_PER_UNIT) return;
@@ -367,7 +540,7 @@ contract MoneyFlowHandler is Test {
         } catch (bytes memory reason) {
             _refusal(this.redeem.selector, reason, shares);
         }
-        _observe();
+        settle(this.redeem.selector, s, 0, 0, 0);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -376,18 +549,20 @@ contract MoneyFlowHandler is Test {
 
     /// @dev An oracle print up to MAX_PRINT_BPS either way of the start rate
     function print(uint256 seed, uint256 which, bool down) external {
+        Snap memory s = snapshot();
         uint256 b = bound(seed, 0, MAX_PRINT_BPS);
         uint256 rate = Math.mulDiv(startRate[which % CURRENCY_COUNT], down ? BPS - b : BPS + b, BPS);
         vm.mockCall(i_gate, abi.encodeCall(IRateSource.rate, (_id(which))), abi.encode(rate));
         landed[this.print.selector]++;
-        _observe();
+        settle(this.print.selector, s, 0, 0, 0);
     }
 
     function warp(uint256 seed) external {
+        Snap memory s = snapshot();
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + bound(seed, 1, MAX_WARP));
         landed[this.warp.selector]++;
-        _observe();
+        settle(this.warp.selector, s, 0, 0, 0);
     }
 
     /// @dev A fixed opening script that drives every action once, so a run never lacks one whatever it draws
@@ -405,7 +580,10 @@ contract MoneyFlowHandler is Test {
         this.deposit(20_000e6, 1);
         this.requestRedeem(10, 0);
         this.warp(1 days);
+        this.loseOnly(100e6);
         this.mark();
+        this.gainAndMark(1_000e6);
+        this.loseAndMark(100e6);
         this.fulfillEpoch();
         this.redeem(0, 0);
     }
@@ -449,6 +627,9 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _target(MoneyFlowHandler.convertExcessHeadroom.selector, "convertExcessHeadroom");
         _target(MoneyFlowHandler.deployIdle.selector, "deployIdle");
         _target(MoneyFlowHandler.mark.selector, "mark");
+        _target(MoneyFlowHandler.gainAndMark.selector, "gainAndMark");
+        _target(MoneyFlowHandler.loseAndMark.selector, "loseAndMark");
+        _target(MoneyFlowHandler.loseOnly.selector, "loseOnly");
         _target(MoneyFlowHandler.deposit.selector, "deposit");
         _target(MoneyFlowHandler.requestRedeem.selector, "requestRedeem");
         _target(MoneyFlowHandler.fulfillEpoch.selector, "fulfillEpoch");
@@ -472,6 +653,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             emit log_named_uint(string.concat("landed ", actionNames[i]), handler.landed(actions[i]));
             emit log_named_uint(string.concat("refused ", actionNames[i]), handler.refused(actions[i]));
         }
+        emit log_named_uint("largest fall past fees, losses and headroom spent, USDC raw units", handler.maxFallUnits());
         emit log_named_uint("venue gain the marks booked, USDC 6 dp", handler.yieldMarked());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
     }
@@ -480,13 +662,16 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /*                         Invariants                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev With no venue loss in the campaign, the booked dollars `A_U + T_U + sum E_U` never exceed the USDC
-    /// balance plus the venue's value, but for the venue's one unit of rounding. Right after a mark they do not.
+    /// @dev With no venue loss unmarked, the booked dollars `A_U + T_U + sum E_U` never exceed the USDC balance plus
+    /// the venue's value, but for the venue's one unit of rounding. Right after a mark they do not. While a loss is
+    /// unmarked the books are not backed, by design, so the first check waits for the mark
     /// @dev Between marks the venue's unmarked gain (over 100 USDC after a long warp) sits on the held side, so a
     /// leak smaller than it is invisible to the first check. The mark credits at most the room between the held and
     /// the booked dollars, so a leak leaves that much of the venue's gain unrecognized: the last check reads it
     function invariant_custody() public view {
-        assertLe(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "booked dollars exceed what the core holds");
+        if (!handler.dirty()) {
+            assertLe(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "booked dollars exceed what the core holds");
+        }
         assertEq(handler.maxUnbackedAfterMark(), 0, "a mark left booked dollars with no backing");
         assertLe(
             handler.maxUnrecognizedAfterMark(),
@@ -514,6 +699,32 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertEq(c.rt.totalSupply(), c.xR + c.zR, "the redemption supply is not X_R plus Z_R");
             assertGe(c.ft.balanceOf(address(meta)), c.zF, "the core holds less fiat than it parks");
         }
+    }
+
+    /// @dev Across every call, the vault's price falls by no more than the fees its holders bore, the venue loss the
+    /// call marked, the headroom an expansion spent and rounding, but for an expansion at an oracle rate above the
+    /// protocol rate. A user's own entry or
+    /// exit fee is not the holders'
+    function invariant_nav() public view {
+        assertEq(
+            handler.navBreaches(),
+            0,
+            string.concat(
+                "a call lowered the vault's price past what the fees and losses explain: ",
+                _nameOf(handler.firstBreachAction()),
+                " fell ",
+                vm.toString(handler.firstBreachFall()),
+                " WAD, allowed ",
+                vm.toString(handler.firstBreachAllowed())
+            )
+        );
+    }
+
+    function _nameOf(bytes4 selector) internal view returns (string memory) {
+        for (uint256 i = 0; i < actions.length; i++) {
+            if (actions[i] == selector) return actionNames[i];
+        }
+        return "none";
     }
 
     /// @dev No action reverted but for the refusals the design makes by name
@@ -578,6 +789,79 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertGt(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "the fault books past the backing");
         vm.expectRevert();
         this.invariant_custody();
+    }
+
+    /// @dev A call that takes a hundred dollars out of the float with no fee or loss behind it: the holders'
+    /// price falls and nothing explains it
+    function test_mutant_nav_aHundredDollarsLeaveTheFloorWithNoFeeBehindThem() public {
+        this.invariant_nav();
+
+        MoneyFlowHandler.Snap memory before = handler.snapshot();
+        _write(bytes32(_layoutSlot("aU")), meta.aU() - 100e6);
+        handler.settle(MoneyFlowHandler.warp.selector, before, 0, 0, 0);
+
+        assertEq(handler.navBreaches(), 1, "the call breaks the price rule");
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "a call lowered the vault's price past what the fees and losses explain: warp fell ",
+                    vm.toString(handler.firstBreachFall()),
+                    " WAD, allowed ",
+                    vm.toString(handler.firstBreachAllowed()),
+                    ": 1 != 0"
+                )
+            )
+        );
+        this.invariant_nav();
+    }
+
+    /// @dev The one case the price rule leaves out (owner ruling 2026-12-07): the oracle rate above the protocol
+    /// rate, where an expansion re-prices the protocol rate and the vault's price falls by more than the fee share.
+    /// The call is counted as left out, the price does fall, and the rule holds
+    function test_expansion_oracleAboveTheProtocolRateIsLeftOutOfThePriceRule() public {
+        handler.print(21162, 16384, false);
+        handler.contraction(10, 3000000, false);
+        assertGt(meta.currency(ids[0]).rateSource.rate(ids[0]), lens.pR(ids[0]), "the oracle is above the rate");
+
+        uint256 before = vault.sharePrice();
+        handler.expansion(1_404e6, 0, false);
+
+        assertEq(handler.repricedExpansions(), 1, "the expansion is counted as left out");
+        assertLt(vault.sharePrice(), before, "the price fell by more than the fee share");
+        this.invariant_nav();
+    }
+
+    /// @dev At an oracle rate equal to the protocol rate nothing is left out: the same expansion raises the price
+    /// by the fee share, and the rule measures it
+    function test_expansion_oracleAtTheProtocolRateIsMeasured() public {
+        vm.mockCall(gate, abi.encodeCall(IRateSource.rate, (ids[0])), abi.encode(lens.pR(ids[0])));
+        handler.contraction(10, 3000000, false);
+
+        uint256 before = vault.sharePrice();
+        uint256 settledBefore = handler.maxFallUnits();
+        handler.expansion(1_404e6, 0, false);
+
+        assertEq(handler.repricedExpansions(), 0, "nothing is left out");
+        assertGt(vault.sharePrice(), before, "the price rose by the fee share");
+        assertEq(handler.maxFallUnits(), settledBefore, "and the rule saw no fall");
+        this.invariant_nav();
+    }
+
+    /// @dev A venue loss no mark has booked leaves the books above what the core holds, and the custody check waits
+    /// for the mark; the mark then books the loss, and the price falls by it and no more
+    function test_loseOnly_theCustodyCheckWaitsForTheMark() public {
+        handler.loseOnly(100e6);
+
+        assertTrue(handler.dirty(), "the loss is unmarked");
+        assertGt(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "the books are above what the core holds");
+        this.invariant_custody();
+
+        handler.mark();
+
+        assertFalse(handler.dirty(), "the mark booked the loss");
+        assertLe(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "the books are backed again");
+        this.invariant_custody();
+        this.invariant_nav();
     }
 
     /// @dev A currency whose escrow is one unit below its redemption supply
