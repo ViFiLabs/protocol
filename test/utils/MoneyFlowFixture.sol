@@ -21,7 +21,7 @@ uint256 constant CURRENCY_COUNT = 2;
 /// currencies and a funded float, for the suites that run the core's money flows in random order
 /// @dev Nothing is stubbed but the oracle: each currency's rate and staleness read are mocked at the gate, so a
 /// handler can move the rate and let time pass. The vault takes the minimum entry and exit fee the depth rule asks
-/// for, and charges no management or performance fee. The fixture's fee rate and alpha split are nonzero, unlike
+/// for, and charges a management and a performance fee. The fixture's fee rate and alpha split are nonzero, unlike
 /// `ForkFixture`'s defaults, so the fee books fill
 abstract contract MoneyFlowFixture is ForkFixture {
     uint256 internal constant GENESIS_FLOAT = 400_000e6; // the first vault deposit, USDC 6 dp
@@ -33,6 +33,8 @@ abstract contract MoneyFlowFixture is ForkFixture {
     uint256 internal constant GAMMA_20BPS = 0.002e18;
     uint256 internal constant ALPHA_60PCT = 6_000;
     uint16 internal constant LEG_FEE_BPS = 25; // the vault's entry and exit fee: the depth rule's floor per leg
+    uint16 internal constant MGMT_FEE_BPS = 100; // the vault's management fee, per year
+    uint16 internal constant PERF_FEE_BPS = 1_000; // and its performance fee on gain over the high-water mark
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
@@ -64,7 +66,7 @@ abstract contract MoneyFlowFixture is ForkFixture {
         IERC20(Addresses.USDC).approve(address(vault), GENESIS_FLOAT);
         vault.deposit(GENESIS_FLOAT, lp);
         vm.stopPrank();
-        vault.setFees(LEG_FEE_BPS, LEG_FEE_BPS, 0, 0);
+        vault.setFees(LEG_FEE_BPS, LEG_FEE_BPS, MGMT_FEE_BPS, PERF_FEE_BPS);
 
         ids[0] = _openCurrency("NGN");
         ids[1] = _openCurrency("NGN2");
