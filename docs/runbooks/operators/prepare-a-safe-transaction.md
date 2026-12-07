@@ -31,7 +31,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
 
-A currency admission is scripted for a reason beyond convenience. `propose-currency-admission` recomputes each hook's CREATE2 address from the first-party initcode and the salt `deploy-currency-hooks` printed, and refuses a hook that only copies the getters of the real one. The Issuer's `sign-issuer-permit` runs the same recompute before it signs. Never queue an admission batch written by hand without that check.
+A currency admission is scripted for a reason beyond convenience. `propose-currency-admission` recomputes each hook's CREATE2 address from the first-party initcode and the salt `deploy-currency-hooks` printed, and refuses a hook that only copies the getters of the real one. The Issuer's `sign-issuer-permit` runs the same recompute before it signs. Never queue an admission batch written by hand without that check. The factory records only hooks whose creation code is byte-identical to its own build, so the hooks come from the core's release tag.
 
 The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises.
 

@@ -480,7 +480,14 @@ with the factory (`ViFiFactory.attestHook`), which recomputes each address the s
 admits no hook it has not recorded, so a batch written by hand with other hook addresses reverts at
 `createCurrency`. The proposal refuses hooks the factory has not recorded. If a hook was deployed
 without that step, rerun `deploy-currency-hooks` with the same salts: it reuses the deployed hook
-and records it. The proposal also checks the hooks' code, permission bits and unused
+and records it.
+
+**The factory freezes the hook code for the life of the core.** It holds the creation code of its own build,
+so `deploy-currency-hooks` and `sign-issuer-permit` must run from the core's release tag, or from a build
+whose `ssAMMHook` and `VARQHook` creation code is byte-identical (a change to the hook source, to anything it
+compiles in, to the solc version or to the optimizer settings moves every address). Hooks from any other
+build are refused by `attestHook` with `Factory__HookNotFirstParty`. A fix to a hook's code needs a new
+core, because `MetaVifi.setFactory` is one-shot. The proposal also checks the hooks' code, permission bits and unused
 pool binding, the float, the Issuer's Permit2 approvals and balances for both tokens and its
 permit (signature over these params and `genesis_rate`, both caps, unspent nonce, deadline past the
 Curator delay), fiat code, the gate, and
