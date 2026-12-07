@@ -12,9 +12,13 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// signature for the USDC stake and the rwaFiat seed, over the exact
 /// `CurrencyParams` the Curator's admission will register and the file's `genesis_rate`, written
 /// for `propose-currency-admission`.
-/// @dev RUNS AFTER `deploy-currency-hooks`, because the params it signs name both hooks. It sends
-/// no transaction: an EOA Issuer signs with its keystore (`--account`, never a raw key), and the
-/// file goes to `output/permits/<chainId>/<currency>.json`.
+/// @dev RUNS AFTER `deploy-currency-hooks`, because the params it signs name both hooks. It
+/// RECOMPUTES BOTH HOOKS' CREATE2 ADDRESSES from the first-party initcode, the config and the
+/// salts `deploy-currency-hooks` printed, and refuses to sign when either differs from the address
+/// it was given: the core and the factory trust a hook's own getters, so this check is what ties
+/// the Issuer's signature to first-party hook code.
+/// @dev It sends no transaction: an EOA Issuer signs with its keystore (`--account`, never a raw key),
+/// and the file goes to `output/permits/<chainId>/<currency>.json`.
 /// @dev A CONTRACT ISSUER (A SAFE) CANNOT SIGN HERE, so it runs with no Issuer keystore. The
 /// script writes the file with an empty signature and prints the digest; the Safe's owners sign
 /// that digest as a Safe message, and the operator pastes the Safe's signature into the file, or
@@ -22,13 +26,15 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// EIP-1271.
 ///
 ///   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... \
-///     VARQ_HOOK=0x... PERMIT_DEADLINE=<unix seconds> CHAIN_ID=84532
+///     VARQ_HOOK=0x... SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds> CHAIN_ID=84532
 contract SignIssuerPermit is ScriptUtils {
     function run(
         address keeper,
         string memory currencyConfigPath,
         address ssammHook,
         address varqHook,
+        uint256 ssammSalt,
+        uint256 varqSalt,
         uint256 deadline
     ) external returns (VifiKeeper.IssuerPermit memory permit) {
         _requireCode(keeper, "keeper");
@@ -36,6 +42,7 @@ contract SignIssuerPermit is ScriptUtils {
         _requireCode(varqHook, "varq hook");
         require(deadline > block.timestamp, "deadline");
         string memory toml = _currencyConfig(currencyConfigPath);
+        Deploy.checkCurrencyHooks(VifiKeeper(keeper).metaVifi(), toml, ssammHook, varqHook, ssammSalt, varqSalt);
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveAdmissionCurrency(toml, block.chainid, VifiKeeper(keeper).metaVifi(), ssammHook, varqHook);
 

@@ -23,7 +23,7 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Action | Safe | Command | Runbook |
 |---|---|---|---|
 | Admit a currency | Curator | `make propose-currency-admission KEEPER=… CURRENCY=… SSAMM_HOOK=… VARQ_HOOK=… SSAMM_SALT=… VARQ_SALT=…` | [`script/README.md`](../../../script/README.md), steps 5 to 7 |
-| List a yield venue | Curator | `make propose-list-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
+| List a yield venue (Morpho Prime first, then sUSDS) | Curator | `make propose-list-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Step a venue's exposure cap or raise its gas caps | Curator | `make propose-step-adapter-cap CORE=… ADAPTER=… CAP=…` (or `READ_GAS=… WRITE_GAS=…`) | [`script/README.md`](../../../script/README.md), step 3 |
 | Delist a venue | Curator | `make propose-delist-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Move a currency's theta floor | Curator | `make propose-set-theta-min CORE=… CURRENCY_NAME=… THETA_MIN=…` | [`script/README.md`](../../../script/README.md), step 3 |
@@ -31,7 +31,11 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
 
-The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises.
+A currency admission is scripted for a reason beyond convenience. `propose-currency-admission` recomputes each hook's CREATE2 address from the first-party initcode and the salt `deploy-currency-hooks` printed, and refuses a hook that only copies the getters of the real one. The Issuer's `sign-issuer-permit` runs the same recompute before it signs. Never queue an admission batch written by hand without that check.
+
+The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises. It reads the venue's maximum price age and freeze window from its own `[ayc.listing.<chainId>.<venue>]` row when it has one (sUSDS does) and from `[ayc]` otherwise. Deploy the sUSDS adapter with `make deploy-susds-adapter-simulate CORE=…` and then `make deploy-susds-adapter CORE=…`, after Morpho Prime is listed. From the second listing on, the proposal lists with the smaller of `[ayc].exposure_cap` and `[ayc.ramp].initial_bps` of the core's AUM read from the core, and prints a `WARNING:` when it holds the cap down. It refuses an sUSDS adapter while no venue is listed (list Morpho Prime first) and one whose premium bound is not `[ayc].susds_max_premium_bps`. If AUM falls before a delayed execute batch runs, the core refuses it: run the proposal again.
+
+The sUSDS adapter refuses every deposit once sUSDS is priced above par by more than its premium bound, and withdrawals keep working. Compare `getConversionRate()` on the rate provider that PSM3 names (`rateProvider()`) with `1e27 * (10,000 + bound) / 10,000`. At the shipped 2,000 bps and the 3.80% savings rate read on 2026-12-06 the rate reaches 1.2 around 2028-10-22, if the savings rate holds. Before then, deploy a new adapter (`make deploy-susds-adapter`) with a new `[ayc].susds_max_premium_bps` from a release tag, list it with `make propose-list-adapter`, and delist the old one when it is empty.
 
 Every other action has no script yet: the Guardian's pause, cancel, termination co-sign and oracle anchor reset approval (`approveAnchorReset`), the Allocator's capital moves and OTC door prices (see [Post the OTC desk's door prices](post-otc-door-prices.md) for the limits the setters enforce), the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). `resetAnchor` reverts unless the Guardian Safe has approved the same currency and range with `approveAnchorReset`: build the Guardian's batch first and the Curator's second. Follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md), and give the Guardian signers [Approve an oracle anchor reset](../signers/approve-an-oracle-reset.md).
 
@@ -69,6 +73,43 @@ Read its output. It prints the Safe, the chain, the arguments and the path of ea
 3. A Curator call on a chain with a Curator delay is not sent to its target. Wrap it. The schedule transaction calls `schedule(target, data, 0)` on `VifiGovernance`, where a `when` of 0 means the earliest time. The exception is a write-down of a silent venue: schedule it so that it becomes valid at `silentSince + freezeWindow - 1 day` (`WRITE_DOWN_LEAD`), with `silentSince` read from `MetaVifi.silentSince(venue)` and `freezeWindow` from `MetaVifi.admissionParams(venue)`, as [Step 3 of the write-down runbook](write-down-a-silent-venue.md#step-3-schedule-the-write-down-for-the-day-it-is-admitted) says. The execute transaction calls `execute(target, data)` after the delay. Build one `schedule` call for each inner call.
 4. In Safe{Wallet}, open the Safe → **Apps** → **Transaction Builder**. For each call, enter the target address, turn on **Custom data**, and paste the calldata. Use custom data, not the ABI form: the hash tool reads the raw calldata in the batch file, and the ABI form leaves it empty.
 5. Save the batch, then download its JSON into `output/safe/<chainId>/`. The hash tool needs this file.
+
+## Step 2c: The price band of an `addDepth`
+
+**Applies to** the Allocator's `VifiKeeper.addDepth(id, usdcFromHub, minSqrtPriceX96, maxSqrtPriceX96)`. **Checked against:** `main` at `48192c7`.
+
+Before the lock opens, the keeper reads the vpAMM's current `sqrtPriceX96`. If it is outside the inclusive band, the call reverts with `Keeper__PoolPriceOutOfBand(sqrtPriceX96, minSqrtPriceX96, maxSqrtPriceX96)` and nothing moves.
+
+**Rule: set the band tight around the price you intend to add at, and keep it within the limit of 100 bps of the square-root price (`AUDIT_READINESS.md` section 8). Never use `1` to `type(uint160).max`.** `AUDIT_READINESS.md` does not say whether 100 bps is the whole band or each side. Keep `max` minus `min` at or below 100 bps of the price, which meets either reading.
+
+Why: when a currency's pool holds only dust, for example after a `removeDepth` took out its depth, the pool keeps its price, and anyone can move that price for a few raw units with an `expansion`. A wide band accepts the moved price. Then the call either reverts with `liquidity overflow`, or it succeeds and opens the depth at `rho = 0`, with no premium. A tight band refuses the call with `Keeper__PoolPriceOutOfBand` and spends nothing.
+
+### Read the live price
+
+The vpAMM's pool state slot is `cast index bytes32 <poolId> 6`, with `<poolId>` as in [Step 1 of the protocol fee runbook](respond-to-a-vpamm-protocol-fee.md#step-1-confirm-the-fee-is-set-on-the-vpamm). `cast call <PoolManager> "extsload(bytes32)(bytes32)" <slot>` returns the packed word. Its low 160 bits are `sqrtPriceX96`.
+
+### A pool with real depth (the usual case)
+
+1. Read the live price just before you propose.
+2. Centre the band on it, within the 100 bps limit. Normal trading between your reading and the Safe's execution then stays inside the band.
+3. Write the band and the price it is centred on in the request message ([Step 5](#step-5-post-the-request)). Signers check the band against that reading.
+
+### A pool that holds only dust
+
+Do not centre the band on a fresh read: that read can be a price an outsider set for a few raw units.
+
+1. Before every `removeDepth` that may leave the pool at dust, read the live price as above and record it in the notes of that Safe transaction and in its request message.
+2. If you did not record it, recover it. Read the same slot at the block of the `removeDepth`, with `cast call --block <removeDepth block> ...` (this may need an archive RPC). Then check the PoolManager's `Swap` events for the pool since that block. No `Swap` means the price has not moved. A `Swap` shows who moved it and to what.
+3. Centre the band on that price, within the 100 bps limit, and compare it with the live price from the read above.
+4. If the live price is outside the band, do not widen the band to make the call pass, and do not queue the call. Post both readings in the signers' channel.
+
+### After a refusal on a dust pool
+
+A moved price on a dust pool cannot be restored. No round trip returns it. So a refused `addDepth` has two outcomes. Either leave the currency to its theta and termination path, or propose the call with the band at the moved price. Do the second only if the Owner accepts the re-open at that price. It is NAV-neutral, but it can open the depth at `rho = 0`.
+
+### Cost of an add
+
+The 7-day cooldown after a depth move is shared by every currency, because the core keeps one `depthNextAt`. An add so small that it buys no liquidity changes nothing, and it still starts the cooldown. A reverted call does not. A bad add can be unwound with `removeDepth`, but the unwind waits for the cooldown, and the cooldown also holds back depth moves on every other currency.
 
 ## Step 3: Queue it in the Safe
 

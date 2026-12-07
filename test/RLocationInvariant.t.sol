@@ -13,6 +13,7 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Drives the five R-moving bodies against one live currency in whatever order the
 /// invariant engine picks: `expansion`, `contraction`, the bare mint into the parked books,
@@ -106,6 +107,8 @@ contract RLocationHandler is Test {
         try meta.pushToHub(id, usdc) {} catch {}
         uint256 hub = meta.currency(id).hU;
         if (hub == 0) return;
+        // A depth call opens a cooldown on every currency, so each depth call first waits it out.
+        vm.warp(Math.max(vm.getBlockTimestamp(), meta.depthNextAt()));
         vm.prank(governor);
         try keeper.addDepth(id, hub < usdc ? hub : usdc, 1, type(uint160).max) {
             ghost_landed[this.addDepth.selector]++;
@@ -119,6 +122,7 @@ contract RLocationHandler is Test {
         uint256 xR = meta.currency(id).xR;
         if (xR < 1e18) return;
         uint256 rOut = bound(rSeed, 1e18, xR / 10);
+        vm.warp(Math.max(vm.getBlockTimestamp(), meta.depthNextAt()));
         vm.prank(governor);
         try keeper.removeDepth(id, rOut) {
             ghost_landed[this.removeDepth.selector]++;
