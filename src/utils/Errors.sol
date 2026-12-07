@@ -33,6 +33,7 @@ library Errors {
     error Governance__CuratorDelayAboveMax(uint256 executionDelay, uint256 max);
 
     error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
+    error Keeper__ZeroGovernance();
 
     error AYC__ZeroAdapter();
     error AYC__AdapterHasNoCode(address venue);
@@ -92,6 +93,7 @@ library Errors {
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
+    error ssAMM__ZeroCore();
 
     error vpAMM__ProtocolFeeSet(uint24 protocolFee);
 

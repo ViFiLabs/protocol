@@ -271,9 +271,9 @@ contract SepoliaDeploymentTest is Test {
     }
 
     function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, 7 days, hookSalt);
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), address(meta), a, 7 days, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(a, 7 days, bytes32(salt));
+        fresh = Deploy.ssammHook(address(meta), a, 7 days, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
     }
 

@@ -6,6 +6,16 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 
 /// @notice Interface for the core's registry of currencies
 interface IRegistry {
+    /// @notice Emitted when a currency is registered
+    /// @param id The new currency's id
+    /// @param ft The currency's fiat token
+    /// @param rt The currency's redemption token
+    /// @param thetaMin The currency's initial theta floor, WAD
+    /// @param drawn The float the genesis took, in USDC 6 dp
+    event CurrencyRegistered(
+        bytes32 indexed id, address indexed ft, address indexed rt, uint256 thetaMin, uint256 drawn
+    );
+
     /// @notice Registers a new currency and books its genesis
     /// @dev Factory only. The Guardian pause does not stop it. Takes the vault's part of the genesis
     /// provision out of the float, mints the opening supply into the core's vpAMM position and parked books,
