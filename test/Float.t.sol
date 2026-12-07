@@ -292,13 +292,19 @@ contract FloatReservationTest is ForkFixture {
         metaVifi.releaseFloat(1);
     }
 
-    /// @dev The event carries what was booked and not what was asked: a short free float books less.
+    /// @dev The event carries what was booked and not what was asked: a short free float books less, and a long one
+    /// books the whole ask.
     function test_accrueManagerFee_emitsWhatItBooked() public {
         vm.prank(lp);
         metaVifi.reserveFloat(900e6);
 
         vm.expectEmit(address(metaVifi));
-        emit ICustodian.ManagerFeeAccrued(100e6);
+        emit ICustodian.ManagerFeeAccrued(50e6);
+        vm.prank(lp);
+        metaVifi.accrueManagerFee(50e6);
+
+        vm.expectEmit(address(metaVifi));
+        emit ICustodian.ManagerFeeAccrued(50e6);
         vm.prank(lp);
         metaVifi.accrueManagerFee(200e6);
 
