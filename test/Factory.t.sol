@@ -288,7 +288,14 @@ contract FactoryTest is ForkFixture {
             id, NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
         );
         foreign.bindProofRequest(
-            id, DataTypes.RateProofRequestParams(address(this), "https://test.example/", keccak256("fixture"))
+            id,
+            DataTypes.RateProofRequestParams(
+                address(this),
+                DataTypes.SourceDateFormat.MonthNameDayYear,
+                7 days,
+                "https://test.example/",
+                keccak256("fixture")
+            )
         );
         p.rateSource = address(foreign);
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);

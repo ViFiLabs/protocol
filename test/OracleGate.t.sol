@@ -1813,7 +1813,14 @@ contract OracleGateTest is OracleFixture {
 
     function _bindNewSource() internal {
         gate.bindProofRequest(
-            CCY, DataTypes.RateProofRequestParams(address(verifier), NEW_PREFIX, keccak256(bytes(NEW_REQUEST)))
+            CCY,
+            DataTypes.RateProofRequestParams(
+                address(verifier),
+                DataTypes.SourceDateFormat.MonthNameDayYear,
+                SOURCE_AGE_LIMIT,
+                NEW_PREFIX,
+                keccak256(bytes(NEW_REQUEST))
+            )
         );
     }
 
@@ -2145,6 +2152,12 @@ contract OraclePendingHandler is Test {
     uint256 internal constant MAX_AGE = 2 hours;
     /// @dev The longest gap between the two prints of a pair, well inside the activation delay.
     uint256 internal constant MAX_GAP = 30 minutes;
+    /// @dev The source age the handler's requests carry, and the most days back an in-age date may name: five
+    /// whole days plus the print's own age stay under it.
+    uint256 internal constant SOURCE_AGE = 7 days;
+    uint256 internal constant MAX_DAYS_BACK = 5;
+    /// @dev How far past the age a stale source's date may sit, in days.
+    uint256 internal constant MAX_EXTRA_STALE_DAYS = 30;
     string internal constant ALT_REQUEST =
         '{"method":"GET","url":"https://www.centralbank.go.ke/api/v2/usd","responseMatches":[]}';
 
@@ -2169,6 +2182,12 @@ contract OraclePendingHandler is Test {
     uint256 public replacements;
     uint256 public rejections;
     uint256 public rebinds;
+    /// @dev Prints published carrying a source date earlier than the claim's own day, inside the age.
+    uint256 public olderDated;
+    /// @dev Proofs whose source record was past the age, refused with the age error.
+    uint256 public staleRefusals;
+    /// @dev Stale-source proofs that stored a print, moved the gate's floor or were refused for another reason. Must stay zero.
+    uint256 public staleBreaches;
     uint256 public resets;
     uint256 public resetSteps;
     uint256 public resetMisses;
@@ -2205,20 +2224,47 @@ contract OraclePendingHandler is Test {
     }
 
     function publish(uint256 rateSeed, uint256 ageSeed) external {
-        _publish(rateSeed, ageSeed);
+        _publish(rateSeed, ageSeed, 0);
+        _observe();
+    }
+
+    /// @dev A print signed now whose source record is up to MAX_DAYS_BACK days old, as after a weekend or holiday.
+    function publishOlderDate(uint256 rateSeed, uint256 daysSeed) external {
+        _publish(rateSeed, type(uint256).max, bound(daysSeed, 1, MAX_DAYS_BACK));
+        olderDated++;
+        _observe();
+    }
+
+    /// @dev A proof signed now whose source record is older than the age: it must be refused with the age
+    /// error, store nothing and leave the gate's newest accepted print where it was.
+    function publishStaleSource(uint256 rateSeed, uint256 extraSeed) external {
+        uint64 publishedAt = _timeAboveFloor();
+        uint256 printRate = servedRate * bound(rateSeed, BPS - SPREAD_BPS, BPS + SPREAD_BPS) / BPS;
+        uint256 newestStaleDay = (vm.getBlockTimestamp() - SOURCE_AGE - 1) / 1 days;
+        string memory staleDate = DateText.format((newestStaleDay - bound(extraSeed, 0, MAX_EXTRA_STALE_DAYS)) * 1 days);
+        uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
+        (uint256 storedBefore,) = i_zk.latestPrint(i_currency);
+        try i_zk.publishRate(i_currency, abi.encode(_proofOn(printRate, uint32(publishedAt), staleDate))) {
+            staleBreaches++;
+        } catch (bytes memory reason) {
+            if (bytes4(reason) == Errors.OracleZk__SourceObservationTooOld.selector) staleRefusals++;
+            else staleBreaches++;
+        }
+        (uint256 storedAfter,) = i_zk.latestPrint(i_currency);
+        if (i_gate.lastAcceptedPublishedAt(i_currency) != floor || storedAfter != storedBefore) staleBreaches++;
         _observe();
     }
 
     /// @dev A print, then a newer reading a few minutes later, inside the first one's delay.
     function publishPair(uint256 rateSeed, uint256 newerRateSeed, uint256 gapSeed) external {
-        _publish(rateSeed, type(uint256).max);
+        _publish(rateSeed, type(uint256).max, 0);
         _observe();
         vm.warp(vm.getBlockTimestamp() + bound(gapSeed, 1, MAX_GAP));
-        _publish(newerRateSeed, type(uint256).max);
+        _publish(newerRateSeed, type(uint256).max, 0);
         _observe();
     }
 
-    function _publish(uint256 rateSeed, uint256 ageSeed) internal {
+    function _publish(uint256 rateSeed, uint256 ageSeed, uint256 daysBack) internal {
         uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
         if (vm.getBlockTimestamp() <= floor) vm.warp(uint256(floor) + 1);
         // Mostly fresh prints: no older than MAX_AGE, and always newer than the floor.
@@ -2228,7 +2274,7 @@ contract OraclePendingHandler is Test {
         DataTypes.OracleGateState memory before = i_gate.currencyState(i_currency);
         bool replacing = before.pendingRate != 0 && vm.getBlockTimestamp() < before.pendingDeadline;
 
-        i_zk.publishRate(i_currency, abi.encode(_proof(printRate, uint32(publishedAt))));
+        i_zk.publishRate(i_currency, abi.encode(_proofDated(printRate, uint32(publishedAt), daysBack)));
 
         if (i_gate.lastAcceptedPublishedAt(i_currency) != publishedAt) rejections++;
         else if (replacing && i_gate.currencyState(i_currency).pendingRate != 0) replacements++;
@@ -2251,7 +2297,12 @@ contract OraclePendingHandler is Test {
         s_onAlt = !s_onAlt;
         bytes32 hash = keccak256(bytes(s_onAlt ? ALT_REQUEST : s_request));
         vm.prank(i_curator);
-        i_gate.bindProofRequest(i_currency, DataTypes.RateProofRequestParams(address(i_verifier), s_url, hash));
+        i_gate.bindProofRequest(
+            i_currency,
+            DataTypes.RateProofRequestParams(
+                address(i_verifier), DataTypes.SourceDateFormat.MonthNameDayYear, uint64(SOURCE_AGE), s_url, hash
+            )
+        );
         rebinds++;
         _observe();
     }
@@ -2393,10 +2444,26 @@ contract OraclePendingHandler is Test {
         return (state.acceptedRate, state.acceptedPublishedAt);
     }
 
-    function _proof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory proof) {
-        string memory context = string.concat(
-            '{"extractedParameters":{"rate":"', _rateText(rate), '","date":"', DateText.format(timestamp), '"}}'
-        );
+    function _proof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
+        return _proofDated(rate, timestamp, 0);
+    }
+
+    /// @dev A proof whose source record is the day `daysBack` days before the claim's own day.
+    function _proofDated(uint256 rate, uint32 timestamp, uint256 daysBack)
+        internal
+        view
+        returns (Reclaim.Proof memory)
+    {
+        return _proofOn(rate, timestamp, DateText.format(timestamp - daysBack * 1 days));
+    }
+
+    function _proofOn(uint256 rate, uint32 timestamp, string memory date)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        string memory context =
+            string.concat('{"extractedParameters":{"rate":"', _rateText(rate), '","date":"', date, '"}}');
         proof.claimInfo = Claims.ClaimInfo("http", s_onAlt ? ALT_REQUEST : s_request, context);
         proof.signedClaim.claim = Claims.CompleteClaimData({
             identifier: Claims.hashClaimInfo(proof.claimInfo),
@@ -2450,7 +2517,9 @@ contract OraclePendingInvariantTest is OracleFixture {
         roles.setTargetFunctionRole(address(gate), guarded, roles.GUARDIAN_ROLE());
 
         handler = new OraclePendingHandler(gate, verifier, CCY, curator, guardian, url, request);
-        bytes4[] memory selectors = new bytes4[](8);
+        bytes4[] memory selectors = new bytes4[](10);
+        selectors[8] = OraclePendingHandler.publishOlderDate.selector;
+        selectors[9] = OraclePendingHandler.publishStaleSource.selector;
         selectors[0] = OraclePendingHandler.publish.selector;
         selectors[1] = OraclePendingHandler.publishPair.selector;
         selectors[2] = OraclePendingHandler.poke.selector;
@@ -2491,6 +2560,11 @@ contract OraclePendingInvariantTest is OracleFixture {
         assertLe(handler.resets(), handler.approvals(), "more resets than approvals");
     }
 
+    /// @dev A proof whose source record is past the age never stores a print or moves the gate's floor.
+    function invariant_aStaleSourceNeverStoresOrAdvancesAPrint() public view {
+        assertEq(handler.staleBreaches(), 0, "a stale source was stored, advanced the floor or failed unexpectedly");
+    }
+
     function invariant_theLiveRateNeverGoesBackInPublicationTime() public view {
         assertEq(handler.stepBacks(), 0, "the served rate moved back in publication time");
         DataTypes.OracleGateState memory state = gate.currencyState(CCY);
@@ -2521,6 +2595,16 @@ contract OraclePendingInvariantTest is OracleFixture {
         uint256 resetSteps = handler.resetSteps();
 
         handler.rebind();
+        _checkInvariants();
+        // A print with an older source date, then proofs whose source record is past the age: the stale ones are
+        // refused and change nothing.
+        uint256 olderDated = handler.olderDated();
+        uint256 staleRefusals = handler.staleRefusals();
+        handler.publishOlderDate(10_000, 3);
+        _checkInvariants();
+        handler.publishStaleSource(10_000, 0);
+        _checkInvariants();
+        handler.publishStaleSource(10_000, type(uint256).max);
         _checkInvariants();
         // 15% below the served rate, outside the shipped 1,000 bps band.
         handler.publish(8_500, type(uint256).max);
@@ -2561,6 +2645,8 @@ contract OraclePendingInvariantTest is OracleFixture {
         assertGt(handler.replacements(), replacements, "the run replaced a pending print");
         assertGt(handler.rejections(), rejections, "the run saw a refused print");
         assertGt(handler.rebinds(), rebinds, "the run rebound the source");
+        assertEq(handler.olderDated(), olderDated + 1, "the run published an older-dated print");
+        assertEq(handler.staleRefusals(), staleRefusals + 2, "the run refused two stale sources");
         assertGt(handler.resets(), resets, "the run reset the anchor");
         assertGt(handler.resetSteps(), resetSteps, "the run served a reset");
         assertEq(handler.refusedResets(), refusedResets + 4, "the Curator alone was refused four times");
@@ -2572,5 +2658,6 @@ contract OraclePendingInvariantTest is OracleFixture {
         invariant_noResetMovesTheRateWithoutAnApproval();
         invariant_theLiveRateNeverGoesBackInPublicationTime();
         invariant_aResetLandsOnItsPrintAndHoldsTheBudget();
+        invariant_aStaleSourceNeverStoresOrAdvancesAPrint();
     }
 }

@@ -106,6 +106,7 @@ library Errors {
     error OracleZk__OnlyGate(address caller);
     error OracleZk__ProofRequestUnbound(bytes32 currencyId);
     error OracleZk__InvalidProofRequest();
+    error OracleZk__SourceAgeOutOfRange(uint64 maxSourceAge);
     error OracleZk__WrongProofRequest();
     error OracleZk__RateNotInProof();
     error OracleZk__ObservationDateNotInProof();

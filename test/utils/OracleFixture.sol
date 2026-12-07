@@ -22,7 +22,7 @@ abstract contract OracleFixture is Test {
 
     // The ruled source-age limit and the new errors as literals, so the regressions below compile and fail
     // on an OracleZk that has none of them.
-    uint256 internal constant SOURCE_AGE_LIMIT = 7 days;
+    uint64 internal constant SOURCE_AGE_LIMIT = 7 days;
 
     // The publication event with the observation date, declared here so the suites compile on a build without it.
     event RatePublished(
@@ -42,6 +42,9 @@ abstract contract OracleFixture is Test {
     string internal request;
     uint256 internal genesisRate;
     DataTypes.OracleGuardParams internal guard;
+    // The source's date format and age: the currency file's when it carries them, else the ruled defaults.
+    DataTypes.SourceDateFormat internal sourceFormat;
+    uint64 internal sourceAge = SOURCE_AGE_LIMIT;
 
     /// @dev The currency file the oracle is built from; a suite for another source overrides it.
     function configPath() internal view virtual returns (string memory) {
@@ -60,6 +63,12 @@ abstract contract OracleFixture is Test {
         url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
         request = vm.parseTomlString(toml, ".zk_oracle.request_parameters");
         genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
+        if (vm.keyExistsToml(toml, ".zk_oracle.max_source_age")) {
+            sourceAge = uint64(vm.parseTomlUint(toml, ".zk_oracle.max_source_age"));
+            sourceFormat = keccak256(bytes(vm.parseTomlString(toml, ".zk_oracle.date_format"))) == keccak256("iso")
+                ? DataTypes.SourceDateFormat.IsoDate
+                : DataTypes.SourceDateFormat.MonthNameDayYear;
+        }
         guard = DataTypes.OracleGuardParams({
             bandBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.band_bps")),
             moveBudgetBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.move_budget_bps")),
@@ -80,7 +89,7 @@ abstract contract OracleFixture is Test {
     }
 
     function source(address v) internal view returns (DataTypes.RateProofRequestParams memory) {
-        return DataTypes.RateProofRequestParams(v, url, keccak256(bytes(request)));
+        return DataTypes.RateProofRequestParams(v, sourceFormat, sourceAge, url, keccak256(bytes(request)));
     }
 
     /// @dev The genesis rate moved to `bps` of itself: `at(11_000)` is 10% above genesis.

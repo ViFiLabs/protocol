@@ -3,17 +3,17 @@ pragma solidity 0.8.30;
 
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+/// @dev The largest source age a proof request may carry. Equal to the gate's longest tauStale: a source
+/// observation older than a currency may stay stale is not a freshness policy, and a value in
+/// milliseconds or years is a typo. Declared once here so deploy scripts can read it as well.
+uint64 constant ORACLE_MAX_SOURCE_AGE_LIMIT = 14 days;
+
 abstract contract OracleZkStorage {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Constant Variables                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    uint64 internal constant LONGEST_SOURCE_GAP = 5 days; // longest run between two observation dates in two years of Central Bank of Nigeria rates
-    uint64 internal constant SOURCE_PUBLICATION_LAG = 1 days; // allowance for the source to publish after the date it names
-    uint64 internal constant SOURCE_AGE_MARGIN = 1 days; // room for a longer holiday run than the history holds
-
-    /// @notice The oldest source observation a print may carry, measured from 00:00 UTC of the observation
-    /// date to the block that publishes it or judges it
-    uint64 public constant MAX_SOURCE_AGE = LONGEST_SOURCE_GAP + SOURCE_PUBLICATION_LAG + SOURCE_AGE_MARGIN;
+    /// @notice The largest maxSourceAge a proof request may carry, seconds
+    uint64 public constant MAX_SOURCE_AGE_LIMIT = ORACLE_MAX_SOURCE_AGE_LIMIT;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            Storage Variables                       */

@@ -630,10 +630,197 @@ contract OracleZkTest is OracleFixture {
         oracle.publishRate(CCY, proof);
     }
 
-    function test_maxSourceAge_isTheRuledLimit() public {
-        (bool ok, bytes memory data) = address(oracle).staticcall(abi.encodeWithSignature("MAX_SOURCE_AGE()"));
-        assertTrue(ok, "OracleZk exposes the limit");
-        assertEq(abi.decode(data, (uint256)), SOURCE_AGE_LIMIT);
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Per-currency date policy                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    bytes4 internal constant SOURCE_AGE_OUT_OF_RANGE = bytes4(keccak256("OracleZk__SourceAgeOutOfRange(uint64)"));
+    uint64 internal constant AGE_CAP = 14 days;
+
+    function _bind(bytes32 id, DataTypes.SourceDateFormat format, uint64 age) internal {
+        gate.bindProofRequest(
+            id, DataTypes.RateProofRequestParams(address(verifier), format, age, url, keccak256(bytes(request)))
+        );
+    }
+
+    function test_registerProofRequest_storesTheDateFormatAndAge() public {
+        (DataTypes.SourceDateFormat format, uint64 age) = oracle.sourceDatePolicy(CCY);
+        assertEq(uint8(format), uint8(DataTypes.SourceDateFormat.MonthNameDayYear));
+        assertEq(age, SOURCE_AGE_LIMIT);
+
+        vm.expectEmit(true, true, false, true, address(oracle));
+        emit IOracleZk.ProofRequestBound(
+            CCY, address(verifier), url, keccak256(bytes(request)), DataTypes.SourceDateFormat.IsoDate, 3 days
+        );
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, 3 days);
+        (format, age) = oracle.sourceDatePolicy(CCY);
+        assertEq(uint8(format), uint8(DataTypes.SourceDateFormat.IsoDate));
+        assertEq(age, 3 days);
+
+        (format, age) = oracle.sourceDatePolicy(keccak256("UNBOUND"));
+        assertEq(age, 0, "an unbound currency has no age");
+    }
+
+    function test_registerProofRequest_refusesAnAgeOutsideTheRange() public {
+        assertEq(oracle.MAX_SOURCE_AGE_LIMIT(), AGE_CAP);
+        uint64[3] memory bad = [uint64(0), AGE_CAP + 1, type(uint64).max];
+        for (uint256 i = 0; i < bad.length; i++) {
+            vm.expectRevert(abi.encodeWithSelector(SOURCE_AGE_OUT_OF_RANGE, bad[i]));
+            _bind(CCY, DataTypes.SourceDateFormat.IsoDate, bad[i]);
+        }
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, 1);
+        _bind(CCY, DataTypes.SourceDateFormat.MonthNameDayYear, AGE_CAP);
+        (, uint64 age) = oracle.sourceDatePolicy(CCY);
+        assertEq(age, AGE_CAP);
+    }
+
+    function test_fuzz_registerProofRequest_acceptsExactlyTheAgesUnderTheCap(uint64 age) public {
+        if (age == 0 || age > AGE_CAP) vm.expectRevert(abi.encodeWithSelector(SOURCE_AGE_OUT_OF_RANGE, age));
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, age);
+        if (age != 0 && age <= AGE_CAP) {
+            (, uint64 stored) = oracle.sourceDatePolicy(CCY);
+            assertEq(stored, age);
+        }
+    }
+
+    /// @dev The date format is an enum, so a value past the last format is refused when the call is decoded.
+    function test_registerProofRequest_refusesAnUnknownDateFormat() public {
+        bytes memory data = abi.encodeCall(
+            gate.bindProofRequest,
+            (
+                CCY,
+                DataTypes.RateProofRequestParams(
+                    address(verifier), DataTypes.SourceDateFormat.IsoDate, 1 days, url, bytes32(uint256(1))
+                )
+            )
+        );
+        // selector, currency, offset of the request, then the verifier word and the format word
+        uint256 formatWord = 4 + 32 + 32 + 32;
+        assembly ("memory-safe") {
+            mstore(add(add(data, 32), formatWord), 2)
+        }
+        (bool ok, bytes memory reason) = address(gate).call(data);
+        assertFalse(ok);
+        assertEq(reason.length, 0, "the decoder refuses it before any check");
+    }
+
+    /// @dev Two currencies on one oracle each judge a source record by their own age.
+    function test_publishRate_eachCurrencyUsesItsOwnAge() public {
+        bytes32 other = keccak256("OTHER");
+        gate.registerCurrency(other, genesisRate, guard);
+        _bind(CCY, DataTypes.SourceDateFormat.MonthNameDayYear, 2 days);
+        _bind(other, DataTypes.SourceDateFormat.MonthNameDayYear, 10 days);
+        uint256 t = vm.getBlockTimestamp();
+        uint256 observed = (t / 1 days - 5) * 1 days;
+        bytes memory proof = abi.encode(proofForDate("129", DateText.format(observed), uint32(t)));
+
+        vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, observed, t - 2 days));
+        oracle.publishRate(CCY, proof);
+        oracle.publishRate(other, proof);
+        assertEq(gate.lastAcceptedPublishedAt(other), t);
+        assertEq(gate.lastAcceptedPublishedAt(CCY), 0);
+    }
+
+    /// @dev A source that writes ISO dates: the date alone, with a T and a time, or with a space and a time.
+    function test_publishRate_readsTheIsoDateShapes() public {
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, 7 days);
+        uint256 t = vm.getBlockTimestamp();
+        uint256 today = t / 1 days * 1 days;
+        string memory day = DateText.formatIso(t);
+        string[3] memory shapes = [day, string.concat(day, "T00:00:00.000"), string.concat(day, " 13:09:23.81406")];
+        for (uint256 i = 0; i < shapes.length; i++) {
+            vm.warp(t + i);
+            vm.expectEmit(true, false, false, true, address(oracle));
+            emit RatePublished(CCY, 129e18, uint64(t + i), today, address(this));
+            oracle.publishRate(CCY, abi.encode(proofForDate("129", shapes[i], uint32(t + i))));
+        }
+    }
+
+    function test_publishRate_isoCurrencyRefusesMonthNameText() public {
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, 7 days);
+        uint256 t = vm.getBlockTimestamp();
+        vm.expectRevert(MALFORMED_DATE);
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", DateText.format(t), uint32(t))));
+    }
+
+    function test_publishRate_monthNameCurrencyRefusesIsoText() public {
+        uint256 t = vm.getBlockTimestamp();
+        vm.expectRevert(MALFORMED_DATE);
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", DateText.formatIso(t), uint32(t))));
+    }
+
+    /// @dev The age an ISO currency carries is the age its stored print ages out by.
+    function test_latestPrint_agesOutByTheCurrencysOwnAge() public {
+        _bind(CCY, DataTypes.SourceDateFormat.IsoDate, 3 days);
+        uint256 t = vm.getBlockTimestamp();
+        uint256 observed = (t / 1 days - 2) * 1 days;
+        oracle.publishRate(CCY, abi.encode(proofForDate("193.50", DateText.formatIso(observed), uint32(t))));
+        assertEq(gate.currencyState(CCY).pendingRate, 0, "the gate rejected it: 50% above the live rate");
+        vm.warp(observed + 3 days);
+        (uint256 rate,) = oracle.latestPrint(CCY);
+        assertEq(rate, 193.5e18);
+        vm.warp(observed + 3 days + 1);
+        (rate,) = oracle.latestPrint(CCY);
+        assertEq(rate, 0);
+    }
+
+    /// @dev A claim signed at 23:00 UTC and published at 01:00 UTC the next day, carrying the next day's date:
+    /// the date is after the claim, so it is refused even though it is before the publishing block.
+    function test_publishRate_refusesADateAfterTheClaimThatIsBeforeTheBlock() public {
+        uint256 nextMidnight = (vm.getBlockTimestamp() / 1 days + 1) * 1 days;
+        uint256 claimedAt = nextMidnight - 1 hours;
+        vm.warp(nextMidnight + 1 hours);
+        bytes memory proof = abi.encode(proofForDate("129", DateText.format(nextMidnight), uint32(claimedAt)));
+        vm.expectRevert(abi.encodeWithSelector(OBSERVATION_AFTER_CLAIM, nextMidnight, claimedAt));
+        oracle.publishRate(CCY, proof);
+    }
+
+    /// @dev An honest proof signed at 00:30 in a UTC+1 zone, carrying that zone's date, is refused until
+    /// 00:00 UTC; the same moment with the previous date passes.
+    function test_publishRate_aDateOfAZoneAheadOfUtcWaitsForUtcMidnight() public {
+        uint256 utcMidnight = (vm.getBlockTimestamp() / 1 days + 1) * 1 days;
+        uint256 signedAt = utcMidnight - 30 minutes;
+        vm.warp(signedAt);
+        string memory zoneDate = DateText.format(utcMidnight);
+        vm.expectRevert(abi.encodeWithSelector(OBSERVATION_AFTER_CLAIM, utcMidnight, signedAt));
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", zoneDate, uint32(signedAt))));
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", DateText.format(signedAt), uint32(signedAt))));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), signedAt);
+        vm.warp(utcMidnight);
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", zoneDate, uint32(utcMidnight))));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), utcMidnight);
+    }
+
+    /// @dev A stored print ages out by its source date, not by its claim time: the record is three days old
+    /// though the claim is fresh.
+    function test_latestPrint_agesOutByTheSourceDateNotTheClaim() public {
+        uint256 t = vm.getBlockTimestamp();
+        uint256 observed = (t / 1 days - 3) * 1 days;
+        oracle.publishRate(CCY, abi.encode(proofForDate("193.50", DateText.format(observed), uint32(t))));
+        assertEq(gate.currencyState(CCY).pendingRate, 0, "the gate rejected it, so it stays stored");
+        vm.warp(observed + SOURCE_AGE_LIMIT + 1);
+        (uint256 rate,) = oracle.latestPrint(CCY);
+        assertEq(rate, 0, "aged out by its date, though its claim is younger");
+    }
+
+    /// @dev A rejected print stored at the age limit reads as no print one second later, and the next honest
+    /// proof with a fresh date restores the path.
+    function test_publishRate_aFreshProofReplacesAnAgedOutPrint() public {
+        uint256 observed = vm.getBlockTimestamp() / 1 days * 1 days;
+        vm.warp(observed + SOURCE_AGE_LIMIT);
+        oracle.publishRate(
+            CCY, abi.encode(proofForDate("193.50", DateText.format(observed), uint32(observed + SOURCE_AGE_LIMIT)))
+        );
+        (uint256 rate,) = oracle.latestPrint(CCY);
+        assertEq(rate, 193.5e18);
+        vm.warp(observed + SOURCE_AGE_LIMIT + 1);
+        (rate,) = oracle.latestPrint(CCY);
+        assertEq(rate, 0, "aged out");
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        uint256 t = vm.getBlockTimestamp();
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", DateText.format(t), uint32(t))));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), t);
     }
 
     /// @dev A stored print the gate rejected is judged again by a later poke, so it reads as no print once
@@ -750,6 +937,13 @@ contract OracleZkNgnRequestTest is OracleFixture {
         (string memory rate, string memory date) = _extract(string(vm.ffi(_cat(RESPONSE_PATH))));
         assertEq(rate, "1385.5655");
         assertEq(date, "December-04-2026");
+    }
+
+    /// @dev The fixture binds the shipped file's own date format and age.
+    function test_request_bindsTheShippedDateFormatAndAge() public view {
+        (DataTypes.SourceDateFormat format, uint64 age) = oracle.sourceDatePolicy(CCY);
+        assertEq(uint8(format), uint8(DataTypes.SourceDateFormat.MonthNameDayYear));
+        assertEq(age, 7 days);
     }
 
     /// @dev One hash covers every day: only the captured values change with the day.

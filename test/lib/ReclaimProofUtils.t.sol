@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {DateText} from "test/utils/DateText.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 contract ReclaimProofUtilsHarness {
@@ -27,8 +28,20 @@ contract ReclaimProofUtilsHarness {
         return ReclaimProofUtils.parseMonthNameDate(input);
     }
 
+    function isoDate(string memory input) external pure returns (uint256) {
+        return ReclaimProofUtils.parseIsoDate(input);
+    }
+
+    function dateIn(string memory input, DataTypes.SourceDateFormat format) external pure returns (uint256) {
+        return ReclaimProofUtils.parseDate(input, format);
+    }
+
     function hasRateExtraction(string memory input) external pure returns (bool) {
         return ReclaimProofUtils.hasRateExtraction(input);
+    }
+
+    function hasNamedCapture(string memory input, string memory name) external pure returns (bool) {
+        return ReclaimProofUtils.hasNamedCapture(input, name);
     }
 
     function url(string memory input) external pure returns (bool) {
@@ -331,5 +344,156 @@ contract ReclaimProofUtilsTest is Test {
         } catch (bytes memory reason) {
             assertEq(bytes4(reason), Errors.ReclaimProofUtils__MalformedDate.selector);
         }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      ISO observation date                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The three shapes the sources print, with reference times from `date -u`, not from the parser.
+    function test_parseIsoDate_readsTheSourceShapes() public view {
+        assertEq(parser.isoDate("2026-12-04"), 1_796_342_400);
+        assertEq(parser.isoDate("2026-12-05T00:00:00.000"), 1_796_428_800);
+        assertEq(parser.isoDate("2026-12-04 13:09:23.81406"), 1_796_342_400);
+        assertEq(parser.isoDate("1970-01-01"), 0);
+        assertEq(parser.isoDate("2024-02-29"), 1_709_164_800);
+        assertEq(parser.isoDate("2000-02-29"), 951_782_400);
+        assertEq(parser.isoDate("9999-12-31"), 253_402_214_400);
+    }
+
+    /// @dev Whatever follows a T or a space is not read, and the date is the same with or without it.
+    function test_parseIsoDate_ignoresTheTimePart() public view {
+        uint256 day = parser.isoDate("2026-12-04");
+        assertEq(parser.isoDate("2026-12-04T"), day);
+        assertEq(parser.isoDate("2026-12-04 "), day);
+        assertEq(parser.isoDate("2026-12-04T23:59:59Z"), day);
+        assertEq(parser.isoDate("2026-12-04 not a time"), day);
+    }
+
+    function test_parseIsoDate_refusesMalformedText() public {
+        string[34] memory bad = [
+            "",
+            "2026",
+            "2026-12",
+            "2026-12-0",
+            "2026-1-04",
+            "26-12-04",
+            "2026/12/04",
+            "2026.12.04",
+            "20261204",
+            "2026-12-04x",
+            "2026-12-044",
+            "2026-12-04-",
+            "2026-12-04\n",
+            "2026-12-04\nT",
+            " 2026-12-04",
+            "2026-12-00",
+            "2026-12-32",
+            "2026-00-10",
+            "2026-13-01",
+            "2026-1a-01",
+            "2026-12-0a",
+            "20x6-12-04",
+            "1969-12-31",
+            "0001-01-01",
+            "2026-04-31",
+            "2026-06-31",
+            "2026-09-31",
+            "2026-11-31",
+            "2024-02-30",
+            "2025-02-29",
+            "2100-02-29",
+            "December-04-2026",
+            "04-12-2026",
+            "2026-12\x0004"
+        ];
+        for (uint256 i = 0; i < bad.length; i++) {
+            vm.expectRevert(Errors.ReclaimProofUtils__MalformedDate.selector);
+            parser.isoDate(bad[i]);
+        }
+    }
+
+    /// @dev Each format reads only its own text.
+    function test_parseDate_readsOnlyTheDeclaredFormat() public {
+        assertEq(parser.dateIn("December-04-2026", DataTypes.SourceDateFormat.MonthNameDayYear), 1_796_342_400);
+        assertEq(parser.dateIn("2026-12-04", DataTypes.SourceDateFormat.IsoDate), 1_796_342_400);
+        vm.expectRevert(Errors.ReclaimProofUtils__MalformedDate.selector);
+        parser.dateIn("2026-12-04", DataTypes.SourceDateFormat.MonthNameDayYear);
+        vm.expectRevert(Errors.ReclaimProofUtils__MalformedDate.selector);
+        parser.dateIn("December-04-2026", DataTypes.SourceDateFormat.IsoDate);
+    }
+
+    /// @dev Every day from 1970 to 9999 reads back as the 00:00 UTC of the day the independent calendar wrote,
+    /// with and without a time part.
+    function test_fuzz_parseIsoDate_roundTripsEveryDay(uint256 epochDay) public view {
+        epochDay = bound(epochDay, 0, LAST_EPOCH_DAY);
+        string memory text = DateText.formatIsoDay(epochDay);
+        assertEq(parser.isoDate(text), epochDay * 1 days);
+        assertEq(parser.isoDate(string.concat(text, "T01:02:03.004")), epochDay * 1 days);
+        assertEq(parser.isoDate(string.concat(text, " 01:02:03.004")), epochDay * 1 days);
+    }
+
+    /// @dev Both readers agree on every day, so a currency's format never changes which day a print names.
+    function test_fuzz_parseDate_formatsAgreeOnEveryDay(uint256 epochDay) public view {
+        epochDay = bound(epochDay, 0, LAST_EPOCH_DAY);
+        assertEq(
+            parser.dateIn(DateText.formatDay(epochDay), DataTypes.SourceDateFormat.MonthNameDayYear),
+            parser.dateIn(DateText.formatIsoDay(epochDay), DataTypes.SourceDateFormat.IsoDate)
+        );
+    }
+
+    /// @dev One byte of a valid ISO date replaced by any byte: the parser either refuses it with the date
+    /// error or reads a day the calendar writes back as the text's own first ten bytes, so it accepts only
+    /// the canonical date, followed by nothing, a T or a space.
+    function test_fuzz_parseIsoDate_acceptsOnlyTheCanonicalDate(uint256 epochDay, uint256 position, uint8 value)
+        public
+        view
+    {
+        bytes memory text = bytes(DateText.formatIsoDay(bound(epochDay, 0, LAST_EPOCH_DAY)));
+        text[bound(position, 0, text.length - 1)] = bytes1(value);
+        try parser.isoDate(string(text)) returns (uint256 parsed) {
+            assertEq(DateText.formatIso(parsed), string(text));
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), Errors.ReclaimProofUtils__MalformedDate.selector);
+        }
+    }
+
+    /// @dev Arbitrary bytes: a read day is one whose canonical date is the text's first ten bytes, and the
+    /// text ends there or continues with a T or a space; anything else is the date error.
+    function test_fuzz_parseIsoDate_neverReadsArbitraryBytes(bytes memory input) public view {
+        try parser.isoDate(string(input)) returns (uint256 parsed) {
+            bytes memory canonical = bytes(DateText.formatIso(parsed));
+            assertGe(input.length, 10);
+            for (uint256 i = 0; i < 10; i++) {
+                assertEq(input[i], canonical[i]);
+            }
+            if (input.length > 10) assertTrue(input[10] == "T" || input[10] == " ");
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), Errors.ReclaimProofUtils__MalformedDate.selector);
+        }
+    }
+
+    /// @dev The deploy seam's check for a named capture finds the date next to the rate, in one rule or two,
+    /// and only in a direct regex rule.
+    function test_hasNamedCapture_checksDirectRegexRules() public view {
+        assertTrue(
+            parser.hasNamedCapture(
+                '{"responseMatches":[{"type":"regex","value":"(?<date>[0-9-]+) (?<rate>[0-9.]+)"}]}', "date"
+            )
+        );
+        assertTrue(
+            parser.hasNamedCapture(
+                '{"responseMatches":[{"type":"regex","value":"(?<rate>[0-9.]+)"},{"type":"regex","value":"(?<date>[0-9-]+)"}]}',
+                "date"
+            )
+        );
+        assertFalse(parser.hasNamedCapture('{"responseMatches":[{"type":"regex","value":"(?<rate>.*)"}]}', "date"));
+        assertFalse(parser.hasNamedCapture('{"responseMatches":[{"type":"regex","value":"(?<dated>.*)"}]}', "date"));
+        assertFalse(parser.hasNamedCapture('{"responseMatches":[{"type":"regex","value":"(date)"}]}', "date"));
+        assertFalse(parser.hasNamedCapture('{"responseMatches":[{"type":"contains","value":"(?<date>.*)"}]}', "date"));
+        assertFalse(
+            parser.hasNamedCapture('{"decoy":{"responseMatches":[{"type":"regex","value":"(?<date>.*)"}]}}', "date")
+        );
+        assertFalse(parser.hasNamedCapture('{"responseMatches":[]}', "date"));
     }
 }
