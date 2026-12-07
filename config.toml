@@ -67,7 +67,7 @@
 #   must be an allocator and is capped. A dual-appointed principal takes the
 #   curator branch.
 # - THE ESCALATION IS NEVER TIMELOCKED, as canon intends: it ignores the
-#   curator delay below, and a curator cannot schedule it. A scheduled
+#   curator's delay, and a curator cannot schedule it. A scheduled
 #   deployHubToHeadroom always arrives as an allocator spend and is capped.
 # - NOTHING IN THE ROLE TABLE IS WRITE-ONCE. The binders run once, but the admin
 #   can remap any selector, close any target or unwire the veto, instantly.
@@ -88,32 +88,50 @@ curator   = "0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0"
 allocator = "0x22e42fBB99C07375360c015978c3d0817e59F3D3"
 guardian  = "0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa"
 
-# Delays, seconds. Deploy.resolveDelays guards neither end: zero is a legitimate
-# value here, and a guard refusing it would make the testnet deployment that
-# actually exists unrepresentable.
+# Base mainnet. THE FIVE SAFES DO NOT EXIST YET, so each holder below is the
+# zero address, which Deploy.resolveGovernance refuses by name ("governance:
+# zero holder"). A mainnet deploy cannot run until the team has created the
+# Safes and replaced all five zeros with their addresses. Do not put a
+# stand-in address here: a key or a test Safe would be granted the role.
+[governance.8453]
+admin     = "0x0000000000000000000000000000000000000000"
+owner     = "0x0000000000000000000000000000000000000000"
+curator   = "0x0000000000000000000000000000000000000000"
+allocator = "0x0000000000000000000000000000000000000000"
+guardian  = "0x0000000000000000000000000000000000000000"
+
+# NO DELAY LIVES IN THIS FILE (owner ruling 2026-12-07). A delay is state of a
+# role on chain, and a second copy here would drift from it. Genesis grants every
+# role with execution delay 0 and every grant delay at 0. After the role sweep the
+# Owner Safe sets the Curator's execution delay with grantRole, and the Admin
+# Safe sets the grant delay with setGrantDelay, both proposed by
+# `make propose-set-role-delays` with the values passed as arguments (mainnet
+# Curator: 1 day). Every tool that needs a delay afterwards (the propose scripts,
+# the runbooks) reads it from the live role: VifiGovernance.getAccess(1, curator)
+# or canCall. Base Sepolia runs at delay 0 and needs no step.
 #
 # ONLY THE CURATOR HAS AN EXECUTION DELAY. admin, owner, allocator and guardian
 # all act with zero: the Guardian because a scheduled stop arrives after the
 # emergency, the Allocator because canon's defend answers a market move, and the
 # admin and owner because each is expected to BE a timelock contract.
 #
-# curator is ONE number doing TWO of canon's jobs (D72): the admission timelock
-# and the Guardian's veto window, since cancel() is available for the whole
-# scheduled period.
+# The Curator's delay is ONE number doing TWO of canon's jobs (D72): the
+# admission timelock and the Guardian's veto window, since cancel() is available
+# for the whole scheduled period. VifiGovernance refuses a Curator delay above
+# MAX_CURATOR_DELAY (3 days).
 #
-# grant is the delay before a NEW holder of any of the five roles takes effect.
-# Two caveats, both from OpenZeppelin and neither enforced:
+# The grant delay is the delay before a NEW holder of any of the five roles
+# takes effect. Two caveats, both from OpenZeppelin and neither enforced:
 #
-# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST grant. The owner can revoke the
-#   Curator and re-grant the same address with any execution delay, waiting only
-#   grant. So grant should be >= curator, or curator is only a starting value.
-# - grant LANDS FIVE DAYS AFTER DEPLOYMENT. Setting it goes through
-#   Time.withUpdate, which applies AccessManager's 5-day minSetback even to the
-#   first change off zero, so every grant delay reads zero for the first five
-#   days whatever this says.
-[governance.84532.delays]
-curator = 0
-grant   = 0
+# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST THE GRANT DELAY. The owner can
+#   revoke the Curator and re-grant the same address with any execution delay,
+#   waiting only the grant delay. So the grant delay should be >= the Curator's
+#   delay, or that delay is only a starting value.
+# - A GRANT DELAY LANDS FIVE DAYS AFTER IT IS SET. Setting it goes through
+#   Time.withUpdate, which applies AccessManager's 5-day minSetback to every
+#   change, so a grant delay reads its old value for five days after the Admin
+#   sets it. An increase of the Curator's execution delay applies at once; a cut
+#   applies after the difference.
 
 # Canon's windows, seconds. Each sits inside a range compiled into Solidity,
 # which config may TIGHTEN and never loosen (D77) - the same shape

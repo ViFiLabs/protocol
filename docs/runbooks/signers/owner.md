@@ -83,10 +83,10 @@ The call is `grantRole(roleId, account, executionDelay)`. Check each argument:
 - **`roleId`:** `1` for a Curator, `2` for an Allocator. Nothing else.
 - **`account`:** the new Safe. Before signing, open it in Safe{Wallet} and check its signers and threshold against what the team agreed. An address that is not that Safe gets the role's full powers.
 - **`executionDelay`:** seconds the holder must wait between scheduling and executing.
-  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: not set yet). `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`), so the agreed mainnet delay must be at most 3 days. **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
+  - **Curator:** the agreed Curator delay (Base Sepolia: 0; mainnet: 1 day, 86,400 seconds, the team's decision of 2026-12-07). Check the Curator's current delay first with `getAccess` (role id 1, the Curator Safe) and keep it unless the request says to change it. `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`), so the agreed mainnet delay must be at most 3 days. **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
   - **Allocator:** `0`. The Allocator acts at once by design.
 
-The new holder can act only after the role's grant delay (Base Sepolia: 0). A grant delay above 0 takes effect five days after `VifiGovernance` is deployed, and every grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
+The new holder can act only after the role's grant delay (Base Sepolia: 0). Genesis grants every role with a grant delay of 0. A grant delay above 0 takes effect five days after the Admin Safe calls `setGrantDelay`, and the grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
 
 **To move a role to a new Safe**, appoint the new one first, wait until its `since` has passed, check it can act, then remove the old one. In an emergency, remove first and appoint after.
 
@@ -94,7 +94,9 @@ The new holder can act only after the role's grant delay (Base Sepolia: 0). A gr
 
 ## Change the Curator's delay
 
-The Curator's delay is the time the Guardian has to cancel a Curator action. To change it, call `grantRole` again for the existing Curator, with the new delay:
+The Curator's delay is the time the Guardian has to cancel a Curator action. Deployment grants the Curator with a delay of 0 and no config file holds a delay, so **the first request after deployment is this one**: the proposer builds it with `make propose-set-role-delays` (mainnet: 1 day, 86,400 seconds). Until it has run, the Curator acts with no delay. The grant delay is not yours to set: it is the Admin Safe's call, `setGrantDelay`, and it applies five days after that call.
+
+To change the delay, call `grantRole` again for the existing Curator, with the new delay:
 
 - **A longer delay** takes effect at once.
 - **A shorter delay** takes effect only after the difference: cutting 7 days to 2 days takes 5 days to apply.

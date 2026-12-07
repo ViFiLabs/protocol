@@ -150,7 +150,7 @@ COVERAGE_MIN ?= 95
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
 .PHONY: deploy-susds-adapter deploy-susds-adapter-simulate
-.PHONY: propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps
+.PHONY: propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps propose-set-role-delays
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build safe-tx-hash
@@ -166,7 +166,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
 	deploy-susds-adapter deploy-susds-adapter-simulate \
-	propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps
+	propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps propose-set-role-delays
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -573,6 +573,19 @@ propose-set-theta-min: check-rpc check-core
 	@test -n "$(THETA_MIN)" || { echo "error: set THETA_MIN (WAD, e.g. 100000000000000000 for 10%)"; exit 1; }
 	@$(FORGE) script script/propose/ProposeSetThetaMin.s.sol:ProposeSetThetaMin \
 		--sig "run(address,string,uint256)" $(CORE) $(CURRENCY_NAME) $(THETA_MIN) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Writes the Safe batches that set the role delays genesis leaves at zero: the Owner's grantRole for the Curator
+# (CURATOR_DELAY, seconds; a raise applies at once, a cut after the difference) and the Admin's setGrantDelay for
+# each role (GRANT_DELAY, seconds; it applies five days after the Admin batch runs). Neither is read from config:
+# pass both, and run it once the role sweep is done and before any Curator proposal. A role already at its target
+# is left out, and a rerun with nothing to change stops. Each batch is simulated as its Safe and read back. The
+# proposal is a simulation and sends no transaction, so it has no broadcast twin.
+propose-set-role-delays: check-rpc check-core
+	@test -n "$(CURATOR_DELAY)" || { echo "error: set CURATOR_DELAY (seconds, e.g. 86400 for 1 day)"; exit 1; }
+	@test -n "$(GRANT_DELAY)" || { echo "error: set GRANT_DELAY (seconds; the owner has not ruled a mainnet value)"; exit 1; }
+	@$(FORGE) script script/propose/ProposeSetRoleDelays.s.sol:ProposeSetRoleDelays \
+		--sig "run(address,uint32,uint32)" $(CORE) $(CURATOR_DELAY) $(GRANT_DELAY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Simulates the Curator setting a live currency's fee split to ALPHA_BPS (the vault's share of the fee, in bps,
