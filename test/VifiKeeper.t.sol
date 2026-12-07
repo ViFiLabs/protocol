@@ -92,7 +92,7 @@ contract VifiKeeperTest is ForkFixture {
             );
     }
 
-    /// @dev The governance is immutable and the keeper has no setter, so a zero one would leave every Curator door
+    /// @dev The governance is immutable and the keeper has no setter, so a zero one would leave every governed door
     /// unreachable for good.
     function test_constructor_refusesAZeroGovernance() public {
         vm.expectRevert(Errors.Keeper__ZeroGovernance.selector);
