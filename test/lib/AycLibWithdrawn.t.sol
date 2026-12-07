@@ -5,25 +5,21 @@ import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {HarvestOnWithdrawAdapter} from "test/utils/HarvestOnWithdrawAdapter.sol";
 
 /// @notice `AycLib.fund` announces each venue it withdraws from with `AdapterWithdrawn`: once per venue that paid,
 /// in payment order, carrying the USDC delivered and the value the venue consumed, and never for a venue it skipped
 /// or whose withdrawal reverted.
-/// @dev Both venues hold 100 USDC and nothing is idle, so every payout comes from the venues. A venue's value is
-/// its USDC balance, so its value drop is the consumption the adapter reports.
-contract AycLibWithdrawnTest is Test {
+/// @dev The shared harness: a core with a USDC mock, and the readers of the events a payout emits.
+abstract contract WithdrawnBase is Test {
     AdapterAssetMock internal asset;
     AycLibHarness internal core;
-    FaultyAYCAdapter internal first;
-    FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
-    // The most USDC a venue loses to friction in one pull that the adapter accepts.
-    uint256 internal constant MAX_LOSS = 2;
 
     struct Withdrawal {
         address adapter;
@@ -31,21 +27,13 @@ contract AycLibWithdrawnTest is Test {
         uint256 consumed;
     }
 
-    function setUp() public {
+    function _newCore() internal {
         asset = new AdapterAssetMock();
         core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 2 * CAP);
-        core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
-        );
-        core.listAdapter(
-            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
-        );
-        core.deployIdle(address(first), CAP);
-        core.deployIdle(address(second), CAP);
-        assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
+    }
+
+    function _list(address venue, uint256 cap) internal {
+        core.listAdapter(venue, DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS));
     }
 
     /// @dev Runs fund and returns every AdapterWithdrawn the core emitted, in emission order.
@@ -74,6 +62,27 @@ contract AycLibWithdrawnTest is Test {
         // Only the adapter is indexed, so the two amounts are checked as data.
         vm.expectEmit(true, false, false, true, address(core));
         emit IAYCRegistry.AdapterWithdrawn(adapter, paid, consumed);
+    }
+}
+
+/// @dev Both venues hold 100 USDC and nothing is idle, so every payout comes from the venues. A venue's value is
+/// its USDC balance, so its value drop is the consumption the adapter reports.
+contract AycLibWithdrawnTest is WithdrawnBase {
+    FaultyAYCAdapter internal first;
+    FaultyAYCAdapter internal second;
+    // The most USDC a venue loses to friction in one pull that the adapter accepts.
+    uint256 internal constant MAX_LOSS = 2;
+
+    function setUp() public {
+        _newCore();
+        first = new FaultyAYCAdapter(address(core), address(asset));
+        second = new FaultyAYCAdapter(address(core), address(asset));
+        asset.mint(address(core), 2 * CAP);
+        _list(address(first), CAP);
+        _list(address(second), CAP);
+        core.deployIdle(address(first), CAP);
+        core.deployIdle(address(second), CAP);
+        assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
     }
 
     // ==== One venue ==== //
@@ -253,5 +262,72 @@ contract AycLibWithdrawnTest is Test {
         } else {
             assertEq(asset.balanceOf(address(second)), secondValueBefore, "the second venue was not touched");
         }
+    }
+}
+
+/// @notice The event carries the amount the venue delivered and the value it reported consumed, in every state
+/// where the two differ or where the venue no longer counts toward exposure.
+/// @dev One venue holds 100 USDC and nothing is idle, so a payout pulls from it alone.
+contract AycLibWithdrawnStatesTest is WithdrawnBase {
+    uint256 internal constant PULL = 40e6;
+    // The venue's gain ceiling is 20% over its remaining principal, so a gain as large as the pull shows in its
+    // valuation only while 1.2 times what is left is at least the starting 100 USDC: a pull of at most 16 USDC.
+    uint256 internal constant SMALL_PULL = 10e6;
+    HarvestOnWithdrawAdapter internal venue;
+
+    function setUp() public {
+        _newCore();
+        venue = new HarvestOnWithdrawAdapter(address(core), address(asset));
+        asset.mint(address(core), CAP);
+        _list(address(venue), CAP);
+        core.deployIdle(address(venue), CAP);
+        assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
+    }
+
+    /// @dev The venue recognises a gain inside the withdrawal, so the value it reports consumed falls below what it
+    /// paid. The event carries both as they are.
+    function test_fund_carriesConsumptionBelowPaidWhenTheVenueGainsInsideTheWithdrawal() public {
+        uint256 gain = 10e6;
+        venue.setHiddenGain(gain);
+
+        _expectWithdrawn(address(venue), PULL, PULL - gain);
+        Withdrawal[] memory w = _fund(PULL);
+
+        assertEq(w.length, 1);
+        assertEq(asset.balanceOf(address(core)), PULL);
+    }
+
+    /// @dev A gain at least as large as the pull leaves the venue's valuation no lower than before, so it reports
+    /// zero consumed, and the withdrawal is still announced.
+    function test_fund_emitsWhenTheVenueConsumesNothing() public {
+        venue.setHiddenGain(SMALL_PULL + 5e6);
+
+        _expectWithdrawn(address(venue), SMALL_PULL, 0);
+        Withdrawal[] memory w = _fund(SMALL_PULL);
+
+        assertEq(w.length, 1, "a withdrawal that consumed nothing is still announced");
+        assertEq(asset.balanceOf(address(core)), SMALL_PULL);
+    }
+
+    /// @dev A gain equal to the pull is the boundary: valuation after equals valuation before.
+    function test_fund_emitsWhenTheGainEqualsThePull() public {
+        venue.setHiddenGain(SMALL_PULL);
+
+        _expectWithdrawn(address(venue), SMALL_PULL, 0);
+        Withdrawal[] memory w = _fund(SMALL_PULL);
+
+        assertEq(w.length, 1);
+    }
+
+    /// @dev A venue the Curator stepped to a zero cap is still listed, and a payout still draws from it.
+    function test_fund_emitsForAVenueSteppedToAZeroCap() public {
+        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        assertEq(core.admissionParams(address(venue)).exposureCap, 0);
+
+        _expectWithdrawn(address(venue), PULL, PULL);
+        Withdrawal[] memory w = _fund(PULL);
+
+        assertEq(w.length, 1, "a zero-cap venue is announced like any other");
+        assertEq(asset.balanceOf(address(core)), PULL);
     }
 }
