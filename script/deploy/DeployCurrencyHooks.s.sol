@@ -33,9 +33,9 @@ contract DeployCurrencyHooks is ScriptUtils {
         vm.startBroadcast(msg.sender);
         ssammSalt = ssammSaltRetry;
         if (ssammSalt == 0) {
-            (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
+            (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(core), a, tau, 0);
         }
-        ssammHook = address(Deploy.ssammHookViaProxy(a, tau, bytes32(ssammSalt)));
+        ssammHook = address(Deploy.ssammHookViaProxy(address(core), a, tau, bytes32(ssammSalt)));
 
         varqSalt = varqSaltRetry;
         if (varqSalt == 0) {
