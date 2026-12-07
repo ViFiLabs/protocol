@@ -100,11 +100,17 @@ file); it must match what the zk feeder prints before ARS is admitted.
    equal `PASSWORD`. The Issuer account address must match the currency file. A Safe Issuer has
    no keystore: leave `ISSUER_PASSWORD` unset (steps 5 and 6b).
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
-   table, a zero holder, and an Admin or Owner with no code (they are expected to be multisigs).
-4. `[governance.<chainId>.delays]` sets the Curator and grant delays. An immediate Curator
-   uses one direct admission batch. A delayed Curator schedules, waits, and then executes a
-   second batch from the same Safe. Genesis seats the deploy key without a delay before handoff.
-   AYC venue enrollment (`enroll-ayc`) is the same Curator door and follows the same rule.
+   table, a holder left out, a zero holder, and an Admin or Owner with no code (they are expected to
+   be multisigs). The `[governance.8453]` table (Base mainnet) holds the zero address for all five
+   until the team creates the Safes, so a mainnet deploy refuses to run until they are filled in.
+4. No delay is in `config.toml`. Genesis grants every role at execution delay 0 and every grant delay at 0.
+   The Owner Safe then sets the Curator's delay on the role (Step 1b, `propose-set-role-delays`), and every
+   tool reads the live role from then on: each propose script through `Deploy.curatorDelay`, which asks
+   `VifiGovernance.canCall`, and `verify-genesis` and the `check-*` input checks compare no delay with any
+   file. A later change of the delay by the Owner needs no edit to the config or the scripts. An immediate
+   Curator uses one direct admission batch. A delayed Curator schedules, waits, and then executes a second
+   batch from the same Safe. Genesis seats the deploy key without a delay before handoff. AYC venue
+   enrollment (`enroll-ayc`) is the same Curator door and follows the same rule.
 5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
@@ -167,8 +173,7 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 9. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
    registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
    door to the Guardian;
-10. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
-    revoked, Admin last.
+10. `sweepRoles`: each role granted to its Safe at delay 0, the deploy key revoked, Admin last.
 
 No AYC venue is listed here. Listing is the Curator's own door (`listAdapter`), several venues at
 once rather than a single one-shot bind, and a step on its own: Step 3, below.
@@ -227,6 +232,38 @@ record by hand.
 Before a broadcast, look at the fee level. The recipes set no maximum fee. Send from one key at a time:
 two broadcasts from one key race on the nonce. `--slow` waits for each transaction, so a stuck one stops
 the run at that point. Raise its fee or wait, then resume.
+
+## Step 1b, the Owner and Admin Safes set the role delays
+
+Genesis leaves every role at execution delay 0 and every grant delay at 0, and no delay is read from config
+(owner ruling 2026-12-07). Until the Owner Safe sets the Curator's delay, the Curator acts with no delay and
+the Guardian has nothing to cancel. **Run this step in the same deploy session, after `verify-genesis` and
+before any Curator proposal** (the venue listings of Step 3 and every admission of Steps 6 and 7 are Curator
+calls). Base Sepolia runs at delay 0 and skips it.
+
+```
+make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> GRANT_DELAY=<seconds> CHAIN_ID=<id>
+```
+
+Both values are arguments. The mainnet Curator delay is 1 day (`CURATOR_DELAY=86400`, the owner's ruling); the
+mainnet grant delay is not ruled yet, so pass the agreed value and do not copy a default. The script sends
+nothing. It simulates each batch as its Safe, reads the result back from the role, and writes up to two
+batches to `output/safe/<chainId>/`:
+
+- `set-role-delays.owner.json`, from the Owner Safe: `grantRole(1, <Curator Safe>, CURATOR_DELAY)`. An
+  increase applies at once. A cut applies after the difference between the old and the new delay.
+  `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`).
+- `set-role-delays.admin.json`, from the Admin Safe: `setGrantDelay(role, GRANT_DELAY)` for each of the five
+  roles. This is the Admin's door, not the Owner's. OpenZeppelin applies a grant delay change after the longer
+  of five days (`minSetback`) and the size of a cut, so each role reads its old value until then. Set the grant delay at least as
+  long as the Curator's delay: the Owner can revoke the Curator and appoint it again with any execution delay,
+  waiting only the grant delay, so a shorter grant delay makes the Curator's delay a starting value.
+
+A role already at its target is left out, and a run with nothing to change stops. A grant delay change that
+is still pending counts as done, so a rerun before it takes effect proposes nothing for it.
+Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
+transaction". Then check: `getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
+after five days `getRoleGrantDelay(role)` returns `GRANT_DELAY` for every role.
 
 ## Step 2, the read lens
 
@@ -521,7 +558,8 @@ use the OracleGate pinned by the core's factory.
   `PERMIT_DEADLINE` short. Do not invalidate the nonce in Permit2 by hand: that also blocks
   every later re-sign through this keeper.
 - **`PERMIT_DEADLINE`** must outlast the Curator's delay: a delayed Curator redeems the permit only
-  when the execute batch runs. The proposal refuses a deadline inside the delay.
+  when the execute batch runs. The proposal reads the delay from the live Curator role and refuses
+  a deadline inside it.
 - **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script,
   so it runs with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The script writes the file with
   an empty `signature` and prints the digest. The Safe's owners sign that digest as a Safe message,
@@ -588,8 +626,8 @@ app shows>` from a checkout that is not the Safe app's computer if you can. The 
 domain hash, message hash or safeTxHash: if one differs, do not sign, because a compromised Safe app can show
 the right batch and send another transaction to the device. Then sign; a second signer confirms (2 of 3); any
 signer executes and pays the gas. For a delayed Curator,
-import and execute the schedule batch, wait for the configured delay, then import and execute the
-execute batch from the same Safe. Before execution, check that the scheduled `genesis_rate` is
+import and execute the schedule batch, wait for the delay the proposal printed (`delay seconds`, read from
+the live Curator role), then import and execute the execute batch from the same Safe. Before execution, check that the scheduled `genesis_rate` is
 still the approved opening rate against the current oracle source. If it is stale, do not execute:
 cancel the scheduled calls, update the currency file, run the proposal again with the same hooks,
 and schedule the new calldata. Simulation at proposal time does not check the rate days later.
@@ -771,7 +809,6 @@ which is why their hashes are recorded there.
 | File | Key | Read by | Meaning |
 |---|---|---|---|
 | `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 3, 6, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
-| `config.toml` | `[governance.<chainId>.delays]` `curator`, `grant` | step 1 | the Curator execution delay and the delay before a new appointment takes effect |
 | `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window`, `pending_loss_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over; how long a loss above the claim gates' rounding allowance may stay unbooked before the raise closes currencies to book it (7 days, compiled range 1 to 30 days) |
 | `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |

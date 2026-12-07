@@ -28,7 +28,6 @@ VAULT_SLOT, VAULT_OFFSET = 7, 4
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
-    + f"\n[governance.{CHAIN}.delays]\ncurator = 0\ngrant = 0\n"
 )
 
 
@@ -91,6 +90,8 @@ class FakeCast:
         self.chain = CHAIN
         # None maps every gate door to the role it should hold; a number maps every door to that role.
         self.selector_role = None
+        # The Curator role's execution delay as the governance reports it. The config holds none.
+        self.curator_delay = 0
         self.guardian_door_role = ROLE_IDS["GUARDIAN_ROLE"]
         self.receipts = {}
         self.block = None
@@ -130,7 +131,8 @@ class FakeCast:
         if signature.endswith("_ROLE()(uint64)"):
             return [str(ROLE_IDS[signature.split("(")[0]])]
         if signature == "hasRole(uint64,address)(bool,uint32)":
-            return ["true" if (int(args[0]), args[1].lower()) in self.members else "false", "0"]
+            delay = self.curator_delay if int(args[0]) == ROLE_IDS["CURATOR_ROLE"] else 0
+            return ["true" if (int(args[0]), args[1].lower()) in self.members else "false", str(delay)]
         if signature == "getTargetFunctionRole(address,bytes4)(uint64)":
             if self.selector_role is not None:
                 return [str(self.selector_role)]
@@ -298,6 +300,18 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.events.append(grant(ROLE_IDS["OWNER_ROLE"], addr(0xBAD)))
         self.cast.logs = None  # a call would raise
         self.assertEqual(self.run_verify(replay_events=False)[0], [])
+
+    def test_no_run_compares_a_curator_delay_with_the_config(self):
+        # The config holds no delay: the Owner sets it on the role after genesis. A role at any delay passes
+        # in both the genesis run and the per-recipe run.
+        self.cast.curator_delay = 86400
+        self.assertEqual(self.run_verify()[0], [])
+        self.cast.logs = None  # a call would raise
+        self.assertEqual(self.run_verify(replay_events=False)[0], [])
+
+    def test_the_input_checks_still_refuse_a_missing_curator(self):
+        self.cast.members.discard((ROLE_IDS["CURATOR_ROLE"], HOLDERS["curator"]))
+        self.assertRefused(self.run_verify(replay_events=False)[0], "does not hold CURATOR_ROLE")
 
     def test_an_extra_role_member_from_genesis_is_refused(self):
         self.cast.events.append(grant(ROLE_IDS["OWNER_ROLE"], addr(0xBAD)))

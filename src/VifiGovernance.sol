@@ -47,8 +47,9 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 /// Set the grant delay at least as long as the Curator's delay. The Owner may revoke a Curator and re-grant
 /// it with any execution delay up to MAX_CURATOR_DELAY, waiting only the grant delay.
 ///
-/// Grant delays take effect five days after deployment, OpenZeppelin's minimum setback, which also applies
-/// to the constructor's first setting. Until then every grant delay reads zero.
+/// A grant delay takes effect five days after it is set, OpenZeppelin's minimum setback. This holds for the
+/// constructor's first setting and for each later change by the Admin. Until then a grant delay reads its
+/// old value, which is zero before the first setting.
 ///
 /// Nothing in the role table is write-once. The binders refuse a second run, but the Admin can remap any
 /// selector, close any target or unwire the Guardian's veto at once, since every target admin delay is zero.
@@ -73,7 +74,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// cancel; keep it at most the grant delay, as the contract header explains. It is at most MAX_CURATOR_DELAY.
     struct Delays {
         uint32 curator;
-        uint32 grant; // before a new holder of any role takes effect; applies 5 days after deploy
+        uint32 grant; // before a new holder of any role takes effect; applies 5 days after it is set
     }
 
     /// @notice The execution window is zero or above MAX_EXECUTION_WINDOW.
