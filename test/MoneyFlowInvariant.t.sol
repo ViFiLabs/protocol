@@ -55,6 +55,15 @@ contract MoneyFlowHandler is Test {
         uint256[CURRENCY_COUNT] headroom; // `sU - S_R / 1e12`, USDC 6 dp
     }
 
+    /// @dev An expansion's books before the call
+    struct Trade {
+        bytes32 id;
+        uint256 usdc0; // the router's USDC
+        uint256 fees0; // the currency's `qU + bU`
+        uint256 lambda0; // the funding rate, WAD
+        bool repriced; // the oracle rate stood above the protocol rate
+    }
+
     MetaVifi internal immutable i_core;
     VifiUSDC internal immutable i_vault;
     VifiKeeper internal immutable i_keeper;
@@ -96,6 +105,9 @@ contract MoneyFlowHandler is Test {
     uint256 public maxFallUnits; // the largest fall past fees and losses, raw USDC units
     /// @dev Expansions the price rule leaves out because the oracle rate stood above the protocol rate
     uint256 public repricedExpansions;
+    /// @dev Expansions whose fee books did not rise by the fee, and whose headroom fell by more than the subsidy bound
+    uint256 public feeBreaches;
+    uint256 public subsidyBreaches;
 
     constructor(
         MetaVifi core,
@@ -269,12 +281,13 @@ contract MoneyFlowHandler is Test {
     /// @dev With the oracle rate above the protocol rate, an expansion re-prices the protocol rate toward the
     /// oracle and the vault's price falls by more than the fee share. That is designed behaviour (owner ruling
     /// 2026-12-07), so the price rule leaves out exactly that case. At an oracle rate at or below the protocol rate
-    /// the price must rise by the fee share and nothing else
+    /// the price must rise by the fee share and nothing else. The fee and the headroom bounds hold on every expansion,
+    /// the left-out ones included
     function expansion(uint256 seed, uint256 which, bool exactOut) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
         uint256 usd = bound(seed, 1e6, MAX_BUY);
-        bool repriced = i_core.currency(id).rateSource.rate(id) > i_lens.pR(id);
+        Trade memory t = beginTrade(id);
         if (exactOut) {
             // The fiat the dollars would buy at the street price, WAD
             uint256 fiat = Math.mulDiv(usd, i_lens.dMark(id), 1e6);
@@ -290,12 +303,44 @@ contract MoneyFlowHandler is Test {
                 _refusal(this.expansion.selector, reason);
             }
         }
+        endTrade(t, s);
         _topUpRouter();
-        if (repriced) {
+    }
+
+    /// @dev What an expansion is measured against: the router's USDC, the traded currency's fee books and funding
+    /// rate, and whether the oracle rate stood above the protocol rate. Public, so a test can measure a trade it makes
+    function beginTrade(bytes32 id) public view returns (Trade memory t) {
+        DataTypes.Currency memory c = i_core.currency(id);
+        t.id = id;
+        t.usdc0 = IERC20(Addresses.USDC).balanceOf(address(i_router));
+        t.fees0 = c.qU + c.bU;
+        t.lambda0 = i_lens.lambda(id);
+        t.repriced = c.rateSource.rate(id) > i_lens.pR(id);
+    }
+
+    /// @dev Checks an expansion. The router paid `usdIn`; the gross input carries the fee, rounded up, and splits
+    /// between the vault's and the Guarantors' books, so those two rise by exactly `ceil(usdIn * gamma / 1e18)`. The
+    /// net input issues redemption tokens at par, or above it by at most `(lambda - 1)` of the net input, which the
+    /// headroom funds, so the headroom falls by at most that, with one unit for the floor of the supply. Both bounds
+    /// read the books and not the price, so they hold on a call the price rule leaves out. The price rule gets the
+    /// headroom spent, capped by that bound
+    function endTrade(Trade memory t, Snap memory s) public {
+        uint256 usdIn = t.usdc0 - IERC20(Addresses.USDC).balanceOf(address(i_router));
+        uint256 spent = _headroomSpent(s);
+        uint256 cap;
+        if (usdIn != 0) {
+            DataTypes.Currency memory c = i_core.currency(t.id);
+            uint256 fee = Math.mulDiv(usdIn, c.gamma, 1e18, Math.Rounding.Ceil);
+            if (c.qU + c.bU - t.fees0 != fee) feeBreaches++;
+            uint256 lambdaAbove = t.lambda0 > 1e18 ? t.lambda0 - 1e18 : 0;
+            cap = Math.mulDiv(usdIn - fee, lambdaAbove, 1e18) + 1;
+            if (spent > cap) subsidyBreaches++;
+        }
+        if (t.repriced) {
             repricedExpansions++;
             _observe();
         } else {
-            settle(this.expansion.selector, s, _headroomSpent(s), 0, 0);
+            settle(this.expansion.selector, s, Math.min(spent, cap), 0, 0);
         }
     }
 
@@ -602,6 +647,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     uint256 internal constant SU_OFFSET = 18;
     uint256 internal constant ZF_OFFSET = 19;
     uint256 internal constant XR_OFFSET = 29;
+    uint256 internal constant QU_OFFSET = 22;
     /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp. A mark credits its gain to each live currency by
     /// flooring the currency's share, which loses at most one unit for all but one currency, and the booked dollars
     /// may sit one unit above idle USDC plus the venue's watermark. The listing's rounding reserve is zero for a
@@ -662,22 +708,32 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /*                         Invariants                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev With no venue loss unmarked, the booked dollars `A_U + T_U + sum E_U` never exceed the USDC balance plus
-    /// the venue's value, but for the venue's one unit of rounding. Right after a mark they do not. While a loss is
-    /// unmarked the books are not backed, by design, so the first check waits for the mark
+    /// @dev The booked dollars `A_U + T_U + sum E_U` never exceed the USDC balance plus the venue's value by more than
+    /// the venue loss no mark has booked yet and the venue's one unit of rounding. While a loss is unmarked the books
+    /// are not backed, by design, but the shortfall is at most what the venue lost. Right after a mark they are backed
+    /// to the unit
     /// @dev Between marks the venue's unmarked gain (over 100 USDC after a long warp) sits on the held side, so a
     /// leak smaller than it is invisible to the first check. The mark credits at most the room between the held and
     /// the booked dollars, so a leak leaves that much of the venue's gain unrecognized: the last check reads it
     function invariant_custody() public view {
-        if (!handler.dirty()) {
-            assertLe(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "booked dollars exceed what the core holds");
-        }
+        assertLe(
+            handler.booked(),
+            handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST,
+            "booked dollars exceed what the core holds and the venue lost"
+        );
         assertEq(handler.maxUnbackedAfterMark(), 0, "a mark left booked dollars with no backing");
         assertLe(
             handler.maxUnrecognizedAfterMark(),
             UNRECOGNIZED_BOUND,
             "a mark left venue gain unrecognized beyond rounding"
         );
+    }
+
+    /// @dev Every expansion, a left-out one included, books the fee the currency charges to the vault's and the
+    /// Guarantors' books together, and spends no more headroom than the funding rate lets it subsidize
+    function invariant_expansionBooks() public view {
+        assertEq(handler.feeBreaches(), 0, "an expansion booked a fee other than the rate charges");
+        assertEq(handler.subsidyBreaches(), 0, "an expansion spent more headroom than the funding rate allows");
     }
 
     /// @dev Every live currency's escrow covers its redemption supply, in the floored form the core checks. The lens's
@@ -775,6 +831,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(uint256(vm.load(address(meta), _currencySlot(ids[0], SU_OFFSET))), c.sU, "sU");
         assertEq(uint256(vm.load(address(meta), _currencySlot(ids[0], ZF_OFFSET))), c.zF, "zF");
         assertEq(uint256(vm.load(address(meta), _currencySlot(ids[0], XR_OFFSET))), c.xR, "xR");
+        assertEq(uint256(vm.load(address(meta), _currencySlot(ids[0], QU_OFFSET))), c.qU, "qU");
         assertEq(uint256(vm.load(address(meta), bytes32(_layoutSlot("aU")))), meta.aU(), "aU");
     }
 
@@ -813,6 +870,55 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             )
         );
         this.invariant_nav();
+    }
+
+    /// @dev One unit of the fee missing from the vault's book after an expansion
+    function test_mutant_expansionBooks_aFeeNotBooked() public {
+        this.invariant_expansionBooks();
+
+        MoneyFlowHandler.Snap memory s = handler.snapshot();
+        fundUSDC(address(router), 1_000e6); // sets the balance, so it comes before the trade is measured
+        MoneyFlowHandler.Trade memory t = handler.beginTrade(ids[0]);
+        router.expansion(ids[0], 1_000e6, address(router));
+        _write(_currencySlot(ids[0], QU_OFFSET), meta.currency(ids[0]).qU - 1);
+        handler.endTrade(t, s);
+
+        assertEq(handler.feeBreaches(), 1, "the fee books are one unit short");
+        vm.expectRevert(bytes("an expansion booked a fee other than the rate charges: 1 != 0"));
+        this.invariant_expansionBooks();
+    }
+
+    /// @dev Headroom spent past the subsidy bound: at a funding rate of 1 the bound is a unit of rounding
+    function test_mutant_expansionBooks_headroomSpentPastTheSubsidyBound() public {
+        vm.mockCall(gate, abi.encodeCall(IRateSource.rate, (ids[0])), abi.encode(lens.pR(ids[0])));
+        this.invariant_expansionBooks();
+
+        MoneyFlowHandler.Snap memory s = handler.snapshot();
+        fundUSDC(address(router), 1_000e6); // sets the balance, so it comes before the trade is measured
+        MoneyFlowHandler.Trade memory t = handler.beginTrade(ids[0]);
+        assertEq(t.lambda0, 1e18, "the funding rate is 1");
+        router.expansion(ids[0], 1_000e6, address(router));
+        _write(_currencySlot(ids[0], SU_OFFSET), meta.currency(ids[0]).sU - 5);
+        handler.endTrade(t, s);
+
+        assertEq(handler.subsidyBreaches(), 1, "five units of headroom went where no subsidy is due");
+        vm.expectRevert(bytes("an expansion spent more headroom than the funding rate allows: 1 != 0"));
+        this.invariant_expansionBooks();
+    }
+
+    /// @dev A leak while a venue loss is unmarked: the books sit above what the core holds and the venue lost by two
+    /// units, so the custody check, which waits only for the loss, fails
+    function test_mutant_custody_aLeakWhileALossIsUnmarked() public {
+        handler.loseOnly(100e6);
+        assertTrue(handler.dirty(), "the loss is unmarked");
+        this.invariant_custody();
+
+        uint256 over = handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST + 2;
+        _write(bytes32(_layoutSlot("aU")), meta.aU() + over - handler.booked());
+
+        assertGt(handler.booked(), handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST, "past the loss");
+        vm.expectRevert();
+        this.invariant_custody();
     }
 
     /// @dev The one case the price rule leaves out (owner ruling 2026-12-07): the oracle rate above the protocol
