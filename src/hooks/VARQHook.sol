@@ -135,9 +135,10 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// the output leg is negative and consumes its settle. The specified leg cancels amountSpecified
     /// exactly, since the core uses the whole exact-in input and delivers the whole exact-out output, so v4
     /// has nothing left to swap against the empty pool.
-    /// @dev Emits HookSwap with the swap's real amounts, ordered by currency, because the PoolManager's own
-    /// Swap event reports zero here; indexers read volume from HookSwap, as for ssAMMHook. Both fee fields
-    /// are zero: the fee is charged inside expansion and contraction.
+    /// @dev Emits HookSwap with the swap's real amounts, ordered by currency and signed as IHookEvents
+    /// defines: positive for the input leg, negative for the output leg. The PoolManager's own Swap event
+    /// reports zero here, so indexers read volume and direction from HookSwap, as for ssAMMHook. Both fee
+    /// fields are zero: the fee is charged inside expansion and contraction.
     /// @dev sqrtPriceLimitX96 is ignored: the hook zeroes the swap amount, so v4 never checks it. A
     /// swapper's slippage protection must come from the router's minimum output or maximum input.
     function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
@@ -156,8 +157,8 @@ contract VARQHook is BaseHook, IVARQCallback {
         poolManager.settle();
 
         (int128 amount0, int128 amount1) = input == key.currency0
-            ? (inAmount.toInt128(), outAmount.toInt128())
-            : (outAmount.toInt128(), inAmount.toInt128());
+            ? (inAmount.toInt128(), -outAmount.toInt128())
+            : (-outAmount.toInt128(), inAmount.toInt128());
         emit IHookEvents.HookSwap(PoolId.unwrap(PoolIdLibrary.toId(key)), sender, amount0, amount1, 0, 0);
 
         // The specified leg is the input on exact-in and the output on exact-out.

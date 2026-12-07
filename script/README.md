@@ -491,7 +491,7 @@ Curator who names an address that never signed, or changes any parameter after i
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
+make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
 make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
@@ -502,6 +502,12 @@ the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no
 writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads. Both commands
 use the OracleGate pinned by the core's factory.
 
+- **The hooks are recomputed before anything is signed.** The script rebuilds each hook's CREATE2
+  address from the first-party initcode, the currency file and the salt `deploy-currency-hooks`
+  printed (`SSAMM_SALT`, `VARQ_SALT`), and refuses to sign when either differs from `SSAMM_HOOK` or
+  `VARQ_HOOK`. The core and the factory take a hook's own getters as proof of its code, so this check
+  is what ties the Issuer's signature to first-party hooks. The Issuer runs it on its own machine,
+  from a clean checkout of the release tag, and does not rely on the Curator's proposal for it.
 - **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
   `GenesisMath.issuerUsdc` of USDC and `ViFiFactory.seedAmounts` of rwaFiat. The USDC is first, so
   it is on the core before the rwaFiat token's `transferFrom` runs.
@@ -525,9 +531,10 @@ use the OracleGate pinned by the core's factory.
 The signature then rides in the Curator batch's calldata. That is harmless: only the Curator-gated
 `createCurrency` can redeem it, for exactly these parameters and this rate, once.
 
-Record both hook addresses and both salts from the broadcast; the proposal recomputes each
-hook's CREATE2 address from its salt and refuses a mismatch (vifi#245), so the salt is as
-required as the address. The proposal also checks the hooks' code, permission bits and unused
+Record both hook addresses and both salts from the broadcast; the proposal and the Issuer's
+permit script each recompute each hook's CREATE2 address from its salt and refuse a mismatch
+(vifi#245), so the salt is as required as the address. A Curator batch written by hand skips the
+proposal's check, so a hand-built admission repeats it first. The proposal also checks the hooks' code, permission bits and unused
 pool binding, the float, the Issuer's Permit2 approvals and balances for both tokens and its
 permit (signature over these params and `genesis_rate`, both caps, unspent nonce, deadline past the
 Curator delay), fiat code, the gate, and

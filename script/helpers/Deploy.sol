@@ -1759,6 +1759,44 @@ library Deploy {
     }
 
     /// @notice Check two existing hooks before a proposal uses their addresses.
+    /// @dev The address check is `checkHookAddresses`.
+    /// @dev THE UNBOUND CHECKS STAY, because they read MUTABLE state no address proof can touch:
+    /// a genuine, correctly-built hook can still already be bound to a pool.
+    function checkAdmissionHooks(
+        address ssamm,
+        address varq,
+        uint256 a,
+        uint256 tau,
+        uint256 ssammSalt,
+        uint256 varqSalt,
+        MetaVifi core
+    ) internal view {
+        checkHookAddresses(ssamm, varq, a, tau, ssammSalt, varqSalt, core);
+        require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
+        require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
+        PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();
+        PoolKey memory varqKey = VARQHook(varq).poolKey();
+        require(address(ssammKey.hooks) == address(0), "ssamm pool bound");
+        require(address(varqKey.hooks) == address(0), "varq pool bound");
+    }
+
+    /// @notice `checkHookAddresses` for the currency `toml` describes: the amplification and the commitment
+    /// lock the hooks were built with come from the currency's own file.
+    function checkCurrencyHooks(
+        MetaVifi core,
+        string memory toml,
+        address ssamm,
+        address varq,
+        uint256 ssammSalt,
+        uint256 varqSalt
+    ) internal view {
+        uint256 a = resolveAdmissionCurrency(toml, block.chainid, core, ssamm, varq).ssammA;
+        checkHookAddresses(ssamm, varq, a, resolveCommitmentLock(toml), ssammSalt, varqSalt, core);
+    }
+
+    /// @notice Check that two addresses are the first-party hooks, built for this core and currency.
+    /// @dev The Curator's proposal and the Issuer's permit signature both run it, so the Issuer signs
+    /// the two addresses only after recomputing them, and does not rely on the Curator's check.
     /// @dev THE ADDRESS IS RECOMPUTED, NOT ASKED. A contract can report any amplification,
     /// commitment lock or pool manager it likes through its own getters - those are plain view
     /// calls to code the proposal does not control. CREATE2 does not have that problem: the
@@ -1771,9 +1809,7 @@ library Deploy {
     /// pool manager, core, usdc): once the address matches, those are constructor-set
     /// immutables and cannot disagree, the same reasoning `metaVifi`'s header gives for not
     /// reading back what `new` already guaranteed.
-    /// @dev THE UNBOUND CHECKS STAY, because they read MUTABLE state no address proof can touch:
-    /// a genuine, correctly-built hook can still already be bound to a pool.
-    function checkAdmissionHooks(
+    function checkHookAddresses(
         address ssamm,
         address varq,
         uint256 a,
@@ -1796,12 +1832,6 @@ library Deploy {
             )
         );
         require(varq == _create2Address(Addresses.CREATE2_PROXY, varqSalt, varqInitcodeHash), "varq hook address");
-        require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
-        require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
-        PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();
-        PoolKey memory varqKey = VARQHook(varq).poolKey();
-        require(address(ssammKey.hooks) == address(0), "ssamm pool bound");
-        require(address(varqKey.hooks) == address(0), "varq pool bound");
     }
 
     /// @notice Validate an LP deposit and return the asset and quoted shares.

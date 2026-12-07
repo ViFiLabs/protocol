@@ -630,12 +630,14 @@ approve-issuer: check-release check-issuer-sender check-rpc
 # its keystore; a contract (Safe) Issuer runs it with ISSUER_PASSWORD unset and gets the digest to
 # sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's delay, which
 # propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.
-#   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
+# SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the script recomputes each
+# hook's CREATE2 address from them and refuses to sign when it differs from SSAMM_HOOK / VARQ_HOOK.
+#   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... SSAMM_SALT=... VARQ_SALT=... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
 sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-permit-deadline
 	@$(SIGN_ISSUER) $(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \
 		$(ISSUER_SIGNER_FLAGS) \
-		--sig "run(address,string,address,address,uint256)" \
-		$(KEEPER) $(CURRENCY_CONFIG) $(SSAMM_HOOK) $(VARQ_HOOK) $(PERMIT_DEADLINE) \
+		--sig "run(address,string,address,address,uint256,uint256,uint256)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(SSAMM_HOOK) $(VARQ_HOOK) $(SSAMM_SALT) $(VARQ_SALT) $(PERMIT_DEADLINE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 check-permit-deadline:
