@@ -24,6 +24,8 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// reverse one, each on the vault's side of the block and live values. The supply ratio is never used as a
 /// price
 /// @dev A fill is also clipped to the bound on the desk's effect on nav() that IOTCDesk describes
+/// @dev The setters bound the desk's reach: the reverse door's price against the rate the core serves, the fee a door
+/// needs, and how much the desk can sell or pay. None of these reads the oracle at fill time
 library OtcLib {
     /// @notice The highest either parked-book floor may be: the whole genesis book, WAD
     uint256 internal constant MAX_OTC_FLOOR = 1e18;
@@ -40,6 +42,16 @@ library OtcLib {
 
     /// @notice The setter refuses a non-zero price below the live street price over this divisor
     uint256 internal constant MIN_PRICE_DIVISOR = 2;
+
+    /// @notice The lowest fee a currency may have while a door price is posted, WAD: 20 bps
+    uint256 internal constant MIN_OTC_GAMMA = 0.002e18;
+
+    /// @notice How many fees below its reference the reverse door's price may sit
+    uint256 internal constant REVERSE_FEE_MULTIPLE = 4;
+
+    /// @notice The most the desk may be able to sell or pay, in bps of the currency's provision: the parked FT above
+    /// its floor valued at the opening street price, and the hub
+    uint256 internal constant MAX_CAPACITY_BPS = 2_500;
 
     /// @notice The value the snapshot's street price saturates at; a door never fills against it
     uint256 internal constant SATURATED = type(uint96).max;
@@ -97,8 +109,10 @@ library OtcLib {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice Sets the Allocator's two door prices, WAD
-    /// @dev Reverts on a non-zero price while the currency's fee is zero, and on a non-zero price below half the
-    /// live street price. Never writes the observer word
+    /// @dev A non-zero price needs a fee of at least MIN_OTC_GAMMA and a rate that is fresh with no print pending. It
+    /// may not sit below half the live street price. The reverse price may not sit below the rate the core serves
+    /// plus the currency's opening premium, less REVERSE_FEE_MULTIPLE fees. A door's capacity may not exceed
+    /// MAX_CAPACITY_BPS of the provision. Zero is always allowed. Never writes the observer word
     function setPrices(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -108,13 +122,8 @@ library OtcLib {
         uint256 pRev
     ) external {
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
-        if (pFwd != 0 || pRev != 0) {
-            if (c.gamma == 0) revert Errors.Core__OtcNeedsFee();
-            uint256 minPrice = (CoreLib.pR(c) + CoreLib.rho(poolManager, c)) / MIN_PRICE_DIVISOR;
-            if (pFwd != 0 && pFwd < minPrice) revert Errors.Core__OtcPriceTooLow(pFwd, minPrice);
-            if (pRev != 0 && pRev < minPrice) revert Errors.Core__OtcPriceTooLow(pRev, minPrice);
-        }
         DataTypes.OtcState storage o = otcOf[ccy];
+        if (pFwd != 0 || pRev != 0) _checkPost(poolManager, c, ccy, pFwd, pRev, o.floorZF);
         o.pFwd = SafeCast.toUint128(pFwd);
         o.pRev = SafeCast.toUint128(pRev);
         emit IOTCDesk.OtcPricesSet(ccy, pFwd, pRev);
@@ -122,7 +131,8 @@ library OtcLib {
 
     /// @notice Sets the Curator's two parked-book floors, as shares of each book's genesis level, WAD
     /// @dev Shares rather than levels, since the genesis books are recomputed per fill. Reverts above
-    /// MAX_OTC_FLOOR. floorZR is recorded but does not bind: no fill moves the parked redemption tokens
+    /// MAX_OTC_FLOOR, and, while the forward door is posted, when the floor leaves more than MAX_CAPACITY_BPS of the
+    /// provision to sell. floorZR is recorded but does not bind: no fill moves the parked redemption tokens
     function setFloors(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -130,14 +140,32 @@ library OtcLib {
         uint256 floorZF,
         uint256 floorZR
     ) external {
-        CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
         if (floorZF > MAX_OTC_FLOOR) revert MetaVifi.OtcFloorTooHigh(floorZF, MAX_OTC_FLOOR);
         if (floorZR > MAX_OTC_FLOOR) revert MetaVifi.OtcFloorTooHigh(floorZR, MAX_OTC_FLOOR);
+        if (otcOf[ccy].pFwd != 0) _checkForwardCapacity(c, floorZF);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
         otcOf[ccy].floorZF = uint128(floorZF);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
         otcOf[ccy].floorZR = uint128(floorZR);
         emit IOTCDesk.OtcFloorsSet(ccy, floorZF, floorZR);
+    }
+
+    /// @notice Refuses a Curator or Allocator call that has moved the desk past MAX_CAPACITY_BPS of the provision
+    /// @dev Run after the call's effects, so the revert undoes them. The forward cap is checked while the forward
+    /// price is posted and the parked FT is above zFBefore, the hub cap while the reverse price is posted and the
+    /// call added hubAdded dollars to the hub. A call that raised neither is never refused
+    function checkMove(
+        mapping(bytes32 => DataTypes.OtcState) storage otcOf,
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32 ccy,
+        uint256 zFBefore,
+        uint256 hubAdded
+    ) external view {
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
+        DataTypes.OtcState storage o = otcOf[ccy];
+        if (o.pFwd != 0 && c.zF > zFBefore) _checkForwardCapacity(c, o.floorZF);
+        if (o.pRev != 0 && hubAdded != 0) _checkHub(c, c.hU);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -830,12 +858,67 @@ library OtcLib {
     /*                          Internals                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The parked FT a forward fill may not sell below: floorZF of the genesis parked FT, recomputed
-    /// from the currency's registration parameters rather than stored
+    /// @dev The checks a non-zero post passes, in order: the fee, the rate, the live street price, the reverse
+    /// reference and the capacity of each door that is posted
+    function _checkPost(
+        IPoolManager poolManager,
+        DataTypes.Currency storage c,
+        bytes32 ccy,
+        uint256 pFwd,
+        uint256 pRev,
+        uint256 floorZF
+    ) private view {
+        if (c.gamma < MIN_OTC_GAMMA) revert Errors.Core__OtcFeeTooLow(c.gamma, MIN_OTC_GAMMA);
+        IRateSource source = c.rateSource;
+        if (source.isStale(ccy) || source.isPending(ccy)) revert Errors.Core__OtcRateNotUsable();
+        uint256 minPrice = (CoreLib.pR(c) + CoreLib.rho(poolManager, c)) / MIN_PRICE_DIVISOR;
+        if (pFwd != 0) {
+            if (pFwd < minPrice) revert Errors.Core__OtcPriceTooLow(pFwd, minPrice);
+            _checkForwardCapacity(c, floorZF);
+        }
+        if (pRev != 0) {
+            if (pRev < minPrice) revert Errors.Core__OtcPriceTooLow(pRev, minPrice);
+            _checkReversePrice(c, source.rate(ccy), pRev);
+            _checkHub(c, c.hU);
+        }
+    }
+
+    /// @dev Reverts when pRev is below the served rate plus the opening premium, less REVERSE_FEE_MULTIPLE fees. The
+    /// bound rounds up, against the post. The factory caps the fee at 5%, so the cut never reaches the whole sum
+    function _checkReversePrice(DataTypes.Currency storage c, uint256 rate, uint256 pRev) private view {
+        uint256 minPRev = Math.mulDiv(rate + c.premium, 1e18 - REVERSE_FEE_MULTIPLE * c.gamma, 1e18, Math.Rounding.Ceil);
+        if (pRev < minPRev) revert Errors.Core__OtcReverseBelowReference(pRev, minPRev);
+    }
+
+    /// @dev The most the desk may be able to sell or pay, USDC 6 dp
+    function _maxCapacity(DataTypes.Currency storage c) private view returns (uint256) {
+        return Math.mulDiv(c.provision, MAX_CAPACITY_BPS, BPS);
+    }
+
+    /// @dev Reverts when the parked FT a forward fill could sell above floorZF, valued in USDC at the street price the
+    /// currency opened at, exceeds the capacity cap. Rounds up, against the post
+    function _checkForwardCapacity(DataTypes.Currency storage c, uint256 floorZF) private view {
+        uint256 held = _floorZF(c, floorZF);
+        uint256 backed = c.zF > held ? c.zF - held : 0;
+        uint256 capacity = Math.mulDiv(backed, 1e18, (c.genesisOr + c.premium) * USDC_TO_WAD, Math.Rounding.Ceil);
+        uint256 maxCapacity = _maxCapacity(c);
+        if (capacity > maxCapacity) revert Errors.Core__OtcForwardCapacityTooHigh(capacity, maxCapacity);
+    }
+
+    /// @dev Reverts when hub, USDC 6 dp, exceeds the capacity cap
+    function _checkHub(DataTypes.Currency storage c, uint256 hub) private view {
+        uint256 maxHub = _maxCapacity(c);
+        if (hub > maxHub) revert Errors.Core__OtcHubTooHigh(hub, maxHub);
+    }
+
+    /// @dev The parked FT a forward fill may not sell below: floorZF of the genesis parked FT
     function _floorZF(DataTypes.Currency storage c, uint256 floorZF) private view returns (uint256) {
-        GenesisMath.Genesis memory g =
-            GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
-        return Math.mulDiv(floorZF, g.zF, 1e18);
+        return Math.mulDiv(floorZF, _genesisZF(c), 1e18);
+    }
+
+    /// @dev The parked FT at genesis, recomputed from the currency's registration parameters rather than stored
+    function _genesisZF(DataTypes.Currency storage c) private view returns (uint256) {
+        return GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
     }
 
     /// @dev A fill's invariant check: it mints and burns no FT. That the parked FT stays backed is checked

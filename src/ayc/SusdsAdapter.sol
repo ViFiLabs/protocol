@@ -36,11 +36,11 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// at deployment and fixed by the constructor
     /// @dev The savings rate keeps raising sUSDS's premium over par. Once it passes this bound every deposit
     /// reverts and a new adapter is needed; that is the intended failure
-    uint256 internal immutable maxPremiumBps;
+    uint256 internal immutable i_maxPremiumBps;
 
     constructor(address _metaVifi, uint256 _maxPremiumBps) BaseAYCAdapter(_metaVifi, Addresses.USDC) {
         if (_maxPremiumBps > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(_maxPremiumBps);
-        maxPremiumBps = _maxPremiumBps;
+        i_maxPremiumBps = _maxPremiumBps;
         i_usdc.approve(Addresses.PSM3, type(uint256).max);
         SUSDS.approve(Addresses.PSM3, type(uint256).max);
     }
@@ -69,11 +69,16 @@ contract SusdsAdapter is BaseAYCAdapter {
         return i_usdc.balanceOf(PSM.pocket());
     }
 
-    /// @dev The minimum out is par less maxPremiumBps, never a live preview, which reads the same rate as the
+    /// @dev The premium bound, in bps, so the listing proposal can check a deployed adapter against config
+    function maxPremiumBps() external view returns (uint256) {
+        return i_maxPremiumBps;
+    }
+
+    /// @dev The minimum out is par less the premium bound, never a live preview, which reads the same rate as the
     /// swap and so cannot bind. It refuses a rate provider that prices sUSDS far above its value
     function _deploy(uint256 usdcAmount) internal override {
         uint256 atPar = usdcAmount * USDC_TO_SUSDS;
-        uint256 minOut = (atPar * BPS) / (BPS + maxPremiumBps);
+        uint256 minOut = (atPar * BPS) / (BPS + i_maxPremiumBps);
         PSM.swapExactIn(Addresses.USDC, Addresses.SUSDS, usdcAmount, minOut, address(this), 0);
     }
 

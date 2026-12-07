@@ -20,7 +20,7 @@ A silent venue is one whose value read reverts, or whose price time is stale or 
 
 ## Step 1: Decide whether the venue is dead or only stale
 
-1. Check the cause. A stopped sUSDS rate relay is not a loss: relay a fresh rate and the venue reads trusted again. Do not write down.
+1. Check the cause. A stopped sUSDS rate relay is not a loss: the next relay of Sky's rate makes the venue read trusted again. Do not write down. See [A sUSDS rate that is not relayed](#a-susds-rate-that-is-not-relayed) below.
 2. If the venue is paused or upgrading with funds intact, wait, or write down a small part.
 3. If the venue was hacked or is insolvent, take `w` from the post-mortem, the recovery plan or the share token's market price. With no code, `w` is 0.
 4. When unsure, state the lower value. A value too high keeps phantom value in the vault's price, and nothing on chain corrects it. A value too low comes back as a gain when the venue answers.
@@ -88,3 +88,12 @@ A venue that answers again and goes silent again keeps its first stamp if no mar
 If a removed venue's adapter pays again, the Curator calls `MetaVifi.recoverRetiredVenue(venue)`. The call takes no amount. It asks the adapter for its whole value in one pull, so an adapter that can pay only part makes the call revert. Call again when it can pay in full.
 
 A loss the books took, through slack, the Vault's claim or a raise, is final, and the core keeps no record of it as owed. What comes back is idle USDC in the core and nothing more. The recovery books nothing and adds nothing to the pending gain, and no mark credits it to a currency. The USDC is slack: backing outside `nav()` that absorbs later losses and lets later gains from other venues book. Do not expect the recovered amount to show in `nav()` or to restore the currencies' headroom. A second call, or USDC sent to the adapter since, lands the same way.
+
+## A sUSDS rate that is not relayed
+
+The sUSDS venue's price time is `getRho()` on the rate provider that PSM3 names (`rateProvider()`): the time of the last relay of Sky's savings rate to Base. Relays came about every 14 days when they were last read (see `config.toml`). Only an account that Sky authorises on the provider can relay, so the Curator and the proposers cannot. The venue's value is still priced from the last relayed rate and extended by time, so a late relay is not a loss.
+
+1. Watch for `AdapterPriceAging(adapter, age, maxAge)`, which every mark emits for a trusted venue once its price age reaches 70% of `maxAge`. For sUSDS, listed with a `maxAge` of 30 days, that is 21 days after the last relay, a week later than the normal cadence. Read `getRho()` on the rate provider and compare it with the block time. If no relay has come, ask Sky's relayers for one. Do not write the venue down.
+2. If no relay comes by `maxAge`, the venue reads silent: the vault's `deposit`, `mint` and `fulfillEpoch` revert `AYC__VenueFrozen`, and the venue stays counted at its watermark. The sUSDS freeze window is 4 days, the shortest the core admits, counted from the first mark that saw the silence (`silentSince`). Claims on an epoch that is already priced keep their price and stay open.
+3. A relay reopens the doors at once, whatever is left of the window. Send `VifiKeeper.markYield()` after it, which anyone can do, and read `silentSince(venue)`, which must be 0 (Step 5, item 1).
+4. With no relay at all, the doors reopen when the window ends, with the venue counted at its watermark, the last value the core booked, which leaves out the yield accrued since. The write-down door opens one day before the window ends (3 days after the stamp). A late relay is no reason to use it. Pause the vault's doors only as Step 5 says.

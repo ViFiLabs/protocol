@@ -142,10 +142,22 @@ grant   = 0
 # bound is the minimum - 1 day, canon's own value. Zero falls under the same
 # clause: it would reset the accumulator on every call and the cap would never
 # bind, which is exactly what a missing key would produce.
+#
+# pending_loss_window is how long a loss above the claim gates' rounding allowance may stay unbooked
+# before the raise treats a close as due and the forced termination closes
+# currencies, in registry order, until the loss is booked. Until then the vault
+# refuses deposits, mints, epoch pricing and fee changes (Vault__LossNotMarked).
+# It has a compiled range of [1d, 30d], both ends binding: a shorter window could
+# close a currency over a loss the next mark or a venue recovery was about to
+# place, a longer one could leave the vault's share doors refused for over a
+# month. Config may only tighten that range. No role can change the value after
+# deployment. A missing key fails the deploy script's read, and zero is refused
+# by name.
 [governance.windows]
 admission_execution = 86400
 pause_max           = 604800
 defend_window       = 86400
+pending_loss_window = 604800
 
 # Canon's cap table: the RATIOS governance is bounded by, as opposed to the
 # durations above. A separate block because [governance.windows] is a duration
@@ -223,16 +235,22 @@ rr_max = "1500000000000000000"
 # 90.239947 sUSDS. Two consequences the number has to respect:
 #   - anything under 1,082 refuses every deploy TODAY, and
 #   - the floor decays as the Sky Savings Rate compounds, so headroom above the
-#     live premium is the parameter's whole shelf life. At ~5%/yr, 2_000 buys
-#     roughly eight years before par drifts past it and deploys start refusing.
+#     live premium is the parameter's whole shelf life. Deposits pass while the
+#     rate is at most 1 + bound/10_000, so 2_000 lasts until the rate passes 1.2.
+#     Read on Base on 2026-12-06 (block 66_979_315): the rate was 1.118858 and the
+#     savings rate 3.80% a year, which puts that day about 685 days out, around
+#     2028-10-22, if the savings rate stays where it is. Sky moves it, so this is an
+#     estimate. Once the rate passes the bound every deposit into sUSDS reverts, and
+#     withdrawals keep working: the operator then deploys and lists a fresh adapter
+#     with a new bound (script/README.md, "The second venue, sUSDS").
 # A tighter bound catches a wrong rate sooner and expires sooner. That trade is
 # the owner's to make; 2_000 is a placeholder chosen only to clear the live
 # premium with visible room, and it should be ratified or replaced.
 #
-# Deploy.resolveSusdsMaxPremiumBps refuses zero (which is what a missing or
-# misspelled key parses to, and which would refuse every deploy) and anything
-# past SUSDS_MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
-# bounds nothing worth bounding).
+# Deploy.resolveSusdsMaxPremiumBps refuses zero and anything past
+# SUSDS_MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
+# bounds nothing worth bounding). A missing or misspelled key is refused by the
+# same label.
 [ayc]
 # Per-venue principal cap in USDC6; zero disables deposits. The first listing in the core's life
 # skips the ramp below, once, so give that venue its intended cap here. Every later listing is
@@ -240,7 +258,8 @@ rr_max = "1500000000000000000"
 exposure_cap = "500000000000"
 max_gain_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
-# ProposeListAdapter lists this row as an ERC4626Adapter, whose share price never goes stale.
+# An ERC-4626 venue's share price never goes stale, so it takes the longest age. A venue whose price
+# is relayed from outside lists with its own age in an [ayc.listing] row below.
 max_age = 2_592_000
 # How long a silent venue closes the vault's price doors, seconds, at least 4 days (the Curator's longest
 # delay plus the one-day write-down lead) and at most pause_max.
@@ -250,6 +269,24 @@ max_age = 2_592_000
 # final size, not for its first cap.
 freeze_window = 604_800
 susds_max_premium_bps = 2_000
+
+# Listing values that differ for one venue: [ayc.listing.<chainId>.<venue address in lowercase hex>], where
+# the venue is the contract the adapter wraps, keyed like the gas rows. Only max_age and freeze_window can be
+# set this way. A key the row lacks takes the [ayc] value above, so Morpho Prime has no row.
+#
+# sUSDS (second venue, listed after Morpho Prime). Its price is Sky's savings rate, relayed to Base about
+# every 14 days: the last two relays, read from the rate provider's getRho() at Base block 65_157_871, were
+# 1_206_192 seconds (13.96 days) apart. The adapter reads stale when no relay has come for max_age.
+#   max_age = 2_592_000: the longest the core admits (30 days), so the venue goes stale only after about two
+#     missed relays. The core emits AdapterPriceAging at 70% of it, 21 days after the last relay, which is
+#     the alert to act on before the venue goes silent.
+#   freeze_window = 345_600: the shortest the core admits (4 days, the Curator's longest delay plus the
+#     one-day write-down lead). The freeze guards against a lending venue that hides bad debt. sUSDS does not
+#     lend, and a stale price means a late relay, not a loss, so the doors close for the least time. A relay
+#     reopens them at once, and a write-down is never the answer to a stopped relay.
+[ayc.listing.8453.0x5875eee11cf8398102fdad704c9e96607675467a]
+max_age = 2_592_000
+freeze_window = 345_600
 
 # Gas the core forwards to each read of a venue, and to its exact withdrawal, one row for each venue:
 # [ayc.gas.<chainId>.<venue address in lowercase hex>], where the venue is the contract the adapter wraps.

@@ -60,6 +60,8 @@ library WaterfallLib {
     /// @return y The gain booked, USDC 6 dp
     /// @return newAU The loss-absorbing float after the mark, USDC 6 dp
     /// @return shortfall The loss the vault's claim could not absorb, USDC 6 dp
+    /// @return backing The idle USDC and the venues' value the mark read, USDC 6 dp: what the books are measured
+    /// against after the mark, without another read of the venues
     function markYield(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -68,7 +70,7 @@ library WaterfallLib {
         uint256 tU,
         IERC20 usdc,
         DataTypes.AycRegistry storage registry
-    ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
+    ) external returns (uint256 y, uint256 newAU, uint256 shortfall, uint256 backing) {
         (MarkContext memory ctx, MarkSnapshot memory snapshot) = _markContext(aycMarked, aU, tU, usdc, registry);
         for (uint256 i = 0; i < registry.venues.length; i++) {
             ctx.venue = registry.venues[i];
@@ -95,6 +97,7 @@ library WaterfallLib {
         }
         if (registry.pendingGain != 0) y += _bookPendingGain(currencies, currencyIds, registry, ctx);
         newAU = ctx.aU;
+        backing = snapshot.backing;
     }
 
     /// @notice Books the Curator's write-down of one silent venue to w through the mark's loss branch
@@ -343,9 +346,32 @@ library WaterfallLib {
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage aycMarked
     ) external view returns (uint256 residual, uint256 vaultClaim) {
-        uint256 backing = usdc.balanceOf(address(this)) + AycLib.value(registry, aycMarked);
         // The same total as markYield's, or the two would disagree on whether a loss exists. tU counts
         // toward what must be backed, but no stage absorbs it.
+        return _residualAgainst(
+            currencies, currencyIds, aU, tU, usdc.balanceOf(address(this)) + AycLib.value(registry, aycMarked)
+        );
+    }
+
+    /// @dev The same figures as impairmentResidual against a backing the caller already holds, which a mark returns,
+    /// so that no venue is read again. Pure book arithmetic
+    function residualAgainst(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        uint256 tU,
+        uint256 backing
+    ) external view returns (uint256 residual, uint256 vaultClaim) {
+        return _residualAgainst(currencies, currencyIds, aU, tU, backing);
+    }
+
+    function _residualAgainst(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        uint256 tU,
+        uint256 backing
+    ) private view returns (uint256 residual, uint256 vaultClaim) {
         uint256 booked = _booked(currencies, currencyIds, aU, tU);
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal(currencies, currencyIds);

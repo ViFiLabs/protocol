@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Vm} from "@forge-std/Vm.sol";
@@ -69,14 +70,16 @@ contract OtcTest is OtcDeskFixture {
         );
         meta.setOtcFloors(id, FLOOR_F25, 0);
 
+        _withinCapacity();
         uint256 s = _street(id);
+        uint256 floor = _floorAtCap(id);
         vm.prank(allocator);
         meta.setOtcPrices(id, s, s);
         vm.prank(curator);
-        meta.setOtcFloors(id, FLOOR_F25, 0);
+        meta.setOtcFloors(id, floor, 0);
         assertEq(meta.otc(id).pFwd, s, "the Allocator's forward price");
         assertEq(meta.otc(id).pRev, s, "the Allocator's reverse price");
-        assertEq(meta.otc(id).floorZF, FLOOR_F25, "the Curator's");
+        assertEq(meta.otc(id).floorZF, floor, "the Curator's");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -170,7 +173,7 @@ contract OtcTest is OtcDeskFixture {
         rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
         _fillFloat(GENESIS_FLOAT);
         bytes32 feeId = _createCurrency("NGNF", PROVISION, GAMMA_30BPS, ALPHA_BPS);
-        meta.setOtcPrices(feeId, _street(feeId) / 2, 0);
+        OtcRawPost.post(address(meta), feeId, _street(feeId) / 2, 0);
 
         uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
         assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "the floor would have charged nothing here");
@@ -367,7 +370,7 @@ contract OtcTest is OtcDeskFixture {
         bytes32 feeId = _createCurrency("NGNF2", PROVISION, GAMMA_30BPS, ALPHA_BPS);
         _fillFloat(GENESIS_FLOAT); // and pushToHub draws from A_U too; keep it funded
         meta.pushToHub(feeId, 1_000e6);
-        meta.setOtcPrices(feeId, 0, _street(feeId) / 2);
+        OtcRawPost.post(address(meta), feeId, 0, _street(feeId) / 2);
 
         uint256 grossCliff = Math.ceilDiv(1e18, GAMMA_30BPS);
         assertEq(grossCliff, 334, "the same 334 micro-units cliff as the entry and forward-fill paths");
@@ -414,8 +417,8 @@ contract OtcTest is OtcDeskFixture {
         for (uint256 i = 0; i < strengths.length; i++) {
             uint256 snap = vm.snapshotState();
             if (strengths[i] != 0) _mockRateBelow(id2, strengths[i]);
-            meta.setOtcPrices(id2, _street(id2) / 2, 0);
             meta.setOtcFloors(id2, floorZFs[i], 0);
+            OtcRawPost.post(address(meta), id2, _street(id2) / 2, 0);
             _assertForwardMatchesReference(id2, floorZFs[i]);
             vm.revertToState(snap);
             vm.clearMockedCalls();
@@ -429,7 +432,7 @@ contract OtcTest is OtcDeskFixture {
                 router.expansion(id2, pushes[i], address(router));
                 _nextBlock();
             }
-            meta.setOtcPrices(id2, 0, _street(id2) / 2);
+            OtcRawPost.post(address(meta), id2, 0, _street(id2) / 2);
             _assertReverseMatchesReference(id2);
             vm.revertToState(snap);
         }
@@ -613,8 +616,8 @@ contract OtcTest is OtcDeskFixture {
         rateSource = _gateFor("NGND3");
         _fillFloat(GENESIS_FLOAT);
         bytes32 id3 = _createCurrency("NGND3", PROVISION, GAMMA_30BPS, 6_000);
-        meta.setOtcPrices(id3, _street(id3) / 2, 0);
         meta.setOtcFloors(id3, 0.25e18, 0);
+        OtcRawPost.post(address(meta), id3, _street(id3) / 2, 0);
 
         uint256 p = _forwardClearing(id3);
         (uint256 ftOutTarget, uint256 cap, uint256[6] memory want) = _setupForwardExactOut(id3, p);
@@ -705,7 +708,7 @@ contract OtcTest is OtcDeskFixture {
         bytes32 id4 = _createCurrency("NGND4", PROVISION, GAMMA_30BPS, 6_000);
         _fillFloat(GENESIS_FLOAT);
         meta.pushToHub(id4, 1_000e6);
-        meta.setOtcPrices(id4, 0, _street(id4) / 2);
+        OtcRawPost.post(address(meta), id4, 0, _street(id4) / 2);
 
         DataTypes.Currency memory c = meta.currency(id4);
         uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();

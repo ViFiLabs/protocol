@@ -9,6 +9,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
+import {OtcBoundsModel} from "test/utils/OtcBoundsModel.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -84,6 +86,8 @@ contract OtcDeskHandler is Test {
     uint256 public forwardFills;
     uint256 public reverseFills;
     uint256 public reverseOverBlockFills;
+    bool public setterAcceptedPastABound; // the setter took a post the bounds model refuses
+    uint256 public realPosts; // posts that went through the setter
 
     constructor(World memory on, World memory off, address rateSource, uint256 gamma, uint256 genesisZF) {
         w[0] = on;
@@ -359,7 +363,20 @@ contract OtcDeskHandler is Test {
         uint256 s = _street(0);
         uint256 pFwd = _price(seedF, s);
         uint256 pRev = _price(seedR, s);
-        try w[0].core.setOtcPrices(w[0].id, pFwd, pRev) {} catch {}
+        MetaVifi core = w[0].core;
+        bytes32 id = w[0].id;
+        if (OtcBoundsModel.allows(core, id, pFwd, pRev, s)) {
+            core.setOtcPrices(id, pFwd, pRev); // the bounds allow it, so the setter must too: a revert fails the run
+            realPosts++;
+            return;
+        }
+        try core.setOtcPrices(id, pFwd, pRev) {
+            setterAcceptedPastABound = true;
+        } catch {}
+        // Raw post. A price or a capacity the bounds refuse now is a state a valid post reaches later: a print raises
+        // the reverse reference, forward fills and convertExcessHeadroom grow the hub, reverse fills grow the parked
+        // fiat above the floor, and a post made with the door off leaves its capacity unchecked
+        OtcRawPost.post(address(core), id, pFwd, pRev);
     }
 
     function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
@@ -371,7 +388,27 @@ contract OtcDeskHandler is Test {
     /// @dev The Curator sets the forward floor of the desk-on core, from nothing to 90 percent of the genesis
     /// parked fiat
     function setFloor(uint256 seed) external {
-        try w[0].core.setOtcFloors(w[0].id, bound(seed, 0, MAX_FLOOR), 0) {} catch {}
+        uint256 floorZF = bound(seed, 0, MAX_FLOOR);
+        DataTypes.Currency memory c = w[0].core.currency(w[0].id);
+        if (w[0].core.otc(w[0].id).pFwd == 0 || OtcBoundsModel.forwardCapacity(c, floorZF) <= OtcBoundsModel.capOf(c)) {
+            w[0].core.setOtcFloors(w[0].id, floorZF, 0);
+            return;
+        }
+        // Raw floor. A floor the setter refuses under a posted forward price is a state a valid floor reaches later,
+        // once reverse fills have grown the parked fiat above it
+        OtcRawPost.floors(address(w[0].core), w[0].id, floorZF);
+    }
+
+    /// @dev The Curator and the Allocator fit the desk to the cap: the hub back to a quarter of the provision and the
+    /// forward floor to the lowest that leaves a quarter of it to sell, so the next posts can pass the setter
+    function fit() external {
+        MetaVifi core = w[0].core;
+        bytes32 id = w[0].id;
+        DataTypes.Currency memory c = core.currency(id);
+        uint256 cap = OtcBoundsModel.capOf(c);
+        if (c.hU > cap) core.pullFromHub(id, c.hU - cap);
+        uint256 floorZF = OtcBoundsModel.floorAtCap(core, id);
+        if (OtcBoundsModel.forwardCapacity(c, floorZF) <= cap) core.setOtcFloors(id, floorZF, 0);
     }
 
     /// @dev An oracle print up to MAX_PRINT_BPS either way of the start rate, on both cores, which share the
@@ -387,8 +424,10 @@ contract OtcDeskHandler is Test {
     /// block as an earlier one fills over the block's price. A held push is offered to the reverse door. The
     /// forward door fills against a floor, and again with the mint price under the street price
     function prelude() external {
+        // The script posts past the setter, at half the street price and on the fixture's hub: states a valid post
+        // reaches after later prints and fills, which the campaign then drives from
         uint256 s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, s / 2, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, s / 2);
         this.nextBlock();
         this.buy(400e6, false);
         this.nextBlock();
@@ -397,7 +436,7 @@ contract OtcDeskHandler is Test {
         this.buy(2_000e6, true);
         this.warp(30 days);
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, s / 2, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, s / 2);
         this.nextBlock();
         this.sell(50, true);
         this.nextBlock();
@@ -406,13 +445,13 @@ contract OtcDeskHandler is Test {
         // A fall is outwaited until the reverse door is open again; a first sale with the door off lifts the street
         // price inside the band, and a second in the same block fills over the block's price.
         this.nextBlock();
-        w[0].core.setOtcPrices(w[0].id, 0, 0);
+        OtcRawPost.post(address(w[0].core), w[0].id, 0, 0);
         this.buy(8_000e6, false);
         this.warp(60 days);
         this.nextBlock();
         this.sell(3, false);
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, 0, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, 0, s / 2);
         this.sell(3, false);
 
         // A push is made and offered to the reverse door at once; the door is shut while the push is young.
@@ -420,22 +459,28 @@ contract OtcDeskHandler is Test {
         this.buy(3_000e6, false);
         this.nextBlock();
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, 0, s / 2);
+        OtcRawPost.post(address(w[0].core), w[0].id, 0, s / 2);
         this.sell(100, false);
 
         // The forward door with a floor that binds: a large purchase may not take the parked fiat under it.
         this.nextBlock();
-        w[0].core.setOtcFloors(w[0].id, MAX_FLOOR, 0);
+        OtcRawPost.floors(address(w[0].core), w[0].id, MAX_FLOOR);
         s = _street(0);
-        w[0].core.setOtcPrices(w[0].id, s / 2, 0);
+        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, 0);
         this.buy(MAX_BUY, false);
-        w[0].core.setOtcFloors(w[0].id, 0, 0);
+        OtcRawPost.floors(address(w[0].core), w[0].id, 0);
 
         // The forward door with the mint price under the street price: the fill clears at the mint price.
         this.nextBlock();
         this.print(300, true);
         this.buy(500e6, false);
         this.print(0, false);
+
+        // The desk is fitted to the cap and both doors are posted through the setter with in-bound prices: a
+        // forward price at half the street price and a reverse price at one and a half times it.
+        this.nextBlock();
+        this.fit();
+        this.post(1, 50_001);
     }
 }
 
@@ -472,7 +517,8 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
         onGovernance.grantRole(onGovernance.ALLOCATOR_ROLE(), address(handler), 0);
         onGovernance.grantRole(onGovernance.CURATOR_ROLE(), address(handler), 0);
         handler.prelude();
-        bytes4[] memory selectors = new bytes4[](7);
+        bytes4[] memory selectors = new bytes4[](8);
+        selectors[7] = OtcDeskHandler.fit.selector;
         selectors[0] = OtcDeskHandler.buy.selector;
         selectors[1] = OtcDeskHandler.sell.selector;
         selectors[2] = OtcDeskHandler.nextBlock.selector;
@@ -491,6 +537,7 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
         assertGt(handler.forwardFills(), 0, "a forward fill");
         assertGt(handler.reverseFills(), 0, "a reverse fill");
         assertGt(handler.reverseOverBlockFills(), 0, "a reverse fill over the block's price");
+        assertGt(handler.realPosts(), 0, "a post through the setter");
     }
 
     /// @dev One actor, valued at the start price, gains no more with the desk on than with it off beyond three
@@ -518,6 +565,12 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
     /// @dev No forward fill takes the parked fiat under the Curator's floor
     function invariant_otc_noForwardFillPastTheFloor() public view {
         assertFalse(handler.forwardPastTheFloor(), "a forward fill took the parked fiat under the floor");
+    }
+
+    /// @dev The setter refuses every post the bounds refuse: the handler calls it with prices outside them too and
+    /// records an acceptance
+    function invariant_otc_theSetterRefusesWhatTheBoundsRefuse() public view {
+        assertFalse(handler.setterAcceptedPastABound(), "the setter accepted a post the bounds refuse");
     }
 
     /// @dev No reverse fill clears while the block's price is more than one fee under the decayed mark
@@ -562,6 +615,8 @@ contract OtcCapHandler is Test {
     bool public bandBroken;
     bool public navMismatch;
     uint256 public reverts;
+    bool public setterAcceptedPastABound; // the setter took a post the bounds model refuses
+    uint256 public realPosts; // posts that went through the setter
     uint256 public vaultClosed; // settlements refused because a short epoch is still the settlement epoch
     uint256 public deskFills;
     uint256 public clippedForward;
@@ -821,10 +876,32 @@ contract OtcCapHandler is Test {
     /// times the live street price
     function post(uint256 seedF, uint256 seedR) external {
         uint256 s = _street();
-        try i_core.setOtcPrices(i_id, _price(seedF, s), _price(seedR, s)) {}
-        catch {
-            reverts++;
+        uint256 pFwd = _price(seedF, s);
+        uint256 pRev = _price(seedR, s);
+        if (OtcBoundsModel.allows(i_core, i_id, pFwd, pRev, s)) {
+            try i_core.setOtcPrices(i_id, pFwd, pRev) {
+                realPosts++;
+            } catch {
+                reverts++; // the bounds allow it, so a refusal is a failure
+            }
+            return;
         }
+        try i_core.setOtcPrices(i_id, pFwd, pRev) {
+            setterAcceptedPastABound = true;
+        } catch {}
+        // Raw post. A price or a capacity the bounds refuse now is a state a valid post reaches later: a print raises
+        // the reverse reference, forward fills and convertExcessHeadroom grow the hub, reverse fills grow the parked
+        // fiat above the floor, and a post made with the door off leaves its capacity unchecked
+        OtcRawPost.post(address(i_core), i_id, pFwd, pRev);
+    }
+
+    /// @dev The Curator and the Allocator fit the desk to the cap, so the next posts can pass the setter
+    function fit() external {
+        DataTypes.Currency memory c = i_core.currency(i_id);
+        uint256 cap = OtcBoundsModel.capOf(c);
+        if (c.hU > cap) i_core.pullFromHub(i_id, c.hU - cap);
+        uint256 floorZF = OtcBoundsModel.floorAtCap(i_core, i_id);
+        if (OtcBoundsModel.forwardCapacity(c, floorZF) <= cap) i_core.setOtcFloors(i_id, floorZF, 0);
     }
 
     function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
@@ -844,8 +921,10 @@ contract OtcCapHandler is Test {
     /// the desk opens, the router sells to the reverse door, buys from the forward door, a depositor joins, the
     /// holder redeems, and the router buys again
     function prelude() external {
+        // The script posts past the setter, at half the street price and on the fixture's hub: states a valid post
+        // reaches after later prints and fills, which the campaign then drives from
         uint256 s = _street();
-        i_core.setOtcPrices(i_id, 0, 0);
+        OtcRawPost.post(address(i_core), i_id, 0, 0);
         this.nextBlock();
         this.buy(MAX_BUY, false);
         DataTypes.OtcSnapshot memory sn = i_core.otcSnapshot(i_id);
@@ -857,7 +936,7 @@ contract OtcCapHandler is Test {
         }
         this.nextBlock();
         s = _street();
-        i_core.setOtcPrices(i_id, s / 2, s / 2);
+        OtcRawPost.post(address(i_core), i_id, s / 2, s / 2);
         this.sell(100, false);
         this.nextBlock();
         this.buy(MAX_BUY, false);
@@ -867,6 +946,11 @@ contract OtcCapHandler is Test {
         this.redeem(10);
         this.nextBlock();
         this.buy(MAX_BUY, true);
+
+        // The desk is fitted to the cap and both doors are posted through the setter with in-bound prices
+        this.nextBlock();
+        this.fit();
+        this.post(1, 50_001);
     }
 }
 
@@ -937,7 +1021,8 @@ contract OtcCapInvariantTest is ForkFixture {
         governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
         handler.prelude();
-        bytes4[] memory selectors = new bytes4[](8);
+        bytes4[] memory selectors = new bytes4[](9);
+        selectors[8] = OtcCapHandler.fit.selector;
         selectors[0] = OtcCapHandler.buy.selector;
         selectors[1] = OtcCapHandler.sell.selector;
         selectors[2] = OtcCapHandler.deposit.selector;
@@ -962,6 +1047,7 @@ contract OtcCapInvariantTest is ForkFixture {
         assertGt(handler.clippedReverse(), 0, "a clipped reverse fill");
         assertGt(handler.deposits(), 0, "a deposit");
         assertGt(handler.strikes(), 0, "a strike");
+        assertGt(handler.realPosts(), 0, "a post through the setter");
         assertEq(handler.reverts(), 0, "no handler call reverted");
     }
 
@@ -973,6 +1059,11 @@ contract OtcCapInvariantTest is ForkFixture {
     /// @dev The handler's reading of the exit values agrees with nav() after every action
     function invariant_otc_navRebuildsFromTheBooks() public view {
         assertFalse(handler.navMismatch(), "nav() differs from the rebuild");
+    }
+
+    /// @dev The setter refuses every post the bounds refuse
+    function invariant_otc_theSetterRefusesWhatTheBoundsRefuse() public view {
+        assertFalse(handler.setterAcceptedPastABound(), "the setter accepted a post the bounds refuse");
     }
 
     /// @dev No handler call reverted: the cap never refuses a caller

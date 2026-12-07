@@ -7,8 +7,9 @@ pragma solidity 0.8.30;
 /// changes the vault's NAV
 interface IAirlock {
     /// @notice Commits amount of the float to id's hub
-    /// @dev Allocator only, through governance. Reverts above deployableFloat, or while id is terminated.
-    /// The Guardian pause does not stop it
+    /// @dev Allocator only, through governance. Reverts above deployableFloat, or while id is terminated. While
+    /// the currency's OTC reverse door is posted, also reverts when the hub after the push would exceed a quarter of
+    /// the currency's provision. The Guardian pause does not stop it
     /// @param id The currency
     /// @param amount The dollars to commit, in USDC 6 dp
     function pushToHub(bytes32 id, uint256 amount) external;
