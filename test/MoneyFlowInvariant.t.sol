@@ -48,8 +48,8 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant DUST_SHARES = 2 * SHARES_PER_UNIT;
     uint256 internal constant ACTOR_COUNT = 3;
     uint256 internal constant GUARANTOR_COUNT = 2;
-    uint256 internal constant MAX_DEPTH_HUB = 5_000e6; // the most a depth call pulls from a hub
     uint256 internal constant MAX_OTC_FLOOR = 1e18; // the Curator's ceiling on a parked-book floor, WAD
+    uint256 public constant DEPTH_STEPS = 1_000; // the sizes an added depth is drawn from, as shares of its room
     uint256 internal constant FLOOR_SPREAD = 3e17; // how far above its lowest legal value most floors are drawn, WAD
     /// @dev A Guarantor exit leaves theta above this share of genesis, so no exit opens a breach
     uint256 internal constant MIN_THETA_AFTER = 1e15;
@@ -130,6 +130,12 @@ contract MoneyFlowHandler is Test {
     uint256 public deskFills;
     uint256 public deskReverseFills;
     uint256 public deskFeeBreaches;
+    /// @dev Contractions whose fee books did not rise by the desk's fee and the exit's fee
+    uint256 public exitFeeBreaches;
+    /// @dev Fiat sent to a hook directly, per currency, that no sweep has taken yet, and sweeps that took less than
+    /// that or booked other than they took
+    mapping(bytes32 => uint256) public donated;
+    uint256 public sweepBreaches;
 
     constructor(
         MetaVifi core,
@@ -210,10 +216,10 @@ contract MoneyFlowHandler is Test {
         }
         // A depth call is bounded by the core's own caps on its effect on nav() and on the exit it leaves, and a
         // removal by the depth the pool can release and the fiat the parked book holds
-        if (action == this.addDepth.selector || action == this.removeDepth.selector) {
+        if (action == this.addDepth.selector) return s == Errors.Core__DepthNavExceeded.selector;
+        if (action == this.removeDepth.selector) {
             return s == Errors.Core__DepthNavExceeded.selector || s == Errors.Core__ExitImpactTooHigh.selector
-                || (action == this.removeDepth.selector
-                    && (s == MetaVifi.RemovalExceedsResidual.selector || s == MetaVifi.ParkedFiatShortfall.selector));
+                || s == MetaVifi.RemovalExceedsResidual.selector || s == MetaVifi.ParkedFiatShortfall.selector;
         }
         if (action == this.claimRent.selector) {
             return s == MetaVifi.VenueCannotPay.selector || s == MetaVifi.FrictionExceedsFloat.selector;
@@ -426,22 +432,27 @@ contract MoneyFlowHandler is Test {
     function contraction(uint256 seed, uint256 which, bool exactOut) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        uint256 fiat = Math.mulDiv(i_core.currency(id).ft.balanceOf(address(i_router)), bound(seed, 1, 100), 100);
+        DataTypes.Currency memory c0 = i_core.currency(id);
+        uint256 fiat = Math.mulDiv(c0.ft.balanceOf(address(i_router)), bound(seed, 1, 100), 100);
         if (fiat == 0) return;
         vm.recordLogs();
+        uint256 target; // the USDC an exact-out call asks for, zero for an exact-in one
+        bool ok;
         if (exactOut) {
             // A USDC target worth about half the fiat, so the exit does not run past the router's balance, and no
             // more than the pool pays out in one exact-out exit
-            uint256 target = Math.min(Math.mulDiv(fiat, 1e6, i_lens.dMark(id)) / 2, MAX_EXACT_OUT);
+            target = Math.min(Math.mulDiv(fiat, 1e6, i_lens.dMark(id)) / 2, MAX_EXACT_OUT);
             if (target == 0) return;
             try i_router.contract_(id, int256(target), address(i_router)) {
                 landed[this.contraction.selector]++;
+                ok = true;
             } catch (bytes memory reason) {
                 _refusal(this.contraction.selector, reason);
             }
         } else {
             try i_router.contraction(id, fiat, address(i_router)) {
                 landed[this.contraction.selector]++;
+                ok = true;
             } catch (bytes memory reason) {
                 _refusal(this.contraction.selector, reason);
             }
@@ -451,12 +462,48 @@ contract MoneyFlowHandler is Test {
         if (deskFiat != 0) {
             // The reverse fee, on the gross the hub paid, rounded up
             uint256 gross = Math.mulDiv(deskFiat, 1e18, deskRate) / USDC_TO_WAD;
-            if (deskFee != Math.mulDiv(gross, i_core.currency(id).gamma, 1e18, Math.Rounding.Ceil)) deskFeeBreaches++;
+            if (deskFee != Math.mulDiv(gross, c0.gamma, 1e18, Math.Rounding.Ceil)) deskFeeBreaches++;
             channel = deskChannel(s);
             deskFills++;
             deskReverseFills++;
         }
+        if (ok) _checkExitBooks(id, c0.sU, c0.qU + c0.bU, target, deskFiat, deskFee, deskRate);
         settle(this.contraction.selector, s, channel, 0, 0);
+    }
+
+    /// @dev Checks the fee books of a contraction that landed. The vault's and the Guarantors' books rise by the
+    /// desk's fee and the fee of the exit through the pool. The exit leg is the only thing that moves the escrow, by
+    /// its gross dollars. An exact-in exit charges `ceil(gross * gamma)` on them. An exact-out exit pays `target`
+    /// less what the desk paid, and its gross is that net grossed up by the fee, rounded up, so its fee is the gross
+    /// less that net. A desk fill that takes the whole target leaves the exit leg nothing to book
+    function _checkExitBooks(
+        bytes32 id,
+        uint256 sU0,
+        uint256 fees0,
+        uint256 target,
+        uint256 deskFiat,
+        uint256 deskFee,
+        uint256 deskRate
+    ) internal {
+        DataTypes.Currency memory c = i_core.currency(id);
+        if (c.sU > sU0) {
+            exitFeeBreaches++;
+            return;
+        }
+        uint256 gross = sU0 - c.sU;
+        uint256 exitFee;
+        if (target == 0) {
+            exitFee = Math.mulDiv(gross, c.gamma, 1e18, Math.Rounding.Ceil);
+        } else {
+            uint256 deskNet = deskFiat == 0 ? 0 : Math.mulDiv(deskFiat, 1e18, deskRate) / USDC_TO_WAD - deskFee;
+            uint256 net = target > deskNet ? target - deskNet : 0;
+            if (gross != Math.mulDiv(net, 1e18, 1e18 - c.gamma, Math.Rounding.Ceil)) {
+                exitFeeBreaches++;
+                return;
+            }
+            exitFee = gross - net;
+        }
+        if (c.qU + c.bU != fees0 + deskFee + exitFee) exitFeeBreaches++;
     }
 
     function _topUpRouter() internal {
@@ -715,12 +762,12 @@ contract MoneyFlowHandler is Test {
     function addDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
         DataTypes.Currency memory c = i_core.currency(id);
-        uint256 top = Math.min(c.hU, MAX_DEPTH_HUB);
+        uint256 top = c.hU;
         if (i_core.otc(id).pFwd != 0) top = Math.min(top, _depthRoom(c, id));
         if (top == 0 || !_depthReady()) return;
         Snap memory s = snapshot();
         (uint160 sqrtP,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.vpammKey.toId());
-        try i_keeper.addDepth(id, bound(seed, 1, top), sqrtP, sqrtP) {
+        try i_keeper.addDepth(id, Math.max(1, Math.mulDiv(top, 1 + seed % DEPTH_STEPS, DEPTH_STEPS)), sqrtP, sqrtP) {
             landed[this.addDepth.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.addDepth.selector, reason);
@@ -823,6 +870,27 @@ contract MoneyFlowHandler is Test {
         return low + (seed / 5) % (high - low + 1);
     }
 
+    /// @dev What it takes for the desk's reverse door to fill, from any state, by legal moves: the Allocator draws
+    /// the hub down to the desk's capacity, the oracle prints the rate down, the router sells all the fiat it holds
+    /// back, which lifts the street price to its high, the Curator and the Allocator post the lowest reverse price
+    /// the setter accepts, and in the next block the router buys a little fiat and sells it back, which the door fills
+    /// while the street price stands within one fee of its high. The cycle may end without a fill when the state does
+    /// not allow one. It counts as landed when the desk filled
+    function reverseCycle(uint256 seed, uint256 which) external {
+        uint256 fillsBefore = deskReverseFills;
+        DataTypes.Currency memory c = i_core.currency(_id(which));
+        uint256 cap = _maxCapacity(c);
+        if (c.hU > cap) this.pullFromHub(c.hU - cap, which);
+        this.print(MAX_PRINT_BPS, which, true);
+        if (c.ft.balanceOf(address(i_router)) == 0) this.expansion(MAX_BUY / 3, which, false);
+        this.contraction(100, which, false);
+        this.setFloor(seed, which);
+        this.post(1, 1, which);
+        this.expansion(MAX_BUY / 100, which, false);
+        this.contraction(100, which, false);
+        if (deskReverseFills > fillsBefore) landed[this.reverseCycle.selector]++;
+    }
+
     /// @dev The Curator sets the parked-book floors. The floor stays at or above the lowest one that keeps the forward
     /// door's capacity inside the cap, which a posted door requires and a later post needs, and the call is left out
     /// when none does
@@ -921,12 +989,33 @@ contract MoneyFlowHandler is Test {
         settle(this.guarantorRemove.selector, s, 0, 0, 0);
     }
 
+    /// @dev Anyone sends fiat tokens to a hook directly, as a holder who pays them away. The hook counts them in no
+    /// Guarantor share, so the next sweep takes them into the parked book
+    function donate(uint256 seed, uint256 which) external {
+        Snap memory s = snapshot();
+        bytes32 id = _id(which);
+        DataTypes.Currency memory c = i_core.currency(id);
+        uint256 amount = Math.mulDiv(c.ft.balanceOf(address(i_router)), bound(seed, 1, 500), BPS);
+        if (amount == 0) return;
+        address hook = address(_hook(id));
+        vm.prank(address(i_router));
+        c.ft.transfer(hook, amount);
+        donated[id] += amount;
+        landed[this.donate.selector]++;
+        settle(this.donate.selector, s, 0, 0, 0);
+    }
+
     /// @dev Anyone sweeps the ssAMM's value no Guarantor share owns: the fiat into the parked book, the rwaFiat to the
-    /// Issuer
+    /// Issuer. The parked book rises by the fiat the sweep returns, and that is at least what was donated since the
+    /// last sweep
     function sweep(uint256 which) external {
         Snap memory s = snapshot();
-        try i_keeper.sweepssAMM(_id(which)) {
+        bytes32 id = _id(which);
+        uint256 zF0 = i_core.currency(id).zF;
+        try i_keeper.sweepssAMM(id) returns (uint256 ftToZF, uint256) {
             landed[this.sweep.selector]++;
+            if (i_core.currency(id).zF != zF0 + ftToZF || ftToZF < donated[id]) sweepBreaches++;
+            donated[id] = 0;
         } catch (bytes memory reason) {
             _refusal(this.sweep.selector, reason);
         }
@@ -994,15 +1083,12 @@ contract MoneyFlowHandler is Test {
         this.expansion(MAX_BUY, 0, false);
         this.contraction(50, 0, false);
         this.setFloor(1e17, 0);
-        this.print(300, 1, true);
-        this.contraction(90, 1, false);
-        this.setFloor(1e17, 1);
-        this.post(1, 1, 1);
-        this.contraction(100, 1, false);
+        this.reverseCycle(1e17, 1);
         this.guarantorAdd(100, 0);
         this.guarantorRequest(100, 0);
         this.guarantorRemove(100, 0);
         this.claimRent(1, 0);
+        this.donate(500, 0);
         this.sweep(0);
         this.addDepth(2_000e6, 1);
         this.removeDepth(1e18, 1);
@@ -1067,6 +1153,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _target(MoneyFlowHandler.guarantorRemove.selector, "guarantorRemove");
         _target(MoneyFlowHandler.claimRent.selector, "claimRent");
         _target(MoneyFlowHandler.sweep.selector, "sweep");
+        _target(MoneyFlowHandler.donate.selector, "donate");
+        _target(MoneyFlowHandler.reverseCycle.selector, "reverseCycle");
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: actions}));
         targetSender(makeAddr("moneyFlowSender"));
@@ -1087,6 +1175,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         emit log_named_uint("largest fall past fees, losses and headroom spent, USDC raw units", handler.maxFallUnits());
         emit log_named_uint("venue gain the marks booked, USDC 6 dp", handler.yieldMarked());
         emit log_named_uint("OTC desk fills", handler.deskFills());
+        emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
     }
 
@@ -1116,9 +1205,11 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     }
 
     /// @dev Every expansion, a left-out one included, books the fee the currency charges to the vault's and the
-    /// Guarantors' books together, and spends no more headroom than the funding rate lets it subsidize
+    /// Guarantors' books together, and spends no more headroom than the funding rate lets it subsidize. Every
+    /// contraction books the fee of its exit and of the desk's fill the same way
     function invariant_expansionBooks() public view {
         assertEq(handler.feeBreaches(), 0, "an expansion booked a fee other than the rate charges");
+        assertEq(handler.exitFeeBreaches(), 0, "a contraction booked a fee other than the rate charges");
         assertEq(handler.deskFeeBreaches(), 0, "the desk charged a fee other than the rate charges on what it took");
         assertEq(handler.subsidyBreaches(), 0, "an expansion spent more headroom than the funding rate allows");
     }
@@ -1140,8 +1231,9 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), "X_R is not what the PoolManager holds");
             assertEq(c.zR, c.rt.balanceOf(address(meta)), "Z_R is not what the core holds");
             assertEq(c.rt.totalSupply(), c.xR + c.zR, "the redemption supply is not X_R plus Z_R");
-            assertGe(c.ft.balanceOf(address(meta)), c.zF, "the core holds less fiat than it parks");
+            assertEq(c.ft.balanceOf(address(meta)), c.zF, "Z_F is not what the core holds");
         }
+        assertEq(handler.sweepBreaches(), 0, "a sweep booked other than the fiat it took, or less than was sent");
     }
 
     /// @dev Across every call, the vault's price falls by no more than the fees its holders bore, the venue loss the
@@ -1291,6 +1383,39 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_nav();
     }
 
+    /// @dev A depth add of a whole hub, the most the handler draws, moves nav() by more than the core's cap of
+    /// `depthNavCapBps` and is refused with the one error the core names for it. The doors are shut, so the room the
+    /// desk's capacity leaves does not limit the draw. The handler counts the refusal as a designed one, which only
+    /// `Core__DepthNavExceeded` is for an add
+    function test_depth_anAddPastTheNavCapIsRefusedByName() public {
+        handler.post(0, 0, 0);
+        uint256 landedBefore = handler.landed(MoneyFlowHandler.addDepth.selector);
+        uint256 hubBefore = meta.currency(ids[0]).hU;
+
+        handler.addDepth(handler.DEPTH_STEPS() - 1, 0);
+
+        assertEq(handler.refused(MoneyFlowHandler.addDepth.selector), 1, "refused by name");
+        assertEq(handler.landed(MoneyFlowHandler.addDepth.selector), landedBefore, "and not landed");
+        assertEq(handler.handlerReverts(), 0, "no other refusal");
+        assertEq(meta.currency(ids[0]).hU, hubBefore, "the hub is untouched");
+    }
+
+    /// @dev A forward desk fill is clipped to the desk's band on nav(): a 30,000 USDC trade with the forward door
+    /// posted fills a few hundred dollars. A band 100 times wider lets the desk take its whole capacity, over 24,000
+    function test_desk_aLargeTradeIsClippedToTheDesksBand() public {
+        handler.setFloor(0, 0);
+        handler.post(1, 1, 0);
+        assertGt(meta.otc(ids[0]).pFwd, 0, "the forward door is posted");
+        uint256 hubBefore = meta.currency(ids[0]).hU;
+        fundUSDC(address(router), 30_000e6);
+
+        router.expansion(ids[0], 30_000e6, address(router));
+
+        uint256 taken = meta.currency(ids[0]).hU - hubBefore;
+        assertGt(taken, 0, "the desk filled part of the trade");
+        assertLt(taken, 2_000e6, "and the band kept it to a small part");
+    }
+
     /// @dev A desk fill may move the vault's price by the desk's bound on nav(), half the depth cap: a movement of the
     /// depth cap breaks the rule on a call that only the desk explains
     function test_mutant_nav_aDeskFillMovesTheVaultPastTheDesksBound() public {
@@ -1323,10 +1448,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_nav();
     }
 
-    /// @dev The opening script posts a reverse door at the lowest price the setter accepts, after a downward print
-    /// lowers the rate the bound reads and an expansion lifts the street price to its high, and the desk fills the contraction that follows. The campaign starts from a
-    /// state that has booked a reverse fill, so a fault in that booking is visible to every invariant from the first
-    /// call
+    /// @dev The opening script runs one reverse cycle: a downward print lowers the rate the bound reads, a contraction
+    /// lifts the street price toward its high, the reverse door is posted at the lowest price the setter accepts, and
+    /// the desk fills the contraction that follows. The campaign starts from a state that has booked a reverse fill,
+    /// so a fault in that booking is visible to every invariant from the first call
     function test_prelude_theDeskFillsAContractionAtItsReverseDoor() public view {
         assertGt(meta.otc(ids[1]).pRev, 0, "the reverse door is posted");
         assertEq(handler.deskReverseFills(), 1, "the desk filled the contraction");
@@ -1530,12 +1655,37 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         assertGt(meta.currency(ids[1]).zF, held, "the ledger parks one token more than the core holds");
         vm.expectRevert(
-            bytes(
-                string.concat(
-                    "the core holds less fiat than it parks: ", vm.toString(held), " < ", vm.toString(held + 1)
-                )
-            )
+            bytes(string.concat("Z_F is not what the core holds: ", vm.toString(held), " != ", vm.toString(held + 1)))
         );
+        this.invariant_locations();
+    }
+
+    /// @dev Fiat the core holds and does not park, as a sweep that took fiat in and booked none of it leaves it
+    function test_mutant_locations_heldFiatTheLedgerDoesNotPark() public {
+        this.invariant_locations();
+
+        DataTypes.Currency memory c = meta.currency(ids[0]);
+        vm.prank(address(router));
+        c.ft.transfer(address(meta), 1);
+
+        vm.expectRevert(
+            bytes(string.concat("Z_F is not what the core holds: ", vm.toString(c.zF + 1), " != ", vm.toString(c.zF)))
+        );
+        this.invariant_locations();
+    }
+
+    /// @dev Fiat sent to a hook is swept into the parked book in full, and the books and the locations hold. A sweep
+    /// that books nothing of it is seen by the sweep's own check
+    function test_sweep_takesTheDonatedFiatIntoTheParkedBook() public {
+        uint256 zF0 = meta.currency(ids[0]).zF;
+        handler.donate(500, 0);
+        assertGt(handler.donated(ids[0]), 0, "fiat reaches the hook");
+
+        handler.sweep(0);
+
+        assertEq(handler.sweepBreaches(), 0, "the sweep booked what it took, and what was sent");
+        assertGt(meta.currency(ids[0]).zF, zF0, "the sweep moved fiat into the parked book");
+        assertEq(handler.donated(ids[0]), 0, "the donation is taken");
         this.invariant_locations();
     }
 
