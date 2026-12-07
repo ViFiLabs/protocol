@@ -475,8 +475,12 @@ The signature then rides in the Curator batch's calldata. That is harmless: only
 
 Record both hook addresses and both salts from the broadcast; the proposal and the Issuer's
 permit script each recompute each hook's CREATE2 address from its salt and refuse a mismatch
-(vifi#245), so the salt is as required as the address. A Curator batch written by hand skips the
-proposal's check, so a hand-built admission repeats it first. The proposal also checks the hooks' code, permission bits and unused
+(vifi#245), so the salt is as required as the address. The same broadcast records both hooks
+with the factory (`ViFiFactory.attestHook`), which recomputes each address the same way and
+admits no hook it has not recorded, so a batch written by hand with other hook addresses reverts at
+`createCurrency`. The proposal refuses hooks the factory has not recorded. If a hook was deployed
+without that step, rerun `deploy-currency-hooks` with the same salts: it reuses the deployed hook
+and records it. The proposal also checks the hooks' code, permission bits and unused
 pool binding, the float, the Issuer's Permit2 approvals and balances for both tokens and its
 permit (signature over these params and `genesis_rate`, both caps, unspent nonce, deadline past the
 Curator delay), fiat code, the gate, and

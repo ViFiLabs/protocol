@@ -623,7 +623,8 @@ sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-permit-dead
 check-permit-deadline:
 	@test -n "$(PERMIT_DEADLINE)" || { echo "error: PERMIT_DEADLINE unset - pass the unix time the Issuer's seed permit expires, later than the Curator's delay"; exit 1; }
 
-# Deploy the two mined hooks once. The proposal takes these addresses on every later run.
+# Deploy the two mined hooks once, and record both with the factory (attestHook), which admits no hook it has
+# not recorded. The proposal takes these addresses on every later run.
 # SSAMM_SALT / VARQ_SALT default to 0 (mine fresh). If a front-run reverted an earlier attempt,
 # rerun with the salts that attempt printed to reuse its deploy instead of mining past it.
 deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
