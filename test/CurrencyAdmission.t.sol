@@ -71,6 +71,21 @@ contract ProposeCurrencyAdmissionHarness is ProposeCurrencyAdmission {
         Context memory c = _context(keeper, path);
         return (c.gate, c.params.rateSource);
     }
+
+    /// @dev The proposal's checks on the two hooks and the chain's state, before it writes anything.
+    function prerequisites(
+        address keeper,
+        string memory path,
+        address ssammHook,
+        address varqHook,
+        uint256 ssammSalt,
+        uint256 varqSalt
+    ) external view {
+        Context memory c = _context(keeper, path);
+        c.params.ssammHook = ssammHook;
+        c.params.varqHook = varqHook;
+        _checkPrerequisites(c, ssammSalt, varqSalt);
+    }
 }
 
 /// @notice Phase 2 as the Curator Safe executes it: after genesis on a Base Sepolia fork, each
@@ -451,6 +466,29 @@ contract CurrencyAdmissionTest is Test {
         Deploy.checkHooksAttested(g.factory, other, h.varq);
         vm.expectRevert(bytes("varq hook not attested: run deploy-currency-hooks"));
         Deploy.checkHooksAttested(g.factory, h.ssamm, otherVarq);
+    }
+
+    /// @dev The proposal refuses a hook the factory has not recorded, named by the step that records it.
+    function test_proposal_refusesHooksTheFactoryHasNotRecorded() public {
+        string memory path = "config/ngn.config.toml";
+        string memory toml = vm.readFile(path);
+        ProposeCurrencyAdmissionHarness proposal = new ProposeCurrencyAdmissionHarness();
+        HookSet memory recorded = _honestHooks(toml);
+        proposal.prerequisites(
+            address(g.keeper), path, recorded.ssamm, recorded.varq, recorded.ssammSalt, recorded.varqSalt
+        );
+
+        // A second pair of first-party hooks, deployed and not recorded.
+        address pm = address(g.metaVifi.poolManager());
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, recorded.a, recorded.tau, 0);
+        address ssamm = address(Deploy.ssammHookViaProxy(recorded.a, recorded.tau, bytes32(ssammSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
+        address varq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+
+        vm.expectRevert(bytes("ssamm hook not attested: run deploy-currency-hooks"));
+        proposal.prerequisites(address(g.keeper), path, ssamm, recorded.varq, ssammSalt, recorded.varqSalt);
+        vm.expectRevert(bytes("varq hook not attested: run deploy-currency-hooks"));
+        proposal.prerequisites(address(g.keeper), path, recorded.ssamm, varq, recorded.ssammSalt, varqSalt);
     }
 
     function test_admission_delayedCuratorSchedulesThenCreatesAtomically() public {
