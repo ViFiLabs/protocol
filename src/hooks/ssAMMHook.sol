@@ -16,6 +16,7 @@ import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
@@ -49,8 +50,8 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// @dev Find this pool by the registered key (DataTypes.Currency.ssammKey), not by its two token
 /// addresses. Anyone can initialize another v4 pool over the same pair with a different hook, and that
 /// pool shares nothing with this one.
-/// @dev Anyone can initialize a mined but unbound hook first, with a key of their choosing. That only
-/// strands the hook: the factory's initialize then reverts, and the currency opens on a freshly mined one.
+/// @dev Only the factory bound to this hook's core can initialize a pool that names it, so nobody else
+/// can bind a mined hook to a key of their choosing.
 /// @dev A swap is refused while the Guardian has paused the protocol or this pool's currency. The hook reads
 /// the two pause deadlines from its core on every swap, so a pause ends on its own at its deadline. The
 /// liquidity doors are gated by VifiKeeper, the contract users call, so the genesis deposit is not paused.
@@ -59,6 +60,8 @@ contract ssAMMHook is BaseCustomCurve {
     using SafeCast for uint256;
 
     error ZeroAmplification();
+    /// @notice A pool naming this hook was initialized by an address other than the core's bound factory
+    error NotFactory();
     error NoLiquidityToAdd();
     error InsufficientShares();
     error UnsupportedDecimals(address token, uint8 tokenDecimals);
@@ -95,6 +98,10 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev USDC 6 dp to WAD; the core's rent accumulator is in WAD dollars per share. Declared here
     /// because the core imports this file, so this file cannot import it back.
     uint256 internal constant USDC_TO_WAD = 1e12;
+
+    /// @dev The core whose bound factory may initialize this hook's pool. Fixed at deployment, so the mined
+    /// address commits to it.
+    address internal immutable i_core;
 
     /// @notice The pool's amplification, fixed at deployment
     uint256 public immutable amplification;
@@ -153,12 +160,15 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev BaseHook first checks that this address encodes getHookPermissions, so ZeroAmplification can
     /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
     /// SSAMM_MIN_COMMITMENT_LOCK and SSAMM_MAX_COMMITMENT_LOCK at registration.
-    constructor(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
+    constructor(IPoolManager _poolManager, address _core, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
         if (_a == 0) revert ZeroAmplification();
+        i_core = _core;
         amplification = _a;
         commitmentLock = _commitmentLock;
     }
 
+    /// @dev Admits only the factory bound to the hook's core, read at the call, so a stranger cannot bind
+    /// the hook before the factory opens the currency's pool.
     /// @dev Binds the pool, which the base allows once, and freezes both legs' decimal scales. Both scales
     /// are read before anything is written, so code running inside either token's decimals() sees an
     /// unbound hook, never a half-configured one. Frozen because a leg whose decimals() changed would
@@ -168,6 +178,7 @@ contract ssAMMHook is BaseCustomCurve {
         override
         returns (bytes4)
     {
+        if (sender != IBindings(i_core).factory()) revert NotFactory();
         uint256 scale0 = wadScale(key.currency0);
         uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
@@ -246,12 +257,14 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Binds this hook to its core and currency. Called once, by the factory, inside createCurrency
     /// @dev Only the address that initialized the pool may bind, and only once. The check uses the
     /// recorded initializer, not core_, which the caller supplies. There is no re-binding: a re-pointed
-    /// hook could send its rent accounting to a core that knows nothing of its shares
+    /// hook could send its rent accounting to a core that knows nothing of its shares. A zero core_ is
+    /// refused, since the hook would read as unbound and could be bound again
     /// @param core_ The MetaVifi this pool's currency lives in
     /// @param id The currency id, keccak256(bytes(currencyName))
     function bindCurrency(address core_, bytes32 id) external {
         if (core != address(0)) revert AlreadyBound();
         if (msg.sender != initializer) revert NotInitializer();
+        if (core_ == address(0)) revert Errors.ssAMM__ZeroCore();
         core = core_;
         currencyId = id;
     }

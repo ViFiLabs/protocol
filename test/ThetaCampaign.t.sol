@@ -119,7 +119,7 @@ contract ThetaHandler is Test {
         (uint256 r0, uint256 r1) = hook.reserves();
         uint256 inReserve = rwaIn ? (ftIs0 ? r1 : r0) : (ftIs0 ? r0 : r1);
         uint256 amountIn = inReserve * bound(seed >> 8, 1, MAX_SWAP_BPS) / 10_000;
-        if (amountIn != 0) {
+        if (amountIn != 0 && _inCurveDomain(rwaIn, false, amountIn)) {
             DataTypes.Currency memory c = meta.currency(id);
             if (rwaIn) deal(c.rwaFiat, address(swapper), amountIn, true);
             else deal(address(c.ft), address(swapper), amountIn);

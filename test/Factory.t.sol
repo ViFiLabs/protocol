@@ -6,6 +6,8 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
+import {IRegistry} from "src/interfaces/core/IRegistry.sol";
+import {Vm} from "@forge-std/Vm.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
@@ -1075,23 +1077,14 @@ contract FactoryTest is ForkFixture {
     /// reach the caller rather than being swallowed. v4 re-throws a reverting hook inside
     /// `WrappedError`, so the inner selector is named: an unrelated failure inside the
     /// PoolManager would satisfy a bare expectation just as well.
-    /// @dev The rival pool is initialised by THIS test, not by the factory, which is the real
-    /// shape of the griefing move the hook's header describes: `PoolManager.initialize` is
-    /// permissionless, so anyone may take a mined-but-unbound hook first. It costs the
-    /// deployer one mined address and never opens a currency on a hook someone else controls.
+    /// @dev The hook is taken the only way it can be: the factory opened an earlier currency on it.
     function test_createCurrency_refusesAHookAlreadyBoundToAnotherPool() public {
         ssAMMHook taken = _deployHookFor(SSAMM_A);
-        // cNGN < USDC by address, so this is a properly sorted key, and both legs are 6 dp so
-        // the hook's own `beforeInitialize` accepts them. Neither is this currency's.
-        PoolKey memory rival = PoolKey({
-            currency0: V4Currency.wrap(Addresses.CNGN),
-            currency1: V4Currency.wrap(Addresses.USDC),
-            fee: SSAMM_POOL_FEE,
-            tickSpacing: SSAMM_TICK_SPACING,
-            hooks: IHooks(address(taken))
-        });
-        IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_TO_1);
         _gateFor("TKN");
+        _createOnHook("TKN", address(taken));
+        _gateFor("TK2");
+        // The builder below names a VARQ hook after the expectation, so it is deployed now.
+        _stashVARQHook();
 
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -1102,7 +1095,39 @@ contract FactoryTest is ForkFixture {
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );
-        _createOnHook("TKN", address(taken));
+        _createOnHook("TK2", address(taken));
+    }
+
+    /// @dev A stranger cannot open a pool on a mined hook, so they cannot block the currency that
+    /// hook was mined for: their initialize reverts, and the factory then opens the pool on it.
+    function test_createCurrency_opensOnAHookAStrangerTriedToInitialize() public {
+        ssAMMHook mined = _deployHookFor(SSAMM_A);
+        // cNGN < USDC by address, so this is a properly sorted key, and both legs are 6 dp.
+        PoolKey memory rival = PoolKey({
+            currency0: V4Currency.wrap(Addresses.CNGN),
+            currency1: V4Currency.wrap(Addresses.USDC),
+            fee: SSAMM_POOL_FEE,
+            tickSpacing: SSAMM_TICK_SPACING,
+            hooks: IHooks(address(mined))
+        });
+        address stranger = makeAddr("stranger");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(mined),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(ssAMMHook.NotFactory.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        vm.prank(stranger);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_TO_1);
+        assertEq(address(mined.poolKey().hooks), address(0), "the stranger bound nothing");
+
+        _gateFor("TKN");
+        bytes32 id = _createOnHook("TKN", address(mined));
+        assertEq(address(meta.currency(id).ssammKey.hooks), address(mined), "the currency opened on the mined hook");
     }
 
     /// @dev The registry's own bookkeeping: the id is enumerable (what `navL()` walks) and the
@@ -1203,6 +1228,35 @@ contract FactoryTest is ForkFixture {
         assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 360_000e6, ceiling));
         _create(400_000e6, PREMIUM, BUFFER, h);
+    }
+
+    /// @dev The registration publishes the id, both tokens, the theta floor and the float the genesis drew. The draw
+    /// is rebuilt from the genesis maths and not read off the core, so an event that agreed with a wrong ledger would
+    /// not pass
+    function test_registerCurrency_emitsTheRegistration() public {
+        vm.recordLogs();
+        bytes32 id = _createNgn();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        DataTypes.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, c.genesisOr, PREMIUM, BUFFER);
+        uint256 drawn = g.xR / 1e12 + g.cU / 1e12 - GenesisMath.issuerUsdc(PROVISION);
+
+        uint256 found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != IRegistry.CurrencyRegistered.selector) {
+                continue;
+            }
+            found++;
+            assertEq(logs[i].topics[1], id, "the id");
+            assertEq(address(uint160(uint256(logs[i].topics[2]))), address(c.ft), "the fiat token");
+            assertEq(address(uint160(uint256(logs[i].topics[3]))), address(c.rt), "the redemption token");
+            (uint256 thetaMin, uint256 emittedDrawn) = abi.decode(logs[i].data, (uint256, uint256));
+            assertEq(thetaMin, THETA_MIN, "the theta floor");
+            assertEq(emittedDrawn, drawn, "the float the genesis drew");
+        }
+        assertEq(found, 1, "one registration, one event");
+        assertGt(drawn, 0, "not vacuous: the genesis drew float");
     }
 
     /// @dev THE ONLY-FACTORY GATE: only the
