@@ -9,7 +9,9 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {SusdsAdapter, SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
+import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
@@ -165,6 +167,14 @@ library Deploy {
     /// many share units for it.
     uint256 internal constant AYC_PAR_PROBE = 1e6;
 
+    /// @dev The two figures `SusdsAdapter` builds its minimum out of: the bps denominator, and the sUSDS wei that
+    /// one raw USDC unit buys at par (6 dp USDC against 18 dp sUSDS).
+    uint256 internal constant SUSDS_BPS = 10_000;
+    uint256 internal constant SUSDS_WEI_PER_USDC_UNIT = 1e12;
+
+    /// @dev The allowance an sUSDS adapter's PSM3 approvals stay above however much it has spent: half the maximum.
+    uint256 internal constant SUSDS_ALLOWANCE_FLOOR = type(uint256).max / 2;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -193,10 +203,32 @@ library Deploy {
         require(maxGainBps <= 10_000, "max_gain_bps");
     }
 
-    /// @dev Maximum price age in seconds, fixed at listing inside the compiled 1 to 30 day range.
-    function resolveMaxAge(string memory toml) internal pure returns (uint256 maxAge) {
-        maxAge = _tolerantUint(toml, ".ayc.max_age");
+    /// @dev Maximum price age in seconds, fixed at listing inside the compiled 1 to 30 day range. A venue's own
+    /// listing row (`resolveListingValue`) wins over `[ayc].max_age`.
+    function resolveMaxAge(string memory toml, uint256 chainId, address venue) internal view returns (uint256 maxAge) {
+        maxAge = resolveListingValue(toml, chainId, venue, "max_age");
         require(maxAge >= AYC_MAX_AGE_MIN && maxAge <= AYC_MAX_AGE_MAX, "max_age");
+    }
+
+    /// @dev The freeze window in seconds, fixed at listing. A venue's own listing row wins over
+    /// `[ayc].freeze_window`. The core refuses a value outside its range at listing, by name, so the range is
+    /// not guarded here.
+    function resolveFreezeWindow(string memory toml, uint256 chainId, address venue) internal view returns (uint256) {
+        return resolveListingValue(toml, chainId, venue, "freeze_window");
+    }
+
+    /// @dev One listing value for `venue`: the key `name` of its row `[ayc.listing.<chainId>.<venue>]` (the venue
+    /// address in lowercase hex, the contract the adapter wraps) when the row has it, else the same key of the
+    /// shared `[ayc]` table. A venue whose price can go stale without a loss, such as sUSDS, lists with its own
+    /// age and freeze window instead of the lending venue's. Only `max_age` and `freeze_window` are read this way.
+    function resolveListingValue(string memory toml, uint256 chainId, address venue, string memory name)
+        internal
+        view
+        returns (uint256)
+    {
+        string memory key = _venueKey(".ayc.listing.", chainId, venue, name);
+        if (StdConstants.VM.keyExistsToml(toml, key)) return _tolerantUint(toml, key);
+        return _tolerantUint(toml, string.concat(".ayc.", name));
     }
 
     /// @dev The read gas cap the core forwards to each read of `venue`, gas, from that venue's row
@@ -209,7 +241,7 @@ library Deploy {
         view
         returns (uint256 readGas)
     {
-        string memory key = _gasKey(chainId, venue, "read_gas");
+        string memory key = _venueKey(".ayc.gas.", chainId, venue, "read_gas");
         require(StdConstants.VM.keyExistsToml(toml, key), "read_gas: no row for this venue");
         readGas = _tolerantUint(toml, key);
         require(readGas >= AYC_READ_GAS_MIN && readGas <= AYC_READ_GAS_MAX, "read_gas");
@@ -223,15 +255,19 @@ library Deploy {
         view
         returns (uint256 writeGas)
     {
-        string memory key = _gasKey(chainId, venue, "write_gas");
+        string memory key = _venueKey(".ayc.gas.", chainId, venue, "write_gas");
         require(StdConstants.VM.keyExistsToml(toml, key), "write_gas: no row for this venue");
         writeGas = _tolerantUint(toml, key);
         require(writeGas >= AYC_WRITE_GAS_MIN && writeGas <= AYC_WRITE_GAS_MAX, "write_gas");
     }
 
-    function _gasKey(uint256 chainId, address venue, string memory name) private pure returns (string memory) {
+    function _venueKey(string memory table, uint256 chainId, address venue, string memory name)
+        private
+        pure
+        returns (string memory)
+    {
         return string.concat(
-            ".ayc.gas.",
+            table,
             StdConstants.VM.toString(chainId),
             ".",
             StdConstants.VM.toLowercase(StdConstants.VM.toString(venue)),
@@ -243,7 +279,8 @@ library Deploy {
     /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
     /// freeze window is seconds. The core refuses a window below `MIN_FREEZE_WINDOW` (`AYC__FreezeWindowBelowFloor`) or above `pause_max`
     /// (`AYC__FreezeWindowOutOfRange`) at listing, by name, so it is not guarded here.
-    /// The gas caps are the venue's own row, see `resolveReadGas`.
+    /// The maximum age and the freeze window are the venue's own listing row when it has one, see
+    /// `resolveListingValue`. The gas caps are the venue's own row, see `resolveReadGas`.
     function resolveAdmissionParams(string memory toml, uint256 chainId, address venue)
         internal
         view
@@ -252,8 +289,8 @@ library Deploy {
         return DataTypes.AdmissionParams(
             _tolerantUint(toml, ".ayc.exposure_cap"),
             resolveMaxGainBps(toml),
-            resolveMaxAge(toml),
-            _tolerantUint(toml, ".ayc.freeze_window"),
+            resolveMaxAge(toml, chainId, venue),
+            resolveFreezeWindow(toml, chainId, venue),
             resolveReadGas(toml, chainId, venue),
             resolveWriteGas(toml, chainId, venue)
         );
@@ -264,14 +301,16 @@ library Deploy {
     /// reason: a ViFi risk decision an operator retunes per deployment, with the immutable
     /// outer range left in Solidity as `SUSDS_MAX_PREMIUM_BPS` — canon's "inside the
     /// deploy-time ranges" split (`core-maths.md:427`, the G-48 pattern).
-    /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. Zero
-    /// is what a missing or misspelled key parses to, and `SusdsAdapter`'s constructor accepts
-    /// it happily — the floor then sits at par, which no honest rate can clear, so every
-    /// deploy into the venue refuses and the failure surfaces on the first `deployIdle` rather
-    /// than at the deploy that caused it. The upper end DOES revert in the constructor
+    /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. A zero
+    /// bound is accepted by `SusdsAdapter`'s constructor — the floor then sits at par, which no
+    /// honest rate can clear, so every deploy into the venue refuses and the failure would
+    /// surface on the first `deployIdle` rather than at the deploy that caused it. A missing key is
+    /// refused by the same label as a zero one. The upper end DOES revert in the constructor
     /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
-    /// one place and names the key in the failure.
-    function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
+    /// one place and names the key in the failure. `susdsAdapter` also refuses a bound the live
+    /// rate has already passed.
+    function resolveSusdsMaxPremiumBps(string memory toml) internal view returns (uint256 bps) {
+        require(StdConstants.VM.keyExistsToml(toml, ".ayc.susds_max_premium_bps"), "susds_max_premium_bps");
         bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }
@@ -1140,12 +1179,86 @@ library Deploy {
         return new ERC4626Adapter(address(meta), address(meta.usdc()), venue);
     }
 
+    /// @notice The yielding-collateral venue that holds sUSDS and trades it for USDC through Sky's PSM3. Base mainnet
+    /// only: Sky has no Base Sepolia deployment, and the adapter's addresses are compile-time constants.
+    /// @dev `maxPremiumBps` comes from `[ayc].susds_max_premium_bps`. The adapter refuses every deposit once the
+    /// live rate prices sUSDS above that bound, so a bound the rate has already passed is refused here, at the
+    /// deploy, and not at the first `deployIdle`. The check mirrors the adapter's own minimum out for one USDC.
+    /// The adapter gives PSM3 an unlimited approval of both tokens, and PSM3 is a compile-time constant, so there
+    /// is no venue to approve: the listing is the Curator's own door (`listAdapterCall`).
+    function susdsAdapter(MetaVifi meta, string memory toml, uint256 chainId) internal returns (SusdsAdapter) {
+        require(chainId == Addresses.BASE, "susds: Base mainnet only");
+        require(address(meta.usdc()) == Addresses.USDC, "susds: core usdc");
+        uint256 maxPremiumBps = resolveSusdsMaxPremiumBps(toml);
+        uint256 atPar = AYC_PAR_PROBE * SUSDS_WEI_PER_USDC_UNIT;
+        uint256 minOut = (atPar * SUSDS_BPS) / (SUSDS_BPS + maxPremiumBps);
+        require(
+            IPSM3(Addresses.PSM3).previewSwapExactIn(Addresses.USDC, Addresses.SUSDS, AYC_PAR_PROBE) >= minOut,
+            "susds_max_premium_bps: below the live premium"
+        );
+        return new SusdsAdapter(address(meta), maxPremiumBps);
+    }
+
+    /// @notice The venue behind a deployed AYC adapter: the key of its gas and listing rows. An ERC-4626 adapter
+    /// answers with its vault, which must be the chain's default or an approved venue (`resolveAycVenue`). An
+    /// adapter with no vault must be a `SusdsAdapter`, whose venue is sUSDS.
+    /// @dev A `SusdsAdapter` is told by what it custodies: it gives PSM3 an unlimited approval of USDC and of sUSDS.
+    /// USDC lowers even a maximum allowance as it is spent, so the test is that more than half of the maximum is
+    /// left. The core checks the adapter's core, asset and synchrony at listing. An adapter that has neither shape
+    /// is refused.
+    function listedVenue(string memory toml, uint256 chainId, address adapter) internal view returns (address) {
+        (bool ok, bytes memory ret) = adapter.staticcall(abi.encodeWithSignature("vault()"));
+        if (ok && ret.length == 32) return resolveAycVenue(toml, chainId, abi.decode(ret, (address)));
+        require(chainId == Addresses.BASE, "adapter: no vault and not sUSDS on this chain");
+        require(
+            IERC20(Addresses.USDC).allowance(adapter, Addresses.PSM3) > SUSDS_ALLOWANCE_FLOOR
+                && IERC20(Addresses.SUSDS).allowance(adapter, Addresses.PSM3) > SUSDS_ALLOWANCE_FLOOR,
+            "adapter: no vault and not an sUSDS adapter"
+        );
+        return Addresses.SUSDS;
+    }
+
+    /// @notice The admission parameters the Curator lists the deployed `adapter` with: the venue's config values,
+    /// with the exposure cap held to what the core will accept now.
+    /// @dev The first listing in the core's life skips the ramp and takes the configured cap as it is. Every later
+    /// listing is refused above `[ayc.ramp].initial_bps` of the core's AUM, where AUM is idle USDC plus the priced
+    /// AYC total, rounded down as the core rounds it. So from the second listing on, the cap is the smaller of the
+    /// configured cap and that bound, read from the core at this block. It is not a value anyone sets, and the core
+    /// re-checks it when the batch runs: a delayed Curator's execute batch lands later, and refuses if AUM fell.
+    /// sUSDS is listed second: its proposal is refused while no venue is listed, because the first listing would take
+    /// the ramp exemption at the full cap and put sUSDS first in the payment order. A deployed sUSDS adapter whose
+    /// premium bound differs from `[ayc].susds_max_premium_bps` is refused, since the listing would accept it.
+    function listingParams(MetaVifi meta, string memory toml, uint256 chainId, address adapter)
+        internal
+        view
+        returns (DataTypes.AdmissionParams memory params)
+    {
+        address venue = listedVenue(toml, chainId, adapter);
+        params = resolveAdmissionParams(toml, chainId, venue);
+        uint256 listed = meta.adapterCount();
+        if (venue == Addresses.SUSDS) {
+            require(listed != 0, "sUSDS lists second: list Morpho Prime first");
+            require(
+                SusdsAdapter(adapter).maxPremiumBps() == resolveSusdsMaxPremiumBps(toml),
+                "adapter: premium bound differs from config"
+            );
+        }
+        if (listed != 0) params.exposureCap = Math.min(params.exposureCap, rampCap(meta, toml));
+    }
+
+    /// @notice The largest exposure cap the core admits for a listing after the first, USDC 6 dp: `initial_bps` of
+    /// the core's AUM, rounded down. The same two reads and the same rounding as the core's own check.
+    function rampCap(MetaVifi meta, string memory toml) internal view returns (uint256) {
+        (uint256 aycTotal,,) = meta.aycStatus();
+        return Math.mulDiv(meta.usdc().balanceOf(address(meta)) + aycTotal, resolveRamp(toml).initialBps, 10_000);
+    }
+
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
     /// @dev No re-point: `maxGainBps`, `maxAge` and `freezeWindow` are fixed at listing, and a venue
     /// leaves only through `delistAdapterCall`. `exposureCap` moves only through `stepAdapterCap`,
     /// inside the ramp. The first listing in the core's life skips the ramp's initial bound, so give
     /// it its intended cap.
-    function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
+    function listAdapterCall(MetaVifi meta, BaseAYCAdapter a, DataTypes.AdmissionParams memory params)
         internal
         pure
         returns (SafeBatch.Call[] memory calls)

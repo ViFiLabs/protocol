@@ -149,6 +149,7 @@ COVERAGE_MIN ?= 95
 .PHONY: propose-rebind-proof-request bind-proof-request propose-retune-oracle-guard
 .PHONY: approve-issuer approve-issuer-simulate sign-issuer-permit check-permit-deadline
 .PHONY: deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter
+.PHONY: deploy-susds-adapter deploy-susds-adapter-simulate
 .PHONY: propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
@@ -164,6 +165,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	propose-currency-admission propose-rebind-proof-request propose-retune-oracle-guard \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
+	deploy-susds-adapter deploy-susds-adapter-simulate \
 	propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
@@ -463,7 +465,7 @@ check-governance: check-inputs
 
 # An AYC adapter is deployed per venue and is not in the genesis record, so its code is the proof.
 check-adapter: check-inputs
-	@test "$(ADAPTER)" != "0x0000000000000000000000000000000000000000" || { echo "error: ADAPTER unset - pass ADAPTER=<ERC4626Adapter address> (deploy-ayc-adapter printed it)"; exit 1; }
+	@test "$(ADAPTER)" != "0x0000000000000000000000000000000000000000" || { echo "error: ADAPTER unset - pass ADAPTER=<adapter address> (deploy-ayc-adapter or deploy-susds-adapter printed it)"; exit 1; }
 	@$(VERIFY) --adapter "$(ADAPTER)"
 
 # The keeper is what the Curator's admission batch calls (`createCurrency`) and what the Issuer's
@@ -515,9 +517,27 @@ deploy-ayc-adapter: check-release check-password check-sender check-rpc check-co
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Checks the deployed ADAPTER and writes the Curator's listing batch: one immediate batch, or
-# a schedule and an execute batch for a delayed Curator. Admission reads exposure_cap (USDC6)
-# and max_gain_bps from [ayc] in config.toml. The proposal sends no transaction.
+# The sUSDS venue, the second AYC venue after Morpho Prime: a SusdsAdapter over Sky's PSM3, Base mainnet
+# only (CHAIN_ID=8453). It takes no VENUE: PSM3 and sUSDS are compile-time constants. The premium bound
+# is [ayc].susds_max_premium_bps in config.toml. Any key deploys, like deploy-ayc-adapter. List it with
+# propose-list-adapter once Morpho Prime is listed.
+deploy-susds-adapter-simulate: check-password check-sender check-rpc check-core
+	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeploySusdsAdapter.s.sol:DeploySusdsAdapter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-susds-adapter: check-release check-password check-sender check-rpc check-core
+	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeploySusdsAdapter.s.sol:DeploySusdsAdapter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Checks the deployed ADAPTER (an ERC4626Adapter or a SusdsAdapter) and writes the Curator's listing batch: one
+# immediate batch, or a schedule and an execute batch for a delayed Curator. Admission reads exposure_cap (USDC6)
+# and max_gain_bps from [ayc] in config.toml, and max_age and freeze_window from the venue's own
+# [ayc.listing.<chainId>.<venue>] row when it has one, else from [ayc]. The proposal sends no transaction.
 propose-list-adapter: check-rpc check-core check-adapter
 	@$(FORGE) script script/propose/ProposeListAdapter.s.sol:ProposeListAdapter \
 		--sig "run(address,address)" $(CORE) $(ADAPTER) \
