@@ -37,8 +37,8 @@ contract RetireHandler is Test {
     ERC4626Adapter[2] internal adapters;
     FaultyAYCAdapter internal silent;
 
-    // The sum of the falls the Curator wrote down on the silent venue. What the venue still owes, in the registry or
-    // after it left, never exceeds it.
+    // The sum of the falls the Curator wrote down on the silent venue, which bounds what the venue can pay back into
+    // the books.
     uint256 public writtenDownTotal;
     bool public silentRetired;
     uint256 public writeDowns;
@@ -54,9 +54,6 @@ contract RetireHandler is Test {
     uint256 public giftedTotal;
     uint256 public paidOutTotal;
     uint256 public payouts;
-    // The part of the silent venue's written-down amount that a mark, a payout or the recovery has booked back or
-    // claimed into the pending gain.
-    uint256 public owedSpent;
 
     constructor(
         MockUSDC _usdc,
@@ -102,14 +99,8 @@ contract RetireHandler is Test {
         _mark();
     }
 
-    /// @dev A mark lowers what the silent venue owes by no more than it booked, and the handler counts what fell
     function _mark() internal returns (uint256 y) {
-        address venue = address(silent);
-        uint256 owedBefore = core.writtenDownOf(venue);
         y = core.mark();
-        uint256 spent = owedBefore - core.writtenDownOf(venue);
-        assertLe(spent, y, "a mark lowers the amount by no more than it booked");
-        owedSpent += spent;
     }
 
     function close(uint256 seed) external {
@@ -209,8 +200,8 @@ contract RetireHandler is Test {
     }
 
     /// @dev Each call is predicted from the venue's state and either succeeds as predicted or reverts with the
-    /// predicted error. A success lowers the watermark to w, adds the fall to the written-down amount and never
-    /// leaves more unbooked loss than before
+    /// predicted error. A success lowers the watermark to w and never leaves more unbooked
+    /// loss than before
     function writeDownSilent(uint256 wSeed) external {
         address venue = address(silent);
         if (!core.listedOf(venue)) return;
@@ -241,18 +232,15 @@ contract RetireHandler is Test {
         // The float must cover the fall, as for a wipe, or the harness reports a shortfall.
         if (watermark - w + core.residual() + FLOAT_MARGIN > core.aU()) return;
         uint256 residualBefore = core.residual();
-        uint256 owedBefore = core.writtenDownOf(venue);
         core.writeDown(venue, w);
         assertEq(core.markedOf(venue), w, "the watermark is w");
-        assertEq(core.writtenDownOf(venue), owedBefore + (watermark - w), "the fall is recorded");
         assertLe(core.residual(), residualBefore, "no unbooked loss is left behind");
         writtenDownTotal += watermark - w;
         writeDowns++;
     }
 
     /// @dev A payout that the venues alone fund, drawn on the silent venue after it answers again. A write-down has
-    /// lowered its watermark, so the pull pays above it: the value above is carried into the pending gain, and what
-    /// the venue still owes falls by it, as a mark's booking lowers it
+    /// lowered its watermark, so the pull pays above it and the value above is carried into the pending gain
     function payOut(uint256 seed) external {
         address venue = address(silent);
         if (!core.listedOf(venue)) return;
@@ -260,15 +248,11 @@ contract RetireHandler is Test {
         uint256 amount = bound(seed, 0, silent.valuationInUSDC());
         if (amount == 0 || amount > core.escrow()) return;
         uint256 watermark = core.markedOf(venue);
-        uint256 owedBefore = core.writtenDownOf(venue);
         uint256 pendingBefore = core.pendingGain();
         core.payFromVenues(amount);
         uint256 carried = amount > watermark ? amount - watermark : 0;
         assertEq(core.pendingGain() - pendingBefore, carried, "the pull above the watermark is carried");
         assertEq(core.markedOf(venue), watermark > amount ? watermark - amount : 0, "the watermark falls by the pull");
-        uint256 spent = Math.min(owedBefore, carried);
-        assertEq(core.writtenDownOf(venue), owedBefore - spent, "and so does what the venue owes");
-        owedSpent += spent;
         paidOutTotal += amount;
         payouts++;
     }
@@ -285,12 +269,9 @@ contract RetireHandler is Test {
         } else if (watermark != 0) {
             vm.expectRevert(abi.encodeWithSelector(WATERMARK_NOT_ZERO, venue, watermark));
         } else {
-            uint256 owed = core.writtenDownOf(venue);
             core.forceDelist(venue);
             assertFalse(core.listedOf(venue), "the row left");
             assertTrue(core.retiredOf(venue), "and the address is retired");
-            assertEq(core.writtenOffOf(venue), owed, "with the amount it owed");
-            assertEq(core.writtenDownOf(venue), 0);
             silentRetired = true;
             forceDelistings++;
             return;
@@ -307,29 +288,28 @@ contract RetireHandler is Test {
         relistRefusals++;
     }
 
-    /// @dev The removed venue's adapter loses part of what it holds before a recovery, so a recovery can claim less
-    /// than is owed
+    /// @dev The removed venue's adapter loses part of what it holds before a recovery, so a recovery returns less
     function loseSilent(uint256 seed) external {
         if (!silentRetired) return;
         silent.lose(bound(seed, 0, usdc.balanceOf(address(silent))));
     }
 
-    /// @dev A recovery claims at most what the adapter paid and at most what was owed, credits nothing and adds the
-    /// claim to the pending gain for the next mark. The owed amount falls by the whole claim
+    /// @dev A recovery moves the adapter's USDC into the core as idle slack and changes no claim: the float, the
+    /// escrow and the pending gain stay as they were
     function recoverSilent(uint256 giftSeed) external {
         if (!silentRetired) return;
         address venue = address(silent);
         silent.setUnreadable(false);
         usdc.mint(venue, bound(giftSeed, 0, MAX_GIFT));
-        uint256 owed = core.writtenOffOf(venue);
+        uint256 floatBefore = core.aU();
         uint256 pendingBefore = core.pendingGain();
         uint256 escrowBefore = core.escrow();
-        (uint256 redeemed, uint256 claimed) = core.recover(venue);
-        assertEq(claimed, Math.min(redeemed, owed), "no more than the adapter paid and no more than was owed");
-        assertEq(core.writtenOffOf(venue), owed - claimed, "the owed amount fell by the whole claim");
-        assertEq(core.pendingGain() - pendingBefore, claimed, "the claim is carried to the next mark");
+        uint256 idleBefore = core.idle();
+        uint256 redeemed = core.recover(venue);
+        assertEq(core.idle() - idleBefore, redeemed, "what the adapter paid is idle in the core");
+        assertEq(core.aU(), floatBefore, "the recovery moves no float");
+        assertEq(core.pendingGain(), pendingBefore, "the recovery adds nothing to the pending gain");
         assertEq(core.escrow(), escrowBefore, "the recovery credits no currency");
-        owedSpent += claimed;
         recoveries++;
     }
 }
@@ -382,22 +362,8 @@ contract AYCRetireInvariantTest is Test {
         assertEq(core.venueCount(), listed, "the registry holds the listed venues");
     }
 
-    /// @dev What the silent venue owes, in the registry or after it left, is at most what the Curator wrote down
-    function invariant_theOwedAmountNeverExceedsWhatWasWrittenDown() public view {
-        uint256 owed = core.writtenDownOf(address(silent)) + core.writtenOffOf(address(silent));
-        assertLe(owed, handler.writtenDownTotal(), "the venue owes more than was written down");
-    }
-
-    /// @dev What the silent venue owes plus what was booked back against it is what was written down: every unit that
-    /// left the owed amount was booked or carried by a mark, a payout or the recovery, and none by anything else
-    function invariant_theOwedAmountPlusTheBookBackIsWhatWasWrittenDown() public view {
-        uint256 owed = core.writtenDownOf(address(silent)) + core.writtenOffOf(address(silent));
-        assertEq(owed + handler.owedSpent(), handler.writtenDownTotal(), "the book-back and the owed amount add up");
-    }
-
-    /// @dev The escrow gains what the venues gift, and what the silent venue pays back of what was written down:
-    /// nothing else books, so a venue's book-back over its life is at most its write-down. The recovery's own
-    /// donations are not a source, so a donation above the owed amount cannot book
+    /// @dev The escrow gains what the venues gift, and what the silent venue pays out of what was written down through
+    /// a pull above its lowered watermark: nothing else books. A recovery is not a source, since its USDC is slack
     function invariant_theEscrowGainIsBoundedByGiftsAndWriteDowns() public view {
         uint256 gained = core.escrow() + handler.paidOutTotal() - handler.escrowStart();
         assertLe(
@@ -413,10 +379,9 @@ contract AYCRetireInvariantTest is Test {
         assertLe(core.residual(), GAIN_ROUNDING, "booked claims exceed their backing");
     }
 
-    /// @dev A removed venue is outside the registry, and a venue still listed owes nothing as written off
+    /// @dev A removed venue is outside the registry
     function invariant_aRemovedSilentVenueIsNeverListed() public view {
         if (handler.silentRetired()) assertFalse(core.listedOf(address(silent)), "a removed venue is listed");
-        else assertEq(core.writtenOffOf(address(silent)), 0, "a listed venue has a written-off amount");
     }
 
     /// @dev The handler writes the silent venue down, removes it, is refused a relisting and recovers it in a fixed
@@ -436,56 +401,48 @@ contract AYCRetireInvariantTest is Test {
         assertEq(handler.relistRefusals(), 1);
         handler.recoverSilent(0);
         assertEq(handler.recoveries(), 1);
-        assertLe(
-            core.writtenOffOf(address(silent)),
-            core.roundingReserve(),
-            "the written-off amount is spent but for the reserve"
-        );
+        assertEq(core.pendingGain(), 0, "the recovery carried nothing");
         assertEq(core.venueCount(), 2, "the other two venues are untouched");
     }
 
-    /// @dev The removed venue's adapter pays part of what is owed, and a second recovery claims only the rest
-    function test_handler_recoversPartOfWhatWasOwedAndThenTheRest() public {
+    /// @dev The removed venue's adapter pays part of what it held, and a second recovery brings only what arrived since
+    function test_handler_recoversWhatTheAdapterHoldsAsSlackTwice() public {
         handler.silentDeposit(3e6);
         handler.silentToggle(0); // silent
         handler.markNow(); // stamps the silence
         handler.advance(type(uint256).max); // eight days
         handler.writeDownSilent(0); // to zero
         handler.forceDelistSilent();
-        assertEq(core.writtenOffOf(address(silent)), 3e6);
+        uint256 idleBefore = core.idle();
         handler.loseSilent(1e6);
         handler.recoverSilent(0);
-        assertEq(core.writtenOffOf(address(silent)), 1e6, "a partial claim leaves the rest owed");
-        assertEq(core.pendingGain(), 2e6, "and the claim is pending");
+        assertEq(core.idle() - idleBefore, 2e6, "the adapter paid what it still held");
+        assertEq(core.pendingGain(), 0, "and the recovery carried nothing");
         usdc.mint(address(silent), 1e6);
         handler.recoverSilent(0);
         assertEq(handler.recoveries(), 2);
-        assertEq(core.writtenOffOf(address(silent)), 0, "the second recovery claims the rest");
-        assertEq(core.pendingGain(), 3e6);
-        assertEq(handler.owedSpent(), handler.writtenDownTotal(), "the whole write-down was claimed");
+        assertEq(core.idle() - idleBefore, 3e6, "the second recovery brings what arrived since");
+        assertEq(core.pendingGain(), 0);
     }
 
     /// @dev The silent venue is written down, answers again and pays out above its lowered watermark: the pull is
-    /// carried and what the venue owes falls by it, so the removal stores only the rest, and the recovery claims that
+    /// carried into the pending gain, and the recovery of the rest leaves the pending gain as it was
     function test_handler_paysOutOfAWrittenDownVenueThatAnswersAgain() public {
         handler.silentDeposit(3e6);
         handler.silentToggle(0); // silent
         handler.markNow(); // stamps the silence
         handler.advance(type(uint256).max); // eight days
         handler.writeDownSilent(0); // to zero
-        assertEq(core.writtenDownOf(address(silent)), 3e6);
         handler.silentToggle(1); // answers again, with the stamp still set
         handler.payOut(1e6);
         assertEq(handler.payouts(), 1);
         assertEq(core.markedOf(address(silent)), 0);
-        assertEq(core.writtenDownOf(address(silent)), 2e6, "the pull lowered what the venue owes");
+        assertEq(core.pendingGain(), 1e6, "the pull is carried");
         handler.forceDelistSilent();
         assertEq(handler.forceDelistings(), 1);
-        assertEq(core.writtenOffOf(address(silent)), 2e6, "the removal stores what is still owed");
         handler.recoverSilent(1);
         assertEq(handler.recoveries(), 1);
-        assertEq(core.writtenOffOf(address(silent)), 0, "the recovery claimed the rest");
-        assertEq(handler.owedSpent(), handler.writtenDownTotal(), "the whole write-down was booked back or carried");
+        assertEq(core.pendingGain(), 1e6, "the recovery leaves the pending gain as it was");
     }
 
     /// @dev The handler walks its paths in a fixed order, so the campaign does not rely on a seed to reach a retirement
