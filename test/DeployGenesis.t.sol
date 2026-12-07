@@ -186,8 +186,9 @@ contract DeployGenesisTest is Test {
     }
 
     /// @dev A Curator delay is canon's production posture (D72). Genesis calls no Curator door
-    /// itself (AYC listing moved out), so a configured delay no longer has to pass
-    /// a same-broadcast call; the configured Curator must still end up holding it.
+    /// itself (AYC listing moved out), so a delay passed in the genesis parameters no longer has to
+    /// pass a same-broadcast call; the Curator must still end up holding it. The deploy script passes
+    /// zero, so this covers the parameter only.
     function test_genesis_carriesAConfiguredCuratorDelay() public {
         Deploy.GenesisParams memory p = _params();
         p.delays = VifiGovernance.Delays({curator: 2 days, grant: 2 days});
@@ -197,8 +198,8 @@ contract DeployGenesisTest is Test {
         vm.stopPrank();
 
         (bool isCurator, uint32 executionDelay) = delayed.governance.hasRole(delayed.governance.CURATOR_ROLE(), curator);
-        assertTrue(isCurator, "configured curator seated");
-        assertEq(executionDelay, 2 days, "and carries the configured delay");
+        assertTrue(isCurator, "curator seated");
+        assertEq(executionDelay, 2 days, "and carries the delay passed in the genesis parameters");
     }
 
     function test_genesis_refusesDeployKeyAsCurator() public {
