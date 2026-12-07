@@ -10,6 +10,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 
@@ -54,7 +55,6 @@ contract DeployGenesisTest is Test {
         p.appointment = VifiGovernance.Appointment({
             admin: admin, owner: owner, curator: curator, allocator: allocator, guardian: guardian
         });
-        p.delays = Deploy.resolveDelays(config, block.chainid);
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
         p.defendWindow = Deploy.resolveDefendWindow(config);
@@ -159,6 +159,30 @@ contract DeployGenesisTest is Test {
             g.governance.GUARDIAN_ROLE(),
             "the approval is the Guardian's"
         );
+    }
+
+    /// @dev No delay comes from config: genesis grants every role at execution delay 0 and every grant delay
+    /// at 0. The Owner then sets the Curator's delay with the batch `Deploy.curatorDelayCalls` builds, and
+    /// the live role carries it from that call.
+    function test_genesis_leavesEveryRoleAtDelayZeroAndTheOwnerSetsTheCuratorDelay() public {
+        VifiGovernance gov = g.governance;
+        address[5] memory holders = [admin, owner, curator, allocator, guardian];
+        uint64[5] memory roles =
+            [gov.ADMIN_ROLE(), gov.OWNER_ROLE(), gov.CURATOR_ROLE(), gov.ALLOCATOR_ROLE(), gov.GUARDIAN_ROLE()];
+        for (uint256 i = 0; i < roles.length; i++) {
+            (bool isMember, uint32 executionDelay) = gov.hasRole(roles[i], holders[i]);
+            assertTrue(isMember, "holder seated");
+            assertEq(executionDelay, 0, "at execution delay 0");
+            assertEq(gov.getRoleGrantDelay(roles[i]), 0, "and grant delay 0");
+        }
+
+        SafeBatch.Call[] memory batch = Deploy.curatorDelayCalls(gov, curator, 1 days);
+        assertEq(batch.length, 1, "one Owner call");
+        vm.prank(owner);
+        (bool ok,) = batch[0].to.call(batch[0].data);
+        assertTrue(ok, "the Owner Safe's call lands");
+        (, uint32 delayNow,,) = gov.getAccess(gov.CURATOR_ROLE(), curator);
+        assertEq(delayNow, 1 days, "the Curator carries the delay the Owner set");
     }
 
     /// @dev A Curator delay is canon's production posture (D72). Genesis calls no Curator door

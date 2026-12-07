@@ -5,7 +5,6 @@ import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 
@@ -27,8 +26,8 @@ contract CuratorDelayWrapper {
 /// at one day, and follows the role when the Owner changes it. No fork.
 /// @dev `Deploy.curatorDelay` is what every propose script calls to choose between one direct batch and a
 /// schedule-then-execute pair, and what the issuer-permit check measures its deadline against. The write-down
-/// runbook reads the same number off the role. `config.toml` sets the delay once, at genesis; these tests
-/// deploy a governance whose delay differs from the file's and check the helper answers with the role's.
+/// runbook reads the same number off the role. The config holds no delay: genesis grants zero and the Owner sets
+/// the real one afterwards, so these tests check the helper answers with whatever the role says.
 contract CuratorDelayReadTest is Test {
     address internal admin = makeAddr("admin");
     address internal owner = makeAddr("owner");
@@ -100,19 +99,19 @@ contract CuratorDelayReadTest is Test {
         assertEq(wrapper.curatorDelay(g, curator, _writeDownBatch()), currentDelay, "the helper agrees");
     }
 
-    /// @dev The committed file says one day for mainnet and zero for Base Sepolia. A governance deployed with
-    /// the other value is answered with its own, so the file is not a source for the tooling.
-    function test_curatorDelay_ignoresTheConfigFile() public {
-        string memory config = vm.readFile("config.toml");
-        uint32 mainnetConfigured = Deploy.resolveDelays(config, Addresses.BASE).curator;
-        uint32 testnetConfigured = Deploy.resolveDelays(config, Addresses.BASE_SEPOLIA).curator;
-        assertEq(mainnetConfigured, 1 days, "the file says one day for mainnet");
-        assertEq(testnetConfigured, 0, "and zero for testnet");
+    /// @dev Genesis leaves the role at zero. After the Owner's batch from `Deploy.curatorDelayCalls` runs, the
+    /// helper reads the one day the batch set: the live role is the only source of the delay.
+    function test_curatorDelay_readsTheDelayTheOwnerSetsAfterGenesis() public {
+        VifiGovernance g = _governance(0);
+        assertEq(wrapper.curatorDelay(g, curator, _writeDownBatch()), 0, "genesis delay");
 
-        assertEq(wrapper.curatorDelay(_governance(0), curator, _writeDownBatch()), 0, "role 0 beats file 1 day");
-        assertEq(
-            wrapper.curatorDelay(_governance(2 days), curator, _writeDownBatch()), 2 days, "role 2 days beats file"
-        );
+        SafeBatch.Call[] memory ownerBatch = Deploy.curatorDelayCalls(g, curator, 1 days);
+        assertEq(ownerBatch.length, 1, "one call");
+        vm.prank(owner);
+        (bool ok,) = ownerBatch[0].to.call(ownerBatch[0].data);
+        assertTrue(ok, "the Owner's call succeeds");
+
+        assertEq(wrapper.curatorDelay(g, curator, _writeDownBatch()), 1 days, "the helper reads the new delay");
     }
 
     /// @dev Any delay the contract admits is returned as it stands.

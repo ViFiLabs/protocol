@@ -65,10 +65,6 @@ contract NetworkConfigWrapper {
         Deploy.checkGovernanceCode(a);
     }
 
-    function resolveDelays(string memory toml, uint256 chainId) external view returns (VifiGovernance.Delays memory) {
-        return Deploy.resolveDelays(toml, chainId);
-    }
-
     function seedAmountAtGenesis(string memory toml, uint256 chainId) external view returns (uint256) {
         return Deploy.seedAmountAtGenesis(toml, chainId);
     }
@@ -418,36 +414,13 @@ contract NetworkConfigTest is Test {
         }
     }
 
-    /// @dev The committed mainnet value, owner ruling 2026-12-07: a one-day Curator delay, inside the compiled
-    /// cap, with a grant delay that covers it.
-    function test_resolveDelays_baseMainnetCuratorIsOneDay() public view {
-        VifiGovernance.Delays memory d = wrapper.resolveDelays(config, Addresses.BASE);
-        assertEq(d.curator, 1 days, "mainnet Curator execution delay");
-        assertLe(d.curator, 3 days, "inside MAX_CURATOR_DELAY");
-        assertGe(d.grant, d.curator, "grant covers the Curator delay, or the delay is only a starting value");
-    }
-
-    function test_resolveDelays_baseSepoliaCuratorStaysImmediate() public view {
-        VifiGovernance.Delays memory d = wrapper.resolveDelays(config, Addresses.BASE_SEPOLIA);
-        assertEq(d.curator, 0, "testnet Curator acts at once");
-        assertEq(d.grant, 0, "testnet grant delay");
-    }
-
-    function test_resolveDelays_readsOnlyTheSelectedChain() public view {
-        string memory toml = string.concat(
-            "[governance.84532.delays]\ncurator = 0\ngrant = 0\n",
-            "[governance.8453.delays]\ncurator = 86400\ngrant = 172800\n"
-        );
-        VifiGovernance.Delays memory sepolia = wrapper.resolveDelays(toml, Addresses.BASE_SEPOLIA);
-        VifiGovernance.Delays memory base = wrapper.resolveDelays(toml, Addresses.BASE);
-        assertEq(sepolia.curator, 0, "Sepolia is immediate");
-        assertEq(base.curator, 1 days, "Base has a delay");
-        assertEq(base.grant, 2 days, "Base grant delay");
-    }
-
-    function test_resolveDelays_refusesAnUnlistedChain() public {
-        vm.expectRevert(bytes("governance: no delays for this chain"));
-        wrapper.resolveDelays(config, UNLISTED_CHAIN);
+    /// @dev Owner ruling 2026-12-07: a delay is read from the role on chain and never from this file, so
+    /// no chain keeps a delays table. A second copy would drift from the role.
+    function test_config_holdsNoDelayForAnyChain() public view {
+        assertFalse(vm.keyExistsToml(config, ".governance.84532.delays"), "no Base Sepolia delays table");
+        assertFalse(vm.keyExistsToml(config, ".governance.8453.delays"), "no Base mainnet delays table");
+        assertTrue(vm.keyExistsToml(config, ".governance.84532"), "the Base Sepolia holders stay");
+        assertTrue(vm.keyExistsToml(config, ".governance.8453"), "the Base mainnet holders table stays");
     }
 
     /// @dev The deploy key, not the appointment, is what `VifiGovernance` is constructed with, so
