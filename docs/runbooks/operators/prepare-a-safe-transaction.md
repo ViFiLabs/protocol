@@ -18,7 +18,7 @@ The signers' side of every transaction is [How to check and sign a ViFi Safe tra
 
 ## Scripted and hand-built transactions
 
-Some Curator actions have a propose script. It checks the inputs against the chain's genesis record, simulates the calls as the Curator Safe, and writes the Safe batch to `output/safe/<chainId>/`. Use the script whenever one exists.
+Some actions have a propose script. It checks the inputs against the chain's genesis record, simulates the calls as the Safe that sends them, and writes the Safe batch to `output/safe/<chainId>/`. Use the script whenever one exists.
 
 | Action | Safe | Command | Runbook |
 |---|---|---|---|
@@ -30,10 +30,11 @@ Some Curator actions have a propose script. It checks the inputs against the cha
 | Set a currency's fee split | Curator | `make propose-set-alpha-bps CORE=… CURRENCY_NAME=… ALPHA_BPS=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
+| Set the Curator's delay (Owner batch) and the grant delays (Admin batch) | Owner and Admin | `make propose-set-role-delays CORE=… CURATOR_DELAY=… GRANT_DELAY=…` | [`script/README.md`](../../../script/README.md), step 1b |
 
 The core allows at most five listed venues. `propose-list-adapter` reads the venue's read and withdrawal gas caps from its own `[ayc.gas.<chainId>.<venue>]` row in `config.toml` and refuses a venue without one. A gas cap only rises.
 
-Every other action has no script yet: the Guardian's pause, cancel, termination co-sign and oracle anchor reset approval (`approveAnchorReset`), the Allocator's capital moves and OTC door prices, the Owner's fees and appointments, the Admin's role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). `resetAnchor` reverts unless the Guardian Safe has approved the same currency and range with `approveAnchorReset`: build the Guardian's batch first and the Curator's second. Follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md), and give the Guardian signers [Approve an oracle anchor reset](../signers/approve-an-oracle-reset.md).
+Every other action has no script yet: the Guardian's pause, cancel, termination co-sign and oracle anchor reset approval (`approveAnchorReset`), the Allocator's capital moves and OTC door prices, the Owner's fees and appointments, the Admin's other role changes, and the Curator's other calls (OTC floors, vault epoch timing, the other oracle settings, `resetAnchor`, `declareTermination`). Build those by hand ([Step 2b](#2b-hand-built-batch)). `resetAnchor` reverts unless the Guardian Safe has approved the same currency and range with `approveAnchorReset`: build the Guardian's batch first and the Curator's second. Follow "Re-anchoring the oracle after a large step" in [`script/README.md`](../../../script/README.md), and give the Guardian signers [Approve an oracle anchor reset](../signers/approve-an-oracle-reset.md).
 
 ## Step 1: Prepare the checkout
 
