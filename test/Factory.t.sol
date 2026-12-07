@@ -1561,6 +1561,14 @@ contract FactoryTest is ForkFixture {
         assertTrue(factory.isFirstPartyHook(ssamm));
     }
 
+    /// @dev The door reads no pause state: it moves no value, so a global pause does not stop it.
+    function test_attestHook_isNotStoppedByAGlobalPause() public {
+        (address ssamm, uint256 salt) = _unattestedSsamm();
+        meta.pause(true, bytes32(0), 1 hours);
+        factory.attestHook(ssamm, address(this), bytes32(salt));
+        assertTrue(factory.isFirstPartyHook(ssamm));
+    }
+
     /// @dev A hook built at another amplification or commitment lock is still first-party code: the
     /// address recompute reads both off the hook, so an honest hook of any parameters is recorded.
     function test_attestHook_recordsAnSsammHookOfAnotherAmplificationAndLock() public {
@@ -1622,6 +1630,9 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesALookAlikeSsammHook() public {
         ViFiFactory.CurrencyParams memory p = _paramsWithFiat("LKS", Addresses.CNGN, _deployHookFor(SSAMM_A));
         p.ssammHook = _lookAlike(_ssammHookFlags(), "look-alike ssamm");
+        // `attestHook` is open to anyone, so the attacker records the look-alike first, and is refused.
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, p.ssammHook));
+        factory.attestHook(p.ssammHook, makeAddr("attacker"), bytes32(uint256(1)));
         vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, p.ssammHook));
         _admit(p);
     }
@@ -1629,6 +1640,8 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesALookAlikeVarqHook() public {
         ViFiFactory.CurrencyParams memory p = _paramsWithFiat("LKV", Addresses.CNGN, _deployHookFor(SSAMM_A));
         p.varqHook = _lookAlike(Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, p.varqHook));
+        factory.attestHook(p.varqHook, makeAddr("attacker"), bytes32(uint256(1)));
         vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, p.varqHook));
         _admit(p);
     }

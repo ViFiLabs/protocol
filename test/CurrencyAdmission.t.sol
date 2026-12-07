@@ -447,21 +447,28 @@ contract CurrencyAdmissionTest is Test {
     }
 
     /// @dev The proposal refuses hooks the factory has not recorded, before the batch would revert at
-    /// `createCurrency`. `deploy-currency-hooks` records both in its own broadcast.
-    function test_checkHooksAttested_refusesAHookTheFactoryHasNotRecorded() public {
-        string memory toml = vm.readFile("config/ngn.config.toml");
-        HookSet memory h = _honestHooks(toml);
+    /// `createCurrency`. `deploy-currency-hooks` records both in its own broadcast. One refusal per test: a
+    /// second `expectRevert` after an internal revert is never reached.
+    function test_checkHooksAttested_acceptsRecordedHooks() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         Deploy.checkHooksAttested(g.factory, h.ssamm, h.varq);
+    }
 
-        address pm = address(g.metaVifi.poolManager());
+    function test_checkHooksAttested_refusesAnSsammHookTheFactoryHasNotRecorded() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         (, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, h.a, h.tau + 1, 0);
         address other = address(Deploy.ssammHookViaProxy(h.a, h.tau + 1, bytes32(salt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
-        address otherVarq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
         vm.expectRevert(bytes("ssamm hook not attested: run deploy-currency-hooks"));
         Deploy.checkHooksAttested(g.factory, other, h.varq);
+    }
+
+    function test_checkHooksAttested_refusesAVarqHookTheFactoryHasNotRecorded() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        address pm = address(g.metaVifi.poolManager());
+        (, uint256 salt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
+        address other = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(salt)));
         vm.expectRevert(bytes("varq hook not attested: run deploy-currency-hooks"));
-        Deploy.checkHooksAttested(g.factory, h.ssamm, otherVarq);
+        Deploy.checkHooksAttested(g.factory, h.ssamm, other);
     }
 
     /// @dev The proposal refuses a hook the factory has not recorded, named by the step that records it.

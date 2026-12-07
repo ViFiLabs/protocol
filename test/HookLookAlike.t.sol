@@ -218,6 +218,10 @@ contract HookLookAlikeTest is ForkFixture {
         address varq = address(_deployVARQHookFor());
         ViFiFactory.CurrencyParams memory p = _params(fake, varq);
         VifiKeeper.IssuerPermit memory permit = _seedPermit(keeper, p, type(uint256).max, type(uint256).max);
+        // `attestHook` is open to anyone, so the attacker records the look-alike first, and is refused.
+        vm.prank(mallory);
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, fake));
+        factory.attestHook(fake, mallory, bytes32(uint256(1)));
         vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, fake));
         keeper.createCurrency(p, permit);
         assertEq(IERC20(Addresses.CNGN).balanceOf(fake), 0, "the look-alike holds nothing");
@@ -231,6 +235,9 @@ contract HookLookAlikeTest is ForkFixture {
         );
         ViFiFactory.CurrencyParams memory p = _params(address(honest), fake);
         VifiKeeper.IssuerPermit memory permit = _seedPermit(keeper, p, type(uint256).max, type(uint256).max);
+        vm.prank(mallory);
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, fake));
+        factory.attestHook(fake, mallory, bytes32(uint256(1)));
         vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, fake));
         keeper.createCurrency(p, permit);
     }
