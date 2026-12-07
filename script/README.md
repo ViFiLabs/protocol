@@ -292,7 +292,8 @@ refuses a venue that still holds value or a watermark, or whose valuation read f
 that still has a basis. A closed venue that answers zero with a basis left (its watermark at most the core's rounding
 reserve) is not refused: the batch retires it for good. Its shares and basis stay in the adapter and the address can
 never be listed again. The Curator can redeem the shares later with `recoverRetiredVenue`, which pays only once the
-adapter's value reads above zero again. The proposal prints a `WARNING:` line when the adapter's
+adapter's value reads above zero again. What it redeems lands in the core as idle USDC, slack outside `nav()`: the
+loss the books already took is final, and the recovery books nothing. The proposal prints a `WARNING:` line when the adapter's
 `principal()` is not zero. It writes `delist-adapter.<adapter>.curator.json`, or the `.schedule.curator.json` and
 `.execute.curator.json` pair for a delayed Curator, and sends no transaction.
 
