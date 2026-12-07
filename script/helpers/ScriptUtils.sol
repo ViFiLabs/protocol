@@ -48,7 +48,7 @@ abstract contract ScriptUtils is Script {
     ) internal {
         uint256 nowTimestamp = block.timestamp;
         if (delay == 0) {
-            _runAsCurator(curator, calls);
+            _runAs(curator, calls);
         } else {
             SafeBatch.Call[] memory scheduled = Deploy.scheduleCalls(governance, calls);
             for (uint256 i = 0; i < calls.length; i++) {
@@ -58,17 +58,18 @@ abstract contract ScriptUtils is Script {
                 if (governance.getSchedule(operationId) != 0) continue;
                 SafeBatch.Call[] memory one = new SafeBatch.Call[](1);
                 one[0] = scheduled[i];
-                _runAsCurator(curator, one);
+                _runAs(curator, one);
             }
             vm.warp(nowTimestamp + delay);
-            _runAsCurator(curator, Deploy.executeCalls(governance, calls));
+            _runAs(curator, Deploy.executeCalls(governance, calls));
             vm.warp(nowTimestamp);
         }
     }
 
-    function _runAsCurator(address curator, SafeBatch.Call[] memory calls) private {
+    /// @dev Sends each call as `safe`, bubbling the first revert as it came.
+    function _runAs(address safe, SafeBatch.Call[] memory calls) internal {
         for (uint256 i = 0; i < calls.length; i++) {
-            vm.prank(curator);
+            vm.prank(safe);
             (bool ok, bytes memory ret) = calls[i].to.call{value: calls[i].value}(calls[i].data);
             if (!ok) {
                 assembly ("memory-safe") {

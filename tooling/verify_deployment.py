@@ -359,8 +359,12 @@ def check_gate_doors(cast, root, names, errors):
 
 
 def check_roles(cast, record, governance, config_text, chain, errors):
+    """The configured holders hold their roles and the deploy key holds none.
+
+    No delay is compared: the config holds none. Genesis grants every role at delay 0 and the Owner sets the
+    Curator's delay on the role afterwards, so the live role is the only source of a delay.
+    """
     holders = read_table(config_text, f"governance.{chain}")
-    delays = read_table(config_text, f"governance.{chain}.delays")
     deployer = address(record["transactions"][0]["transaction"]["from"])
     for role_name, key in ROLES.items():
         role = int(cast.call(governance, f"{role_name}()(uint64)")[0].split()[0])
@@ -368,8 +372,6 @@ def check_roles(cast, record, governance, config_text, chain, errors):
         member = cast.call(governance, "hasRole(uint64,address)(bool,uint32)", str(role), holder)
         if member[0] != "true":
             errors.append(f"{key} {holder} does not hold {role_name}")
-        elif key == "curator" and int(member[1].split()[0]) != int(delays["curator"].replace("_", "")):
-            errors.append(f"curator {holder} carries execution delay {member[1]}, the config says {delays['curator']}")
         if cast.call(governance, "hasRole(uint64,address)(bool,uint32)", str(role), deployer)[0] == "true":
             errors.append(f"the deploy key {deployer} still holds {role_name}")
 

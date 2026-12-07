@@ -112,7 +112,8 @@ contract DeployVifi is Script {
         p.usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
         p.rrMax = Deploy.resolveRrMax(config);
         p.appointment = Deploy.resolveGovernance(config, block.chainid);
-        p.delays = Deploy.resolveDelays(config, block.chainid);
+        // p.delays stays zero: genesis grants every role at delay 0 and the Owner sets the Curator's delay on
+        // the role afterwards (make propose-set-role-delays).
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
         p.defendWindow = Deploy.resolveDefendWindow(config);

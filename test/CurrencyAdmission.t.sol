@@ -156,7 +156,6 @@ contract CurrencyAdmissionTest is Test {
             allocator: makeAddr("allocator"),
             guardian: guardian
         });
-        p.delays = Deploy.resolveDelays(config, block.chainid);
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
         p.defendWindow = Deploy.resolveDefendWindow(config);

@@ -97,6 +97,8 @@ library Deploy {
         address usdc;
         uint256 rrMax;
         VifiGovernance.Appointment appointment;
+        // Zero for every script run: no delay is read from config. The Owner sets the Curator's delay on the
+        // role after genesis. A suite sets it to exercise a deployment that starts delayed.
         VifiGovernance.Delays delays;
         uint32 executionWindow;
         uint256 pauseMax;
@@ -321,6 +323,8 @@ library Deploy {
     /// @dev ZERO IS REFUSED HERE BECAUSE NOTHING DOWNSTREAM SEES IT. `VifiGovernance` is constructed
     /// with the deploy key in every seat (`soloAppointment`), so its `ZeroAppointment` refusal never
     /// reads these; the sweep would grant a role to the zero address and strand it.
+    /// @dev A chain whose Safes are not created yet keeps the zero address in its table as the placeholder,
+    /// and a holder key left out is refused by name too. Either way the deploy stops before it broadcasts.
     function resolveGovernance(string memory toml, uint256 chainId)
         internal
         view
@@ -328,16 +332,22 @@ library Deploy {
     {
         string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId));
         require(StdConstants.VM.keyExistsToml(toml, table), "governance: no table for this chain");
-        a.admin = toml.readAddress(string.concat(table, ".admin"));
-        a.owner = toml.readAddress(string.concat(table, ".owner"));
-        a.curator = toml.readAddress(string.concat(table, ".curator"));
-        a.allocator = toml.readAddress(string.concat(table, ".allocator"));
-        a.guardian = toml.readAddress(string.concat(table, ".guardian"));
+        a.admin = _holder(toml, table, "admin");
+        a.owner = _holder(toml, table, "owner");
+        a.curator = _holder(toml, table, "curator");
+        a.allocator = _holder(toml, table, "allocator");
+        a.guardian = _holder(toml, table, "guardian");
         require(
             a.admin != address(0) && a.owner != address(0) && a.curator != address(0) && a.allocator != address(0)
                 && a.guardian != address(0),
             "governance: zero holder"
         );
+    }
+
+    function _holder(string memory toml, string memory table, string memory role) private view returns (address) {
+        string memory key = string.concat(table, ".", role);
+        require(StdConstants.VM.keyExistsToml(toml, key), string.concat("governance: no ", role, " for this chain"));
+        return toml.readAddress(key);
     }
 
     /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,
@@ -355,25 +365,6 @@ library Deploy {
         require(a.curator != deployer, "deployer is curator");
         require(a.allocator != deployer, "deployer is allocator");
         require(a.guardian != deployer, "deployer is guardian");
-    }
-
-    /// @dev `[governance.<chainId>.delays]`, seconds: the Curator's execution delay and the grant delay
-    /// every role shares. The other four roles carry no execution delay and have no key. NOT
-    /// guarded at either end, and that is the one governance value where zero is a legitimate
-    /// setting rather than a missing key: a zero delay says the role acts instantly, which is the
-    /// honest testnet posture. A guard refusing zero would make that deployment unrepresentable.
-    /// @dev `grant` SHOULD BE AT LEAST `curator`, AND NOTHING HERE CHECKS IT. The Owner can revoke
-    /// the Curator and re-grant it with any execution delay, waiting only the grant delay, so a
-    /// Curator delay longer than the grant delay is a starting value rather than a floor. See
-    /// `VifiGovernance`'s header; the rule for this layer is to document such a gap, not build it.
-    /// @dev THE CEILING IS `uint32` AND IT IS ENOUGH. `AccessManager` stores every delay as a
-    /// `uint32`, so a value past ~136 years does not fit; `SafeCast` reverts on the overflow
-    /// rather than truncating a century-long timelock into a short one.
-    function resolveDelays(string memory toml, uint256 chainId) internal view returns (VifiGovernance.Delays memory d) {
-        string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId), ".delays");
-        require(StdConstants.VM.keyExistsToml(toml, table), "governance: no delays for this chain");
-        d.curator = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".curator")));
-        d.grant = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".grant")));
     }
 
     /// @dev Canon's execution window, `expiration()`. Not guarded here: the constructor
@@ -844,8 +835,8 @@ library Deploy {
     /// @notice Canon's role store, and the FIRST contract a deployment creates: the core takes
     /// its address as a constructor immutable, so it cannot be deployed after.
     /// @dev NO POST-DEPLOY READBACK, for `metaVifi`'s reason: the appointment, the execution
-    /// window and both delays are constructor-set, and the constructor refuses each
-    /// out-of-range value by name before a transaction is broadcast.
+    /// window and both delays are constructor-set (genesis passes zero delays; see `GenesisParams`), and the
+    /// constructor refuses each out-of-range value by name before a transaction is broadcast.
     function governance(VifiGovernance.Appointment memory a, VifiGovernance.Delays memory d, uint32 window)
         internal
         returns (VifiGovernance)
@@ -891,11 +882,12 @@ library Deploy {
     /// would not be live when the deploy key stood down. It cannot happen here. `_setGrantDelay`
     /// goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` of 5 days to
     /// every change including the constructor's own, so every grant delay reads **zero** for the
-    /// first five days whatever `[governance.<chainId>.delays].grant` says (`VifiGovernance`'s header). The
+    /// first five days whatever the grant delay is set to (`VifiGovernance`'s header). The
     /// sweep runs inside the deploy transaction, which is always inside that window.
     /// @dev THE CURATOR'S EXECUTION DELAY IS CARRIED, not reset. It is a property of the member
     /// rather than of the role, so re-granting without `d.curator` would silently hand the
-    /// configured Curator an instant one.
+    /// Curator an instant one. A deployment run by a script passes zero here, and the Owner sets the real
+    /// delay afterwards (`curatorDelayCalls`).
     /// @dev EACH REVOCATION IS SKIPPED WHERE THE HOLDER IS ALREADY THE DEPLOY KEY, which is the
     /// single-signer testnet posture. Revoking there would empty the seat rather than move it.
     function sweepRoles(
@@ -1659,6 +1651,72 @@ library Deploy {
         address boundFactory = core.factory();
         require(boundFactory.code.length != 0, "factory");
         return OracleGate(ViFiFactory(boundFactory).oracleGate());
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          Role delays ( Owner and Admin batches )           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The Owner's call that sets the Curator's execution delay on the live role, or an empty batch
+    /// when the role already carries or is already heading to `delay`.
+    /// @dev Genesis grants every role with delay zero, so this is the first place a delay is written. The
+    /// call is `grantRole` for the member the Curator Safe already is: an increase applies at once and a cut
+    /// applies after the difference, as OpenZeppelin does for an existing member. The Owner administers the
+    /// Curator role, so the Owner Safe sends it. `VifiGovernance` refuses a delay above its cap by name.
+    function curatorDelayCalls(VifiGovernance gov, address curator, uint32 delay)
+        internal
+        view
+        returns (SafeBatch.Call[] memory calls)
+    {
+        uint64 role = gov.CURATOR_ROLE();
+        (uint48 since, uint32 current, uint32 pending, uint48 effect) = gov.getAccess(role, curator);
+        require(since != 0, "curator does not hold the role");
+        uint32 heading = effect > block.timestamp ? pending : current;
+        if (heading == delay) return new SafeBatch.Call[](0);
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(gov), value: 0, data: abi.encodeCall(IAccessManager.grantRole, (role, curator, delay))
+        });
+    }
+
+    /// @notice The Admin's calls that set the grant delay of each of the five roles to `delay`, leaving out a
+    /// role whose grant delay reads `delay`.
+    /// @dev `setGrantDelay` is an Admin door, not the Owner's. A change applies after the longer of five days
+    /// (OpenZeppelin's minimum setback) and the size of a cut, and the live read shows only the value in
+    /// force. To count a pending change, a caller reads at a time past `grantDelayWait`, as
+    /// `ProposeSetRoleDelays` does by warping first.
+    function grantDelayCalls(VifiGovernance gov, uint32 delay) internal view returns (SafeBatch.Call[] memory calls) {
+        uint64[5] memory roles = _grantDelayRoles(gov);
+        SafeBatch.Call[] memory all = new SafeBatch.Call[](roles.length);
+        uint256 count;
+        for (uint256 i = 0; i < roles.length; i++) {
+            if (gov.getRoleGrantDelay(roles[i]) == delay) continue;
+            all[count++] = SafeBatch.Call({
+                to: address(gov), value: 0, data: abi.encodeCall(IAccessManager.setGrantDelay, (roles[i], delay))
+            });
+        }
+        calls = new SafeBatch.Call[](count);
+        for (uint256 i = 0; i < count; i++) {
+            calls[i] = all[i];
+        }
+    }
+
+    /// @notice A wait after which every grant delay change made so far, and any one an Admin call makes now,
+    /// has taken effect.
+    /// @dev OpenZeppelin applies a change after the longer of `minSetback()` and the amount of a cut from the
+    /// value in force. A change still pending was made while the value now in force was already in force, so
+    /// no pending setback is longer than the larger of `minSetback()` and the largest value in force today.
+    function grantDelayWait(VifiGovernance gov) internal view returns (uint256 wait) {
+        wait = gov.minSetback();
+        uint64[5] memory roles = _grantDelayRoles(gov);
+        for (uint256 i = 0; i < roles.length; i++) {
+            wait = Math.max(wait, gov.getRoleGrantDelay(roles[i]));
+        }
+    }
+
+    /// @dev The five roles that carry a grant delay.
+    function _grantDelayRoles(VifiGovernance gov) private view returns (uint64[5] memory roles) {
+        roles = [gov.ADMIN_ROLE(), gov.OWNER_ROLE(), gov.CURATOR_ROLE(), gov.ALLOCATOR_ROLE(), gov.GUARDIAN_ROLE()];
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
