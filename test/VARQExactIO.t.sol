@@ -850,7 +850,11 @@ contract VARQExactIOTest is VARQExactIOBase {
             }
         }
         assertTrue(rtFirst != bytes32(0) && ftBeforeUsdc != bytes32(0), "both flipped orders reached");
+        // One currency can meet both conditions, so each order starts from the same fresh state: the second
+        // run must not see the FT the first one left with the swapper.
+        uint256 fresh = vm.snapshotState();
         _exactOutThroughThePool(rtFirst);
+        vm.revertToState(fresh);
         _exactOutThroughThePool(ftBeforeUsdc);
     }
 
