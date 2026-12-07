@@ -82,6 +82,7 @@ library Errors {
     error Factory__ProofRequestUnbound();
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
     error Factory__CommitmentLockTooLong(uint256 commitmentLock);
+    error Factory__HookNotFirstParty(address hook);
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);

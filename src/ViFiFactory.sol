@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -19,12 +20,13 @@ import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {ViFiFactoryStorage} from "src/ViFiFactoryStorage.sol";
 
 /// @notice Builds a currency: deploys its two token legs, opens and prices its pools, then hands it to
 /// MetaVifi, which keeps custody. Nothing here ever holds a token.
 /// @dev v4-core's Currency is aliased to V4Currency because DataTypes.Currency, the registry entry this
 /// file builds, shares the name.
-contract ViFiFactory {
+contract ViFiFactory is ViFiFactoryStorage {
     /// @notice The three genesis inputs (provision, premium, buffer) plus the per-currency wiring. The
     /// Issuer's share of the provision is fixed in GenesisMath.
     struct CurrencyParams {
@@ -110,6 +112,12 @@ contract ViFiFactory {
             | Hooks.BEFORE_DONATE_FLAG
     );
 
+    // The data contract `attestHook` reads the ssAMM hook's creation code from holds one STOP byte, then the
+    // code, so nothing can ever run it. Its own initcode is a header of 10 bytes (PUSH2 size, DUP1, PUSH1
+    // header length, PUSH0, CODECOPY, PUSH0, RETURN) followed by that runtime.
+    uint8 internal constant DATA_INITCODE_HEADER_LENGTH = 10;
+    uint256 internal constant DATA_STOP_LENGTH = 1;
+
     // The VARQ pool key's inert fields. Gamma is charged inside expansion and contraction, so
     // the pool fee is zero, and the pool holds no tick liquidity to quantise.
     uint24 internal constant VARQ_POOL_FEE = 0;
@@ -130,6 +138,14 @@ contract ViFiFactory {
 
     address internal immutable i_oracleGate;
 
+    /// @dev The ssAMM hook's creation code sits in a data contract rather than in this contract's runtime,
+    /// which it would not fit. `attestHook` reads it back.
+    address internal immutable i_ssammCodeStore;
+
+    /// @dev The hash of the VARQ hook's initcode for this core. Its constructor arguments are the same for
+    /// every currency, so the hash is taken once.
+    bytes32 internal immutable i_varqInitcodeHash;
+
     /// @dev The PoolManager is read off MetaVifi rather than passed in, so the factory cannot open a pool
     /// on a PoolManager the core does not use, where navL could not see it.
     /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain;
@@ -147,6 +163,38 @@ contract ViFiFactory {
         i_maxGamma = maxGamma_;
         vpammHook = vpammHook_;
         i_oracleGate = _oracleGate;
+        i_varqInitcodeHash = keccak256(
+            abi.encodePacked(
+                type(VARQHook).creationCode,
+                abi.encode(address(meta_.poolManager()), address(meta_), address(meta_.usdc()))
+            )
+        );
+        i_ssammCodeStore = _storeCode(type(ssAMMHook).creationCode);
+    }
+
+    /// @notice Records that `hook` is the first-party ssAMM or VARQ hook code this factory builds against.
+    /// @dev Anyone may call. A CREATE2 address commits to the creation code and the constructor arguments, so
+    /// recomputing it from this build's own code shows that the hook is first-party code. The hook's getters
+    /// are never taken as proof of its code. A VARQ hook is built with this factory's pool manager, core and
+    /// USDC. An ssAMM hook is built with the pool manager, its amplification and its commitment lock, which
+    /// are read off the hook: a hook that misreports either lands at another address and is refused.
+    /// createCurrency admits an ssAMM or VARQ hook only after this call.
+    /// @param hook The hook to record.
+    /// @param deployer The address that sent the CREATE2 create: the CREATE2 proxy in a broadcast.
+    /// @param salt The CREATE2 salt.
+    function attestHook(address hook, address deployer, bytes32 salt) external {
+        require(hook.code.length != 0, Errors.Factory__HookNotFirstParty(hook));
+        uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
+        bytes32 initcodeHash;
+        if (flags == SSAMM_HOOK_FLAGS) {
+            initcodeHash = _ssammInitcodeHash(ssAMMHook(hook).amplification(), ssAMMHook(hook).commitmentLock());
+        } else if (flags == VARQ_HOOK_FLAGS) {
+            initcodeHash = i_varqInitcodeHash;
+        } else {
+            revert Errors.Factory__HookNotFirstParty(hook);
+        }
+        require(Create2.computeAddress(salt, initcodeHash, deployer) == hook, Errors.Factory__HookNotFirstParty(hook));
+        isFirstPartyHook[hook] = true;
     }
 
     /// @notice Builds one currency and registers it in the core.
@@ -163,6 +211,8 @@ contract ViFiFactory {
     /// @dev The ssAMM hook's amplification must equal ssammA, the value the Issuer signs, because the curve
     /// runs on the hook's own.
     /// @dev The hook's commitment lock must lie between one day and 90 days, both inclusive.
+    /// @dev Both hooks must have been recorded by attestHook, so a hook that only reports the right address
+    /// bits and getters is refused.
     /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert NotKeeper();
@@ -181,6 +231,8 @@ contract ViFiFactory {
         if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
         require(tau <= SSAMM_MAX_COMMITMENT_LOCK, Errors.Factory__CommitmentLockTooLong(tau));
         _checkHookAmplification(p.ssammHook, p.ssammA);
+        require(isFirstPartyHook[p.ssammHook], Errors.Factory__HookNotFirstParty(p.ssammHook));
+        require(isFirstPartyHook[p.varqHook], Errors.Factory__HookNotFirstParty(p.varqHook));
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
@@ -354,19 +406,50 @@ contract ViFiFactory {
     /// @dev Checks a caller-supplied hook's permission bits, the low bits of its address, exactly as v4 reads
     /// them, and refuses anything but the expected set. This also refuses address(0), which v4 would accept
     /// as a plain pool with no hook.
-    /// @dev It catches a mistake, not a hostile hook: any contract mined to the same bits passes. The caller is
-    /// the Curator, so only a nonzero Curator delay, which lets the Guardian cancel the admission, guards
-    /// against a hostile one. MetaVifi.registerCurrency then makes the hook confirm the key it is bound to.
+    /// @dev It catches a mistake, not a hostile hook: any contract mined to the same bits passes. attestHook is
+    /// what refuses a hook that is not first-party code. MetaVifi.registerCurrency then makes the hook confirm
+    /// the key it is bound to.
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);
     }
 
     /// @dev The curve runs on the hook's own amplification, so the value the factory range-checks and the
-    /// Issuer signs has to be that one. Like the permission bits, it reads the hook's own getter: it catches
-    /// a mistake, not a hostile hook.
+    /// Issuer signs has to be that one. It reads the hook's own getter and catches an operator's mistake;
+    /// attestHook is what ties the getter to first-party code.
     function _checkHookAmplification(address hook, uint256 signed) internal view {
         uint256 hookA = ssAMMHook(hook).amplification();
         if (hookA != signed) revert Errors.Factory__AmplificationMismatch(signed, hookA);
+    }
+
+    /// @dev The hash of the ssAMM hook's initcode for amplification `a` and commitment lock `tau`: the creation
+    /// code in the data contract, then the three constructor arguments.
+    function _ssammInitcodeHash(uint256 a, uint256 tau) private view returns (bytes32) {
+        address store = i_ssammCodeStore;
+        uint256 skip = DATA_STOP_LENGTH;
+        uint256 size = store.code.length - skip;
+        bytes memory creation = new bytes(size);
+        assembly ("memory-safe") {
+            extcodecopy(store, add(creation, 0x20), skip, size)
+        }
+        return keccak256(abi.encodePacked(creation, abi.encode(address(poolManager), a, tau)));
+    }
+
+    /// @dev Stores `code` behind a STOP byte as the runtime of a new contract and returns its address.
+    function _storeCode(bytes memory code) private returns (address store) {
+        // The hook's creation code is far below 64 KiB, so the length fits the uint16 the header pushes.
+        // forge-lint: disable-next-line(unsafe-typecast) , the length is a compile-time constant of the hook's build
+        bytes memory initcode = abi.encodePacked(
+            hex"61",
+            uint16(code.length + DATA_STOP_LENGTH),
+            hex"8060",
+            DATA_INITCODE_HEADER_LENGTH,
+            hex"5f395ff3",
+            hex"00",
+            code
+        );
+        assembly ("memory-safe") {
+            store := create(0, add(initcode, 0x20), mload(initcode))
+        }
     }
 }

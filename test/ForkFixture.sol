@@ -596,6 +596,11 @@ abstract contract ForkFixture is Test {
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
+        // The factory admits a hook only after it has recorded it, which `deploy-currency-hooks` does in the
+        // same broadcast as the deploy. An ssAMM hook does not depend on the core, so every factory records it.
+        for (uint256 i = 0; i < fixtureFactories.length; i++) {
+            fixtureFactories[i].attestHook(address(fresh), address(this), bytes32(salt));
+        }
         // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
         // and handed out by `_deployVARQHookFor()` without a call. See that function.
         if (address(keeper) != address(0)) _stashVARQHook();
@@ -638,6 +643,11 @@ abstract contract ForkFixture is Test {
         hookSalt = salt + 1;
         fresh = Deploy.varqHook(address(core.poolManager()), address(core), address(core.usdc()), bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
+        for (uint256 i = 0; i < fixtureFactories.length; i++) {
+            if (address(fixtureFactories[i].meta()) == address(core)) {
+                fixtureFactories[i].attestHook(address(fresh), address(this), bytes32(salt));
+            }
+        }
     }
 
     /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
@@ -649,10 +659,15 @@ abstract contract ForkFixture is Test {
         return _deployFactory(core, address(_fixtureGate()));
     }
 
-    function _deployFactory(MetaVifi core, address gate) internal returns (ViFiFactory) {
+    function _deployFactory(MetaVifi core, address gate) internal returns (ViFiFactory f) {
         vpammDoor = _deployvpAMMHookFor(core);
-        return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor), gate);
+        f = new ViFiFactory(core, MAX_GAMMA, address(vpammDoor), gate);
+        fixtureFactories.push(f);
     }
+
+    /// @dev Every factory `_deployFactory` has built. A suite may build a second core and factory beside the
+    /// first, and a hook the fixture mines afterwards is recorded with each of them.
+    ViFiFactory[] internal fixtureFactories;
 
     /// @dev One mined `vpAMMHook` for `core`, through `Deploy.minevpAMMHook`, resuming from
     /// `hookSalt` for `_deployHookFor`'s reason.

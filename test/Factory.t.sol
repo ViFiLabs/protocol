@@ -15,6 +15,8 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Token24} from "./ssAMMHook.t.sol";
+import {LookAlikeHook} from "test/utils/LookAlikeHook.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -163,6 +165,9 @@ contract FactoryTest is ForkFixture {
     // Factory__AmplificationMismatch(uint256 signed, uint256 hook), as bytes rather than the symbol.
     bytes4 internal constant AMPLIFICATION_MISMATCH =
         bytes4(keccak256("Factory__AmplificationMismatch(uint256,uint256)"));
+
+    // Factory__HookNotFirstParty(address hook), as bytes rather than the symbol.
+    bytes4 internal constant HOOK_NOT_FIRST_PARTY = bytes4(keccak256("Factory__HookNotFirstParty(address)"));
 
     // The ssAMM pool key's two inert fields, RESTATED here rather than read off the
     // factory: a test that asked the contract for the constants it is being checked
@@ -1513,5 +1518,134 @@ contract FactoryTest is ForkFixture {
             "and the Issuer holds the whole spendable G-book"
         );
         assertGt(hook.shares(issuer), 0, "S_G > 0 from birth in this ordering too");
+    }
+
+    /// @dev A look-alike of a first-party hook: it reports the honest getters and sits at an address with
+    /// the permission bits `flags`, which is everything the factory's address and getter checks read.
+    function _lookAlike(uint160 flags, string memory label) internal returns (address at) {
+        at = address((uint160(uint256(keccak256(bytes(label)))) & ~Hooks.ALL_HOOK_MASK) | flags);
+        vm.etch(at, address(new LookAlikeHook(SSAMM_A, SSAMM_TAU, address(meta), Addresses.USDC)).code);
+    }
+
+    /// @dev A first-party hook deployed by this contract and NOT recorded with the factory, with its salt.
+    function _unattestedSsamm() internal returns (address hook, uint256 salt) {
+        (, salt) = Deploy.minessAMMHook(address(this), SSAMM_A, SSAMM_TAU, hookSalt);
+        hookSalt = salt + 1;
+        hook = address(Deploy.ssammHook(SSAMM_A, SSAMM_TAU, bytes32(salt)));
+    }
+
+    function _unattestedVarq() internal returns (address hook, uint256 salt) {
+        (, salt) = Deploy.mineVARQHook(
+            address(this), address(meta.poolManager()), address(meta), address(meta.usdc()), hookSalt
+        );
+        hookSalt = salt + 1;
+        hook = address(Deploy.varqHook(address(meta.poolManager()), address(meta), address(meta.usdc()), bytes32(salt)));
+    }
+
+    function test_attestHook_recordsAFirstPartySsammHookAndAFirstPartyVarqHook() public {
+        (address ssamm, uint256 ssammSalt) = _unattestedSsamm();
+        (address varq, uint256 varqSalt) = _unattestedVarq();
+        assertFalse(factory.isFirstPartyHook(ssamm), "not recorded before the call");
+        assertFalse(factory.isFirstPartyHook(varq), "not recorded before the call");
+
+        // Anyone may send it.
+        vm.prank(makeAddr("stranger"));
+        factory.attestHook(ssamm, address(this), bytes32(ssammSalt));
+        vm.prank(makeAddr("stranger"));
+        factory.attestHook(varq, address(this), bytes32(varqSalt));
+        assertTrue(factory.isFirstPartyHook(ssamm));
+        assertTrue(factory.isFirstPartyHook(varq));
+
+        // A second call changes nothing.
+        factory.attestHook(ssamm, address(this), bytes32(ssammSalt));
+        assertTrue(factory.isFirstPartyHook(ssamm));
+    }
+
+    /// @dev A hook built at another amplification or commitment lock is still first-party code: the
+    /// address recompute reads both off the hook, so an honest hook of any parameters is recorded.
+    function test_attestHook_recordsAnSsammHookOfAnotherAmplificationAndLock() public {
+        ssAMMHook h = _deployHookFor(SSAMM_A + 1, SSAMM_TAU + 1 days);
+        assertTrue(factory.isFirstPartyHook(address(h)));
+    }
+
+    function test_attestHook_refusesALookAlikeThatReportsTheHonestGetters() public {
+        address ssamm = _lookAlike(_ssammHookFlags(), "look-alike ssamm");
+        address varq = _lookAlike(Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
+        // Whatever the salt and the deployer, no CREATE2 address of the first-party code is this one.
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, ssamm));
+        factory.attestHook(ssamm, address(this), bytes32(uint256(1)));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, varq));
+        factory.attestHook(varq, address(this), bytes32(uint256(1)));
+        assertFalse(factory.isFirstPartyHook(ssamm));
+        assertFalse(factory.isFirstPartyHook(varq));
+    }
+
+    /// @dev The hook is the real one, but the salt or the deployer named is not the one it came from.
+    function test_attestHook_refusesASaltOrADeployerThatDidNotProduceTheAddress() public {
+        (address ssamm, uint256 ssammSalt) = _unattestedSsamm();
+        (address varq, uint256 varqSalt) = _unattestedVarq();
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, ssamm));
+        factory.attestHook(ssamm, address(this), bytes32(ssammSalt + 1));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, ssamm));
+        factory.attestHook(ssamm, Addresses.CREATE2_PROXY, bytes32(ssammSalt));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, varq));
+        factory.attestHook(varq, address(this), bytes32(varqSalt + 1));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, varq));
+        factory.attestHook(varq, Addresses.CREATE2_PROXY, bytes32(varqSalt));
+    }
+
+    /// @dev A VARQ hook built for another core is first-party code but not this factory's: its constructor
+    /// arguments differ, so its address is not one this factory recomputes.
+    function test_attestHook_refusesAVarqHookBuiltForAnotherCore() public {
+        address otherCore = makeAddr("another core");
+        (, uint256 salt) =
+            Deploy.mineVARQHook(address(this), address(meta.poolManager()), otherCore, address(meta.usdc()), hookSalt);
+        hookSalt = salt + 1;
+        address foreign =
+            address(Deploy.varqHook(address(meta.poolManager()), otherCore, address(meta.usdc()), bytes32(salt)));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, foreign));
+        factory.attestHook(foreign, address(this), bytes32(salt));
+    }
+
+    /// @dev No code at the address, or permission bits that are neither an ssAMM hook's nor a VARQ hook's:
+    /// the vpAMM door is a first-party hook, but this factory takes it once at construction.
+    function test_attestHook_refusesAnAddressWithNoCodeAndAHookOfAnotherKind() public {
+        address empty = address((uint160(uint256(keccak256("empty"))) & ~Hooks.ALL_HOOK_MASK) | _ssammHookFlags());
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, empty));
+        factory.attestHook(empty, address(this), bytes32(0));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, address(vpammDoor)));
+        factory.attestHook(address(vpammDoor), address(this), bytes32(0));
+    }
+
+    /// @dev The refusal that stops a look-alike: it has the right bits and the right getters, and the
+    /// factory still refuses it by name before it opens a pool or mints a token.
+    function test_createCurrency_refusesALookAlikeSsammHook() public {
+        ViFiFactory.CurrencyParams memory p = _paramsWithFiat("LKS", Addresses.CNGN, _deployHookFor(SSAMM_A));
+        p.ssammHook = _lookAlike(_ssammHookFlags(), "look-alike ssamm");
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, p.ssammHook));
+        _admit(p);
+    }
+
+    function test_createCurrency_refusesALookAlikeVarqHook() public {
+        ViFiFactory.CurrencyParams memory p = _paramsWithFiat("LKV", Addresses.CNGN, _deployHookFor(SSAMM_A));
+        p.varqHook = _lookAlike(Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, p.varqHook));
+        _admit(p);
+    }
+
+    /// @dev First-party hooks the factory has not recorded are refused too: the check is the record, not the
+    /// code at the address.
+    function test_createCurrency_refusesFirstPartyHooksTheFactoryHasNotRecorded() public {
+        (address ssamm,) = _unattestedSsamm();
+        ViFiFactory.CurrencyParams memory p = _paramsWithFiat("UNA", Addresses.CNGN, _deployHookFor(SSAMM_A));
+        p.ssammHook = ssamm;
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, ssamm));
+        _admit(p);
+
+        p = _paramsWithFiat("UNB", Addresses.CNGN, _deployHookFor(SSAMM_A));
+        (address varq,) = _unattestedVarq();
+        p.varqHook = varq;
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_FIRST_PARTY, varq));
+        _admit(p);
     }
 }

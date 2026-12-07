@@ -267,6 +267,7 @@ contract SepoliaDeploymentTest is Test {
         hookSalt = salt + 1;
         fresh = Deploy.varqHook(pm, address(meta), address(usdc), bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
+        factory.attestHook(address(fresh), address(this), bytes32(salt));
     }
 
     function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
@@ -274,6 +275,7 @@ contract SepoliaDeploymentTest is Test {
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, 7 days, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
+        factory.attestHook(address(fresh), address(this), bytes32(salt));
     }
 
     function test_sepolia_genesis_registersPricesAndBooks() public view {
