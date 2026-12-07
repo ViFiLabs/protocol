@@ -329,9 +329,15 @@ contract StaleExitTest is ForkFixture {
         uint256 depthUsdc = _depthUsdc();
         (uint256 out, uint256 fee) = _pass(_street(_mark(), EXAMPLE_GAP_BPS), EXAMPLE_SPEND);
         int256 loss = _loss(out, fee, EXAMPLE_SPEND);
-        // One raw unit of slack: the FT's address follows the factory's deployment nonce, and this value read one
-        // raw unit low when the factory's constructor started to deploy a contract.
-        assertApproxEqAbs(depthUsdc, DEPTH_USDC, 1, "the ssAMM vFiat is a tenth of the provision at the exit mark");
+        // The ssAMM vFiat is exactly 10,000 USDC at the exit mark's exact value, so the floor sits on the edge. The
+        // vpAMM opens at the premium and rho reads back one wei above it when the FT sorts first there and one wei
+        // below it otherwise, so the floor lands one raw unit low in the first order. The FT's order follows the
+        // factory's deployment nonce.
+        assertEq(
+            depthUsdc,
+            meta.currency(id).ftIsCurrency0 ? DEPTH_USDC - 1 : DEPTH_USDC,
+            "the ssAMM vFiat is a tenth of the provision at the exit mark"
+        );
         assertEq(out, ONE_PASS_OUT, "USDC out of the exit, with no oracle print");
         assertEq(fee, ONE_PASS_FEE, "the exit fee, the vault's and the Guarantors' shares together");
         assertEq(loss, int256(ONE_PASS_LOSS), "the Guarantors' loss: profit plus fee");
