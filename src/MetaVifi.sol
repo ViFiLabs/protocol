@@ -756,6 +756,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAirlock
     function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
+        _checkDesk(id, type(uint256).max, amount);
     }
 
     /// @inheritdoc IAirlock
@@ -773,6 +774,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         DataTypes.Currency storage c = _currency(id);
         if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
+        uint256 parkedFBeforeDepth = c.zF;
         _checkDepthWindow();
         uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
@@ -783,6 +785,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // one is accounted for, as expansion and contraction do.
         _assertLocations(c);
         _checkDepthNav(navBeforeDepth);
+        _checkDesk(id, parkedFBeforeDepth, 0);
     }
 
     /// @inheritdoc IDepth
@@ -799,12 +802,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         depthNextAt = block.timestamp + DEPTH_COOLDOWN;
         (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
         _checkDepthNav(navBeforeDepth);
+        _checkDesk(id, type(uint256).max, usdcToHub);
         uint256 fullExitRAfterDepth = AirlockLib.fullExitR(currencies, poolManager, id);
         uint256 minFullExitRAfterDepth =
             Math.mulDiv(fullExitRBeforeDepth, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
         if (fullExitRAfterDepth < minFullExitRAfterDepth) {
             revert Errors.Core__ExitImpactTooHigh(fullExitRBeforeDepth, fullExitRAfterDepth);
         }
+    }
+
+    /// @dev The OTC capacity check after a call that may have moved the desk: parked fiat above zFBefore, or hubAdded
+    /// dollars into the hub. One call site, so the three callers share the library call
+    function _checkDesk(bytes32 id, uint256 zFBefore, uint256 hubAdded) internal view {
+        OtcLib.checkMove(otcOf, currencies, id, zFBefore, hubAdded);
     }
 
     function _checkDepthWindow() internal view {

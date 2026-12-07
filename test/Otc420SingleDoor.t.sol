@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -185,7 +186,7 @@ contract Otc420SingleDoorTest is ForkFixture {
     function _setDoors(Doors d) internal {
         bool fwd = d == Doors.Both || d == Doors.ForwardOnly;
         bool rev = d == Doors.Both || d == Doors.ReverseOnly;
-        meta.setOtcPrices(id, fwd ? doorP : 0, rev ? doorP : 0);
+        OtcRawPost.post(address(meta), id, fwd ? doorP : 0, rev ? doorP : 0);
     }
 
     function _name(Doors d) internal pure returns (string memory) {
