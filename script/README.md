@@ -587,10 +587,9 @@ config hash: signers compare them with this output, so an older import is not ex
 mempool and deployed first** (vifi#249): rerun with `SSAMM_SALT`/`VARQ_SALT` set to the salts the
 failed attempt printed. `DeployCurrencyHooks` skips mining and reuses that exact address, since
 CREATE2 ties it to the same salt and initcode, so whatever is already there is byte-identical to
-what this call would have deployed. If the rerun instead refuses with `"hook already bound"`, the
-front-runner also bound the ssAMM hook to a key of their own choosing in the same transaction
-(possible only for ssAMMHook, never VARQHook); that salt is a dead end, so rerun with `SSAMM_SALT=0`
-to mine a fresh one instead.
+what this call would have deployed. Nobody but the core's factory can open a pool on either hook, so
+the front-runner cannot bind it. A rerun refuses with `"hook already bound"` only when the salt
+belongs to a hook an earlier currency already uses; rerun with `SSAMM_SALT=0` to mine a fresh one.
 
 **Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/
 run-latest.json` is overwritten by the next currency's run** (vifi#247). `deploy-currency-hooks`
