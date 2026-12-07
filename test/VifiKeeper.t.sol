@@ -10,6 +10,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -89,6 +90,15 @@ contract VifiKeeperTest is ForkFixture {
                 TickMath.maxUsableTick(key.tickSpacing),
                 bytes32(0)
             );
+    }
+
+    /// @dev The governance is immutable and the keeper has no setter, so a zero one would leave every Curator door
+    /// unreachable for good.
+    function test_constructor_refusesAZeroGovernance() public {
+        vm.expectRevert(Errors.Keeper__ZeroGovernance.selector);
+        new VifiKeeper(
+            address(0), IPoolManager(Addresses.POOL_MANAGER), core, factory, ISignatureTransfer(Addresses.PERMIT2)
+        );
     }
 
     function test_createCurrency_opensOneLockAndMintsThePositionAsTheCore() public {
