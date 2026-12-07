@@ -671,18 +671,46 @@ valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `
 
 A request must capture the source's observation date as `date` next to `rate`, with a pattern
 that matches any date (no date written into the request), or `publishRate` reverts for every
-proof. The date text is read as `Month-DD-YYYY`, for example `December-04-2026`. `OracleZk`
-refuses a proof with no date, an unreadable date, a date after the claim, or a date more than
-`MAX_SOURCE_AGE` (7 days) old at the publishing block; the refused proof reverts, so a stalled
-source shows up as failed feeder runs and then as `isStale` after `tau_stale`.
+proof. The currency file also states how the source writes that date and how old it may be:
 
-**Moving from the date-less NGN request.** The `OracleZk` that reads the date is new code, and
+| Key in `[zk_oracle]` | Meaning |
+|---|---|
+| `date_format` | `month_name` reads `Month-DD-YYYY` (`December-04-2026`). `iso` reads `YYYY-MM-DD`, optionally followed by `T` or a space and a time, which is ignored (`2026-12-05T00:00:00.000`). |
+| `max_source_age` | The oldest source observation a print may carry, in seconds: above 0 and up to 14 days. Take it from the source's own history of dates: the longest gap between two dates, a day for the source to publish and a day of margin. |
+
+`OracleZk` refuses a proof with no date, a date that does not match the format, a date after the
+claim, or a date more than `max_source_age` old at the publishing block. The refused proof reverts,
+so a stalled source shows up as failed feeder runs, and as `isStale` (which shuts the OTC desk and
+raises the alert) `tau_stale` after the last print the gate accepted. `resolveProofRequest` refuses a
+currency file with no `date` capture, an unknown `date_format` or a missing or out-of-range
+`max_source_age`, so such a file cannot be admitted or rebound. Today NGN, ARS, COP and BRL carry a
+policy. TTD carries a date capture but no age, because its endpoint serves only the latest quote and
+there is no history to set the age from, and KES carries no date capture; both are refused until they
+do.
+
+**Moving the NGN feed to the date request.** The `OracleZk` that reads the date is new code, and
 `OracleZk` is deployed by the gate's constructor, so a chain that runs the earlier build keeps
-ignoring the date and needs no rebind for it. A new deployment from this build binds the new
-`request_parameters` at admission. Before that, update the feeder's `sources.js` so
-`print-request-params.js` prints exactly the NGN line in `config/ngn.config.toml`, and run one
-feeder proof against it. Every other currency file still has a date-less request and cannot
-publish on this build until its own request captures a date.
+ignoring the date. A new deployment from this build binds the new `request_parameters`, format and age
+at admission. One feeder `sources.js` serves every chain, so the order matters: a feeder that prints
+the new NGN line while a chain still binds the old one stops sending for that chain, because it
+compares the proof's request hash with the bound hash first. Do these in order:
+
+1. Change only the NGN regex in the feeder's `sources.js`, so `print-request-params.js` prints exactly
+   the NGN `request_parameters` line in `config/ngn.config.toml`. The pattern reads `ratedate` and then
+   `weightedAvgRate` in each record, so `ratedate` must precede `weightedAvgRate` in the record, as it
+   does in the bank's response.
+2. Add the new errors to `ORACLE_ERROR_ABI` in the feeder's `feeder.js`
+   (`OracleZk__ObservationDateNotInProof`, `OracleZk__ObservationAfterClaim`,
+   `OracleZk__SourceObservationTooOld`, `OracleZk__SourceAgeOutOfRange` and
+   `ReclaimProofUtils__MalformedDate`), so a refused proof is logged by name.
+3. Rebind Sepolia NGN with `make propose-rebind-proof-request` (a Curator call; the old `OracleZk`
+   there reads only `rate`, so the new request works on it). Until then the Sepolia feed is stopped,
+   and the feeder cannot do this step.
+4. Check one live proof: run the feeder once for NGN, confirm the `publishRate` transaction lands, and
+   read `RatePublished`: its `observedAt` is the bank's latest date at 00:00 UTC.
+
+ARS, COP and BRL follow the same order when their feeder lines change; each must print the line in its
+own currency file.
 
 ## Re-anchoring the oracle after a large step
 
