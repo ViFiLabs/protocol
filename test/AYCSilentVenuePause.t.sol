@@ -30,12 +30,11 @@ contract AYCSilentVenuePauseTest is SilentVenueWriteDownBase {
         Claim memory after_ = _claim();
         assertEq(after_.float + after_.hub + after_.fees + after_.purse, 0, "the stages were spent under the pause");
         assertEq(meta.aycMarked(address(venue)), w, "the watermark is w");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), claim + 1, "and the fall is recorded");
         assertGt(meta.pausedUntil(), vm.getBlockTimestamp(), "still paused after the call");
     }
 
     /// @dev A write-down to zero, the forced delist and the recovery all complete under a global pause, and the
-    /// recovery lowers the written-off amount by what came back
+    /// recovery lands what came back as idle slack without booking it
     function test_pause_aForcedDelistAndARecoveryRunUnderAGlobalPause() public {
         _fillFloat(GENESIS_FLOAT);
         idA = _createCurrency("NGN", PROVISION);
@@ -47,14 +46,14 @@ contract AYCSilentVenuePauseTest is SilentVenueWriteDownBase {
         assertEq(meta.aycMarked(address(venue)), 0, "written down to zero under the pause");
 
         meta.forceDelistAdapter(address(venue));
-        assertEq(meta.writtenOff(address(venue)), marked, "force-delisted under the pause");
+        assertEq(meta.adapterCount(), 0, "force-delisted under the pause");
 
         venue.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Honest, 0);
-        (uint256 redeemed, uint256 claimed) = meta.recoverRetiredVenue(address(venue));
+        uint256 idleBefore = _idle();
+        uint256 redeemed = meta.recoverRetiredVenue(address(venue));
         assertGt(redeemed, 0, "recovered under the pause");
-        assertEq(claimed, redeemed < marked ? redeemed : marked, "claimed up to the written-off amount");
-        assertEq(meta.writtenOff(address(venue)), marked - claimed);
-        assertEq(meta.pendingGain(), claimed, "and waiting for the next mark");
+        assertEq(_idle() - idleBefore, redeemed, "as idle USDC");
+        assertEq(meta.pendingGain(), 0, "and nothing waits for the next mark");
         assertGt(meta.pausedUntil(), vm.getBlockTimestamp(), "still paused after the calls");
     }
 }

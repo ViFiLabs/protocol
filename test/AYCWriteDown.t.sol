@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {AycLib} from "src/lib/AycLib.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -15,7 +14,6 @@ import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 /// before them
 interface IWriteDownDoors {
     function writeDown(address venue, uint256 w, bytes32 evidence) external;
-    function writtenDown(address venue) external view returns (uint256);
 }
 
 /// @notice The real core, with no currency, over silent venues: the Curator's write-down of a silent venue. The
@@ -217,7 +215,6 @@ contract AYCWriteDownTest is Test {
 
         assertEq(core.aU(), floatBefore - fall, "the float took the whole fall");
         assertEq(core.aycMarked(address(venue)), w, "the watermark is w");
-        assertEq(doors.writtenDown(address(venue)), fall, "the fall is outstanding");
         assertEq(usdc.balanceOf(address(core)), idle, "no token moved");
         assertLe(core.aU(), usdc.balanceOf(address(core)) + _total(), "M_U stays inside the backing");
     }
@@ -234,7 +231,6 @@ contract AYCWriteDownTest is Test {
 
         assertEq(core.aU(), floatBefore, "nothing was booked");
         assertEq(core.aycMarked(address(venue)), 0, "the watermark is w even so");
-        assertEq(doors.writtenDown(address(venue)), DEPOSIT, "and the fall is outstanding");
     }
 
     /// @dev Slack first, then the float: the order of the mark's loss branch
@@ -251,7 +247,6 @@ contract AYCWriteDownTest is Test {
         doors.writeDown(address(venue), w, EVIDENCE);
 
         assertEq(core.aU(), floatBefore - (fall - slack), "the float paid only what slack did not");
-        assertEq(doors.writtenDown(address(venue)), fall);
     }
 
     function test_writeDown_aLaterWriteDownGoesLowerAndNeverHigher() public {
@@ -259,7 +254,6 @@ contract AYCWriteDownTest is Test {
         doors.writeDown(address(venue), 300e6, EVIDENCE);
         doors.writeDown(address(venue), 100e6, EVIDENCE);
         assertEq(core.aycMarked(address(venue)), 100e6);
-        assertEq(doors.writtenDown(address(venue)), DEPOSIT - 100e6, "the falls add up");
 
         vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(venue), 100e6 + 1, 100e6));
         doors.writeDown(address(venue), 100e6 + 1, EVIDENCE);
@@ -292,19 +286,6 @@ contract AYCWriteDownTest is Test {
         assertEq(core.aycMarked(address(second)), SECOND_DEPOSIT, "the other venue's watermark did not move");
     }
 
-    /// @dev The per-venue amount sits in the library's namespace, at the member after the retired flag, and
-    /// not inside the registry struct
-    function test_writeDown_theAmountSitsInTheNamespacedSlot() public {
-        bytes32 location =
-            keccak256(abi.encode(uint256(keccak256("vifi.storage.AycLib")) - 1)) & ~bytes32(uint256(0xff));
-        assertEq(AycLib.AYC_STORAGE_LOCATION, location);
-        bytes32 slot = keccak256(abi.encode(address(venue), bytes32(uint256(location) + 1)));
-        assertEq(vm.load(address(core), slot), bytes32(0));
-        _silentPastTheWindow();
-        doors.writeDown(address(venue), DEPOSIT / 2, EVIDENCE);
-        assertEq(vm.load(address(core), slot), bytes32(DEPOSIT - DEPOSIT / 2));
-    }
-
     /// forge-config: default.fuzz.runs = 256
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
@@ -324,7 +305,6 @@ contract AYCWriteDownTest is Test {
 
         assertEq(floatBefore - core.aU(), expected, "the float paid the fall past slack");
         assertEq(core.aycMarked(address(venue)), w, "the watermark is w");
-        assertEq(doors.writtenDown(address(venue)), fall, "the fall is outstanding");
         assertLe(core.aU(), usdc.balanceOf(address(core)) + _total(), "M_U <= value(AUM)");
     }
 
