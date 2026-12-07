@@ -1553,12 +1553,12 @@ library Deploy {
 
     /// @notice The Admin's calls that set the grant delay of each of the five roles to `delay`, leaving out a
     /// role whose grant delay reads `delay`.
-    /// @dev `setGrantDelay` is an Admin door, not the Owner's. Every change applies five days after the call
-    /// (OpenZeppelin's minimum setback), and the live read shows only the value in force. To count a pending
-    /// change, a caller reads at a time past the setback, as `ProposeSetRoleDelays` does by warping first.
+    /// @dev `setGrantDelay` is an Admin door, not the Owner's. A change applies after the longer of five days
+    /// (OpenZeppelin's minimum setback) and the size of a cut, and the live read shows only the value in
+    /// force. To count a pending change, a caller reads at a time past `grantDelayWait`, as
+    /// `ProposeSetRoleDelays` does by warping first.
     function grantDelayCalls(VifiGovernance gov, uint32 delay) internal view returns (SafeBatch.Call[] memory calls) {
-        uint64[5] memory roles =
-            [gov.ADMIN_ROLE(), gov.OWNER_ROLE(), gov.CURATOR_ROLE(), gov.ALLOCATOR_ROLE(), gov.GUARDIAN_ROLE()];
+        uint64[5] memory roles = _grantDelayRoles(gov);
         SafeBatch.Call[] memory all = new SafeBatch.Call[](roles.length);
         uint256 count;
         for (uint256 i = 0; i < roles.length; i++) {
@@ -1571,6 +1571,24 @@ library Deploy {
         for (uint256 i = 0; i < count; i++) {
             calls[i] = all[i];
         }
+    }
+
+    /// @notice A wait after which every grant delay change made so far, and any one an Admin call makes now,
+    /// has taken effect.
+    /// @dev OpenZeppelin applies a change after the longer of `minSetback()` and the amount of a cut from the
+    /// value in force. A change still pending was made while the value now in force was already in force, so
+    /// no pending setback is longer than the larger of `minSetback()` and the largest value in force today.
+    function grantDelayWait(VifiGovernance gov) internal view returns (uint256 wait) {
+        wait = gov.minSetback();
+        uint64[5] memory roles = _grantDelayRoles(gov);
+        for (uint256 i = 0; i < roles.length; i++) {
+            wait = Math.max(wait, gov.getRoleGrantDelay(roles[i]));
+        }
+    }
+
+    /// @dev The five roles that carry a grant delay.
+    function _grantDelayRoles(VifiGovernance gov) private view returns (uint64[5] memory roles) {
+        roles = [gov.ADMIN_ROLE(), gov.OWNER_ROLE(), gov.CURATOR_ROLE(), gov.ALLOCATOR_ROLE(), gov.GUARDIAN_ROLE()];
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

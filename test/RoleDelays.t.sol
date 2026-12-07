@@ -36,6 +36,7 @@ contract RoleDelaysTest is Test {
         bytes4(keccak256("Governance__CuratorDelayAboveMax(uint256,uint256)"));
     uint32 internal constant CURATOR_DELAY = 1 days;
     uint32 internal constant GRANT_DELAY = 2 days;
+    uint32 internal constant LARGE_GRANT_DELAY = 14 days;
     uint32 internal constant OZ_MIN_SETBACK = 5 days;
 
     address internal admin = makeAddr("admin");
@@ -305,6 +306,47 @@ contract RoleDelaysTest is Test {
             abi.encodeCall(IAccessManager.setGrantDelay, (g.ADMIN_ROLE(), GRANT_DELAY)),
             "back to the target"
         );
+    }
+
+    /// @dev A cut of more than the minimum setback stays pending for the size of the cut, not five days. A rerun
+    /// after five days still sees it pending and proposes nothing.
+    function test_proposal_aRerunWhileALargeCutIsPendingStopsWithNothingToPropose() public {
+        (VifiGovernance g, address core) = _sepoliaGovernance();
+        VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
+        _send(holders.admin, Deploy.grantDelayCalls(g, LARGE_GRANT_DELAY));
+        vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK);
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), LARGE_GRANT_DELAY, "the large delay is in force");
+
+        (, SafeBatch.Call[] memory adminCalls) = new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        assertEq(adminCalls.length, 5, "the cut is proposed once");
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), LARGE_GRANT_DELAY, "and is still pending");
+
+        vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK + 1);
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), LARGE_GRANT_DELAY, "pending past the minimum setback");
+        ProposeSetRoleDelays script = new ProposeSetRoleDelays();
+        vm.expectRevert(bytes("role delays: already at the targets"));
+        script.run(core, CURATOR_DELAY, GRANT_DELAY);
+
+        vm.warp(vm.getBlockTimestamp() + LARGE_GRANT_DELAY - GRANT_DELAY);
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), GRANT_DELAY, "the cut lands after its own size");
+    }
+
+    /// @dev The wait is the longer of the minimum setback and the largest grant delay in force.
+    function test_grantDelayWait_isTheLongerOfTheMinimumSetbackAndTheLargestDelayInForce() public {
+        assertEq(Deploy.grantDelayWait(gov), OZ_MIN_SETBACK, "genesis: the minimum setback");
+        uint64 guardianRole = gov.GUARDIAN_ROLE();
+        uint64 ownerRole = gov.OWNER_ROLE();
+
+        vm.prank(admin);
+        gov.setGrantDelay(guardianRole, 1 days);
+        vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK);
+        assertEq(Deploy.grantDelayWait(gov), OZ_MIN_SETBACK, "a small delay leaves the minimum setback");
+
+        vm.prank(admin);
+        gov.setGrantDelay(ownerRole, LARGE_GRANT_DELAY);
+        assertEq(Deploy.grantDelayWait(gov), OZ_MIN_SETBACK, "a pending delay is not in force");
+        vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK);
+        assertEq(Deploy.grantDelayWait(gov), LARGE_GRANT_DELAY, "a large delay in force sets the wait");
     }
 
     /// @dev A Curator delay above the compiled cap stops the run in the Owner simulation, by the contract's name.

@@ -26,11 +26,13 @@ contract ProposeSetRoleDelays is ScriptUtils {
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(_config(), block.chainid);
 
         ownerCalls = Deploy.curatorDelayCalls(gov, holders.curator, curatorDelay);
-        // A grant delay change is pending for the minimum setback, and the live read shows only the value in
-        // force. Reading after that wait counts every pending change, so a rerun never proposes one twice.
-        // The clock is read through the cheatcode: the compiler may re-read `block.timestamp` after a warp.
+        // A grant delay change stays pending for the minimum setback or the size of a cut, and the live read
+        // shows only the value in force. Reading after the longest such wait counts every pending change, so a
+        // rerun never proposes one twice. The clock is read through the cheatcode: the compiler may re-read
+        // `block.timestamp` after a warp.
         uint256 nowTimestamp = vm.getBlockTimestamp();
-        vm.warp(nowTimestamp + gov.minSetback());
+        uint256 wait = Deploy.grantDelayWait(gov);
+        vm.warp(nowTimestamp + wait);
         adminCalls = Deploy.grantDelayCalls(gov, grantDelay);
         vm.warp(nowTimestamp);
         require(ownerCalls.length + adminCalls.length != 0, "role delays: already at the targets");
@@ -52,7 +54,7 @@ contract ProposeSetRoleDelays is ScriptUtils {
         }
         if (adminCalls.length != 0) {
             _runAs(holders.admin, adminCalls);
-            vm.warp(nowTimestamp + gov.minSetback());
+            vm.warp(nowTimestamp + wait);
             require(gov.getRoleGrantDelay(gov.CURATOR_ROLE()) == grantDelay, "role delays: grant delay not applied");
             vm.warp(nowTimestamp);
             console.log("simulated as the Admin: the grant delay calls succeed");
@@ -69,6 +71,6 @@ contract ProposeSetRoleDelays is ScriptUtils {
         console.log("owner batch:     %s", ownerPath);
         console.log("admin safe:      %s", holders.admin);
         console.log("admin batch:     %s", adminPath);
-        console.log("A grant delay applies %s seconds after the Admin batch runs.", gov.minSetback());
+        console.log("A grant delay change applies at most %s seconds after the Admin batch runs.", wait);
     }
 }

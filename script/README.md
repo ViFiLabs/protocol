@@ -254,13 +254,13 @@ batches to `output/safe/<chainId>/`:
   increase applies at once. A cut applies after the difference between the old and the new delay.
   `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`).
 - `set-role-delays.admin.json`, from the Admin Safe: `setGrantDelay(role, GRANT_DELAY)` for each of the five
-  roles. This is the Admin's door, not the Owner's. OpenZeppelin applies every grant delay change five days
-  after the call (`minSetback`), so each role reads its old value until then. Set the grant delay at least as
+  roles. This is the Admin's door, not the Owner's. OpenZeppelin applies a grant delay change after the longer
+  of five days (`minSetback`) and the size of a cut, so each role reads its old value until then. Set the grant delay at least as
   long as the Curator's delay: the Owner can revoke the Curator and appoint it again with any execution delay,
   waiting only the grant delay, so a shorter grant delay makes the Curator's delay a starting value.
 
 A role already at its target is left out, and a run with nothing to change stops. A grant delay change that
-is still pending counts as done, so a rerun within five days of the Admin batch proposes nothing for it.
+is still pending counts as done, so a rerun before it takes effect proposes nothing for it.
 Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
 transaction". Then check: `getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
 after five days `getRoleGrantDelay(role)` returns `GRANT_DELAY` for every role.
