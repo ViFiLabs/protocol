@@ -75,9 +75,16 @@ premium = "1500000000000000000"
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://www.central-bank.org.tt/"
 # The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
-# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
-# dates is what lets one hash cover every day's proof.
-request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"USD Selling\":\"(?<rate>[\\d.]+)\""}],"responseRedactions":[],"url":"https://www.central-bank.org.tt/wp-json/rates/v1/forex-rate"}'
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte. The regex captures
+# the quote's `Date` (written 2026-12-04) as `date` and the USD selling rate as `rate`; the date
+# pattern matches any date, so one hash still covers every day's proof.
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"Date\":\"(?<date>\\d{4}-\\d{2}-\\d{2})\"[^{}]*\"USD Selling\":\"(?<rate>[\\d.]+)\""}],"responseRedactions":[],"url":"https://www.central-bank.org.tt/wp-json/rates/v1/forex-rate"}'
+# How the source writes its date: `iso` (2026-12-04) or `month_name` (December-04-2026).
+date_format = "iso"
+# max_source_age, the oldest source observation a print may carry in seconds (above 0, up to 14 days),
+# is left out on purpose: the endpoint returns only the latest quote, so there is no date history to
+# set it from. A file without it is refused before broadcast. Set it from the bank's published
+# history of dates, as the NGN and ARS files do, before TTD is admitted.
 # The rate the gate starts from, TTD per USD with 18 decimals (6.8e18 = 6.8 TTD per USD).
 genesis_rate = "6800000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.

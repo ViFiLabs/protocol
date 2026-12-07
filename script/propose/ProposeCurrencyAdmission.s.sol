@@ -161,6 +161,8 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         console.log("  verifier: %s", c.request.verifier);
         console.log("  prefix: %s", c.request.trustedUrlPrefix);
         console.log("  parameters hash: %s", uint256(c.request.parametersHash));
+        console.log("  date format (0 month name, 1 ISO): %s", uint256(uint8(c.request.dateFormat)));
+        console.log("  max source age (s): %s", uint256(c.request.maxSourceAge));
         console.log("createCurrency target: %s", address(c.keeper));
         console.log("  name: %s", c.params.currencyName);
         console.log("  rwa: %s", c.params.rwaFiat);

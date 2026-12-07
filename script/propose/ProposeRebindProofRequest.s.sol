@@ -71,6 +71,8 @@ contract ProposeRebindProofRequest is ScriptUtils {
         console.log("verifier:   %s", request.verifier);
         console.log("prefix:     %s", request.trustedUrlPrefix);
         console.log("request:    %s", vm.toString(request.parametersHash));
+        console.log("date format (0 month name, 1 ISO): %s", uint256(uint8(request.dateFormat)));
+        console.log("max source age (s): %s", uint256(request.maxSourceAge));
         console.log("batch:      %s", path);
     }
 }

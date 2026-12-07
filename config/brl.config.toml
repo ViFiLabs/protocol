@@ -16,9 +16,19 @@ currency_name = "BRL"
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://olinda.bcb.gov.br/"
 # The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
-# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
-# dates is what lets one hash cover every day's proof.
-request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"cotacaoVenda\":(?<rate>[\\d.]+)"}],"responseRedactions":[],"url":"https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial=%2701-01-2025%27&@dataFinalCotacao=%2712-31-2099%27&$top=1&$orderby=dataHoraCotacao%20desc&$format=json"}'
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte. The regex captures the
+# selling rate as `rate` and the `dataHoraCotacao` of the same quote as `date`, written
+# 2026-12-04 13:09:23.81406; the date pattern matches any date, so one hash still covers every day's
+# proof.
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"cotacaoVenda\":(?<rate>[\\d.]+)[^{}]*\"dataHoraCotacao\":\"(?<date>[^\"]+)\""}],"responseRedactions":[],"url":"https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial=%2701-01-2025%27&@dataFinalCotacao=%2712-31-2099%27&$top=1&$orderby=dataHoraCotacao%20desc&$format=json"}'
+# How the source writes its date (`iso`: 2026-12-04; `month_name`: December-04-2026), and the oldest
+# source observation a print may carry, in seconds. OracleZk refuses a proof with no date, a date it
+# cannot read, or a date older than this. 604800 = 7 days. In the bank's last two years of quotes
+# (504 dates, 2024-12-02 to 2026-12-04) the longest gap between two dates is 5 days (2025-02-28 to
+# 2025-03-05, 2025-04-17 to 2025-04-22 and 2026-02-13 to 2026-02-18); 7 days is that gap plus a day
+# for the bank to publish and a day of margin. Allowed range: above 0 and up to 14 days.
+date_format = "iso"
+max_source_age = 604800
 # The rate the gate starts from, BRL per USD with 18 decimals (5e18 = 5 BRL per USD).
 genesis_rate = "5000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.

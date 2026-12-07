@@ -75,9 +75,21 @@ premium = "165300000000000000000"
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://www.datos.gov.co/"
 # The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
-# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
-# dates is what lets one hash cover every day's proof.
-request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"valor\":\"(?<rate>[^\"]+)\""}],"responseRedactions":[],"url":"https://www.datos.gov.co/resource/mcec-87by.json?$limit=1&$order=vigenciadesde%20DESC"}'
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte. The regex captures the
+# rate as `rate` and the `vigenciadesde` of the same row as `date`; the date pattern matches any
+# date, so one hash still covers every day's proof. `vigenciadesde` is the day a rate takes effect and
+# is written 2026-12-05T00:00:00.000. The bank can publish the rate for the next day before that day
+# starts, and OracleZk refuses a date later than the proof's signed time, so run the feeder before the
+# day's publication, or check a live proof, before COP is admitted on a real chain.
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"valor\":\"(?<rate>[^\"]+)\"[^{}]*\"vigenciadesde\":\"(?<date>[^\"]+)\""}],"responseRedactions":[],"url":"https://www.datos.gov.co/resource/mcec-87by.json?$limit=1&$order=vigenciadesde%20DESC"}'
+# How the source writes its date (`iso`: 2026-12-04; `month_name`: December-04-2026), and the oldest
+# source observation a print may carry, in seconds. OracleZk refuses a proof with no date, a date it
+# cannot read, or a date older than this. 604800 = 7 days. In the open-data table's last two years
+# (473 dates, 2024-12-03 to 2026-12-04) the longest gap between two dates is 5 days (2025-04-17 to
+# 2025-04-22 and 2026-04-02 to 2026-04-07); 7 days is that gap plus a day for the bank to publish
+# and a day of margin. Allowed range: above 0 and up to 14 days.
+date_format = "iso"
+max_source_age = 604800
 # The rate the gate starts from, COP per USD with 18 decimals (3306e18 = 3,306 COP per USD).
 genesis_rate = "3306000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.
