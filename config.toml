@@ -127,13 +127,14 @@ curator   = "0x0000000000000000000000000000000000000000"
 allocator = "0x0000000000000000000000000000000000000000"
 guardian  = "0x0000000000000000000000000000000000000000"
 
-# Owner ruling 2026-12-07: the mainnet Curator execution delay is 1 day. The
-# Curator will be a Safe, so that is also the delay the Curator holds on testnet
-# once it has one. This number only SETS the role at genesis. Every tool that
-# needs the delay afterwards (the propose scripts, the runbooks) reads it from
-# the live Curator role (VifiGovernance.getAccess(1, curator) or canCall), never
-# from this file, so a later change of the delay needs no edit anywhere else.
-# 86400 is inside the compiled cap MAX_CURATOR_DELAY (3 days).
+# Owner ruling 2026-12-07: the mainnet Curator execution delay is 1 day. This
+# number only SETS the role at genesis, and only the genesis verification
+# (verify-genesis) compares the role with it. Every tool that needs the delay
+# afterwards (the propose scripts, the per-recipe input checks, the runbooks)
+# reads it from the live Curator role (VifiGovernance.getAccess(1, curator) or
+# canCall), never from this file, so a later change of the delay by the Owner
+# needs no edit here. Base Sepolia keeps its own delay (0 above), read from its
+# role the same way. 86400 is inside the compiled cap MAX_CURATOR_DELAY (3 days).
 #
 # grant is 86400 too: the least value that keeps grant >= curator, so the
 # Curator's delay is a floor and not a starting value (see the caveat above).

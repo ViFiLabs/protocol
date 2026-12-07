@@ -104,9 +104,10 @@ file); it must match what the zk feeder prints before ARS is admitted.
    be multisigs). The `[governance.8453]` table (Base mainnet) holds the zero address for all five
    until the team creates the Safes, so a mainnet deploy refuses to run until they are filled in.
 4. `[governance.<chainId>.delays]` sets the Curator and grant delays at genesis (mainnet: 1 day for
-   both; Base Sepolia: 0). After genesis nothing reads them: every propose script reads the
-   Curator's delay from the live role (`Deploy.curatorDelay`, which asks `VifiGovernance.canCall`),
-   so a later change of the delay by the Owner needs no edit to the config or the scripts. An
+   both; Base Sepolia: 0). After genesis only `verify-genesis` compares the Curator's delay with the
+   file. Every propose script reads the delay from the live role (`Deploy.curatorDelay`, which asks
+   `VifiGovernance.canCall`), and the `check-*` input checks before a propose recipe do not compare it
+   with the file, so a later change of the delay by the Owner needs no edit to the config or the scripts. An
    immediate Curator uses one direct admission batch. A delayed Curator schedules, waits, and then
    executes a second batch from the same Safe. Genesis seats the deploy key without a delay before handoff.
    AYC venue enrollment (`enroll-ayc`) is the same Curator door and follows the same rule.
@@ -712,7 +713,7 @@ which is why their hashes are recorded there.
 | File | Key | Read by | Meaning |
 |---|---|---|---|
 | `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 3, 6, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
-| `config.toml` | `[governance.<chainId>.delays]` `curator`, `grant` | step 1 | the Curator execution delay and the delay before a new appointment takes effect, as set at genesis; later tooling reads the live role instead |
+| `config.toml` | `[governance.<chainId>.delays]` `curator`, `grant` | step 1 | the Curator execution delay and the delay before a new appointment takes effect, as set at genesis; `verify-genesis` compares the role with it, and later tooling reads the live role instead |
 | `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over |
 | `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
