@@ -159,15 +159,6 @@ contract AycMarkOrderHarness {
         return registry.silentSince[venue];
     }
 
-    /// @dev The slots no code writes any more: a test reads them to show they stay zero
-    function writtenDownOf(address venue) external view returns (uint256) {
-        return AycLib.aycStore().writtenDown[venue];
-    }
-
-    function writtenOffOf(address venue) external view returns (uint256) {
-        return AycLib.aycStore().writtenOff[venue];
-    }
-
     function idle() external view returns (uint256) {
         return i_usdc.balanceOf(address(this));
     }

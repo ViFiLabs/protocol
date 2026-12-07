@@ -135,8 +135,6 @@ library AycLib {
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
         mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
-        mapping(address venue => uint256 amount) writtenDown; // No longer written; the slot stays for the layout.
-        mapping(address venue => uint256 amount) writtenOff; // No longer written; the slot stays for the layout.
     }
 
     // The calls a recovery makes: a valuation, a redemption, a principal read and a sweep, each at the compiled

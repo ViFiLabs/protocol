@@ -56,32 +56,30 @@ contract AYCRecoverySlackTest is Test {
     /*                 What the books no longer record            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Neither the write-down, nor the removal, nor the recovery writes an owed amount
-    function test_writeDown_recordsNoOwedAmountAtAnyStep() public {
+    /// @dev The write-down, the removal and the recovery leave no claim behind: the address is retired and the
+    /// recovery adds nothing to the pending gain
+    function test_writeDown_leavesNoClaimAtAnyStep() public {
         _writeDownFirst();
-        assertEq(core.writtenDownOf(address(first)), 0, "the write-down records nothing");
+        assertEq(core.pendingGain(), 0, "the write-down carries nothing");
 
         core.forceDelist(address(first));
         assertTrue(core.retiredOf(address(first)));
-        assertEq(core.writtenDownOf(address(first)), 0);
-        assertEq(core.writtenOffOf(address(first)), 0, "the removal stores nothing");
+        assertEq(core.pendingGain(), 0, "the removal carries nothing");
 
         core.recover(address(first));
-        assertEq(core.writtenOffOf(address(first)), 0, "and the recovery has nothing to spend");
+        assertEq(core.pendingGain(), 0, "and the recovery has no claim to add");
     }
 
-    /// @dev A payout from the written-down venue carries the value above the zero watermark into the pending gain, the
-    /// next mark books it, and no owed amount moves
+    /// @dev A payout from the written-down venue carries the value above the zero watermark into the pending gain, and
+    /// the next mark books it
     function test_payout_aWrittenDownVenueCarriesTheValueAboveTheWatermarkIntoThePendingGain() public {
         _writeDownFirst();
         uint256 paid = 2e6;
         core.pay(paid);
         assertEq(core.pendingGain(), paid, "the payout carries the value above the zero watermark");
-        assertEq(core.writtenDownOf(address(first)), 0, "and records nothing");
 
         assertEq(core.mark(), paid, "the mark books it");
         assertEq(core.pendingGain(), 0);
-        assertEq(core.writtenDownOf(address(first)), 0);
     }
 
     /// @dev A venue written down to a value above zero, then paid above that value: only the part of the pull above
@@ -98,7 +96,6 @@ contract AYCRecoverySlackTest is Test {
         core.pay(pull);
 
         assertEq(core.pendingGain(), pull - w, "the pull above the lowered watermark is carried");
-        assertEq(core.writtenDownOf(address(first)), 0, "and no owed amount moves");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -223,7 +220,6 @@ contract AYCRecoverySlackTest is Test {
         assertEq(core.aU(), floatBefore, "the float did not move");
         assertEq(core.escrow(), escrowBefore, "no claim moved");
         assertEq(core.pendingGain(), pendingBefore, "the pending gain did not move");
-        assertEq(core.writtenOffOf(address(first)), 0, "nothing is recorded");
         assertEq(core.residual(), 0, "the books stay inside the backing");
 
         second.setUnreadable(false);
@@ -251,7 +247,6 @@ contract AYCRecoverySlackTest is Test {
         core.delist(address(first));
 
         assertTrue(core.retiredOf(address(first)));
-        assertEq(core.writtenOffOf(address(first)), 0, "nothing is stored");
 
         uint256 escrowBefore = core.escrow();
         asset.mint(address(first), FIRST_IN + gain);
@@ -271,7 +266,6 @@ contract AYCRecoverySlackTest is Test {
         core.delist(address(first));
 
         assertFalse(core.retiredOf(address(first)), "no basis, so the venue is not retired");
-        assertEq(core.writtenOffOf(address(first)), 0, "and nothing is stored");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

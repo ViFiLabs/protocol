@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {AycLib} from "src/lib/AycLib.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -285,20 +284,6 @@ contract AYCWriteDownTest is Test {
         // The fall on this venue is booked against the float, and the other venue's unmarked loss is its own
         assertEq(core.aU(), floatBefore - DEPOSIT);
         assertEq(core.aycMarked(address(second)), SECOND_DEPOSIT, "the other venue's watermark did not move");
-    }
-
-    /// @dev The two per-venue members that follow the retired flag in the library's namespace are no longer written:
-    /// a write-down leaves both slots zero
-    function test_writeDown_leavesTheNamespacedAmountSlotsUnwritten() public {
-        bytes32 location =
-            keccak256(abi.encode(uint256(keccak256("vifi.storage.AycLib")) - 1)) & ~bytes32(uint256(0xff));
-        assertEq(AycLib.AYC_STORAGE_LOCATION, location);
-        bytes32 writtenDownSlot = keccak256(abi.encode(address(venue), bytes32(uint256(location) + 1)));
-        bytes32 writtenOffSlot = keccak256(abi.encode(address(venue), bytes32(uint256(location) + 2)));
-        _silentPastTheWindow();
-        doors.writeDown(address(venue), DEPOSIT / 2, EVIDENCE);
-        assertEq(vm.load(address(core), writtenDownSlot), bytes32(0), "no written-down amount");
-        assertEq(vm.load(address(core), writtenOffSlot), bytes32(0), "no written-off amount");
     }
 
     /// forge-config: default.fuzz.runs = 256

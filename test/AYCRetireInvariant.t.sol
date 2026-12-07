@@ -200,7 +200,7 @@ contract RetireHandler is Test {
     }
 
     /// @dev Each call is predicted from the venue's state and either succeeds as predicted or reverts with the
-    /// predicted error. A success lowers the watermark to w, records no owed amount and never leaves more unbooked
+    /// predicted error. A success lowers the watermark to w and never leaves more unbooked
     /// loss than before
     function writeDownSilent(uint256 wSeed) external {
         address venue = address(silent);
@@ -234,7 +234,6 @@ contract RetireHandler is Test {
         uint256 residualBefore = core.residual();
         core.writeDown(venue, w);
         assertEq(core.markedOf(venue), w, "the watermark is w");
-        assertEq(core.writtenDownOf(venue), 0, "the fall is not recorded as owed");
         assertLe(core.residual(), residualBefore, "no unbooked loss is left behind");
         writtenDownTotal += watermark - w;
         writeDowns++;
@@ -273,7 +272,6 @@ contract RetireHandler is Test {
             core.forceDelist(venue);
             assertFalse(core.listedOf(venue), "the row left");
             assertTrue(core.retiredOf(venue), "and the address is retired");
-            assertEq(core.writtenOffOf(venue), 0, "with nothing stored as owed");
             silentRetired = true;
             forceDelistings++;
             return;
@@ -362,15 +360,6 @@ contract AYCRetireInvariantTest is Test {
         }
         if (core.listedOf(address(silent))) listed++;
         assertEq(core.venueCount(), listed, "the registry holds the listed venues");
-    }
-
-    /// @dev No path writes an owed amount: a loss the books took is final, so the slots stay zero for every venue
-    function invariant_noOwedAmountIsEverRecorded() public view {
-        address[3] memory venues = [address(silent), handler.adapterAt(0), handler.adapterAt(1)];
-        for (uint256 i = 0; i < venues.length; i++) {
-            assertEq(core.writtenDownOf(venues[i]), 0, "a written-down amount was recorded");
-            assertEq(core.writtenOffOf(venues[i]), 0, "a written-off amount was recorded");
-        }
     }
 
     /// @dev The escrow gains what the venues gift, and what the silent venue pays out of what was written down through
