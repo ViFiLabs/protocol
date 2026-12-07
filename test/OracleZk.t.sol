@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {DateText} from "test/utils/DateText.sol";
-import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -92,11 +91,6 @@ contract SwitchableVerifier {
 }
 
 contract OracleZkTest is OracleFixture {
-    // The event with the observation date, declared here so this suite compiles on a build without it.
-    event RatePublished(
-        bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 observedAt, address indexed submitter
-    );
-
     uint256 internal constant REPLACEMENT_KEY = 0xB0B;
 
     function setUp() public {
@@ -785,7 +779,7 @@ contract OracleZkNgnRequestTest is OracleFixture {
         vm.warp(monday);
         (string memory rate, string memory date) = _extract(string(vm.ffi(_cat(RESPONSE_PATH))));
         vm.expectEmit(true, false, false, true, address(oracle));
-        emit IOracleZk.RatePublished(CCY, 1385.5655e18, uint64(monday), DEC_04_2026, address(this));
+        emit RatePublished(CCY, 1385.5655e18, uint64(monday), DEC_04_2026, address(this));
         oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(monday))));
         assertEq(gate.currencyState(CCY).pendingRate, 1385.5655e18);
     }
@@ -809,7 +803,8 @@ contract OracleZkNgnRequestTest is OracleFixture {
         oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(stalled))));
     }
 
-    /// @dev Every pair of consecutive dates in two years of the bank's history. The longest gap is five
+    /// @dev Every pair of consecutive dates in two years of the bank's history; each line of the file is a
+    /// date and its 00:00 UTC time from Python's calendar. The longest gap is five
     /// days. The proof that still carries the earlier date, signed in the last second before the day of the
     /// next date ends (a full day of publication lag), passes for every gap of four days or more.
     function test_publishRate_everyGapInTheBanksHistoryPasses() public {
@@ -819,15 +814,16 @@ contract OracleZkNgnRequestTest is OracleFixture {
         uint256 longest;
         uint256 checked;
         for (uint256 i = 1; i < count; i++) {
-            uint256 previous = ReclaimProofUtils.parseMonthNameDate(dates[i - 1]);
-            uint256 next = ReclaimProofUtils.parseMonthNameDate(dates[i]);
+            string[] memory before = vm.split(dates[i - 1], " ");
+            uint256 previous = vm.parseUint(before[1]);
+            uint256 next = vm.parseUint(vm.split(dates[i], " ")[1]);
             assertGt(next, previous, "dates ascend");
             uint256 gap = next - previous;
             if (gap > longest) longest = gap;
             if (gap < 4 days) continue;
             uint256 lastSecond = next + 1 days - 1;
             vm.warp(lastSecond);
-            oracle.publishRate(CCY, abi.encode(proofForDate("1385.5655", dates[i - 1], uint32(lastSecond))));
+            oracle.publishRate(CCY, abi.encode(proofForDate("1385.5655", before[0], uint32(lastSecond))));
             assertEq(gate.lastAcceptedPublishedAt(CCY), lastSecond);
             checked++;
         }

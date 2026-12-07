@@ -23,6 +23,11 @@ abstract contract OracleFixture is Test {
     // The ruled source-age limit and the new errors as literals, so the regressions below compile and fail
     // on an OracleZk that has none of them.
     uint256 internal constant SOURCE_AGE_LIMIT = 7 days;
+
+    // The publication event with the observation date, declared here so the suites compile on a build without it.
+    event RatePublished(
+        bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 observedAt, address indexed submitter
+    );
     bytes4 internal constant DATE_NOT_IN_PROOF = bytes4(keccak256("OracleZk__ObservationDateNotInProof()"));
     bytes4 internal constant OBSERVATION_AFTER_CLAIM =
         bytes4(keccak256("OracleZk__ObservationAfterClaim(uint256,uint64)"));
