@@ -12,6 +12,7 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
@@ -209,7 +210,7 @@ contract OtcNavCapTest is OtcDeskFixture {
 
     function _open(bytes32 ccy) internal {
         uint256 s = _street(ccy);
-        meta.setOtcPrices(ccy, s / 2, s / 2);
+        OtcRawPost.post(address(meta), ccy, s / 2, s / 2);
     }
 
     function _shut(bytes32 ccy) internal {
@@ -879,7 +880,7 @@ contract OtcNavCapTest is OtcDeskFixture {
         _shut(id);
         _open(id);
         meta.setOtcFloors(id, 0.5e18, 0.5e18);
-        meta.setOtcPrices(id, 0, _street(id) / 2);
+        OtcRawPost.post(address(meta), id, 0, _street(id) / 2);
         (int256 fiat1, int256 usdc1) = _net(id);
         assertEq(fiat1, fiat0, "the stored fiat");
         assertEq(usdc1, usdc0, "the stored USDC");
@@ -972,7 +973,7 @@ contract OtcNavCapTest is OtcDeskFixture {
 
     /// @dev The seller buys fiat through VARQ, and the reverse door opens for the second currency
     function _prepareSeller(bytes32 b, TestSwapper seller) internal {
-        meta.setOtcPrices(b, 0, _street(b) / 2);
+        OtcRawPost.post(address(meta), b, 0, _street(b) / 2);
         fundUSDC(address(seller), SELLER_BUY);
         seller.expansion(b, SELLER_BUY, address(seller));
         assertGt(meta.currency(b).ft.balanceOf(address(seller)), 0, "the seller holds fiat");
