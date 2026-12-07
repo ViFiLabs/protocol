@@ -214,7 +214,7 @@ contract ViFiFactory {
         VARQHook(p.varqHook).bind(id);
         // The hook learns its core and its id here, before any share can move: it checkpoints rent
         // debt against the core's accumulator, and an unbound hook refuses a share change. Binding
-        // here keeps the mined CREATE2 address a function of its amplification alone.
+        // here keeps the id out of the hook's initcode, so the mined CREATE2 address does not depend on it.
         ssAMMHook(address(p.ssammHook)).bindCurrency(address(meta), id);
 
         _register(id, c, g, p.thetaMin);

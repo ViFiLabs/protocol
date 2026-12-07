@@ -631,8 +631,8 @@ the live Curator role), then import and execute the execute batch from the same 
 still the approved opening rate against the current oracle source. If it is stale, do not execute:
 cancel the scheduled calls, update the currency file, run the proposal again with the same hooks,
 and schedule the new calldata. Simulation at proposal time does not check the rate days later.
-The hook addresses are public for the whole delay: if anyone initializes a pool on either hook
-first, the hook is stranded, the execute batch reverts, and admission restarts with new hooks.
+The hook addresses are public for the whole delay. Only the core's factory can open a pool on
+either hook, so nobody can strand them before the execute batch runs.
 Record both Safe and on-chain transaction hashes, the chain ID,
 each target, created addresses, and the observed result in `deployments/<chainId>.md`.
 `MetaVifi.navLP(id)` is non-zero once admission has executed. Check the money too: `aU()` fell by the
