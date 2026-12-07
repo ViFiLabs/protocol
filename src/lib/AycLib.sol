@@ -135,8 +135,8 @@ library AycLib {
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
         mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
-        mapping(address venue => uint256 amount) writtenDown; // Curator write-downs a later gain has not booked back.
-        mapping(address venue => uint256 amount) writtenOff; // What a retired venue still owes back at its recovery.
+        mapping(address venue => uint256 amount) writtenDown; // No longer written; the slot stays for the layout.
+        mapping(address venue => uint256 amount) writtenOff; // No longer written; the slot stays for the layout.
     }
 
     // The calls a recovery makes: a valuation, a redemption, a principal read and a sweep, each at the compiled
@@ -283,14 +283,10 @@ library AycLib {
         require(block.timestamp >= endsAt, Errors.AYC__FreezeNotOver(venue, endsAt));
         uint256 watermark = marked[venue];
         require(watermark == 0, Errors.AYC__WatermarkNotZero(venue, watermark));
-        AycStorage storage store = aycStore();
-        uint256 owed = store.writtenDown[venue];
-        store.retired[venue] = true;
-        store.writtenOff[venue] = owed;
-        delete store.writtenDown[venue];
+        aycStore().retired[venue] = true;
         _remove(registry, venue);
         emit IAYCRegistry.AdapterDelisted(venue);
-        emit IAYCRegistry.AdapterForceDelisted(venue, owed);
+        emit IAYCRegistry.AdapterForceDelisted(venue);
     }
 
     /// @dev Removal keeps the listing order of the other venues, because that order is the payment
@@ -319,15 +315,10 @@ library AycLib {
         );
         // The row is deleted below, so the cap the sweep is held to is read first.
         uint256 sweepGas = registry.params[venue].writeGas;
-        AycStorage storage store = aycStore();
         if (retiring) {
-            store.retired[venue] = true;
-            // The basis is what the venue was funded with and a write-down is what the books already took out, so
-            // the larger of the two is the most the venue can owe back. A loss a mark booked is inside the basis.
-            store.writtenOff[venue] = Math.max(principal, store.writtenDown[venue]);
+            aycStore().retired[venue] = true;
             delete marked[venue];
         }
-        delete store.writtenDown[venue];
         _remove(registry, venue);
         emit IAYCRegistry.AdapterDelisted(venue);
         // No sweep: the adapter's value reads zero, and a sweep is refused while the adapter still has a basis.
@@ -570,10 +561,6 @@ library AycLib {
         if (pull > consumed && pull - consumed > AYC_WITHDRAW_FRICTION_MAX) gain += pull - consumed;
         if (gain == 0) return;
         registry.pendingGain += gain;
-        // The gain books back what a Curator write-down took out, so the written-down amount falls by it as a
-        // mark's booking lowers it.
-        mapping(address => uint256) storage owed = aycStore().writtenDown;
-        owed[venue] -= Math.min(owed[venue], gain);
     }
 
     /// @dev Warns while a trusted venue's price age is at least 70% of maxAge. The caller passes
@@ -767,16 +754,11 @@ library AycLib {
 
     /// @dev Redeems a retired venue's adapter to the core: its value first, which cuts the principal to zero, then
     /// the sweep of whatever is left. The adapter's value reads at most its principal, since its row is gone. A
-    /// refusal from the adapter reverts the call, which the Curator retries. At most the venue's written-off amount
-    /// is claimed: it falls by the claim and the claim joins the pending gain, which the next mark books against
-    /// the slack it finds. The USDC above the claim stays idle and unbooked. Returns the USDC the core received
-    /// and the claim
-    function redeemRetired(DataTypes.AycRegistry storage registry, address venue)
-        external
-        returns (uint256 redeemed, uint256 claimed)
-    {
-        AycStorage storage store = aycStore();
-        require(store.retired[venue], Errors.AYC__NotRetired(venue));
+    /// refusal from the adapter reverts the call, which the Curator retries. The USDC lands in the core as slack,
+    /// backing outside the NAV: a loss the books took is final and nothing is booked back. Returns the USDC the
+    /// core received
+    function redeemRetired(address venue) external returns (uint256 redeemed) {
+        require(aycStore().retired[venue], Errors.AYC__NotRetired(venue));
         _requireGas(AYC_RECOVERY_BUDGET);
         IERC20 usdc = _usdc();
         uint256 idleBefore = usdc.balanceOf(address(this));
@@ -786,10 +768,7 @@ library AycLib {
             BaseAYCAdapter(venue).sweep{gas: AYC_WRITE_GAS_MAX}(address(this));
         }
         redeemed = usdc.balanceOf(address(this)) - idleBefore;
-        claimed = Math.min(redeemed, store.writtenOff[venue]);
-        store.writtenOff[venue] -= claimed;
-        registry.pendingGain += claimed;
-        emit IAYCRegistry.AdapterRecovered(venue, redeemed, claimed);
+        emit IAYCRegistry.AdapterRecovered(venue, redeemed);
     }
 
     /// @dev Deletes a venue's row and closes the gap in the listing order

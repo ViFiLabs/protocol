@@ -151,20 +151,25 @@ contract AycMarkOrderHarness {
         AycLib.forceDelistAdapter(registry, marked, venue);
     }
 
-    function recover(address venue) external returns (uint256 redeemed, uint256 claimed) {
-        (redeemed, claimed) = AycLib.redeemRetired(registry, venue);
+    function recover(address venue) external returns (uint256 redeemed) {
+        redeemed = AycLib.redeemRetired(venue);
     }
 
     function silentSinceOf(address venue) external view returns (uint256) {
         return registry.silentSince[venue];
     }
 
+    /// @dev The slots no code writes any more: a test reads them to show they stay zero
     function writtenDownOf(address venue) external view returns (uint256) {
         return AycLib.aycStore().writtenDown[venue];
     }
 
     function writtenOffOf(address venue) external view returns (uint256) {
         return AycLib.aycStore().writtenOff[venue];
+    }
+
+    function idle() external view returns (uint256) {
+        return i_usdc.balanceOf(address(this));
     }
 
     function retiredOf(address venue) external view returns (bool) {

@@ -99,8 +99,8 @@ library WaterfallLib {
 
     /// @notice Books the Curator's write-down of one silent venue to w through the mark's loss branch
     /// @dev The venue counts at w in the backing, so unrecognized gain absorbs first, then the vault's claim. The
-    /// watermark becomes w even when unrecognized gain covers the whole fall, and the fall adds to the venue's
-    /// written-down amount, which a later gain books back. The float arrives and returns as in markYield
+    /// watermark becomes w even when unrecognized gain covers the whole fall. The fall is final: nothing records it
+    /// as owed, and a later payout from the venue is slack. The float arrives and returns as in markYield
     /// @return newAU The loss-absorbing float after the write-down, USDC 6 dp
     /// @return shortfall The loss the vault's claim could not absorb, USDC 6 dp
     function writeDown(
@@ -128,7 +128,6 @@ library WaterfallLib {
         // A write-down states what the venue is worth, so the watermark moves to w whatever absorbed the fall. A
         // shortfall escalates into the raise, which reads the venue at w.
         aycMarked[venue] = w;
-        AycLib.aycStore().writtenDown[venue] += ctx.marked - w;
         emit IAYCRegistry.AdapterWrittenDown(venue, w, booked, evidence);
     }
 
@@ -232,11 +231,6 @@ library WaterfallLib {
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
         y = _creditGain(currencies, currencyIds, gain);
         aycMarked[ctx.venue] = ctx.marked + y; // not live: the floored remainder stays unrecognized
-        // What books back first spends the venue's written-down amount, so the amount is what a Curator
-        // write-down took out and the venue has not yet paid back.
-        mapping(address => uint256) storage owed = AycLib.aycStore().writtenDown;
-        uint256 outstanding = owed[ctx.venue];
-        if (outstanding != 0) owed[ctx.venue] = outstanding - Math.min(outstanding, y);
         newAU = ctx.aU;
     }
 

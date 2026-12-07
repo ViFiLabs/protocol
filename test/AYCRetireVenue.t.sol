@@ -17,8 +17,7 @@ import {WipeableVault} from "test/utils/WipeableVault.sol";
 /// @notice The retired-venue doors this suite reads, written as an interface so that the suite compiles against the
 /// code before them
 interface IRetiredVenueViews {
-    function writtenOff(address venue) external view returns (uint256);
-    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 claimed);
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed);
 }
 
 /// @notice The real core with five venues that lost everything: each closed row answers zero with its basis left, and
@@ -121,11 +120,6 @@ contract AYCRetireVenueTest is Test {
         assertEq(adapter.principal(), VENUE_DEPOSIT, "the basis stays in the adapter");
         assertEq(vaults[index].balanceOf(address(adapter)), shares, "and so do the shares");
         assertEq(core.aycMarked(address(adapter)), 0);
-        assertEq(
-            IRetiredVenueViews(address(core)).writtenOff(address(adapter)),
-            VENUE_DEPOSIT,
-            "the written-off amount is the principal the venue kept"
-        );
     }
 
     function test_delistAdapter_fiveDeadRowsRetireAndASixthVenueLists() public {
@@ -213,41 +207,39 @@ contract AYCRetireVenueTest is Test {
     }
 
     /// @dev A retired venue whose vault still pays nothing redeems nothing: its value reads zero while its principal
-    /// stays, so there is no pull and no sweep, and the stored amount is untouched
-    function test_recoverRetiredVenue_aDeadVaultPaysNothingAndKeepsTheStoredAmount() public {
+    /// stays, so there is no pull and no sweep
+    function test_recoverRetiredVenue_aDeadVaultPaysNothing() public {
         _fund(1);
         _wipe(0);
         core.markYield();
         _retire(0);
         IRetiredVenueViews doors = IRetiredVenueViews(address(core));
 
-        (uint256 redeemed, uint256 claimed) = doors.recoverRetiredVenue(address(adapters[0]));
+        uint256 redeemed = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertEq(redeemed, 0);
-        assertEq(claimed, 0);
-        assertEq(doors.writtenOff(address(adapters[0])), VENUE_DEPOSIT, "the stored amount stays");
-        assertEq(adapters[0].principal(), VENUE_DEPOSIT, "and so does the principal");
+        assertEq(core.pendingGain(), 0);
+        assertEq(adapters[0].principal(), VENUE_DEPOSIT, "the principal stays");
     }
 
-    /// @dev Value that returns to the dead vault is redeemed to the core as idle USDC. The claim waits in the pending
-    /// gain, which books nothing with no live currency to receive it, and the address stays outside the registry
-    function test_recoverRetiredVenue_redeemsValueThatReturnsAndNeverRelists() public {
+    /// @dev Value that returns to the dead vault is redeemed to the core as idle USDC, slack that no mark books and
+    /// that joins no pending gain, and the address stays outside the registry
+    function test_recoverRetiredVenue_redeemsValueThatReturnsAsSlackAndNeverRelists() public {
         _fund(1);
         _wipe(0);
         core.markYield();
         _retire(0);
         IRetiredVenueViews doors = IRetiredVenueViews(address(core));
         uint256 idleBefore = usdc.balanceOf(address(core));
+        uint256 navBefore = core.nav();
         usdc.mint(address(vaults[0]), VENUE_DEPOSIT / 2);
 
-        (uint256 redeemed, uint256 claimed) = doors.recoverRetiredVenue(address(adapters[0]));
+        uint256 redeemed = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertGt(redeemed, 0, "the returned value came out");
         assertEq(usdc.balanceOf(address(core)) - idleBefore, redeemed, "as idle USDC");
-        assertEq(claimed, redeemed, "all of it is claimed, since less than the stored amount came back");
-        assertEq(core.pendingGain(), claimed, "and waits in the pending gain");
-        assertEq(core.markYield(), 0, "with no live currency a mark books nothing");
-        assertEq(core.pendingGain(), claimed, "so it still waits");
+        assertEq(core.pendingGain(), 0, "nothing joins the pending gain");
+        assertEq(core.nav(), navBefore, "and the NAV did not move");
         assertEq(core.adapterCount(), 0, "the adapter is not in the registry");
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
         _list(0);
