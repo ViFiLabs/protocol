@@ -575,6 +575,68 @@ contract NetworkConfigTest is Test {
         wrapper.readGas(toml, 84532, GAS_VENUE);
     }
 
+    string internal constant SHARED =
+        "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 604800";
+
+    function _listingRow(string memory venueKey, string memory body) internal pure returns (string memory) {
+        return string.concat("\n[ayc.listing.8453.", venueKey, "]\n", body);
+    }
+
+    /// @dev A venue's own listing row wins over the shared values, and the other listing values stay shared
+    function test_resolveAdmissionParams_aListingRowOverridesTheMaxAgeAndTheFreezeWindow() public view {
+        DataTypes.AdmissionParams memory params = _admission(
+            string.concat(
+                SHARED,
+                _gasRow("300000", "730000"),
+                _listingRow(GAS_VENUE_KEY, "max_age = 1814400\nfreeze_window = 345600")
+            )
+        );
+        assertEq(params.maxAge, 21 days);
+        assertEq(params.freezeWindow, 4 days);
+        assertEq(params.maxGainBps, 2_000, "the gain ceiling is not read from the row");
+        assertEq(params.exposureCap, 0, "nor is the cap");
+    }
+
+    /// @dev A row that names one key takes the shared value for the other
+    function test_resolveAdmissionParams_aRowWithOneKeyTakesTheSharedValueForTheOther() public view {
+        DataTypes.AdmissionParams memory onlyWindow = _admission(
+            string.concat(SHARED, _gasRow("300000", "730000"), _listingRow(GAS_VENUE_KEY, "freeze_window = 345600"))
+        );
+        assertEq(onlyWindow.maxAge, 30 days);
+        assertEq(onlyWindow.freezeWindow, 4 days);
+        DataTypes.AdmissionParams memory onlyAge = _admission(
+            string.concat(SHARED, _gasRow("300000", "730000"), _listingRow(GAS_VENUE_KEY, "max_age = 86400"))
+        );
+        assertEq(onlyAge.maxAge, 1 days);
+        assertEq(onlyAge.freezeWindow, 7 days);
+    }
+
+    /// @dev Another venue's row, and the same venue's row on another chain, never apply
+    function test_resolveAdmissionParams_anotherVenuesOrChainsRowDoesNotApply() public view {
+        string memory body = "max_age = 86400\nfreeze_window = 345600";
+        DataTypes.AdmissionParams memory otherVenue = _admission(
+            string.concat(
+                SHARED, _gasRow("300000", "730000"), _listingRow("0x5875eee11cf8398102fdad704c9e96607675467a", body)
+            )
+        );
+        assertEq(otherVenue.maxAge, 30 days);
+        assertEq(otherVenue.freezeWindow, 7 days);
+        DataTypes.AdmissionParams memory otherChain = _admission(
+            string.concat(SHARED, _gasRow("300000", "730000"), "\n[ayc.listing.84532.", GAS_VENUE_KEY, "]\n", body)
+        );
+        assertEq(otherChain.maxAge, 30 days);
+        assertEq(otherChain.freezeWindow, 7 days);
+    }
+
+    /// @dev The compiled age range binds a row too
+    function test_resolveAdmissionParams_aListingRowsMaxAgeIsRangeChecked() public {
+        string memory gas = _gasRow("300000", "730000");
+        vm.expectRevert(bytes("max_age"));
+        _admission(string.concat(SHARED, gas, _listingRow(GAS_VENUE_KEY, "max_age = 2592001")));
+        vm.expectRevert(bytes("max_age"));
+        _admission(string.concat(SHARED, gas, _listingRow(GAS_VENUE_KEY, "max_age = 86399")));
+    }
+
     function test_resolveAdmissionParams_refusesMissingCap() public {
         vm.expectRevert();
         _admission("[ayc]\nmax_gain_bps = 2000\nmax_age = 1814400");

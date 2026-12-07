@@ -448,17 +448,22 @@ class DeploymentVerifierTest(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", "record")
         self.assertEqual(vd.verify(self.root, CHAIN, self.cast)[0], [])
 
-    def test_an_adapter_is_proved_by_its_code(self):
-        adapter = addr(0xADA)
-        name = "ERC4626Adapter"
-        path = self.root / "out" / f"{name}.sol" / f"{name}.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(artifact(name)), encoding="utf-8")
-        self.cast.codes[adapter] = onchain_code(name, adapter)
+    def adapter_at(self, adapter):
+        """Both adapter builds are in out/, and the adapter's pointers answer as an honest one's do."""
+        for name in vd.ADAPTER_BUILDS:
+            path = self.root / "out" / f"{name}.sol" / f"{name}.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(artifact(name)), encoding="utf-8")
         self.cast.pointers[("adapter", "metaVifi()(address)")] = NAMES["MetaVifi"]
         self.cast.pointers[("adapter", "usdc()(address)")] = USDC
         original_call = self.cast.call
         self.cast.call = lambda to, sig, *a: [self.cast.pointers[("adapter", sig)]] if to.lower() == adapter else original_call(to, sig, *a)
+
+    def test_an_adapter_is_proved_by_its_code(self):
+        adapter = addr(0xADA)
+        name = "ERC4626Adapter"
+        self.adapter_at(adapter)
+        self.cast.codes[adapter] = onchain_code(name, adapter)
         self.assertEqual(self.run_verify(adapter=adapter)[0], [])
         tampered = bytearray.fromhex(self.cast.codes[adapter][2:])
         tampered[-1] ^= 1
@@ -467,6 +472,22 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.codes[adapter] = onchain_code(name, adapter)
         self.cast.pointers[("adapter", "usdc()(address)")] = addr(0xBAD)
         self.assertRefused(self.run_verify(adapter=adapter)[0], "adapter.usdc()")
+
+    def test_the_susds_adapter_is_proved_by_its_code_too(self):
+        adapter = addr(0xADB)
+        name = "SusdsAdapter"
+        self.adapter_at(adapter)
+        self.cast.codes[adapter] = onchain_code(name, adapter)
+        self.assertEqual(self.run_verify(adapter=adapter)[0], [])
+        tampered = bytearray.fromhex(self.cast.codes[adapter][2:])
+        tampered[-1] ^= 1
+        self.cast.codes[adapter] = "0x" + tampered.hex()
+        errors = self.run_verify(adapter=adapter)[0]
+        self.assertRefused(errors, "SusdsAdapter")
+        self.assertRefused(errors, "ERC4626Adapter")
+        self.cast.codes[adapter] = onchain_code(name, adapter)
+        self.cast.pointers[("adapter", "metaVifi()(address)")] = addr(0xBAD)
+        self.assertRefused(self.run_verify(adapter=adapter)[0], "adapter.metaVifi()")
 
 
 class FundFloatRecipeTest(unittest.TestCase):

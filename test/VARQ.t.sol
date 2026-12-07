@@ -5,6 +5,7 @@ import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
@@ -506,7 +507,7 @@ contract VARQTest is ForkFixture {
 
     /// @dev Opens the forward door
     function _openForward() internal {
-        core.setOtcPrices(id, _street() / 2, 0);
+        OtcRawPost.post(address(core), id, _street() / 2, 0);
     }
 
     /// @dev The price a forward fill clears at on the block's first touch: the lower of the street and mint prices
@@ -595,7 +596,7 @@ contract VARQTest is ForkFixture {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 30 days);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
-        core.setOtcPrices(id, 0, _street() / 2);
+        OtcRawPost.post(address(core), id, 0, _street() / 2);
     }
 
     function _otcFill(Vm.Log[] memory logs) internal pure returns (uint256 filled, uint256 moved) {

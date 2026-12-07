@@ -63,6 +63,8 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setAlphaBps`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
+A pause neither stops nor tolls the pending-loss window, unlike the theta clock. While a loss stays pending, the window (`pendingLossWindow()`, 7 days from `pendingLossSince()`) runs on through a pause, and past it the next `markYield` or `realizeForLoss` closes currencies in registry order until the loss is booked, as the table row for marking says.
+
 A pause freezes user exits: a global pause stops vifiUSDC holders from claiming their USDC, and any pause stops the ssAMM exit, the Guarantor doors and `claimFiat` for its scope. Use it when that is safer than letting the money leave. Only a global pause can stop the vault: it has no per-currency setting. A pause lasts at most `pauseMax()`, and the Guardian can pause again when it ends.
 
 While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.

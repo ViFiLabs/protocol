@@ -291,6 +291,9 @@ scheduled when the silence is stamped becomes valid at its admission and lands b
 Curator delay up to 3 days. `pause_max` must be at least 4 days or the core refuses to deploy. Listing fixes the gain ceiling, the maximum age and the freeze window for that
 venue. The Curator changes the cap later with `stepAdapterCap`, inside the `[ayc.ramp]` bounds
 (see Config keys). The ramp does not change the freeze window, so set it for the venue's final size.
+A venue whose values differ from the shared `[ayc]` ones gets its own row,
+`[ayc.listing.<chainId>.<venue>]` (the venue address in lowercase hex, keyed like the gas row), with
+`max_age` and `freeze_window`; a key the row lacks takes the `[ayc]` value.
 
 ```
 make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VENUE=<venue>
@@ -308,6 +311,61 @@ least `1e6`, so a share unit is worth at most one raw USDC. A venue that charges
 not supported. `propose-list-adapter` refuses an adapter whose core
 is not `CORE` or whose venue is neither the default nor listed. `VAULT=` still works as an alias
 for `VENUE=` for one release.
+
+### The second venue, sUSDS
+
+Morpho Prime is the default venue and lists first. sUSDS is the second venue: a `SusdsAdapter` that
+buys sUSDS with USDC and sells it back through Sky's PSM3. Both settle in the same transaction. Deploy
+and list it after Prime, on Base mainnet only (Sky has no Base Sepolia deployment):
+
+```
+make deploy-susds-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453
+make deploy-susds-adapter          CORE=<MetaVifi> CHAIN_ID=8453
+make propose-list-adapter          CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
+```
+
+`deploy-susds-adapter` takes no `VENUE`: PSM3 and sUSDS are compile-time constants, so there is no venue
+address to approve. Any key deploys, like `deploy-ayc-adapter`, and the broadcast record is committed the
+same way. The adapter's premium bound is `[ayc].susds_max_premium_bps`. The script refuses a zero or
+too-loose bound, a chain other than Base mainnet, a core over another USDC, and a bound the live rate has
+already passed, which would refuse every deposit. `propose-list-adapter` accepts either adapter. It names an
+sUSDS adapter by its unlimited PSM3 approvals and reads its gas row and its listing row under the sUSDS
+address.
+
+sUSDS lists with its own values, in `[ayc.listing.8453.<sUSDS address>]`:
+
+| Key | Value | Why |
+|---|---|---|
+| `max_age` | 2,592,000 (30 days) | The longest the core admits. Sky relays the rate about every 14 days, so the venue goes stale after about two missed relays. |
+| `freeze_window` | 345,600 (4 days) | The shortest the core admits. The freeze guards against a lending venue that hides bad debt. sUSDS does not lend, and a stale price is a late relay, not a loss. |
+
+The core emits `AdapterPriceAging` for a trusted venue once its price age reaches 70% of `max_age`, which
+is 21 days for sUSDS. That is nine days before the venue goes silent, so watch for the event and
+check that the rate has been relayed. A relay reopens the vault's price doors at once, whatever is left of
+the freeze window (see [Write down or remove a silent yield venue](../docs/runbooks/operators/write-down-a-silent-venue.md)).
+
+The second listing is bound by the ramp, not by the first-listing exemption: the core refuses an
+`exposure_cap` above `[ayc.ramp].initial_bps` of its AUM (idle USDC plus the priced AYC total, rounded down).
+So the proposal does not pass `[ayc].exposure_cap` as it is. From the second listing on, the cap in the batch
+is the smaller of `[ayc].exposure_cap` and that bound, read from the core at the block the proposal runs, and
+the proposal prints a `WARNING:` line when it holds the cap below the configured one. No value is set by hand:
+a core with 1 million USDC of AUM lists sUSDS at 50,000 USDC, and one with 10 million or more at the configured
+500,000 USDC. The venue's cap then rises with `propose-step-adapter-cap`, inside the ramp. The first listing in
+the core's life skips the ramp and takes the configured cap. For a delayed Curator the execute batch runs up
+to the Curator delay later; if AUM fell in between, the core refuses it, and the proposal is run again.
+
+The proposal also enforces what the order needs. It refuses an sUSDS adapter while no venue is listed,
+because the first listing takes the ramp exemption at the full cap and would put sUSDS first in the payment
+order: list Morpho Prime first. It refuses a deployed sUSDS adapter whose premium bound is not
+`[ayc].susds_max_premium_bps`, since the core would accept any bound.
+
+The premium bound runs out. The adapter refuses every deposit once sUSDS is priced more than the bound above
+par, and withdrawals keep working. At the shipped 2,000 bps that is a rate of 1.2: about 685 days after
+2026-12-06 (around 2028-10-22) at the 3.80% savings rate read that day, if the rate holds (an estimate; Sky
+moves it). Watch the premium against the bound. Before it passes, run `deploy-susds-adapter` with a new
+`[ayc].susds_max_premium_bps` from a release tag, list the new adapter, and let the Curator close the old
+one (`propose-step-adapter-cap` to a cap of 0, then `propose-delist-adapter` once it is empty). The core lists
+at most five venues.
 
 `propose-list-adapter` checks the deployed `ADAPTER`, simulates `listAdapter` as the configured
 `[governance].curator`, and writes its Safe batch; it sends no transaction, like
@@ -470,7 +528,7 @@ Curator who names an address that never signed, or changes any parameter after i
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
+make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
 make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
@@ -481,6 +539,12 @@ the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no
 writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads. Both commands
 use the OracleGate pinned by the core's factory.
 
+- **The hooks are recomputed before anything is signed.** The script rebuilds each hook's CREATE2
+  address from the first-party initcode, the currency file and the salt `deploy-currency-hooks`
+  printed (`SSAMM_SALT`, `VARQ_SALT`), and refuses to sign when either differs from `SSAMM_HOOK` or
+  `VARQ_HOOK`. The core and the factory take a hook's own getters as proof of its code, so this check
+  is what ties the Issuer's signature to first-party hooks. The Issuer runs it on its own machine,
+  from a clean checkout of the release tag, and does not rely on the Curator's proposal for it.
 - **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
   `GenesisMath.issuerUsdc` of USDC and `ViFiFactory.seedAmounts` of rwaFiat. The USDC is first, so
   it is on the core before the rwaFiat token's `transferFrom` runs.
@@ -505,9 +569,10 @@ use the OracleGate pinned by the core's factory.
 The signature then rides in the Curator batch's calldata. That is harmless: only the Curator-gated
 `createCurrency` can redeem it, for exactly these parameters and this rate, once.
 
-Record both hook addresses and both salts from the broadcast; the proposal recomputes each
-hook's CREATE2 address from its salt and refuses a mismatch (vifi#245), so the salt is as
-required as the address. The proposal also checks the hooks' code, permission bits and unused
+Record both hook addresses and both salts from the broadcast; the proposal and the Issuer's
+permit script each recompute each hook's CREATE2 address from its salt and refuse a mismatch
+(vifi#245), so the salt is as required as the address. A Curator batch written by hand skips the
+proposal's check, so a hand-built admission repeats it first. The proposal also checks the hooks' code, permission bits and unused
 pool binding, the float, the Issuer's Permit2 approvals and balances for both tokens and its
 permit (signature over these params and `genesis_rate`, both caps, unspent nonce, deadline past the
 Curator delay), fiat code, the gate, and
@@ -719,7 +784,7 @@ settles `amountInMaximum` first, then takes back the unused USDC (see the integr
 | rwaFiat legs | cNGN, the real token (6 dp); others not yet | `MockFiat` per currency: cNGN and cCOP 6 dp, cTTD and cARS 18 dp |
 | AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |
 | Reclaim verifier | canonical Base verifier | canonical Base Sepolia verifier |
-| USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (no script deploys it) | absent, dropped |
+| USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (`deploy-susds-adapter`) | absent, dropped |
 
 `docs/sepolia-recon.md` records the evidence for every row and the reasons for each substitution.
 
@@ -744,7 +809,7 @@ which is why their hashes are recorded there.
 | File | Key | Read by | Meaning |
 |---|---|---|---|
 | `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 3, 6, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
-| `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over |
+| `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window`, `pending_loss_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over; how long a loss above the claim gates' rounding allowance may stay unbooked before the raise closes currencies to book it (7 days, compiled range 1 to 30 days) |
 | `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
@@ -752,7 +817,8 @@ which is why their hashes are recorded there.
 | `config.toml` | `[termination]` | step 1 | the theta floor's band (1% to 50% of genesis) and the grace window |
 | `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
-| `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
+| `config.toml` | `max_age`, `freeze_window` in `[ayc.listing.<chainId>.<venue>]` | step 3 | one venue's own age and freeze window, in seconds, in place of the shared `[ayc]` values; the shipped row is sUSDS's |
+| `config.toml` | `[ayc].susds_max_premium_bps` | step 3, `deploy-susds-adapter` | how far above par sUSDS may be priced before the sUSDS adapter refuses a deposit, bps |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain; `theta_min` is its first theta floor, a WAD fraction of the genesis invariant |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
 | `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |

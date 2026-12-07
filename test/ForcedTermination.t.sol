@@ -463,7 +463,8 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
     }
 
     // A loss the pool cannot raise at once, with the equity covering it: the vault refuses share operations for
-    // as long as it stays pending, and a call to the keeper or the passing of time alone does not end it
+    // as long as it stays pending, and a call to the keeper or the passing of time inside the pending-loss window
+    // does not end it. Past the window the raise closes the currency (test/PendingLossWindow.t.sol)
     function test_pendingLoss_keepsShareOperationsRefusedUntilItIsPlaced() public {
         uint256 ceiling = _lossCeiling();
         _impair(ceiling - 1_000e6);
@@ -485,7 +486,9 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         vault.setFees(25, 25, 0, 0);
 
         uint256 pending = _unbooked();
-        uint256[4] memory waits = [uint256(1 hours), 1 days, 7 days, 30 days];
+        // Each wait keeps the loss inside the window that opened at the first mark: the epoch wait above and these
+        // add up to under seven days
+        uint256[3] memory waits = [uint256(1 hours), 1 days, 3 days];
         for (uint256 i = 0; i < waits.length; i++) {
             vm.warp(block.timestamp + waits[i]);
             keeper.markYield();
@@ -569,10 +572,10 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         assertFalse(_lossMarked(), "held: a remainder is pending");
         uint256 held = _unbooked();
 
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(block.timestamp + 6 days);
         keeper.markYield();
-        assertApproxEqAbs(_unbooked(), held, PENDING_DRIFT, "held for a week, nothing changes");
-        assertTrue(_refusedBy(depositor, 1_000e6), "held: refused after a week");
+        assertApproxEqAbs(_unbooked(), held, PENDING_DRIFT, "held for six days, nothing changes");
+        assertTrue(_refusedBy(depositor, 1_000e6), "held: refused after six days");
 
         // The caller lets go of the price: the contraction fee is the only dollars it adds
         router.contraction(id, ftOut, address(router));

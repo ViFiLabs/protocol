@@ -5,6 +5,7 @@ import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {CallbackCaller} from "./VARQ.t.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -419,7 +420,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function _openForward(bytes32 cid) internal {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 2);
-        core.setOtcPrices(cid, _street(cid) / 2, 0);
+        OtcRawPost.post(address(core), cid, _street(cid) / 2, 0);
     }
 
     /// @dev Opens the reverse door a block and a month later, with the rate kept fresh, so the reverse mark has
@@ -428,7 +429,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 30 days);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
-        core.setOtcPrices(cid, 0, _street(cid) / 2);
+        OtcRawPost.post(address(core), cid, 0, _street(cid) / 2);
     }
 
     /// @dev The fees both buckets have booked, USDC 6 dp
@@ -440,8 +441,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice A target the parked book covers fills OTC alone: nothing is minted, the vpAMM is not
     /// touched, the recipient gets exactly the target and the fill's surplus returns to `Z_F`.
     function test_otcForward_exactOutFillsWholeWithoutMinting() public {
+        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
-        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 supplyBefore = _ft(idFee).totalSupply();
         vm.recordLogs();
         (uint256 usdcIn, uint256 ftOut) = caller.expandIO(idFee, int256(100_000e18), alice);
@@ -456,8 +457,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice A target past the OTC cap fills the cap and sends the rest of the OUTPUT through the
     /// VARQ leg; the output is still exact and the input is the cap plus the VARQ leg's least gross.
     function test_otcForward_exactOutPartialFillSendsTheRestThroughVARQ() public {
+        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
-        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
         uint256 supplyBefore = _ft(idFee).totalSupply();
@@ -724,8 +725,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice An OTC fill is not an expansion: a partial fill's `Expansion` carries only the VARQ
     /// leg, and `OtcFilled` carries the rest.
     function test_expansion_eventExcludesTheOtcShare() public {
+        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
-        core.setOtcFloors(idFee, FLOOR_F25, 0);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
@@ -788,7 +789,8 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     /// @notice Exact-out through the VARQ pool (D125) in both directions: the recipient gets exactly
     /// the target, the swapper pays exactly what a direct call charges from the same state, the hook
-    /// keeps nothing, and `HookSwap` reports the real amounts by currency.
+    /// keeps nothing, and `HookSwap` reports the real amounts by currency, the input positive and
+    /// the output negative.
     function test_pool_exactOutBothDirectionsMatchTheCore() public {
         for (uint256 i = 0; i < 2; i++) {
             bytes32 cid = _pick(i == 1);
@@ -799,16 +801,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             (uint256 directIn,) = caller.expandIO(cid, int256(2_000_000e18), address(caller));
             vm.revertToState(snap);
             uint256 before = _usdc(address(swapper));
-            bool usdcIs0 = V4Currency.unwrap(c.varqKey.currency0) == Addresses.USDC;
-            vm.expectEmit(hook);
-            emit IHookEvents.HookSwap(
-                PoolId.unwrap(c.varqKey.toId()),
-                address(swapper),
-                usdcIs0 ? int128(int256(directIn)) : int128(2_000_000e18),
-                usdcIs0 ? int128(2_000_000e18) : int128(int256(directIn)),
-                0,
-                0
-            );
+            _expectHookSwap(cid, int128(int256(directIn)), -int128(2_000_000e18));
             uint256 got = swapper.expand(cid, int256(2_000_000e18), address(swapper));
             assertEq(got, 2_000_000e18, "exact FT out through the pool");
             assertEq(before - _usdc(address(swapper)), directIn, "the pool charges the core's input");
@@ -821,6 +814,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             (uint256 directFt,) = caller.contractIO(cid, int256(500e6), alice);
             vm.revertToState(snap);
             uint256 ftBefore = _ft(cid).balanceOf(address(swapper));
+            _expectHookSwap(cid, -int128(500e6), int128(int256(directFt)));
             uint256 usdcOut = swapper.contract_(cid, int256(500e6), alice);
             assertEq(usdcOut, 500e6, "exact USDC out through the pool");
             assertEq(ftBefore - _ft(cid).balanceOf(address(swapper)), directFt, "the pool charges the core's FT");
@@ -856,29 +850,58 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     function _exactOutThroughThePool(bytes32 cid) internal {
         uint256 want = 50_000e18;
+        uint256 charged;
         {
             // Bounded input, against exact-in from the same state.
             uint256 snap = vm.snapshotState();
             uint256 before = _usdc(address(swapper));
             swapper.expand(cid, int256(want), address(swapper));
-            uint256 charged = before - _usdc(address(swapper));
+            charged = before - _usdc(address(swapper));
             vm.revertToState(snap);
             assertGe(_exactInFt(cid, charged), want, "the charge clears the target exact-in");
             assertLe(charged - _leastUsdcIn(cid, want, charged), MAX_OVERCHARGE, "within the bound of the least");
         }
         uint256 usdcBefore = _usdc(address(swapper));
+        _expectHookSwap(cid, int128(int256(charged)), -int128(int256(want)));
         uint256 got = swapper.expand(cid, int256(want), address(swapper));
         uint256 usdcIn = usdcBefore - _usdc(address(swapper));
         assertEq(got, want, "exact FT out");
         assertEq(_ft(cid).balanceOf(address(swapper)), want, "delivered");
         _assertBooks(cid);
 
+        uint256 usdcWanted = 10e6;
+        uint256 ftCharged;
+        {
+            uint256 snap = vm.snapshotState();
+            uint256 ftBefore = _ft(cid).balanceOf(address(swapper));
+            swapper.contract_(cid, int256(usdcWanted), alice);
+            ftCharged = ftBefore - _ft(cid).balanceOf(address(swapper));
+            vm.revertToState(snap);
+        }
         uint256 aliceBefore = _usdc(alice);
-        uint256 usdcOut = swapper.contract_(cid, int256(10e6), alice);
-        assertEq(usdcOut, 10e6, "exact USDC out");
-        assertEq(_usdc(alice) - aliceBefore, 10e6, "paid");
+        _expectHookSwap(cid, -int128(int256(usdcWanted)), int128(int256(ftCharged)));
+        uint256 usdcOut = swapper.contract_(cid, int256(usdcWanted), alice);
+        assertEq(usdcOut, usdcWanted, "exact USDC out");
+        assertEq(_usdc(alice) - aliceBefore, usdcWanted, "paid");
         _assertBooks(cid);
         assertGt(usdcIn, 0, "not vacuous");
+        assertGt(ftCharged, 0, "not vacuous");
+    }
+
+    /// @dev Expects the next swap's `HookSwap` from cid's VARQ hook, with the USDC and FT amounts signed
+    /// as `IHookEvents` defines them and placed by the pool's currency order.
+    function _expectHookSwap(bytes32 cid, int128 usdcAmount, int128 ftAmount) internal {
+        DataTypes.Currency memory c = core.currency(cid);
+        bool usdcIs0 = V4Currency.unwrap(c.varqKey.currency0) == Addresses.USDC;
+        vm.expectEmit(address(c.varqKey.hooks));
+        emit IHookEvents.HookSwap(
+            PoolId.unwrap(c.varqKey.toId()),
+            address(swapper),
+            usdcIs0 ? usdcAmount : ftAmount,
+            usdcIs0 ? ftAmount : usdcAmount,
+            0,
+            0
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

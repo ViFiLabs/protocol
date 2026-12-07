@@ -69,7 +69,8 @@ contract AYCRetireVenueTest is Test {
                 thetaMinCeiling: 0.5e18,
                 graceWindow: 7 days,
                 graceWindowFloor: 1 days,
-                graceWindowCeiling: 30 days
+                graceWindowCeiling: 30 days,
+                pendingLossWindow: 7 days
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );

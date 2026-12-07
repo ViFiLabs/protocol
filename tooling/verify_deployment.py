@@ -22,6 +22,8 @@ GUARDIAN_GATE_DOORS = ("approveAnchorReset",)
 LIBRARIES = (
     "AycLib", "AirlockLib", "WaterfallLib", "TerminationLib", "OtcLib", "GuarantorLib", "VARQLib", "MintLib"
 )
+# The two builds an AYC venue adapter may be: the ERC-4626 adapter and the sUSDS adapter.
+ADAPTER_BUILDS = ("ERC4626Adapter", "SusdsAdapter")
 CONTRACTS = ("VifiGovernance", "MetaVifi", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
 # Role name on VifiGovernance -> key in [governance.<chainId>].
 ROLES = {
@@ -423,10 +425,19 @@ def check_adapter(cast, root, adapter, names, errors):
     """An adapter is deployed per venue and is not in the genesis record, so its code is the proof.
 
     The code is the build's, so the immutables it reports are honest. Whether its vault is approved is
-    the propose script's check, which knows the chain's default vault.
+    the propose script's check, which knows the chain's default vault. An adapter is one of the two venue
+    builds: the ERC-4626 adapter or the sUSDS adapter.
     """
     where = address(adapter)
-    check_code(cast, root, "ERC4626Adapter", where, {}, errors)
+    reasons = []
+    for name in ADAPTER_BUILDS:
+        attempt = []
+        check_code(cast, root, name, where, {}, attempt)
+        if not attempt:
+            break
+        reasons += attempt
+    else:
+        errors.extend(reasons)
     check_pointer(errors, "adapter.metaVifi()", cast.call(where, "metaVifi()(address)")[0], names["MetaVifi"])
     # Immutables are masked in the code comparison, so each one is read back and compared here.
     check_pointer(errors, "adapter.usdc()", cast.call(where, "usdc()(address)")[0], cast.call(names["MetaVifi"], "usdc()(address)")[0])

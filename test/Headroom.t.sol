@@ -182,17 +182,7 @@ contract HeadroomTest is ForkFixture {
     function test_constructor_refusesARrMaxBelowPar() public {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.RrMaxBelowPar.selector, 1e18 - 1));
-        new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            1e18 - 1,
-            gov,
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            _rampParams()
-        );
+        _coreWith(gov, 1e18 - 1, DEFEND_CAP_BPS);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -856,10 +846,16 @@ contract HeadroomTest is ForkFixture {
     /// @dev One core at a chosen defend cap. Taken as a parameter for `_deployAt`'s reason: the
     /// cap is a constructor immutable, so a tightened one cannot be reached by moving state.
     function _coreAtDefendCap(address gov, uint256 capBps) internal returns (MetaVifi) {
+        return _coreWith(gov, RR_MAX, capBps);
+    }
+
+    /// @dev The one place this suite constructs a core, with the committed termination and ramp values. Kept out of
+    /// line so that each caller stays inside the compiler's stack limit.
+    function _coreWith(address gov, uint256 rrMax, uint256 capBps) internal returns (MetaVifi) {
         return new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            RR_MAX,
+            rrMax,
             gov,
             PAUSE_MAX,
             DEFEND_WINDOW,

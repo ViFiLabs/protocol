@@ -24,7 +24,11 @@ interface IRealizer {
 
     /// @notice Marks the AYC position, crediting any gain to the currencies and absorbing any loss
     /// @dev VifiKeeper only. A loss the ledgers cannot absorb escalates into realizeForLoss, which can
-    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. Each venue read
+    /// unwind depth, terminate currencies and write the Guarantors' rent and the holders' claims down. A mark
+    /// that finds no shortfall measures the books against the backing it read, with no further venue call: it ends
+    /// an open pending-loss record when at most the rounding allowance is unplaced, books a loss that the vault's
+    /// claim covers, and sends a loss past the claim to the raise, which closes currencies once the window has run.
+    /// Each venue read
     /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
     /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
     /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates
@@ -34,8 +38,11 @@ interface IRealizer {
     /// @notice Pulls depth out of every live currency, pro rata, until the AYC loss is covered
     /// @dev VifiKeeper only. Raises what the pools can give up now. A currency is terminated only when the
     /// loss passes the unreserved float plus the live currencies' equity at exit value, read before the
-    /// pulls. A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
-    /// vault refuses share operations until a later mark places it or the venue recovers. Once a close was
+    /// pulls, or when a loss above the rounding allowance of the claim gates (two raw USDC units for each registered
+    /// currency) has stood pending for longer than pendingLossWindow.
+    /// A loss that equity covers but the pools could not raise stays pending, cuts nobody, and the
+    /// vault refuses share operations until a later mark places it, the venue recovers, or the window ends and
+    /// the live currencies close in registry order until it is booked. Once a close was
     /// due, what the positions cannot cover writes the Guarantors' rent down, in proportion to each
     /// currency's rent. Once no currency is live, what the rent cannot cover writes the closed currencies'
     /// claims down, in proportion to each escrow, and a holder is paid the share that is left. A loss past
@@ -47,6 +54,21 @@ interface IRealizer {
     /// currencies could not raise. Once a close was due, what is past the Guarantors' rent and every holder's
     /// claim
     function realizeForLoss() external returns (uint256 realized, uint256 unmet);
+
+    /// @notice Returns when the loss that is still unbooked was first found, or zero when none is pending
+    /// @dev A raise that leaves a loss above the rounding allowance of the claim gates unplaced opens the record,
+    /// and a raise or a mark that finds no such loss ends it. A venue silent at a mark counts at its watermark and
+    /// hides its loss, so such a mark can end it. It is read at marks and raises, so it can lag the books until the
+    /// next one. Monitor it: the
+    /// record plus pendingLossWindow is when a currency closes. Informational: do not use it to decide a payment
+    /// @return The timestamp the record was opened, or zero
+    function pendingLossSince() external view returns (uint256);
+
+    /// @notice Returns how long a loss above the rounding allowance may stay unbooked before the raise closes
+    /// currencies to book it
+    /// @dev Set at deployment inside a compiled range, and no role can change it
+    /// @return The window, in seconds
+    function pendingLossWindow() external view returns (uint256);
 
     /// @notice Returns what the AYC position at venue was worth at its last mark
     /// @param venue The AYC adapter

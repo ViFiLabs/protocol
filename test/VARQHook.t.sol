@@ -137,24 +137,51 @@ contract VARQHookTest is ForkFixture {
 
     /// @notice Both directions report the swap's real amounts through OpenZeppelin's `HookSwap`,
     /// ordered by currency and naming the swapper, since the PoolManager's own `Swap` event reports
-    /// the pool's zero-amount swap for a hook-priced pool. The fee fields are zero: γ is charged
-    /// inside expansion and contraction, not as a hook LP fee.
+    /// the pool's zero-amount swap for a hook-priced pool. Each amount is signed as `IHookEvents`
+    /// defines it: positive for the input leg, negative for the output leg. The fee fields are
+    /// zero: γ is charged inside expansion and contraction, not as a hook LP fee.
     function test_swap_emitsHookSwapWithTheRealAmounts() public {
         uint256 usdcIn = 1_000e6;
         vm.recordLogs();
         uint256 ftOut = swapper.expand(id, -int256(usdcIn), address(swapper));
         (int128 u, int128 f, address sender) = _hookSwap(vm.getRecordedLogs());
         assertEq(sender, address(swapper), "the swapper is named");
-        assertEq(u, int128(int256(usdcIn)), "the USDC leg is the real input");
-        assertEq(f, int128(int256(ftOut)), "the FT leg is the real output");
+        assertEq(u, int128(int256(usdcIn)), "the USDC leg is the real input, positive");
+        assertEq(f, -int128(int256(ftOut)), "the FT leg is the real output, negative");
 
         uint256 ftIn = ftOut / 2;
         vm.recordLogs();
         uint256 usdcOut = swapper.contract_(id, -int256(ftIn), alice);
         (u, f, sender) = _hookSwap(vm.getRecordedLogs());
         assertEq(sender, address(swapper), "the swapper is named");
-        assertEq(u, int128(int256(usdcOut)), "the USDC leg is the real output");
-        assertEq(f, int128(int256(ftIn)), "the FT leg is the real input");
+        assertEq(u, -int128(int256(usdcOut)), "the USDC leg is the real output, negative");
+        assertEq(f, int128(int256(ftIn)), "the FT leg is the real input, positive");
+    }
+
+    /// @notice Exact-out reports the same signs: the input the core charges is positive and the
+    /// output the swapper asked for is negative, in both directions.
+    function test_swap_exactOutEmitsHookSwapSignedByDirection() public {
+        uint256 ftWanted = 1_000e18;
+        uint256 usdcBefore = _usdc(address(swapper));
+        vm.recordLogs();
+        swapper.expand(id, int256(ftWanted), address(swapper));
+        uint256 usdcCharged = usdcBefore - _usdc(address(swapper));
+        (int128 u, int128 f, address sender) = _hookSwap(vm.getRecordedLogs());
+        assertGt(usdcCharged, 0, "not vacuous");
+        assertEq(sender, address(swapper), "the swapper is named");
+        assertEq(u, int128(int256(usdcCharged)), "the USDC leg is the charge, positive");
+        assertEq(f, -int128(int256(ftWanted)), "the FT leg is the requested output, negative");
+
+        uint256 usdcWanted = 0.5e6; // 6 decimals; small enough for the FT the swapper just bought
+        uint256 ftBefore = _ft().balanceOf(address(swapper));
+        vm.recordLogs();
+        swapper.contract_(id, int256(usdcWanted), alice);
+        uint256 ftCharged = ftBefore - _ft().balanceOf(address(swapper));
+        (u, f, sender) = _hookSwap(vm.getRecordedLogs());
+        assertGt(ftCharged, 0, "not vacuous");
+        assertEq(sender, address(swapper), "the swapper is named");
+        assertEq(u, -int128(int256(usdcWanted)), "the USDC leg is the requested output, negative");
+        assertEq(f, int128(int256(ftCharged)), "the FT leg is the charge, positive");
     }
 
     /// @dev The one `HookSwap` the VARQ hook emitted, as (USDC amount, FT amount, sender), after

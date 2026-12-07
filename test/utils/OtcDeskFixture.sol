@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "test/ForkFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
+import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -146,6 +147,52 @@ abstract contract OtcDeskFixture is ForkFixture {
         return GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
     }
 
+    /// @dev The most the desk may sell or pay: a quarter of the currency's provision, USDC 6 dp
+    function _maxCapacity(bytes32 ccy) internal view returns (uint256) {
+        return meta.currency(ccy).provision * 2_500 / 10_000;
+    }
+
+    /// @dev The lowest reverse price the setter accepts at the served rate, WAD: the rate plus the opening premium,
+    /// less four fees, rounded up
+    function _minPRev(bytes32 ccy) internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(ccy);
+        return Math.ceilDiv((c.rateSource.rate(ccy) + c.premium) * (1e18 - 4 * c.gamma), 1e18);
+    }
+
+    /// @dev The USDC the forward door could sell above floorZF, with the parked FT valued at the opening street
+    /// price, rounded up
+    function _forwardCapacity(bytes32 ccy, uint256 floorZF) internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(ccy);
+        uint256 backed = c.zF - Math.mulDiv(floorZF, _genesisZF(ccy), 1e18);
+        return Math.ceilDiv(backed * 1e18, (c.genesisOr + c.premium) * USDC_TO_WAD);
+    }
+
+    /// @dev The lowest floorZF at which the forward capacity is at most the cap
+    function _floorAtCap(bytes32 ccy) internal view returns (uint256 hi) {
+        uint256 cap = _maxCapacity(ccy);
+        if (_forwardCapacity(ccy, 0) <= cap) return 0;
+        uint256 lo; // the capacity at lo is above the cap, and at hi it is at or under it
+        hi = 1e18;
+        while (hi - lo > 1) {
+            uint256 mid = (lo + hi) / 2;
+            if (_forwardCapacity(ccy, mid) > cap) lo = mid;
+            else hi = mid;
+        }
+    }
+
+    /// @dev Takes the hub down to the cap and raises the forward floor to the cap's edge, the state the setter
+    /// accepts a post of either door in
+    function _withinCapacity() internal {
+        _withinCapacity(id);
+    }
+
+    function _withinCapacity(bytes32 ccy) internal {
+        uint256 hub = _hU(ccy);
+        uint256 cap = _maxCapacity(ccy);
+        if (hub > cap) meta.pullFromHub(ccy, hub - cap);
+        meta.setOtcFloors(ccy, _floorAtCap(ccy), 0);
+    }
+
     /// @dev The price a forward fill clears at when the block's first touch is the fill itself: the lower of the
     /// street and mint prices
     function _forwardClearing(bytes32 ccy) internal view returns (uint256) {
@@ -164,9 +211,10 @@ abstract contract OtcDeskFixture is ForkFixture {
         vm.warp(vm.getBlockTimestamp() + 2);
     }
 
-    /// @dev The Allocator posts both door prices
+    /// @dev Sets both door prices without the setter's bounds, for the tests of how the desk fills at a given
+    /// price. The suites that test the setter call it directly
     function _post(uint256 pFwd, uint256 pRev) internal {
-        meta.setOtcPrices(id, pFwd, pRev);
+        OtcRawPost.post(address(meta), id, pFwd, pRev);
     }
 
     /// @dev Buys fiat with usdIn through the core's expansion, to the router's own balance

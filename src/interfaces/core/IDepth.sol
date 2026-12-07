@@ -29,7 +29,9 @@ interface IDepth {
     /// unpriced redemption batch also holds both directions until fulfillEpoch strikes it. A global pause
     /// refuses fulfillEpoch, so the hold then lasts until the pause ends and the epoch is struck. Reverts
     /// above the hub balance,
-    /// or while id is terminated. The Guardian pause does not stop it
+    /// or while id is terminated. While the currency's OTC forward price is posted, also reverts when the call
+    /// raises the parked fiat above its floor to more than a quarter of the currency's provision in value.
+    /// The Guardian pause does not stop it
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
     /// @return rPooled The redemption tokens added to the pool, WAD
@@ -42,6 +44,8 @@ interface IDepth {
     /// and the currency's full-exit redemption-token quote may fall by at most 25 bps;
     /// both depth directions share a seven-day cooldown and wait for an eligible, unpriced epoch. A global
     /// pause refuses fulfillEpoch, so the wait then lasts until the pause ends and the epoch is struck.
+    /// While the currency's OTC reverse price is posted, a call that adds dollars to the hub also reverts when
+    /// the hub would exceed a quarter of the currency's provision; post the forward price alone first.
     /// Forced loss realization uses a separate path and is exempt from this limit.
     /// Reverts if the pull would take the pool below
     /// residualDepth, if the parked fiat cannot cover the exercise, or while id is terminated. The Guardian

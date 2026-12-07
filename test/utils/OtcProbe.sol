@@ -5,6 +5,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 
 /// @notice A PoolManager stand-in that answers every extsload with one configured word, so a core built on it
 /// reads one fixed vpAMM price. It sits at an address other than the canonical PoolManager's
@@ -36,6 +37,27 @@ contract PricePoolStub {
 
     function extsload(bytes32 slot) external view returns (bytes32) {
         return slot == priceSlot ? word : bytes32(0);
+    }
+}
+
+/// @notice A rate source stand-in with a fixed rate that is fresh and has no print pending
+contract FreshRateStub {
+    uint256 public immutable RATE;
+
+    constructor(uint256 rate_) {
+        RATE = rate_;
+    }
+
+    function rate(bytes32) external view returns (uint256) {
+        return RATE;
+    }
+
+    function isStale(bytes32) external pure returns (bool) {
+        return false;
+    }
+
+    function isPending(bytes32) external pure returns (bool) {
+        return false;
     }
 }
 
@@ -71,5 +93,23 @@ contract MetaVifiOtcProbe is MetaVifi {
         c.rt = RT(rt);
         c.ftIsCurrency0 = ftIsCurrency0;
         c.gamma = gamma;
+    }
+
+    /// @dev Seeds the rate source and the genesis inputs the setter's bounds read: the rate source, the provision,
+    /// the opening premium, the genesis rate and the buffer
+    function seedGenesis(
+        bytes32 id,
+        address rateSource,
+        uint256 provision,
+        uint256 premium,
+        uint256 genesisOr,
+        uint256 buffer
+    ) external {
+        DataTypes.Currency storage c = currencies[id];
+        c.rateSource = IRateSource(rateSource);
+        c.provision = provision;
+        c.premium = premium;
+        c.genesisOr = genesisOr;
+        c.buffer = buffer;
     }
 }

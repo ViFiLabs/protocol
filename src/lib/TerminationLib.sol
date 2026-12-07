@@ -16,7 +16,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
-import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook, PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
 /// claims, Guarantor rent, and each currency's theta and breach clock. Run by delegatecall from MetaVifi
@@ -28,10 +28,6 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 library TerminationLib {
     using SafeERC20 for IERC20;
     using ThetaClockLib for DataTypes.ThetaClock;
-
-    // Each currency's pulls in the raise round down twice, so a loss they cover can leave this many raw units per
-    // currency.
-    uint256 private constant PULL_ROUNDINGS_PER_CURRENCY = 2;
 
     /// @dev Returns the rent earned by holder's ssAMM position and debits it from the Guarantors' fee
     /// share; the door pays it. The hook settles what the holder is owed; the core holds the dollars
@@ -236,19 +232,24 @@ library TerminationLib {
     }
 
     /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's
-    /// books, writes their hubs down by what it raised, and terminates currencies only when the loss passes
-    /// their equity. Returns what was raised, what was not, and the new float for the caller to write back
+    /// books, writes their hubs down by what it raised, and terminates currencies when the loss passes their
+    /// equity or has stood pending past lapseAt. Returns what was raised, what was not, and the new float for the
+    /// caller to write back
     /// @dev Unlike MetaVifi._realizationNeed, zero liquid capacity does not revert here: the loss stays
-    /// pending, or the forced termination below closes a currency once the loss passes the equity
+    /// pending, or the forced termination below closes a currency once the loss passes the equity or the window
     /// @dev Once a close was due, what the positions cannot cover writes the Guarantors' rent down, then the
     /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
     /// with no close due it is what the pools could not raise
+    /// @dev lapseAt is the time after which the open pending-loss record counts as past the window, or zero with no
+    /// record open. It makes the close due only while a loss above the rounding allowance of the claim gates still
+    /// stands at the call
     function raise(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         DataTypes.AycRegistry storage ayc,
         mapping(address => uint256) storage aycMarked,
-        DataTypes.CoreContext memory ctx
+        DataTypes.CoreContext memory ctx,
+        uint256 lapseAt
     ) external returns (uint256 realized, uint256 unmet, uint256 newAU) {
         uint256 residual;
         bool closeDue;
@@ -262,8 +263,11 @@ library TerminationLib {
             // The close decision is taken before the pulls, which thin the pools and lower the exit value of the
             // circulating fiat: a currency closes only when the loss passes the unreserved float plus the live
             // currencies' exit-value equity. While the oracle rate equals the protocol rate, a VARQ trade moves that
-            // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more
-            closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager);
+            // sum by the fee it pays and nothing else; with the two apart, the first expansion moves it by more.
+            // A loss that has stood past the window is due whatever the equity covers: the close is then the only
+            // way to book it.
+            closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager)
+                || _lapsed(currencyIds, lapseAt, residual);
 
             unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
             realized = need - unmet;
@@ -275,7 +279,8 @@ library TerminationLib {
         }
 
         // Close what the equity cannot cover; a loss it covers but the pool could not raise stays pending, and
-        // cuts nobody. After the write-down, so the pulls above are not disturbed
+        // cuts nobody, until it has stood past the window. After the write-down, so the pulls above are not
+        // disturbed
         if (closeDue) {
             _forceTerminations(currencies, currencyIds, ayc, aycMarked, ctx);
             // After the closes, so the vault's take is in the float and counts in front of the rent.
@@ -283,6 +288,12 @@ library TerminationLib {
         }
         emit IRealizer.Realized(residual, realized, unmet);
         newAU = ctx.aU;
+    }
+
+    /// @dev Whether the open pending-loss record has stood past lapseAt with more than the rounding allowance
+    /// still unplaced
+    function _lapsed(bytes32[] storage currencyIds, uint256 lapseAt, uint256 residual) private view returns (bool) {
+        return lapseAt != 0 && block.timestamp > lapseAt && residual > _roundingTolerance(currencyIds);
     }
 
     /// @dev Books the loss past the vault's books and every position: the Guarantors' rent first, then, once no
@@ -389,7 +400,7 @@ library TerminationLib {
         // Final mark before closing. The unabsorbed shortfall is dropped on purpose: escalating
         // here would re-enter the raise that may be closing this currency. It stays readable as
         // maxDraw() < aU. Only the unreserved float absorbs a loss, as in MetaVifi._markLedger.
-        (, uint256 free,) = WaterfallLib.markYield(
+        (, uint256 free,,) = WaterfallLib.markYield(
             currencies, currencyIds, aycMarked, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, ctx.usdc, ayc
         );
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
