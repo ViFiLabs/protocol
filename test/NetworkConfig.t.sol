@@ -371,18 +371,19 @@ contract NetworkConfigTest is Test {
         wrapper.resolveGovernance(config, Addresses.BASE);
     }
 
-    /// @dev One zero among five filled holders is refused as well, so a half-filled table cannot deploy.
-    function test_resolveGovernance_halfFilledTableIsRefused() public {
-        string memory toml = string.concat(
-            "[governance.8453]\n",
-            "admin = \"0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4\"\n",
-            "owner = \"0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129\"\n",
-            "curator = \"0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0\"\n",
-            "allocator = \"0x22e42fBB99C07375360c015978c3d0817e59F3D3\"\n",
-            "guardian = \"0x0000000000000000000000000000000000000000\"\n"
-        );
-        vm.expectRevert(bytes("governance: zero holder"));
-        wrapper.resolveGovernance(toml, Addresses.BASE);
+    /// @dev One zero among five filled holders is refused, for each of the five in turn, so a half-filled
+    /// table cannot deploy and no single holder's check can be dropped unseen.
+    function test_resolveGovernance_refusesEachZeroHolderAlone() public {
+        string[5] memory roles = ["admin", "owner", "curator", "allocator", "guardian"];
+        for (uint256 i = 0; i < roles.length; i++) {
+            string memory toml = "[governance.8453]\n";
+            for (uint256 j = 0; j < roles.length; j++) {
+                address holder = i == j ? address(0) : address(uint160(0xA1 + j));
+                toml = string.concat(toml, roles[j], " = \"", vm.toString(holder), "\"\n");
+            }
+            vm.expectRevert(bytes("governance: zero holder"));
+            wrapper.resolveGovernance(toml, Addresses.BASE);
+        }
     }
 
     /// @dev A table that exists but leaves a holder out is refused by the holder's name, for each of the five.
