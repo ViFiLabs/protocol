@@ -198,8 +198,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IBindings
     IERC20 public immutable usdc;
 
-    uint256 internal constant Q96 = 1 << 96;
-
     /// @notice The basis-point denominator: 10_000 bps is 100%
     uint256 internal constant BPS = 10_000;
 
