@@ -5051,7 +5051,8 @@ contract TerminationTest is ForkFixture {
                 thetaMinCeiling: ceiling,
                 graceWindow: GRACE_WINDOW,
                 graceWindowFloor: GRACE_WINDOW_FLOOR,
-                graceWindowCeiling: GRACE_WINDOW_CEILING
+                graceWindowCeiling: GRACE_WINDOW_CEILING,
+                pendingLossWindow: 7 days
             }),
             _rampParams()
         );
@@ -5286,7 +5287,8 @@ contract TerminationGraceWindowTest is ForkFixture {
                 thetaMinCeiling: THETA_MIN_CEILING,
                 graceWindow: grace,
                 graceWindowFloor: grace,
-                graceWindowCeiling: grace
+                graceWindowCeiling: grace,
+                pendingLossWindow: 7 days
             }),
             _rampParams()
         );

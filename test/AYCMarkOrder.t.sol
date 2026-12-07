@@ -188,7 +188,7 @@ contract AycMarkOrderHarness {
 
     function mark() external returns (uint256 y) {
         uint256 shortfall;
-        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, marked, aU, 0, i_usdc, registry);
+        (y, aU, shortfall,) = WaterfallLib.markYield(currencies, currencyIds, marked, aU, 0, i_usdc, registry);
         require(shortfall == 0, "AycMarkOrderHarness: shortfall");
     }
 

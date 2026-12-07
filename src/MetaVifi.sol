@@ -86,6 +86,10 @@ uint256 constant BUFFER_FLOOR_DIVISOR = 100;
 // One raw USDC unit of valuation residue may be ignored at the vault's pricing and claim gates.
 uint256 constant AYC_ROUNDING_DUST = AYC_ROUNDING_UNIT;
 
+// Each currency's pulls in the raise round down twice, so a loss they cover can leave this many raw units per
+// currency. The claim gates and the pending-loss record let this much through.
+uint256 constant PULL_ROUNDINGS_PER_CURRENCY = 2;
+
 /// @notice The ViFi core ledger: mints each currency's fiat and redemption tokens against an oracle rate,
 /// holds the escrow that backs them and the vault's float, and custodies the core's pool positions
 /// @dev Minting runs through expansion and addDepth (MintLib) and burning through contraction (CoreLib.burn)
@@ -230,10 +234,22 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     uint256 internal immutable i_graceWindowFloor;
     uint256 internal immutable i_graceWindowCeiling;
 
+    /// @notice How long a loss above the rounding allowance may stay unbooked before the raise closes currencies to
+    /// book it, seconds. One value for every currency, fixed at deployment
+    uint256 internal immutable i_pendingLossWindow;
+
     /// @notice The compiled ceiling on the configured pause maximum
     /// @dev Compiled rather than configured: the Guardian acts with no delay, so this is what bounds how long
     /// a compromised Guardian can hold the protocol shut
     uint256 internal constant MAX_PAUSE_DURATION = 7 days;
+
+    /// @notice The compiled range of the configured pending-loss window, which config may only tighten
+    /// @dev Both ends bind. The floor is one day: a shorter window would close a currency over a loss that the
+    /// next mark or a venue recovery was about to place. The ceiling is thirty days, the longest the vault's share
+    /// doors may stay refused behind a pending loss before a currency closes; a longer window would let a mistyped
+    /// config value leave them refused for months
+    uint256 internal constant MIN_PENDING_LOSS_WINDOW = 1 days;
+    uint256 internal constant MAX_PENDING_LOSS_WINDOW = 30 days;
 
     /// @notice The compiled ceiling on the Allocator's defend cap, bps; config may only set it lower
     /// @dev Compiled so a mistyped config value cannot widen the Allocator's power. The Curator is not capped.
@@ -350,6 +366,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev Appended after every earlier slot: the layout is append-only. Written once, from the Issuer's seed
     /// deposit in addLiquidity, and never again; zero until then
     mapping(bytes32 => uint256) public genesisDOf;
+
+    /// @inheritdoc IRealizer
+    /// @dev Appended after every earlier slot: the layout is append-only. Written only where the books are read: a
+    /// raise that leaves a remainder sets it, and a raise or a mark that finds none clears it
+    uint256 public pendingLossSince;
 
     modifier onlyVault() {
         _onlyVault();
@@ -474,6 +495,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 graceWindow;
         uint256 graceWindowFloor;
         uint256 graceWindowCeiling;
+        uint256 pendingLossWindow;
     }
 
     constructor(
@@ -511,6 +533,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         ) {
             revert GraceWindowOutOfRange(_termination.graceWindow);
         }
+        // A zero window would close a currency at the first raise that leaves a remainder.
+        if (
+            _termination.pendingLossWindow < MIN_PENDING_LOSS_WINDOW
+                || _termination.pendingLossWindow > MAX_PENDING_LOSS_WINDOW
+        ) {
+            revert Errors.Core__PendingLossWindowOutOfRange(
+                _termination.pendingLossWindow, MIN_PENDING_LOSS_WINDOW, MAX_PENDING_LOSS_WINDOW
+            );
+        }
         // Config may only tighten the compiled ramp. Zero is what a missing key parses to: a zero
         // window would let every step raise again at once, and a zero bps value freezes the ramp.
         if (
@@ -531,6 +562,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         i_graceWindow = _termination.graceWindow;
         i_graceWindowFloor = _termination.graceWindowFloor;
         i_graceWindowCeiling = _termination.graceWindowCeiling;
+        i_pendingLossWindow = _termination.pendingLossWindow;
         rrMax = rrMax_;
         ayc.ramp = _ramp;
     }
@@ -619,7 +651,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, ayc, venue, w, evidence
         );
         aU = free + reserved;
-        // A revert here would throw the absorption away and leave the loss unbooked.
+        // A write-down moves one venue's watermark, so the books may still hold another venue's unmarked loss: only
+        // the raise follows, and a mark books the rest
         if (shortfall != 0) _raise();
     }
 
@@ -938,11 +971,47 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Pulls depth from the live currencies to cover the loss past the vault's books, writes their hubs
-    /// down by what it raised, and terminates currencies only when the loss passes their equity. Shared by
-    /// realizeForLoss and the mark's escalation so the two cannot drift. Body in TerminationLib.raise, which
-    /// returns the float for this function to write back
+    /// down by what it raised, and terminates currencies when the loss passes their equity or has stood pending
+    /// past the window. Shared by realizeForLoss and the mark's escalation so the two cannot drift. Body in
+    /// TerminationLib.raise, which returns the float for this function to write back. What the raise left unplaced
+    /// opens, keeps or ends the pending-loss record
     function _raise() internal returns (uint256 realized, uint256 unmet) {
-        (realized, unmet, aU) = TerminationLib.raise(currencies, currencyIds, ayc, aycMarked, _coreContext());
+        uint256 since = pendingLossSince;
+        (realized, unmet, aU) = TerminationLib.raise(
+            currencies, currencyIds, ayc, aycMarked, _coreContext(), since == 0 ? 0 : since + i_pendingLossWindow
+        );
+        // What the raise left unplaced opens the record, keeps it, or ends it. The claim gates' rounding allowance is
+        // the dust that no mark places.
+        if (unmet > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
+            if (since == 0) pendingLossSince = block.timestamp;
+        } else if (since != 0) {
+            pendingLossSince = 0;
+        }
+    }
+
+    /// @dev What a mark or a write-down does with a loss the ledgers could not absorb: it escalates into the raise
+    /// in the same transaction (a revert here would throw the absorption away and leave the loss unbooked). The
+    /// mark books a loss only on a venue below its watermark, and a write-down sets the watermark, so a mark with no
+    /// shortfall can leave a loss unbooked. Such a mark reads the books: no more than the
+    /// allowance unplaced ends an open record, a loss past the vault claim goes to the raise so that the window can lapse
+    /// from a mark, and a loss inside the claim is booked against the claim as the mark would have booked it
+    function _escalate(uint256 shortfall, uint256 backing) internal {
+        if (shortfall != 0) {
+            _raise();
+            return;
+        }
+        // Against the backing the mark itself read, so that this pass reads no venue
+        uint256 reserved = aResU;
+        (uint256 residual, uint256 vaultClaim) =
+            WaterfallLib.residualAgainst(currencies, currencyIds, aU - reserved, tU + reserved, backing);
+        if (residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
+            if (residual > vaultClaim) {
+                _raise();
+                return;
+            }
+            _bookFriction(residual);
+        }
+        if (pendingLossSince != 0) pendingLossSince = 0;
     }
 
     /// @inheritdoc ITerminator
@@ -1207,12 +1276,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev The ledger half of the mark, shared by markYield and termination's final mark. Only the unreserved
     /// float absorbs a loss; the reservation, owed to vifiUSDC shares already burned, is never written down
     /// here. A loss the ledgers cannot absorb comes back as shortfall
-    function _markLedger() internal returns (uint256 y, uint256 shortfall) {
+    function _markLedger() internal returns (uint256 y, uint256 shortfall, uint256 backing) {
         uint256 reserved = aResU;
         uint256 lossAbsorbingFloat = aU - reserved;
         uint256 protectedClaims = tU + reserved;
         uint256 free;
-        (y, free, shortfall) =
+        (y, free, shortfall, backing) =
             WaterfallLib.markYield(currencies, currencyIds, aycMarked, lossAbsorbingFloat, protectedClaims, usdc, ayc);
         aU = free + reserved;
     }
@@ -1252,10 +1321,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IRealizer
     function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
-        (y, shortfall) = _markLedger();
-        // A loss the ledgers could not absorb escalates into the raise in the same transaction. A
-        // revert here would throw the absorption away and leave the loss unbooked.
-        if (shortfall != 0) _raise();
+        uint256 backing;
+        (y, shortfall, backing) = _markLedger();
+        _escalate(shortfall, backing);
     }
 
     /// @inheritdoc IRent
@@ -1395,6 +1463,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc ICircuitBreaker
     function pauseMax() external view returns (uint256) {
         return i_pauseMax;
+    }
+
+    /// @inheritdoc IRealizer
+    function pendingLossWindow() external view returns (uint256) {
+        return i_pendingLossWindow;
     }
 
     /// @inheritdoc IAirlock
