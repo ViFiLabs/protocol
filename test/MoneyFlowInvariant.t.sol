@@ -25,6 +25,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
 /// @notice Two currencies, three vault holders and a router against the real core, keeper, vault and Morpho venue.
@@ -49,6 +50,7 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant GUARANTOR_COUNT = 2;
     uint256 internal constant MAX_DEPTH_HUB = 5_000e6; // the most a depth call pulls from a hub
     uint256 internal constant MAX_OTC_FLOOR = 1e18; // the Curator's ceiling on a parked-book floor, WAD
+    uint256 internal constant FLOOR_SPREAD = 3e17; // how far above its lowest legal value most floors are drawn, WAD
     /// @dev A Guarantor exit leaves theta above this share of genesis, so no exit opens a breach
     uint256 internal constant MIN_THETA_AFTER = 1e15;
     IERC4626 internal constant MORPHO = IERC4626(Addresses.MORPHO_PRIME_USDC);
@@ -126,6 +128,7 @@ contract MoneyFlowHandler is Test {
     uint256 public subsidyBreaches;
     /// @dev OTC desk fills, and fills whose logged fee is not the fee the rate charges on what the desk took
     uint256 public deskFills;
+    uint256 public deskReverseFills;
     uint256 public deskFeeBreaches;
 
     constructor(
@@ -451,6 +454,7 @@ contract MoneyFlowHandler is Test {
             if (deskFee != Math.mulDiv(gross, i_core.currency(id).gamma, 1e18, Math.Rounding.Ceil)) deskFeeBreaches++;
             channel = deskChannel(s);
             deskFills++;
+            deskReverseFills++;
         }
         settle(this.contraction.selector, s, channel, 0, 0);
     }
@@ -465,12 +469,19 @@ contract MoneyFlowHandler is Test {
     /*                    The float, hubs and headroom            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Moves float into a hub, at most the deployable float
+    /// @dev Moves float into a hub, at most the deployable float, and while the reverse door is posted at most what
+    /// keeps the hub inside the desk's capacity
     function pushToHub(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
+        bytes32 id = _id(which);
         uint256 room = i_core.deployableFloat();
+        if (i_core.otc(id).pRev != 0) {
+            uint256 hub = i_core.currency(id).hU;
+            uint256 maxHub = _maxCapacity(i_core.currency(id));
+            room = Math.min(room, hub < maxHub ? maxHub - hub : 0);
+        }
         if (room == 0) return;
-        try i_core.pushToHub(_id(which), bound(seed, 1, Math.min(room, MAX_HUB_MOVE))) {
+        try i_core.pushToHub(id, bound(seed, 1, Math.min(room, MAX_HUB_MOVE))) {
             landed[this.pushToHub.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.pushToHub.selector, reason);
@@ -689,15 +700,27 @@ contract MoneyFlowHandler is Test {
         return !i_vault.eligibleUnstruckEpoch();
     }
 
+    /// @dev The hub dollars an added depth may draw while the forward door is posted: the fiat their mint parks stays
+    /// inside the room the door's capacity cap leaves above the floor. The mint parks at most the dollars at the oracle
+    /// rate, whatever the push returns to the pool
+    function _depthRoom(DataTypes.Currency memory c, bytes32 id) internal view returns (uint256) {
+        uint256 unit = (c.genesisOr + c.premium) * USDC_TO_WAD;
+        uint256 held = Math.mulDiv(i_core.otc(id).floorZF, _genesisZF(c), 1e18);
+        uint256 limit = Math.mulDiv(_maxCapacity(c), unit, 1e18) + held;
+        if (limit <= c.zF) return 0;
+        return Math.mulDiv(limit - c.zF, 1e18, c.rateSource.rate(id) * USDC_TO_WAD);
+    }
+
     /// @dev The Allocator pulls dollars from a hub into the vpAMM, with the price band at the live price
     function addDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
-        uint256 hub = i_core.currency(id).hU;
-        if (hub == 0 || !_depthReady()) return;
+        DataTypes.Currency memory c = i_core.currency(id);
+        uint256 top = Math.min(c.hU, MAX_DEPTH_HUB);
+        if (i_core.otc(id).pFwd != 0) top = Math.min(top, _depthRoom(c, id));
+        if (top == 0 || !_depthReady()) return;
         Snap memory s = snapshot();
-        (uint160 sqrtP,,,) =
-            StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), i_core.currency(id).vpammKey.toId());
-        try i_keeper.addDepth(id, bound(seed, 1, Math.min(hub, MAX_DEPTH_HUB)), sqrtP, sqrtP) {
+        (uint160 sqrtP,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.vpammKey.toId());
+        try i_keeper.addDepth(id, bound(seed, 1, top), sqrtP, sqrtP) {
             landed[this.addDepth.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.addDepth.selector, reason);
@@ -705,13 +728,20 @@ contract MoneyFlowHandler is Test {
         settle(this.addDepth.selector, s, depthChannel(s), 0, 0);
     }
 
-    /// @dev The Allocator takes redemption tokens out of the position and the parked book back to the hub
+    /// @dev The Allocator takes redemption tokens out of the position and the parked book back to the hub. Each
+    /// redemption token wei exercised adds one USDC unit per `USDC_TO_WAD` to the hub, so while the reverse door is
+    /// posted the amount stays inside the hub's room under the desk's capacity
     function removeDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
-        uint256 xR = i_core.currency(id).xR;
-        if (xR < 1e18 || !_depthReady()) return;
+        DataTypes.Currency memory c = i_core.currency(id);
+        uint256 top = c.xR / 10;
+        if (i_core.otc(id).pRev != 0) {
+            uint256 maxHub = _maxCapacity(c);
+            top = Math.min(top, c.hU < maxHub ? (maxHub - c.hU) * USDC_TO_WAD : 0);
+        }
+        if (c.xR < 1e18 || top < 1e18 || !_depthReady()) return;
         Snap memory s = snapshot();
-        try i_keeper.removeDepth(id, bound(seed, 1e18, xR / 10)) {
+        try i_keeper.removeDepth(id, bound(seed, 1e18, top)) {
             landed[this.removeDepth.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.removeDepth.selector, reason);
@@ -723,13 +753,44 @@ contract MoneyFlowHandler is Test {
     /*                        The OTC desk                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The Allocator posts both door prices, each off or between half and three times the street price, and the
-    /// next block begins, so the desk's first touch of it is a trade
+    /// @dev The most the desk may be able to sell or pay, USDC 6 dp
+    function _maxCapacity(DataTypes.Currency memory c) internal pure returns (uint256) {
+        return Math.mulDiv(c.provision, OtcLib.MAX_CAPACITY_BPS, BPS);
+    }
+
+    /// @dev The genesis parked fiat of a currency, WAD
+    function _genesisZF(DataTypes.Currency memory c) internal pure returns (uint256) {
+        return GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
+    }
+
+    /// @dev The USDC the parked fiat above `floorZF` is worth at the street price the currency opened at: the
+    /// forward door's capacity
+    function _forwardCapacity(DataTypes.Currency memory c, uint256 floorZF) internal pure returns (uint256) {
+        uint256 held = Math.mulDiv(floorZF, _genesisZF(c), 1e18);
+        uint256 backed = c.zF > held ? c.zF - held : 0;
+        return Math.mulDiv(backed, 1e18, (c.genesisOr + c.premium) * USDC_TO_WAD, Math.Rounding.Ceil);
+    }
+
+    /// @dev The lowest floor, WAD, that leaves the forward door's capacity inside the cap. Above MAX_OTC_FLOOR means
+    /// no floor does
+    function _minFloor(DataTypes.Currency memory c) internal pure returns (uint256) {
+        uint256 allowed = Math.mulDiv(_maxCapacity(c), (c.genesisOr + c.premium) * USDC_TO_WAD, 1e18);
+        if (c.zF <= allowed) return 0;
+        return Math.mulDiv(c.zF - allowed, 1e18, _genesisZF(c), Math.Rounding.Ceil);
+    }
+
+    /// @dev The Allocator posts both door prices, each off or inside the range the setter accepts, and the next block
+    /// begins, so the desk's first touch of it is a trade. A door whose capacity would pass the cap, or a post while
+    /// the rate is stale or pending, is left out
     function post(uint256 seedF, uint256 seedR, uint256 which) external {
-        Snap memory s = snapshot();
         bytes32 id = _id(which);
+        DataTypes.Currency memory c = i_core.currency(id);
+        if (c.rateSource.isStale(id) || c.rateSource.isPending(id)) return;
+        Snap memory s = snapshot();
         uint256 street = i_lens.dMark(id);
-        try i_core.setOtcPrices(id, _price(seedF, street), _price(seedR, street)) {
+        uint256 pFwd = _forwardCapacity(c, i_core.otc(id).floorZF) > _maxCapacity(c) ? 0 : _price(seedF, street);
+        uint256 pRev = c.hU > _maxCapacity(c) ? 0 : _reversePrice(seedR, street, c, c.rateSource.rate(id));
+        try i_core.setOtcPrices(id, pFwd, pRev) {
             landed[this.post.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.post.selector, reason);
@@ -739,15 +800,40 @@ contract MoneyFlowHandler is Test {
         settle(this.post.selector, s, 0, 0, 0);
     }
 
+    /// @dev A door price: off, or between half and three times the street price. The setter refuses below half
     function _price(uint256 seed, uint256 street) internal pure returns (uint256) {
         if (seed % 5 == 0) return 0;
-        return Math.mulDiv(street, 5_000 + (seed / 5) % 25_001, BPS);
+        return street / OtcLib.MIN_PRICE_DIVISOR + (seed / 5) % (street * 5 / 2 + 1);
     }
 
-    /// @dev The Curator sets the parked-book floors
+    /// @dev A reverse door price: off, or from the lowest price the setter accepts, the larger of half the street
+    /// price and the rate the core serves plus the opening premium less its fee multiple, to the street price. One
+    /// draw in four reaches up to three times the street price
+    function _reversePrice(uint256 seed, uint256 street, DataTypes.Currency memory c, uint256 rate)
+        internal
+        pure
+        returns (uint256)
+    {
+        if (seed % 5 == 0) return 0;
+        uint256 floorPrice =
+            Math.mulDiv(rate + c.premium, 1e18 - OtcLib.REVERSE_FEE_MULTIPLE * c.gamma, 1e18, Math.Rounding.Ceil);
+        uint256 low = Math.max(street / OtcLib.MIN_PRICE_DIVISOR, floorPrice);
+        // a door above the street price never fills, so most draws stay at or below it
+        uint256 high = Math.max(low, (seed >> 128) % 4 == 3 ? street * 3 : street);
+        return low + (seed / 5) % (high - low + 1);
+    }
+
+    /// @dev The Curator sets the parked-book floors. The floor stays at or above the lowest one that keeps the forward
+    /// door's capacity inside the cap, which a posted door requires and a later post needs, and the call is left out
+    /// when none does
     function setFloor(uint256 seed, uint256 which) external {
+        bytes32 id = _id(which);
+        uint256 low = _minFloor(i_core.currency(id));
+        if (low > MAX_OTC_FLOOR) return;
         Snap memory s = snapshot();
-        try i_core.setOtcFloors(_id(which), bound(seed, 0, MAX_OTC_FLOOR), bound(seed >> 128, 0, MAX_OTC_FLOOR)) {
+        uint256 span = (seed >> 128) % 4 == 3 ? MAX_OTC_FLOOR - low : Math.min(MAX_OTC_FLOOR - low, FLOOR_SPREAD);
+        uint256 floorZF = low + seed % (span + 1);
+        try i_core.setOtcFloors(id, floorZF, bound(seed >> 128, 0, MAX_OTC_FLOOR)) {
             landed[this.setFloor.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.setFloor.selector, reason);
@@ -903,10 +989,16 @@ contract MoneyFlowHandler is Test {
         this.loseAndMark(100e6);
         this.fulfillEpoch();
         this.redeem(0, 0);
+        this.setFloor(1e17, 0);
         this.post(1, 1, 0);
         this.expansion(MAX_BUY, 0, false);
         this.contraction(50, 0, false);
         this.setFloor(1e17, 0);
+        this.print(300, 1, true);
+        this.contraction(90, 1, false);
+        this.setFloor(1e17, 1);
+        this.post(1, 1, 1);
+        this.contraction(100, 1, false);
         this.guarantorAdd(100, 0);
         this.guarantorRequest(100, 0);
         this.guarantorRemove(100, 0);
@@ -1231,9 +1323,24 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_nav();
     }
 
+    /// @dev The opening script posts a reverse door at the lowest price the setter accepts, after a downward print
+    /// lowers the rate the bound reads and an expansion lifts the street price to its high, and the desk fills the contraction that follows. The campaign starts from a
+    /// state that has booked a reverse fill, so a fault in that booking is visible to every invariant from the first
+    /// call
+    function test_prelude_theDeskFillsAContractionAtItsReverseDoor() public view {
+        assertGt(meta.otc(ids[1]).pRev, 0, "the reverse door is posted");
+        assertEq(handler.deskReverseFills(), 1, "the desk filled the contraction");
+        assertEq(handler.deskFeeBreaches(), 0, "at the fee the rate charges");
+        this.invariant_expansionBooks();
+        this.invariant_nav();
+        this.invariant_noHandlerCallReverts();
+    }
+
     /// @dev One unit of the desk's fee missing from the vault's book after an expansion the desk filled part of
     function test_mutant_expansionBooks_aDeskFeeNotBooked() public {
-        handler.post(1, 1, 0); // both doors at half the street price, from the next block
+        handler.setFloor(1e17, 0);
+        handler.post(1, 1, 0); // each door the setter accepts, at its lowest legal price, from the next block
+        assertGt(meta.otc(ids[0]).pFwd, 0, "the forward door is posted");
         fundUSDC(address(router), 5_000e6); // sets the balance, so it comes before the trade is measured
         MoneyFlowHandler.Snap memory s = handler.snapshot();
         MoneyFlowHandler.Trade memory t = handler.beginTrade(ids[0]);
