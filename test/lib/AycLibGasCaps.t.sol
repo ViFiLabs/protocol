@@ -10,7 +10,7 @@ import {
     AYC_WRITE_GAS_MIN,
     IBaseAYCAdapter
 } from "src/interfaces/IBaseAYCAdapter.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -84,7 +84,7 @@ contract AycLibGasCapsTest is Test {
         pure
         returns (DataTypes.AdmissionParams memory)
     {
-        return DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, readGas, writeGas);
+        return DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, readGas, writeGas);
     }
 
     /// @dev Lists a venue with the given caps and, when held is nonzero, deploys that much into it

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
@@ -291,7 +291,8 @@ contract AYCDepositFrictionCoreTest is Test {
     function _list(address venue, uint256 cap) internal returns (ERC4626Adapter adapter) {
         adapter = new ERC4626Adapter(address(core), address(usdc), venue);
         core.listAdapter(
-            address(adapter), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(adapter),
+            DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -339,7 +340,10 @@ contract AYCDepositFrictionCoreTest is Test {
         usdc.mint(address(core), 1_000e6);
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(core), address(usdc));
         core.listAdapter(
-            address(venue), DataTypes.AdmissionParams(1_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(venue),
+            DataTypes.AdmissionParams(
+                1_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
 
         venue.setDepositLoss(2);
@@ -361,7 +365,10 @@ contract AYCDepositFrictionCoreTest is Test {
         usdc.mint(address(core), 1_000e6);
         FaultyAYCAdapter venue = new FaultyAYCAdapter(address(core), address(usdc));
         core.listAdapter(
-            address(venue), DataTypes.AdmissionParams(1_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(venue),
+            DataTypes.AdmissionParams(
+                1_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         usdc.mint(address(venue), 100e6);
         venue.setDepositLoss(100e6);
@@ -385,7 +392,10 @@ contract AYCDepositFrictionCoreTest is Test {
         usdc.mint(address(core), 1_000e6);
         DonatingVenue venue = new DonatingVenue(address(core), address(usdc));
         core.listAdapter(
-            address(venue), DataTypes.AdmissionParams(1_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(venue),
+            DataTypes.AdmissionParams(
+                1_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         venue.set(60e6, 500e6);
         uint256 wealthBefore = usdc.balanceOf(address(core)) + usdc.balanceOf(address(venue));

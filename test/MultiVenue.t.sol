@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -23,12 +23,16 @@ contract MultiVenueTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(first),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         _listAboveTheRamp(
             meta,
             address(second),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
@@ -41,6 +45,13 @@ contract MultiVenueTest is AycFixture {
         fundUSDC(address(venue), IERC20(Addresses.USDC).balanceOf(address(venue)) + amount);
     }
 
+    /// @dev The wait before a mark that books a gain. One mark books no more than the venue's gain rate allows for the
+    /// time since its last mark: about 38e6 on a venue of 10,000e6 after seven days at the listed rate. The gains
+    /// below stay inside that
+    function _wait() internal {
+        vm.warp(block.timestamp + 7 days);
+    }
+
     function test_markYield_twoVenuesCreditEachLiveEscrowAndOwnWatermarks() public {
         bytes32 a = _createNgn();
         bytes32 b = _createCurrency("GHS", PROVISION_2);
@@ -49,14 +60,15 @@ contract MultiVenueTest is AycFixture {
         uint256 bBefore = meta.currency(b).sU;
         uint256 escrowA = aBefore + meta.currency(a).hU;
         uint256 escrowB = bBefore + meta.currency(b).hU;
-        _gain(first, 1_000e6);
-        _gain(second, 2_000e6);
+        _gain(first, 10e6);
+        _gain(second, 20e6);
+        _wait();
         uint256 credited = keeper.markYield();
-        assertApproxEqAbs(credited, 3_000e6, 4);
-        assertApproxEqAbs(meta.currency(a).sU - aBefore, 3_000e6 * escrowA / (escrowA + escrowB), 2);
-        assertApproxEqAbs(meta.currency(b).sU - bBefore, 3_000e6 * escrowB / (escrowA + escrowB), 2);
-        assertApproxEqAbs(meta.aycMarked(address(first)), 11_000e6, 2);
-        assertApproxEqAbs(meta.aycMarked(address(second)), 12_000e6, 2);
+        assertApproxEqAbs(credited, 30e6, 4);
+        assertApproxEqAbs(meta.currency(a).sU - aBefore, 30e6 * escrowA / (escrowA + escrowB), 2);
+        assertApproxEqAbs(meta.currency(b).sU - bBefore, 30e6 * escrowB / (escrowA + escrowB), 2);
+        assertApproxEqAbs(meta.aycMarked(address(first)), 10_010e6, 2);
+        assertApproxEqAbs(meta.aycMarked(address(second)), 10_020e6, 2);
         _assertBackingCoversBuckets(_ids(a, b), "after two gains");
         assertLe(keeper.markYield(), 2, "a second mark can book only rounding dust");
     }
@@ -83,16 +95,18 @@ contract MultiVenueTest is AycFixture {
         FaultyAYCAdapter loser = gainFirst ? second : first;
         uint256 beforeAU = meta.aU();
         uint256 beforeSU = meta.currency(id).sU;
-        _gain(winner, 1_000e6);
-        loser.lose(500e6);
-        assertEq(keeper.markYield(), 500e6);
+        _gain(winner, 10e6);
+        loser.lose(5e6);
+        _wait();
+        assertEq(keeper.markYield(), 5e6);
         assertEq(meta.aU(), beforeAU, "combined backing absorbs the loss first");
-        assertEq(meta.currency(id).sU, beforeSU + 500e6);
-        assertEq(meta.aycMarked(address(winner)), 10_500e6);
+        assertEq(meta.currency(id).sU, beforeSU + 5e6);
+        assertEq(meta.aycMarked(address(winner)), 10_005e6);
         assertEq(meta.aycMarked(address(loser)), 10_000e6, "loss in slack does not change the mark");
         assertEq(keeper.markYield(), 0, "the offset gain cannot be booked twice");
-        _gain(loser, 500e6);
-        assertEq(keeper.markYield(), 500e6, "recovery releases the remaining gain");
+        _gain(loser, 5e6);
+        _wait();
+        assertEq(keeper.markYield(), 5e6, "recovery releases the remaining gain");
         _assertBackingCoversBuckets(_ids(id), "after offset and recovery");
     }
 
@@ -132,13 +146,17 @@ contract MultiVenueTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(adapter),
-            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                50_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         ERC4626Adapter morpho = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         _listAboveTheRamp(
             meta,
             address(morpho),
-            DataTypes.AdmissionParams(50_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                50_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         meta.deployIdle(address(adapter), 30_000e6);
         meta.deployIdle(address(morpho), 30_000e6);
@@ -153,16 +171,17 @@ contract MultiVenueTest is AycFixture {
     function test_markYield_unreadableVenueCanRecoverAndBookItsOwnGain() public {
         _createNgn();
         _deployBoth();
-        _gain(first, 1_000e6);
-        _gain(second, 1_000e6);
+        _gain(first, 10e6);
+        _gain(second, 10e6);
         first.setUnreadable(true);
         assertEq(keeper.markYield(), 0, "second's real gain defers while first is unreadable");
         assertEq(meta.aycMarked(address(first)), 10_000e6);
         assertEq(meta.aycMarked(address(second)), 10_000e6, "deferred, not lost");
         first.setUnreadable(false);
-        assertEq(keeper.markYield(), 2_000e6, "both venues' gains book once every venue reads again");
-        assertEq(meta.aycMarked(address(first)), 11_000e6);
-        assertEq(meta.aycMarked(address(second)), 11_000e6);
+        _wait();
+        assertEq(keeper.markYield(), 20e6, "both venues' gains book once every venue reads again");
+        assertEq(meta.aycMarked(address(first)), 10_010e6);
+        assertEq(meta.aycMarked(address(second)), 10_010e6);
         assertEq(keeper.markYield(), 0);
         (, address[] memory failed,) = meta.aycStatus();
         assertEq(failed.length, 0);
@@ -190,12 +209,13 @@ contract MultiVenueTest is AycFixture {
         assertEq(meta.adapterCount(), 1, "first remains");
         _gain(second, 5_000e6);
         second.setUnreadable(true);
-        _gain(first, 1_000e6);
-        assertEq(aycValueOf(meta), 10_000e6 + 1_000e6, "no delisted venue term");
+        _gain(first, 10e6);
+        assertEq(aycValueOf(meta), 10_000e6 + 10e6, "no delisted venue term");
         (, address[] memory unreadable,) = meta.aycStatus();
         assertEq(unreadable.length, 0, "an unreadable delisted venue is not reported");
-        assertApproxEqAbs(keeper.markYield(), 1_000e6, 4, "only the listed venue's gain books");
-        assertApproxEqAbs(meta.aycMarked(address(first)), 11_000e6, 2);
+        _wait();
+        assertApproxEqAbs(keeper.markYield(), 10e6, 4, "only the listed venue's gain books");
+        assertApproxEqAbs(meta.aycMarked(address(first)), 10_010e6, 2);
         assertEq(meta.aycMarked(address(second)), 0);
         _assertBackingCoversBuckets(_ids(id), "after delisting one venue");
     }

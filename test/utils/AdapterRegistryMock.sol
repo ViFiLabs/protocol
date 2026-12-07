@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice Test-only registry for adapter unit tests that do not deploy the protocol core.
@@ -23,6 +23,7 @@ contract AdapterRegistryMock {
         return DataTypes.AdmissionParams(
             type(uint256).max,
             configured[venue] ? gains[venue] : i_defaultGainBps,
+            TEST_GAIN_RATE_BPS,
             21 days,
             7 days,
             TEST_READ_GAS,

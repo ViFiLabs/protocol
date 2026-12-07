@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
@@ -91,7 +91,9 @@ abstract contract AycFixture is ForkFixture {
         adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -259,7 +261,9 @@ contract AycTest is AycFixture {
         assertEq(fresh.adapterCount(), 0, "unbound until set");
         fresh.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         vm.snapshotGasLastCall("listAdapter");
         assertEq(fresh.adapters(0), address(venue), "bound");
@@ -273,7 +277,9 @@ contract AycTest is AycFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
         fresh.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
@@ -281,7 +287,8 @@ contract AycTest is AycFixture {
     function test_listAdapter_acceptsASecondVenue() public {
         SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
         meta.listAdapter(
-            address(second), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(second),
+            DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         assertEq(meta.adapterCount(), 2);
         assertEq(meta.adapters(1), address(second));
@@ -323,7 +330,9 @@ contract AycTest is AycFixture {
         vm.expectRevert(Errors.AYC__ZeroAdapter.selector);
         fresh.listAdapter(
             address(0),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
@@ -626,7 +635,9 @@ contract AycTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(sibling),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                OPEN_CAP, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         meta.deployIdle(address(sibling), 1_000e6);
         uint256 held = meta.aycMarked(address(sibling));
@@ -918,6 +929,8 @@ contract AycTest is AycFixture {
         deal(Addresses.SUSDS, donor, donation, true);
         vm.prank(donor);
         IERC20(Addresses.SUSDS).transfer(address(adapter), donation);
+        vm.warp(block.timestamp + 7 days);
+        _refreshSusdsRho();
 
         uint256 y = keeper.markYield();
 

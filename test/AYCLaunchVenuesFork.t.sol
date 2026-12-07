@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
@@ -38,7 +38,10 @@ contract AYCLaunchVenuesForkTest is ForkFixture {
 
     function _list(address venue) internal {
         meta.listAdapter(
-            venue, DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            venue,
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
@@ -65,7 +68,8 @@ contract AYCLaunchVenuesForkTest is ForkFixture {
 
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(venue)));
         meta.listAdapter(
-            address(venue), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(venue),
+            DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 

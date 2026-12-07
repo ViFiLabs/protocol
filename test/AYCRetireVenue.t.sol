@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -90,7 +91,7 @@ contract AYCRetireVenueTest is Test {
     function _list(uint256 index) internal {
         core.listAdapter(
             address(adapters[index]),
-            DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, 21 days, 7 days, READ_GAS, WRITE_GAS)
+            DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, READ_GAS, WRITE_GAS)
         );
     }
 
@@ -202,7 +203,8 @@ contract AYCRetireVenueTest is Test {
         usdc.mint(address(vaults[0]), 50e6); // the vault recovers, to a retired adapter's shares
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
         core.listAdapter(
-            address(adapters[0]), DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, 21 days, 7 days, READ_GAS, WRITE_GAS)
+            address(adapters[0]),
+            DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, READ_GAS, WRITE_GAS)
         );
         assertEq(core.adapterCount(), 0);
     }

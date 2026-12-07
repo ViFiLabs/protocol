@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
@@ -31,12 +31,16 @@ contract MarkGainBookedTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(first),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         _listAboveTheRamp(
             meta,
             address(second),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         id = _createNgn();
         vm.prank(lp);

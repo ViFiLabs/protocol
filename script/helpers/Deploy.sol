@@ -21,7 +21,13 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {AycLib, AYC_MAX_AGE_MIN, AYC_MAX_AGE_MAX} from "src/lib/AycLib.sol";
+import {
+    AycLib,
+    AYC_GAIN_RATE_MAX_BPS,
+    AYC_GAIN_RATE_MIN_BPS,
+    AYC_MAX_AGE_MAX,
+    AYC_MAX_AGE_MIN
+} from "src/lib/AycLib.sol";
 import {
     AYC_READ_GAS_MAX,
     AYC_READ_GAS_MIN,
@@ -203,6 +209,19 @@ library Deploy {
         require(maxGainBps <= 10_000, "max_gain_bps");
     }
 
+    /// @dev The venue's gain rate, bps of its base a year, fixed at listing inside the compiled range. It bounds how
+    /// fast one mark books the venue's gain. A venue's own listing row (`resolveListingValue`) wins over
+    /// `[ayc].max_gain_rate_bps`. The parser refuses a value outside the range before the first transaction; the
+    /// core checks it again at admission.
+    function resolveMaxGainRateBps(string memory toml, uint256 chainId, address venue)
+        internal
+        view
+        returns (uint256 rateBps)
+    {
+        rateBps = resolveListingValue(toml, chainId, venue, "max_gain_rate_bps");
+        require(rateBps >= AYC_GAIN_RATE_MIN_BPS && rateBps <= AYC_GAIN_RATE_MAX_BPS, "max_gain_rate_bps");
+    }
+
     /// @dev Maximum price age in seconds, fixed at listing inside the compiled 1 to 30 day range. A venue's own
     /// listing row (`resolveListingValue`) wins over `[ayc].max_age`.
     function resolveMaxAge(string memory toml, uint256 chainId, address venue) internal view returns (uint256 maxAge) {
@@ -220,7 +239,8 @@ library Deploy {
     /// @dev One listing value for `venue`: the key `name` of its row `[ayc.listing.<chainId>.<venue>]` (the venue
     /// address in lowercase hex, the contract the adapter wraps) when the row has it, else the same key of the
     /// shared `[ayc]` table. A venue whose price can go stale without a loss, such as sUSDS, lists with its own
-    /// age and freeze window instead of the lending venue's. Only `max_age` and `freeze_window` are read this way.
+    /// age and freeze window instead of the lending venue's. Only `max_age`, `freeze_window` and `max_gain_rate_bps`
+    /// are read this way.
     function resolveListingValue(string memory toml, uint256 chainId, address venue, string memory name)
         internal
         view
@@ -289,6 +309,7 @@ library Deploy {
         return DataTypes.AdmissionParams(
             _tolerantUint(toml, ".ayc.exposure_cap"),
             resolveMaxGainBps(toml),
+            resolveMaxGainRateBps(toml, chainId, venue),
             resolveMaxAge(toml, chainId, venue),
             resolveFreezeWindow(toml, chainId, venue),
             resolveReadGas(toml, chainId, venue),
@@ -1269,7 +1290,7 @@ library Deploy {
     }
 
     /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
-    /// @dev No re-point: `maxGainBps`, `maxAge` and `freezeWindow` are fixed at listing, and a venue
+    /// @dev No re-point: `maxGainBps`, `maxGainRateBps`, `maxAge` and `freezeWindow` are fixed at listing, and a venue
     /// leaves only through `delistAdapterCall`. `exposureCap` moves only through `stepAdapterCap`,
     /// inside the ramp. The first listing in the core's life skips the ramp's initial bound, so give
     /// it its intended cap.

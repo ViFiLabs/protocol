@@ -29,6 +29,8 @@ library WaterfallLib {
         uint256 backing;
         uint256 gainBacking;
         uint256 readGas;
+        uint256 rateBps;
+        uint256 elapsed;
     }
 
     /// @dev One read of every venue: the total backing, and each venue's value, readability and last update
@@ -45,6 +47,9 @@ library WaterfallLib {
     /// absorbed by the vault's claim in order: the float, then each currency's hub, its vault fee share, and
     /// its headroom last, since headroom pays for repricing. What the vault's claim cannot absorb is returned
     /// as shortfall for MetaVifi to realize in the same transaction
+    /// @dev A venue books at most its gain allowance a mark: its base, the larger of the watermark and the
+    /// adapter's principal, at maxGainRateBps a year for the time since the venue's last mark, counted up to
+    /// AYC_GAIN_ELAPSED_CAP. The rest stays unrecognized and books at later marks. Losses are not bounded
     /// @dev Each venue's booked loss is capped at its own fall in value. Terminated currencies take no share
     /// in either direction, but their escrow still counts toward the claims the backing must cover. With no
     /// live currency a gain books nothing and stays unrecognized
@@ -85,11 +90,13 @@ library WaterfallLib {
             AycLib.warnAging(ctx.venue, snapshot.updatedAt[i], registry.params[ctx.venue].maxAge);
             ctx.marked = aycMarked[ctx.venue];
             ctx.live = snapshot.values[i];
+            ctx.elapsed = AycLib.stampMark(ctx.venue);
             if (ctx.live < ctx.marked) {
                 uint256 unmet;
                 (ctx.aU, unmet,) = _markLoss(currencies, currencyIds, aycMarked, ctx);
                 shortfall += unmet;
             } else {
+                ctx.rateBps = registry.params[ctx.venue].maxGainRateBps;
                 uint256 bookedGain;
                 (bookedGain, ctx.aU) = _markGain(currencies, currencyIds, aycMarked, ctx);
                 y += bookedGain;
@@ -233,6 +240,10 @@ library WaterfallLib {
         // venue cannot fund a gain; what is deferred stays for a later pass.
         uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
+        // The venue's rate bounds how fast it books; what it cannot book now stays unrecognized for a later mark.
+        if (gain != 0) {
+            gain = Math.min(gain, AycLib.gainAllowance(ctx.venue, ctx.readGas, ctx.rateBps, ctx.marked, ctx.elapsed));
+        }
         y = _creditGain(currencies, currencyIds, gain);
         aycMarked[ctx.venue] = ctx.marked + y; // not live: the floored remainder stays unrecognized
         newAU = ctx.aU;

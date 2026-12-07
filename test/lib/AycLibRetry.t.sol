@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -36,10 +36,12 @@ contract AycLibRetryTest is Test {
         second = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 2 * CAP);
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.listAdapter(
-            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(second),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(first), CAP);
         core.deployIdle(address(second), CAP);
@@ -296,10 +298,12 @@ contract AycLibRetryTest is Test {
         GasScriptedVenue heavy = new GasScriptedVenue(address(own), address(asset));
         asset.mint(address(own), 2 * CAP);
         own.listAdapter(
-            address(refused), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(refused),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         own.listAdapter(
-            address(heavy), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(heavy),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         own.deployIdle(address(refused), CAP);
         own.deployIdle(address(heavy), CAP);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -16,6 +16,7 @@ import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -36,7 +37,9 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         core.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         ViFiFactory factory = _deployFactory(core);
         core.setFactory(address(factory));
@@ -221,7 +224,9 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(susds),
-            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                1_000_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
@@ -281,7 +286,9 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(lossy),
-            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                1_000_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 5_000e6);
@@ -318,7 +325,9 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(lossy),
-            DataTypes.AdmissionParams(1_000_000e6, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                1_000_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         VifiUSDC vault = _openVault();
         uint256 shares = _deposit(vault, 5_000e6);
@@ -352,7 +361,9 @@ contract VifiUSDCIntegrationTest is ForkFixture {
             _listAboveTheRamp(
                 core,
                 address(venues[i]),
-                DataTypes.AdmissionParams(perVenue, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+                DataTypes.AdmissionParams(
+                    perVenue, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+                )
             );
             core.deployIdle(address(venues[i]), perVenue);
         }
@@ -444,8 +455,9 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     uint256 internal constant DEPLOYED = 100_000e6;
     uint256 internal constant ASSETS = 10_000e6;
     uint256 internal constant SHARES = 10_000e18;
-    uint256 internal constant GAIN = 1_000e6;
-    uint256 internal constant LOSS = 600e6;
+    // A gain inside what one mark may book for a venue of half the deployed size after a week, at the listed rate
+    uint256 internal constant GAIN = 150e6;
+    uint256 internal constant LOSS = 90e6;
 
     // The widest relative gap a preview may leave to its call where the mark books less than the venues
     // show, WAD. The cases below leave under 0.3%; the double count was over 19%.
@@ -510,12 +522,25 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(venue),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, freezeWindow, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, freezeWindow, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
     function _gain(FaultyAYCAdapter venue, uint256 amount) internal {
         fundUSDC(address(venue), IERC20(Addresses.USDC).balanceOf(address(venue)) + amount);
+    }
+
+    /// @dev The wait that lets a mark book a gain inside the rate allowance. The preview counts the whole unmarked
+    /// gain and the mark books up to the allowance, so a preview equals its call only when the gain fits
+    function _wait() internal {
+        vm.warp(block.timestamp + 7 days);
+    }
+
+    /// @dev What one mark may book for a venue of `base` after a week at the listed rate
+    function _weekAllowance(uint256 base) internal pure returns (uint256) {
+        return Math.mulDiv(base, TEST_GAIN_RATE_BPS * 7 days, 10_000 * 365 days);
     }
 
     /// @dev What previewDeposit and previewMint quote for ASSETS and SHARES now
@@ -576,7 +601,9 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
             _listAboveTheRamp(
                 core,
                 address(burner),
-                DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+                DataTypes.AdmissionParams(
+                    VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+                )
             );
             core.deployIdle(address(burner), DEPLOYED / 4);
             burner.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Burn, 0);
@@ -594,7 +621,9 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         core.deployIdle(address(first), DEPLOYED);
         GasScriptedVenue heavy = new GasScriptedVenue(address(core), Addresses.USDC);
         _listAboveTheRamp(
-            core, address(heavy), DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, 340_000, TEST_WRITE_GAS)
+            core,
+            address(heavy),
+            DataTypes.AdmissionParams(VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, 340_000, TEST_WRITE_GAS)
         );
         core.deployIdle(address(heavy), DEPLOYED / 4);
         uint256 quoteBefore = vault.previewDeposit(ASSETS);
@@ -613,7 +642,9 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(heavy),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         core.deployIdle(address(heavy), DEPLOYED / 4);
         uint256 quoteBefore = vault.previewDeposit(ASSETS);
@@ -629,7 +660,9 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _listAboveTheRamp(
             core,
             address(prime),
-            DataTypes.AdmissionParams(VENUE_CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         core.deployIdle(address(prime), DEPLOYED);
         assertGt(prime.valuationInUSDC(), 0, "fixture: the venue holds a position");
@@ -647,7 +680,20 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     function test_previews_equalTheCallsWithAPendingGain() public {
         core.deployIdle(address(first), DEPLOYED);
         _gain(first, GAIN);
+        _wait();
         _assertEqualToTheCalls("with a pending gain");
+    }
+
+    /// @dev A gain beyond what one mark may book is counted whole by the preview and booked at the venue's rate by the
+    /// call, so the preview quotes fewer shares and a higher cost than the call delivers, never the reverse
+    function test_previews_stayOnTheSafeSideWithAGainBeyondTheRate() public {
+        core.deployIdle(address(first), DEPLOYED);
+        _gain(first, 4 * _weekAllowance(DEPLOYED));
+        _wait();
+        (uint256 quotedShares, uint256 quotedAssets) = _quotes();
+        (uint256 minted, uint256 paid) = _calls();
+        assertLt(quotedShares, minted, "previewDeposit is below deposit: the call books only part of the gain");
+        assertGt(quotedAssets, paid, "previewMint is above mint for the same reason");
     }
 
     /// @dev The vault draws the idle USDC, the first venue's whole principal and `over` of its gain. The second
@@ -657,18 +703,20 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         core.deployIdle(address(first), deployed);
         core.deployIdle(address(second), VENUE_CAP);
         _gain(first, gain);
+        _wait();
         uint256 amount = IERC20(Addresses.USDC).balanceOf(address(core)) + deployed + over;
         vm.prank(address(vault));
         core.drawFloat(amount);
     }
 
     /// @dev A gain paid out of a venue is in no venue's value and waits in the core for the next mark. The
-    /// preview adds it, and the call's mark books it together with what the venue still shows
-    function test_previews_equalTheCallsWithAGainPaidOutOfAVenue() public {
+    /// preview adds it, and the call's mark books it together with what the venue still shows, at the venue's rate
+    /// over the base the pull left. The preview counts the shown part whole, so it stays on the safe side
+    function test_previews_stayOnTheSafeSideWithAGainPaidOutOfAVenue() public {
         _payOutOfTheFirstVenue(DEPLOYED, GAIN, GAIN / 2);
         assertEq(first.valuationInUSDC() - core.aycMarked(address(first)), GAIN / 2, "fixture: half the gain is shown");
         assertEq(core.pendingGain(), GAIN / 2, "fixture: half the gain left with the pull");
-        _assertEqualToTheCalls("with a gain paid out of a venue");
+        _assertOnTheSafeSide("with a gain paid out of a venue");
     }
 
     /// @dev Each venue is read against its own watermark, so a gain in one counts in full
@@ -676,6 +724,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         core.deployIdle(address(first), DEPLOYED);
         core.deployIdle(address(second), DEPLOYED / 2);
         _gain(second, GAIN);
+        _wait();
         _assertEqualToTheCalls("with a gain in one of two venues");
     }
 
@@ -725,25 +774,33 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_previews_equalTheCallsOverTheDeployedAmountAndGain(uint256 deployed, uint256 gain) public {
         deployed = bound(deployed, 1e6, VENUE_CAP);
-        gain = bound(gain, 0, deployed / 10); // inside the venue's 20% gain ceiling
+        gain = bound(gain, 0, _weekAllowance(deployed)); // inside what one mark books after a week
         core.deployIdle(address(first), deployed);
         _gain(first, gain);
+        _wait();
         _assertEqualToTheCalls("over the fuzzed amounts");
     }
 
-    /// @dev Over any deployed amount, any gain and any part of it paid out, the previews equal the calls
+    /// @dev Over any deployed amount, any gain and any part of it paid out, the previews stay on the safe side of the
+    /// calls: they never promise more, because the call's mark books the part the venue still shows at the venue's
+    /// rate
     /// forge-config: default.fuzz.runs = 256
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
     /// forge-config: nightly.fuzz.runs = 256
-    function test_fuzz_previews_equalTheCallsOverAGainPaidOutOfAVenue(uint256 deployed, uint256 gain, uint256 paidOut)
-        public
-    {
+    function test_fuzz_previews_stayOnTheSafeSideOverAGainPaidOutOfAVenue(
+        uint256 deployed,
+        uint256 gain,
+        uint256 paidOut
+    ) public {
         deployed = bound(deployed, 1e6, VENUE_CAP);
-        gain = bound(gain, 0, deployed / 10); // inside the venue's 20% gain ceiling
+        gain = bound(gain, 0, _weekAllowance(deployed)); // inside what one mark books after a week
         paidOut = bound(paidOut, 0, gain);
         _payOutOfTheFirstVenue(deployed, gain, paidOut);
         assertEq(core.pendingGain(), paidOut, "fixture: the pull left that part of the gain pending");
-        _assertEqualToTheCalls("over the fuzzed amounts with a gain paid out");
+        (uint256 quotedShares, uint256 quotedAssets) = _quotes();
+        (uint256 minted, uint256 paid) = _calls();
+        assertLe(quotedShares, minted, "previewDeposit <= deposit over the fuzzed amounts with a gain paid out");
+        assertGe(quotedAssets, paid, "previewMint >= mint over the fuzzed amounts with a gain paid out");
     }
 }

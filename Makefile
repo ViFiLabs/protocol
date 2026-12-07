@@ -536,7 +536,7 @@ deploy-susds-adapter: check-release check-password check-sender check-rpc check-
 
 # Checks the deployed ADAPTER (an ERC4626Adapter or a SusdsAdapter) and writes the Curator's listing batch: one
 # immediate batch, or a schedule and an execute batch for a delayed Curator. Admission reads exposure_cap (USDC6)
-# and max_gain_bps from [ayc] in config.toml, and max_age and freeze_window from the venue's own
+# and max_gain_bps from [ayc] in config.toml, and max_age, freeze_window and max_gain_rate_bps from the venue's own
 # [ayc.listing.<chainId>.<venue>] row when it has one, else from [ayc]. The proposal sends no transaction.
 propose-list-adapter: check-rpc check-core check-adapter
 	@$(FORGE) script script/propose/ProposeListAdapter.s.sol:ProposeListAdapter \

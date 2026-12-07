@@ -257,6 +257,11 @@ rr_max = "1500000000000000000"
 # refused above ramp.initial_bps of AUM.
 exposure_cap = "500000000000"
 max_gain_bps = 2_000
+# The fastest a venue's gain books, bps of its base a year, fixed at listing. One mark books at most the larger of
+# the venue's watermark and the adapter's principal, times this rate, for the time since the venue's last mark,
+# counted up to 7 days. The rest of the gain stays unrecognized and books at later marks, and a loss books at once.
+# Code admits 1_000 to 5_000. 2_000 is 20% a year.
+max_gain_rate_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
 # An ERC-4626 venue's share price never goes stale, so it takes the longest age. A venue whose price
 # is relayed from outside lists with its own age in an [ayc.listing] row below.
@@ -271,8 +276,8 @@ freeze_window = 604_800
 susds_max_premium_bps = 2_000
 
 # Listing values that differ for one venue: [ayc.listing.<chainId>.<venue address in lowercase hex>], where
-# the venue is the contract the adapter wraps, keyed like the gas rows. Only max_age and freeze_window can be
-# set this way. A key the row lacks takes the [ayc] value above, so Morpho Prime has no row.
+# the venue is the contract the adapter wraps, keyed like the gas rows. Only max_age, freeze_window and
+# max_gain_rate_bps can be set this way. A key the row lacks takes the [ayc] value above, so Morpho Prime has no row.
 #
 # sUSDS (second venue, listed after Morpho Prime). Its price is Sky's savings rate, relayed to Base about
 # every 14 days: the last two relays, read from the rate provider's getRho() at Base block 65_157_871, were

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycFixture} from "test/Ayc.t.sol";
@@ -40,12 +40,14 @@ contract AYCSilentWatermarkTest is AycFixture {
     uint256 internal constant DEPOSIT = 10_000e6;
     uint256 internal constant FREEZE_WINDOW = 7 days;
     uint256 internal constant MAX_PRICE_AGE = 21 days;
-    uint256 internal constant GAIN_CEILING = DEPOSIT * MAX_GAIN_BPS / 10_000; // the most a venue's value may show above its deposit
+    uint256 internal constant GAIN_WINDOW = 7 days; // the wait before the first mark, which counts toward the gain rate in full
+    uint256 internal constant GAIN_CEILING = DEPOSIT * TEST_GAIN_RATE_BPS * GAIN_WINDOW / (10_000 * 365 days); // the most one mark books after the wait
     uint256 internal constant MAX_MOVE = DEPOSIT / 2; // a loss the float and the vault's other claims absorb
 
-    // The Cyfrin state: the first venue gains 1,000, the second loses 600, one mark nets them
-    uint256 internal constant POC_GAIN = 1_000e6;
-    uint256 internal constant POC_LOSS = 600e6;
+    // The reported state at the scale of one week's gain allowance: the first venue gains 30, the second loses 18, one
+    // mark nets them
+    uint256 internal constant POC_GAIN = 30e6;
+    uint256 internal constant POC_LOSS = 18e6;
 
     FaultyAYCAdapter[VENUES] internal venues;
     bytes32 internal id;
@@ -53,7 +55,7 @@ contract AYCSilentWatermarkTest is AycFixture {
     function setUp() public override {
         super.setUp();
         DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(
-            100_000e6, MAX_GAIN_BPS, MAX_PRICE_AGE, FREEZE_WINDOW, TEST_READ_GAS, TEST_WRITE_GAS
+            100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, MAX_PRICE_AGE, FREEZE_WINDOW, TEST_READ_GAS, TEST_WRITE_GAS
         );
         // Two default-cap venues are the most a listing admits, so the fixture's Sky venue leaves
         meta.delistAdapter(address(adapter));
@@ -91,6 +93,7 @@ contract AYCSilentWatermarkTest is AycFixture {
 
     /// @dev The first venue gains and the second loses, and one mark books the net
     function _netTheTwoMoves(uint256 gain, uint256 loss) internal {
+        vm.warp(block.timestamp + GAIN_WINDOW);
         fundUSDC(address(venues[0]), IERC20(Addresses.USDC).balanceOf(address(venues[0])) + gain);
         venues[1].lose(loss);
         keeper.markYield();
@@ -179,16 +182,16 @@ contract AYCSilentWatermarkTest is AycFixture {
         assertEq(withSilence.navL, control.navL, "navL() differs from the run with no silence");
     }
 
-    /// @notice The bound is tight. A venue that sits over its last read by 600 hides a later loss of
-    /// that size in full, a smaller loss in full, and a larger one only up to the 600. It holds whether the
+    /// @notice The bound is tight. A venue that sits over its last read by 18 hides a later loss of
+    /// that size in full, a smaller loss in full, and a larger one only up to the 18. It holds whether the
     /// venue went silent by an unreadable value or by a stale price
     function test_silentVenue_overMarkedHidesTheSmallerOfTheLaterLossAndTheGap() public {
-        uint256[8] memory losses = [uint256(0), 1, 300e6, 599_999_999, 600e6, 600_000_001, 1_000e6, MAX_MOVE];
+        uint256[8] memory losses = [uint256(0), 1, 9e6, 17_999_999, 18e6, 18_000_001, 30e6, MAX_MOVE];
         uint256 snapshot = vm.snapshotState();
         for (uint256 mode = 0; mode < 2; mode++) {
             for (uint256 i = 0; i < losses.length; i++) {
                 Outcome memory o = _play(_overMarked(losses[i], mode == 1), true);
-                assertEq(o.bound, int256(POC_LOSS), "the silent venue sits 600 over its last read");
+                assertEq(o.bound, int256(POC_LOSS), "the silent venue sits over its last read by the loss");
                 assertEq(o.gap, int256(Math.min(losses[i], POC_LOSS)), "the hidden loss is the smaller of the two");
                 vm.revertToState(snapshot);
                 snapshot = vm.snapshotState();
@@ -197,7 +200,7 @@ contract AYCSilentWatermarkTest is AycFixture {
     }
 
     /// @notice The first PoC with a stale price in place of an unreadable value: the second venue's price
-    /// is older than its maximum age, it counts at its watermark, and a real 600 loss on the first venue
+    /// is older than its maximum age, it counts at its watermark, and a real 18 loss on the first venue
     /// goes unbooked up to the gap. The next mark after the price is fresh again books it
     function test_staleVenue_overMarkedHidesALossUpToItsGap() public {
         _netTheTwoMoves(POC_GAIN, POC_LOSS);
@@ -212,7 +215,7 @@ contract AYCSilentWatermarkTest is AycFixture {
         keeper.markYield();
 
         int256 bound = _watermarkMinusRead(1, lastRead);
-        assertEq(bound, int256(POC_LOSS), "the stale venue sits 600 over its last read");
+        assertEq(bound, int256(POC_LOSS), "the stale venue sits over its last read by the loss");
         assertEq(_gap(), bound, "the unbooked loss is the whole gap");
         assertEq(meta.nav(), navBefore, "nav() still counts the loss");
 
@@ -222,8 +225,8 @@ contract AYCSilentWatermarkTest is AycFixture {
         assertEq(navBefore - meta.nav(), POC_LOSS * USDC_TO_WAD, "nav() falls by the real loss");
     }
 
-    /// @notice The first PoC, as a regression on the bound. The second venue's watermark sits 600 over its
-    /// last read. While it is silent a real 600 loss on the first venue goes unbooked: the claims exceed
+    /// @notice The first PoC, as a regression on the bound. The second venue's watermark sits 18 over its
+    /// last read. While it is silent a real 18 loss on the first venue goes unbooked: the claims exceed
     /// the real holdings by the whole gap and by no more. The next mark after the venue answers books it
     function test_PoC_overMarkedSilentVenueHidesALossUpToItsGap() public {
         _netTheTwoMoves(POC_GAIN, POC_LOSS);
@@ -258,7 +261,7 @@ contract AYCSilentWatermarkTest is AycFixture {
         assertEq(navLBefore - meta.navL(), POC_LOSS, "navL() falls by the real loss");
     }
 
-    /// @notice The second PoC, as a regression on the bound. The first venue's watermark sits 600 under
+    /// @notice The second PoC, as a regression on the bound. The first venue's watermark sits under
     /// its last read. While it is silent the mark books the second venue's covered drop against the
     /// float, so the claims fall below the real holdings by the gap and by no more. The drop goes back
     /// into escrow when the venue answers, and the NAV returns

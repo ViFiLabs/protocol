@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -34,7 +35,8 @@ contract AycLibLaunchAdmissionTest is Test {
         for (uint256 i = 0; i < readCaps.length; i++) {
             GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
             try core.listAdapter(
-                address(v), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, readCaps[i], writeCaps[i])
+                address(v),
+                DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, readCaps[i], writeCaps[i])
             ) {
                 count++;
             } catch (bytes memory reason) {

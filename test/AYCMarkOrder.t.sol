@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -102,7 +102,7 @@ contract AycMarkOrderHarness {
             registry,
             marked,
             venue,
-            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
+            DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
             7 days
         );
     }
@@ -113,7 +113,7 @@ contract AycMarkOrderHarness {
             registry,
             marked,
             venue,
-            DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, LIGHT_READ_GAS, LIGHT_WRITE_GAS),
+            DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, LIGHT_READ_GAS, LIGHT_WRITE_GAS),
             7 days
         );
     }
@@ -123,7 +123,7 @@ contract AycMarkOrderHarness {
             registry,
             marked,
             venue,
-            DataTypes.AdmissionParams(cap, gainBps, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
+            DataTypes.AdmissionParams(cap, gainBps, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS),
             7 days
         );
     }
@@ -208,6 +208,12 @@ contract AycMarkOrderHarness {
         return marked[venue];
     }
 
+    /// @dev What the venue reads above its watermark: the gain no mark has booked
+    function valueGap(address venue) external view returns (uint256) {
+        uint256 live = BaseAYCAdapter(venue).valuationInUSDC();
+        return live > marked[venue] ? live - marked[venue] : 0;
+    }
+
     function venueCount() external view returns (uint256) {
         return registry.venues.length;
     }
@@ -269,21 +275,27 @@ contract AYCMarkOrderTest is Test {
         first.setCannotPay(true);
     }
 
+    /// @dev The gain is within one week's allowance of the venue, so a mark first books it whole. A payout first
+    /// carries the part above the watermark and leaves the rest with the venue, whose base the pull has cut, so that
+    /// rest waits on its own bound. Either order, every unit of the gain is booked, carried or still unbooked, once
     function test_fuzz_payThenMarkEqualsMarkThenPay(uint64 gainSeed, uint64 pullSeed, bool silentFirst) public {
-        uint256 gain = bound(gainSeed, 1, 4_000_000);
+        uint256 gain = bound(gainSeed, 1, 80_000);
         uint256 pull = bound(pullSeed, 22e6 + 1, 22e6 + gain);
         asset.mint(address(second), gain);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         if (silentFirst) first.setUnreadable(true);
 
         uint256 snapshot = vm.snapshotState();
-        core.mark();
+        uint256 markedFirst = core.mark();
+        // A silent first venue cannot fund a gain, so that mark books nothing and the recovery's mark books it
+        if (!silentFirst) assertEq(markedFirst, gain, "a mark first books a gain inside its allowance whole");
         core.pay(pull);
         if (silentFirst) {
             first.setUnreadable(false);
             core.mark();
         }
-        uint256 markFirst = core.escrow();
         uint256 floatFirst = core.aU();
+        assertApproxEqAbs(core.escrow() + pull - 90e6 + core.pendingGain() + core.valueGap(address(second)), gain, 4);
 
         vm.revertToState(snapshot);
         core.pay(pull);
@@ -292,10 +304,14 @@ contract AYCMarkOrderTest is Test {
             first.setUnreadable(false);
             core.mark();
         }
-        assertApproxEqAbs(core.escrow(), markFirst, 4, "payment and mark order agree");
         assertEq(core.aU(), floatFirst, "payment and mark order charge equal friction");
-        assertLe(core.pendingGain(), 4, "only distribution rounding remains");
-        assertEq(core.mark(), 0, "the gain is booked once");
+        assertApproxEqAbs(
+            core.escrow() + pull - 90e6 + core.pendingGain() + core.valueGap(address(second)),
+            gain,
+            4,
+            "the gain is neither lost nor counted twice"
+        );
+        assertLe(core.pendingGain(), 4, "only distribution rounding remains pending");
     }
 
     function test_pendingGainSurvivesASeparateLossUntilBackingRecovers() public {
@@ -307,8 +323,9 @@ contract AYCMarkOrderTest is Test {
         assertEq(core.pendingGain(), 500_000, "the paid gain remains pending");
 
         asset.mint(address(first), 1e6);
-        assertEq(core.mark(), 1e6, "recovery lets the mark book the whole original gain");
+        assertEq(core.mark(), 500_000, "recovery lets the mark book the paid-out part of the original gain");
         assertEq(core.pendingGain(), 0);
+        assertEq(core.valueGap(address(second)), 500_000, "the part the venue still holds waits on its bound");
         assertEq(core.mark(), 0, "the same gain cannot be booked twice");
     }
 
@@ -648,6 +665,8 @@ contract AYCWithdrawHarvestTest is Test {
     uint256 internal constant PRINCIPAL = 100e6;
     uint256 internal constant YIELD = 50_005e6; // 5% of SEED + PRINCIPAL, of which the adapter holds 5e6
     uint256 internal constant MAX_YIELD = 150_000e6;
+    // The most queued yield whose harvested share of the venue stays inside one week's allowance of its 100 USDC
+    uint256 internal constant MAX_BOUNDED_YIELD = 3_000e6;
     uint256 internal constant PULL = 10e6;
     uint256 internal constant ESCROW = 90e6;
 
@@ -699,8 +718,11 @@ contract AYCWithdrawHarvestTest is Test {
 
     /// @dev Recognising the yield before the pull, with a mark in between, books the same
     function test_fuzz_payThenMarkEqualsMarkThenPayWithAHarvestingVault(uint256 yieldSeed, uint256 pullSeed) public {
-        uint256 queued = bound(yieldSeed, 0, MAX_YIELD);
+        // The harvested share of the yield is within one week's allowance of the venue, so the mark first books it
+        // whole, as the carry of the pull-first order does
+        uint256 queued = bound(yieldSeed, 0, MAX_BOUNDED_YIELD);
         uint256 pull = bound(pullSeed, 1e6, 80e6);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
 
         uint256 snapshot = vm.snapshotState();
         vault.queueYield(queued);

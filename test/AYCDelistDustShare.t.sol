@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {ZeroAssetsRefusingVault} from "test/utils/AdversarialVaults.sol";
@@ -37,7 +37,10 @@ contract AYCDelistDustShareTest is ForkFixture {
     /// @dev Lists the venue, deploys the float above the buffer floor and draws the whole counted value back
     function _deployAndEmpty(address adapter) internal {
         meta.listAdapter(
-            adapter, DataTypes.AdmissionParams(type(uint256).max, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            adapter,
+            DataTypes.AdmissionParams(
+                type(uint256).max, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         meta.deployIdle(adapter, deployableIdleOf(meta));
         uint256 live = IBaseAYCAdapter(adapter).valuationInUSDC();
@@ -104,7 +107,8 @@ contract AYCDelistDustShareTest is ForkFixture {
 
         vm.clearMockedCalls();
         meta.listAdapter(
-            address(adapter), DataTypes.AdmissionParams(0, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(adapter),
+            DataTypes.AdmissionParams(0, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         meta.delistAdapter(address(adapter));
         assertEq(meta.adapterCount(), 0, "the second delisting goes through");

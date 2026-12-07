@@ -5,7 +5,7 @@ import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -123,7 +123,9 @@ abstract contract AYCMarkPathBase is ForkFixture {
             _listAboveTheRamp(
                 meta,
                 address(v),
-                DataTypes.AdmissionParams(EACH, 2_000, 21 days, FREEZE_FLOOR, _readCap(i), _writeCap(i))
+                DataTypes.AdmissionParams(
+                    EACH, 2_000, TEST_GAIN_RATE_BPS, 21 days, FREEZE_FLOOR, _readCap(i), _writeCap(i)
+                )
             );
             meta.deployIdle(address(v), EACH);
             venues.push(v);

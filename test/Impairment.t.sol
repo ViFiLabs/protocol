@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "./ForkFixture.sol";
@@ -126,7 +126,9 @@ contract ImpairmentTest is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -235,6 +237,13 @@ contract ImpairmentTest is ForkFixture {
         vm.mockCall(
             address(adapter.vault()), abi.encodeWithSelector(IERC4626.previewRedeem.selector), abi.encode(grossUsdc)
         );
+    }
+
+    /// @dev What one mark may book for the venue after a wait of seven days: the larger of its watermark and its
+    /// adapter's principal, at the listed gain rate. A mark made sooner books less
+    function _weekAllowance() internal view returns (uint256) {
+        uint256 base = Math.max(meta.aycMarked(address(adapter)), adapter.principal());
+        return Math.mulDiv(base, TEST_GAIN_RATE_BPS * 7 days, 10_000 * 365 days);
     }
 
     /// @dev Unbooked backing, arriving the only way it can: a plain ERC-20 transfer from an
@@ -431,12 +440,15 @@ contract ImpairmentTest is ForkFixture {
 
         _repriceVenue(preLoss); // the venue recovers to exactly where it was
         assertEq(meta.aycMarked(address(adapter)), marked, "the watermark never went down");
+        vm.warp(block.timestamp + 7 days);
         assertEq(keeper.markYield(), 0, "so the round trip recognizes nothing at all");
 
         uint256 purseBefore = _cU(meta, id);
-        _repriceVenue(preLoss + 500e6); // and only value ABOVE the old mark is a gain again
-        assertEq(keeper.markYield(), 500e6, "the further rise is the whole recognition");
-        assertEq(_cU(meta, id) - purseBefore, 500e6, "and it is the only thing that reached the purse");
+        uint256 rise = _weekAllowance() / 2; // inside one mark's allowance, so the rate bound is not what limits it
+        _repriceVenue(preLoss + rise); // and only value ABOVE the old mark is a gain again
+        vm.warp(block.timestamp + 7 days);
+        assertEq(keeper.markYield(), rise, "the further rise is the whole recognition");
+        assertEq(_cU(meta, id) - purseBefore, rise, "and it is the only thing that reached the purse");
     }
 
     /*  why stage 1 needs unbooked backing at all  */
@@ -460,10 +472,12 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after the venue takes the dollars");
         assertEq(_slack(ids), 0, "and there is no slack at rest");
 
-        _repriceVenue(aycValueOf(meta) + 400e6); // the venue's markets accrue
+        uint256 accrual = _weekAllowance() / 2; // inside one mark's allowance, so the rate bound is not what limits it
+        _repriceVenue(aycValueOf(meta) + accrual); // the venue's markets accrue
         assertEq(_slack(ids), aycValueOf(meta) - meta.aycMarked(venue), "so the slack IS the unrecognized gain");
 
-        assertEq(keeper.markYield(), 400e6, "the mark recognizes it");
+        vm.warp(block.timestamp + 7 days);
+        assertEq(keeper.markYield(), accrual, "the mark recognizes it");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "and leaves the books tight, booking what it advanced");
         assertEq(_slack(ids), 0, "leaving no slack at all for an impairment to sit in");
 
@@ -514,6 +528,7 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing entry");
 
         _repriceVenue(aycValueOf(meta) + 300e6);
+        vm.warp(block.timestamp + 7 days);
         assertGt(keeper.markYield(), 0, "the mark recognized something");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "and the mark left it tight");
         assertEq(_slack(ids), aycValueOf(meta) - meta.aycMarked(venue), "slack is the unrecognized gain throughout");
@@ -851,7 +866,7 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 preLoss = aycValueOf(meta);
         uint256 marked = meta.aycMarked(address(adapter));
-        uint256 residual = meta.aU() / 2;
+        uint256 residual = 3 * _weekAllowance() + 1; // more than three marks' allowance, so the recovery spans four
         uint256 purseBefore = _cU(meta, id);
 
         _impairByResidual(residual);
@@ -859,7 +874,16 @@ contract ImpairmentTest is ForkFixture {
         assertEq(meta.aycMarked(address(adapter)), marked - residual, "the watermark fell by what was booked out");
 
         _repriceVenue(preLoss); // the venue recovers to exactly where it was
-        assertEq(keeper.markYield(), residual, "so the recovery recognizes exactly the residual");
+        uint256 booked;
+        for (uint256 week = 0; week < 4; week++) {
+            vm.warp(block.timestamp + 7 days);
+            uint256 allowance = _weekAllowance();
+            uint256 y = keeper.markYield();
+            assertLe(y, allowance, "no mark books past its allowance");
+            if (week == 0) assertEq(y, allowance, "the first mark books the allowance and the rest waits");
+            booked += y;
+        }
+        assertEq(booked, residual, "so the recovery recognizes exactly the residual, over four marks");
         assertEq(_cU(meta, id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
         assertEq(_mU(ids), meta.aycMarked(address(adapter)) + _idle(), "the books are tight again on the far side");
     }
@@ -896,7 +920,8 @@ contract ImpairmentTest is ForkFixture {
 
         meta.deployIdle(address(adapter), DEPLOYED);
         uint256 preLoss = aycValueOf(meta);
-        _repriceVenue(preLoss + 400e6); // a real, unambiguous gain
+        _repriceVenue(preLoss + _weekAllowance() * 3 / 4); // a real, unambiguous gain, inside one mark's allowance
+        vm.warp(block.timestamp + 7 days);
 
         uint256 gain = aycValueOf(meta) - meta.aycMarked(address(adapter));
         assertGt(gain, 0, "not vacuous: there is a real gain to split");

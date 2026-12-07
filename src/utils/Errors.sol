@@ -43,6 +43,7 @@ library Errors {
     error AYC__AsynchronousAdapter(address venue);
     error AYC__RoundingBoundTooHigh(address venue, uint256 bound);
     error AYC__GainCeilingOutOfRange(uint256 bps);
+    error AYC__GainRateOutOfRange(uint256 bps);
     error AYC__MaxAgeOutOfRange(uint256 maxAge);
     error AYC__FreezeWindowOutOfRange(uint256 freezeWindow, uint256 pauseMax);
     error AYC__FreezeWindowBelowFloor(uint256 freezeWindow, uint256 minimum);

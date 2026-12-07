@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -49,6 +50,7 @@ contract AYCGasMonitorTest is AycFixture {
             DataTypes.AdmissionParams(
                 40_000e6,
                 MAX_GAIN_BPS,
+                TEST_GAIN_RATE_BPS,
                 21 days,
                 7 days,
                 Deploy.resolveReadGas(toml, Addresses.BASE, Addresses.MORPHO_PRIME_USDC),
@@ -61,6 +63,7 @@ contract AYCGasMonitorTest is AycFixture {
             DataTypes.AdmissionParams(
                 25_000e6,
                 MAX_GAIN_BPS,
+                TEST_GAIN_RATE_BPS,
                 21 days,
                 7 days,
                 Deploy.resolveReadGas(toml, Addresses.BASE, Addresses.SUSDS),

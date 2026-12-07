@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -64,7 +65,9 @@ contract AYCRaiseBurningVenuesTest is ForcedTerminationFixture {
         _listAboveTheRamp(
             meta,
             address(v),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, LIGHT_READ, LIGHT_WRITE)
+            DataTypes.AdmissionParams(
+                OPEN_CAP, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, LIGHT_READ, LIGHT_WRITE
+            )
         );
     }
 

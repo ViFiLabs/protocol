@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {
@@ -55,7 +55,8 @@ contract AycLibGasTest is Test {
         v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), held);
         core.listAdapter(
-            address(v), DataTypes.AdmissionParams(held, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(v),
+            DataTypes.AdmissionParams(held, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         venues.push(v);
         if (held != 0) core.deployIdle(address(v), held);
@@ -361,7 +362,8 @@ contract AycLibGasTest is Test {
         GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
         core.listAdapter(
-            address(v), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(v),
+            DataTypes.AdmissionParams(HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         bytes memory data = abi.encodeCall(core.deployIdle, (address(v), HELD));
 
@@ -382,7 +384,10 @@ contract AycLibGasTest is Test {
         v.script(IBaseAYCAdapter.isSynchronous.selector, GasScriptedVenue.Mode.Burn, 0);
         bytes memory data = abi.encodeCall(
             core.listAdapter,
-            (address(v), DataTypes.AdmissionParams(0, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS))
+            (
+                address(v),
+                DataTypes.AdmissionParams(0, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            )
         );
         (bool ok,) = _call(address(core), data, TX_GAS);
         assertFalse(ok, "the listing fails as a whole");
@@ -506,7 +511,10 @@ contract AycLibGasTest is Test {
         GasScriptedVenue raised = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
         core.listAdapter(
-            address(raised), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, TEST_READ_GAS, 2 * TEST_WRITE_GAS)
+            address(raised),
+            DataTypes.AdmissionParams(
+                HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, 2 * TEST_WRITE_GAS
+            )
         );
         core.deployIdle(address(raised), HELD);
         venues.push(raised);
@@ -699,7 +707,9 @@ contract AycLibGasTest is Test {
             asset.mint(address(core), HELD);
             core.listAdapter(
                 address(five[i]),
-                DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, LAUNCH_SUSDS_READ, LAUNCH_SUSDS_WRITE)
+                DataTypes.AdmissionParams(
+                    HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, LAUNCH_SUSDS_READ, LAUNCH_SUSDS_WRITE
+                )
             );
             venues.push(five[i]);
             core.deployIdle(address(five[i]), HELD);
