@@ -237,7 +237,8 @@ contract ThetaInvariantTest is ForkFixture {
         core.putFloat(2 * PROVISION);
         vm.stopPrank();
 
-        ViFiFactory.CurrencyParams memory p = _params("GHS", _gateFor("GHS"), _deployHookFor(SSAMM_A));
+        ViFiFactory.CurrencyParams memory p =
+            _params("GHS", _gateFor("GHS"), _deployHookFor(address(core), SSAMM_A, hookTau));
         p.varqHook = address(_deployVARQHookFor(core));
         bare.register(p);
 

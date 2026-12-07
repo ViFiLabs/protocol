@@ -1391,9 +1391,9 @@ library Deploy {
     /// `test/ssAMMHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
-    /// @dev `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
-    /// different amplification or commitment lock search different address streams and a salt
-    /// found for one is worthless for the other.
+    /// @dev `core`, `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
+    /// different core, amplification or commitment lock search different address streams and a
+    /// salt found for one is worthless for the other.
     /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
     /// `find` restarts at salt 0 every call (`HookMiner.sol:32`) and skips a match that
     /// already carries code (`:36`), so mining the k-th hook of the SAME `a` rescans the
@@ -1402,12 +1402,12 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function minessAMMHook(address deployer, uint256 a, uint256 tau, uint256 startSalt)
+    function minessAMMHook(address deployer, address core, uint256 a, uint256 tau, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), core, a, tau));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -1424,8 +1424,8 @@ library Deploy {
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
-        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a, tau);
+    function ssammHook(address core, uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), core, a, tau);
     }
 
     /// @notice Deploys the ssAMM hook through `Addresses.CREATE2_PROXY` at a salt mined against it.
@@ -1433,14 +1433,13 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    /// @dev Refuses a REUSED address that is already bound. `PoolManager.initialize`
-    /// is permissionless and `ssAMMHook._beforeInitialize` binds one-shot (`ssAMMHook.sol:87-90`), so
-    /// a front-runner who deploys this exact salt can also bind it to a key of their own choosing in
-    /// the same transaction. That griefs one salt, never a compromise (the hook's own docs already
-    /// accept this), but reusing a stranded address silently would hand the real caller a hook they
-    /// can never bind. A freshly-deployed hook is always unbound, so this only ever fires on reuse.
-    function ssammHookViaProxy(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook hook) {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
+    /// @dev Refuses a REUSED address that is already bound. Anyone can deploy this exact salt first,
+    /// which is harmless: the code is the same and only the core's factory can open the hook's pool.
+    /// A hook the factory has already bound to a currency serves that pool alone, so reusing its
+    /// salt for a second currency would hand the caller a hook they can never bind. A
+    /// freshly-deployed hook is always unbound, so this only ever fires on reuse.
+    function ssammHookViaProxy(address core, uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook hook) {
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), core, a, tau));
         hook = ssAMMHook(_deployOrReuse(initcode, salt));
         require(hook.currencyId() == bytes32(0) && address(hook.poolKey().hooks) == address(0), "hook already bound");
     }
@@ -1916,8 +1915,11 @@ library Deploy {
         require(varq.code.length != 0, "varq hook has no code");
         require(uint160(ssamm) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS, "ssamm hook bits");
         require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
-        bytes32 ssammInitcodeHash =
-            keccak256(abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(address(core.poolManager()), a, tau)));
+        bytes32 ssammInitcodeHash = keccak256(
+            abi.encodePacked(
+                type(ssAMMHook).creationCode, abi.encode(address(core.poolManager()), address(core), a, tau)
+            )
+        );
         require(ssamm == _create2Address(Addresses.CREATE2_PROXY, ssammSalt, ssammInitcodeHash), "ssamm hook address");
         bytes32 varqInitcodeHash = keccak256(
             abi.encodePacked(

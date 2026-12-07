@@ -64,23 +64,23 @@ interface IViFiLens {
     /// @notice Returns id's escrowed dollars plus its fee and hub books
     /// @dev The sum of the four dollar books that books returns
     /// @param id The currency id
-    /// @return eU The amount, in USDC 6 dp
-    function eU(bytes32 id) external view returns (uint256 eU);
+    /// @return escrow The escrowed dollars plus the fee and hub books, in USDC 6 dp
+    function eU(bytes32 id) external view returns (uint256 escrow);
 
     /// @notice Returns id's convergence purse: its escrowed dollars above its redemption-token supply
     /// @dev The purse pays for issuance above par and refills from issuance below it. Zero for a terminated
     /// currency, whose escrow books returns. Reverts with MetaVifi.HeadroomNegative if the escrow falls below the
     /// redemption-token supply
     /// @param id The currency id
-    /// @return cU The purse, in USDC 6 dp
-    function cU(bytes32 id) external view returns (uint256 cU);
+    /// @return purse The purse, in USDC 6 dp
+    function cU(bytes32 id) external view returns (uint256 purse);
 
     /// @notice Returns the reference rate id's rate source publishes, in fiat per USD, WAD
     /// @dev Oracle-derived, and the rate every mint prices at. It stays at the last accepted rate while
     /// stale. Never use this view as a settlement price, and never derive a trade's slippage bound from it
     /// @param id The currency id
-    /// @return oR The rate, WAD
-    function oR(bytes32 id) external view returns (uint256 oR);
+    /// @return rate The rate, WAD
+    function oR(bytes32 id) external view returns (uint256 rate);
     /// @notice Returns id's fiat-token supply over its redemption-token supply
     /// @dev Moves with every mint and burn. Reverts with MetaVifi.CurrencyTerminated for a terminated currency
     /// @param id The currency id

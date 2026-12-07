@@ -213,8 +213,8 @@ contract CurrencyAdmissionTest is Test {
     /// @dev What `deploy-currency-hooks` does: mine and deploy both hooks through the CREATE2 proxy.
     function _deployHooks(uint256 a, uint256 tau) internal returns (address ssammHook, address varqHook) {
         address pm = address(g.metaVifi.poolManager());
-        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
-        ssammHook = address(Deploy.ssammHookViaProxy(a, tau, bytes32(ssammSalt)));
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(g.metaVifi), a, tau, 0);
+        ssammHook = address(Deploy.ssammHookViaProxy(address(g.metaVifi), a, tau, bytes32(ssammSalt)));
         (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
         varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
     }
@@ -304,9 +304,10 @@ contract CurrencyAdmissionTest is Test {
 
     /// @dev Review focus 1: a second prepare after hooks already exist mines past them.
     function test_admission_secondPrepareMinesFreshHooks() public {
-        (, uint256 first) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, 1_000, 7 days, 0);
-        Deploy.ssammHookViaProxy(1_000, 7 days, bytes32(first));
-        (address second, uint256 secondSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, 1_000, 7 days, 0);
+        (, uint256 first) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(g.metaVifi), 1_000, 7 days, 0);
+        Deploy.ssammHookViaProxy(address(g.metaVifi), 1_000, 7 days, bytes32(first));
+        (address second, uint256 secondSalt) =
+            Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(g.metaVifi), 1_000, 7 days, 0);
         assertGt(secondSalt, first, "the occupied address is skipped");
         assertEq(second.code.length, 0, "and the next one is free");
     }
@@ -318,8 +319,8 @@ contract CurrencyAdmissionTest is Test {
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0));
         uint256 tau = Deploy.resolveCommitmentLock(toml);
-        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
-        p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(g.metaVifi), p.ssammA, tau, 0);
+        p.ssammHook = address(Deploy.ssammHookViaProxy(address(g.metaVifi), p.ssammA, tau, bytes32(ssammSalt)));
         (, uint256 varqSalt) = Deploy.mineVARQHook(
             Addresses.CREATE2_PROXY, address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), 0
         );
@@ -374,8 +375,8 @@ contract CurrencyAdmissionTest is Test {
         h.a = Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0)).ssammA;
         h.tau = Deploy.resolveCommitmentLock(toml);
         address pm = address(g.metaVifi.poolManager());
-        (, h.ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, h.a, h.tau, 0);
-        h.ssamm = address(Deploy.ssammHookViaProxy(h.a, h.tau, bytes32(h.ssammSalt)));
+        (, h.ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(g.metaVifi), h.a, h.tau, 0);
+        h.ssamm = address(Deploy.ssammHookViaProxy(address(g.metaVifi), h.a, h.tau, bytes32(h.ssammSalt)));
         (, h.varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
         h.varq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(h.varqSalt)));
     }

@@ -198,8 +198,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IBindings
     IERC20 public immutable usdc;
 
-    uint256 internal constant Q96 = 1 << 96;
-
     /// @notice The basis-point denominator: 10_000 bps is 100%
     uint256 internal constant BPS = 10_000;
 
@@ -736,6 +734,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         aU -= absorbed;
 
         delivered = amount - tolerated - (friction - absorbed);
+        emit ICustodian.FloatDrawn(amount, absorbed, delivered, release);
         usdc.safeTransfer(msg.sender, delivered);
     }
 
@@ -747,6 +746,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         booked = amount < free ? amount : free;
         aU -= booked;
         tU += booked;
+        emit ICustodian.ManagerFeeAccrued(booked);
     }
 
     /// @inheritdoc IManagerFees
@@ -779,6 +779,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function releaseFloat(uint256 amount) external nonReentrant onlyVault {
         if (amount > aResU) revert Errors.Vault__ReleaseExceedsReserve(amount, aResU);
         aResU -= amount;
+        emit ICustodian.FloatReleased(amount);
     }
 
     /// @inheritdoc IAirlock
@@ -955,9 +956,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // applies. Open: whether to derive one ceiling from the other.
         uint256 custody = maxDraw();
         uint256 queued = deployableFloat();
+        uint256 floatBefore = aU;
         aU = AirlockLib.registerCurrency(
             currencies, currencyIds, poolManager, id, c, g, address(usdc), aU, custody < queued ? custody : queued
         );
+        emit IRegistry.CurrencyRegistered(id, address(c.ft), address(c.rt), thetaMin, floatBefore - aU);
     }
 
     /// @inheritdoc IRealizer
@@ -989,16 +992,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// mark books a loss only on a venue below its watermark, and a write-down sets the watermark, so a mark with no
     /// shortfall can leave a loss unbooked. Such a mark reads the books: no more than the
     /// allowance unplaced ends an open record, a loss past the vault claim goes to the raise so that the window can lapse
-    /// from a mark, and a loss inside the claim is booked against the claim as the mark would have booked it
-    function _escalate(uint256 shortfall, uint256 backing) internal {
+    /// from a mark, and a loss inside the claim is booked against the claim as the mark would have booked it.
+    /// residual and vaultClaim are the books against the backing the mark itself read, so that this pass reads no
+    /// venue
+    function _escalate(uint256 shortfall, uint256 residual, uint256 vaultClaim) internal {
         if (shortfall != 0) {
             _raise();
             return;
         }
-        // Against the backing the mark itself read, so that this pass reads no venue
-        uint256 reserved = aResU;
-        (uint256 residual, uint256 vaultClaim) =
-            WaterfallLib.residualAgainst(currencies, currencyIds, aU - reserved, tU + reserved, backing);
         if (residual > PULL_ROUNDINGS_PER_CURRENCY * currencyIds.length) {
             if (residual > vaultClaim) {
                 _raise();
@@ -1146,12 +1147,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// books and splits the escrow. The escrow keeps what circulating fiat tokens are owed at the locked rate,
     /// the rent book stays, and the vault's share goes to the float
     /// @dev declareTermination and enforceTermination run through here so the float the library returns is
-    /// written back in one place; a dropped write-back would strand the vault's whole take. The forced
-    /// terminations inside _raise reach TerminationLib.runTermination directly and come back with _raise's float
+    /// written back in one place; a dropped write-back would strand the vault's whole take. The loss the final mark
+    /// leaves past the vault's claim is reported here once and left unbooked. The forced terminations inside _raise reach
+    /// TerminationLib.runTermination directly, come back with _raise's float and report nothing of their own
     /// @param id The currency the calling path decided to close
     /// @return vaultTake The dollars the vault's share paid to the float, USDC 6 dp
     function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
-        (vaultTake, aU) = TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
+        uint256 pastClaim;
+        (vaultTake, aU, pastClaim) =
+            TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
+        // One report for the door's mark, whatever the number of venues or currencies.
+        if (pastClaim != 0) emit IRealizer.ShortfallUnbooked(pastClaim);
     }
 
     /// @dev Checks that every redemption token sits in the vpAMM position or the parked book, and that the core
@@ -1318,7 +1324,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 shortfall;
         uint256 backing;
         (y, shortfall, backing) = _markLedger();
-        _escalate(shortfall, backing);
+        uint256 reserved = aResU;
+        (uint256 residual, uint256 vaultClaim) =
+            WaterfallLib.residualAgainst(currencies, currencyIds, aU - reserved, tU + reserved, backing);
+        // The loss standing past the claim after the mark, whatever its source, so every raise that follows is
+        // reported first. The per-venue shortfall is not summed into it: each venue's loss is capped by the whole gap
+        // between books and backing, so a sum counts what an earlier venue left unplaced again.
+        if (residual > vaultClaim) emit IRealizer.ShortfallUnbooked(residual - vaultClaim);
+        _escalate(shortfall, residual, vaultClaim);
     }
 
     /// @inheritdoc IRent

@@ -594,10 +594,19 @@ abstract contract ForkFixture is Test {
 
     /// @dev `_deployHookFor` at a commitment lock of the caller's choosing, for the suites that
     /// test `tau` itself.
+    /// @dev The hook is built for the core of the most recent `keeper`, whose factory is the only
+    /// address that can open its pool. A suite with no keeper drives its hooks without a core, so
+    /// the hook is built for the stand-in, which names the test as its factory.
     function _deployHookFor(uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, tau, hookSalt);
+        address core = address(keeper) != address(0) ? address(keeper.metaVifi()) : address(_rentStub());
+        return _deployHookFor(core, a, tau);
+    }
+
+    /// @dev `_deployHookFor` for a core the test names, for a suite that builds a second core.
+    function _deployHookFor(address core, uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), core, a, tau, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(a, tau, bytes32(salt));
+        fresh = Deploy.ssammHook(core, a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
         // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
         // and handed out by `_deployVARQHookFor()` without a call. See that function.
@@ -696,8 +705,28 @@ abstract contract ForkFixture is Test {
     /// against the core's accumulator on every share change. Production binds inside
     /// `createCurrency`; a fixture with no core has to say who the core is.
     function _bindToRentStub(ssAMMHook fresh) internal {
-        if (address(rentStub) == address(0)) rentStub = new HookCoreStub(IPoolManager(Addresses.POOL_MANAGER));
-        fresh.bindCurrency(address(rentStub), bytes32(0));
+        fresh.bindCurrency(address(_rentStub()), bytes32(0));
+    }
+
+    /// @dev The stand-in, placed on first use. It names the test as its factory, so the test is the
+    /// one address that can open the pool of a hook built for it.
+    /// @dev Placed with `vm.etch`, not `new`: a hook needs the stand-in's address before the suite's
+    /// tokens exist, and a create or a call from the test here would move the test's nonce, so
+    /// every address the test creates afterwards, the FT's among them, and with it the pool's
+    /// token order.
+    function _rentStub() internal returns (HookCoreStub) {
+        if (address(rentStub) == address(0)) _placeRentStub();
+        return rentStub;
+    }
+
+    /// @dev Where the stand-in is placed: an address no create from the test can reach.
+    address private constant RENT_STUB_AT = address(uint160(uint256(keccak256("hook core stub"))));
+
+    function _placeRentStub() private {
+        vm.etch(RENT_STUB_AT, type(HookCoreStub).runtimeCode);
+        // Slot 0 is the stand-in's `factory`.
+        vm.store(RENT_STUB_AT, bytes32(0), bytes32(uint256(uint160(address(this)))));
+        rentStub = HookCoreStub(RENT_STUB_AT);
     }
 
     /// @dev The stand-in, for hooks a fixture drives without a core behind them.
@@ -724,11 +753,11 @@ abstract contract ForkFixture is Test {
 /// @dev It pays deposits out of its own balance, so a test moves the legs onto it and has it
 /// approve the hook first, the way the core approves exact legs before `addLiquidity`.
 contract HookCoreStub is IUnlockCallback {
-    IPoolManager internal immutable i_poolManager;
+    IPoolManager internal constant POOL_MANAGER = IPoolManager(Addresses.POOL_MANAGER);
 
-    constructor(IPoolManager _poolManager) {
-        i_poolManager = _poolManager;
-    }
+    /// @dev The address the hook admits as the initializer of its pool. Storage, not an immutable,
+    /// and the first slot: the fixture places this contract's runtime code and writes the slot.
+    address public factory;
 
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;
@@ -750,11 +779,11 @@ contract HookCoreStub is IUnlockCallback {
     }
 
     function run(address target, bytes calldata data) external returns (bytes memory) {
-        return i_poolManager.unlock(abi.encode(target, data));
+        return POOL_MANAGER.unlock(abi.encode(target, data));
     }
 
     function unlockCallback(bytes calldata payload) external returns (bytes memory) {
-        require(msg.sender == address(i_poolManager), "HookCoreStub: not the PoolManager");
+        require(msg.sender == address(POOL_MANAGER), "HookCoreStub: not the PoolManager");
         (address target, bytes memory data) = abi.decode(payload, (address, bytes));
         (bool ok, bytes memory ret) = target.call(data);
         if (!ok) {

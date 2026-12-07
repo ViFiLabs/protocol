@@ -147,6 +147,7 @@ contract VifiKeeper is IUnlockCallback {
         ViFiFactory _factory,
         ISignatureTransfer _permit2
     ) {
+        require(_governance != address(0), Errors.Keeper__ZeroGovernance());
         i_governance = _governance;
         poolManager = _poolManager;
         metaVifi = _metaVifi;

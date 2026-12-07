@@ -46,7 +46,8 @@ interface ITerminator {
     /// @notice Terminates a co-signed currency on the Curator's behalf
     /// @dev VifiKeeper only. Reverts unless the Guardian's latest co-sign is still valid. It marks the AYC
     /// venues first, and reverts as a whole if the gas left is below what every venue read of the mark can
-    /// use
+    /// use. A loss that mark leaves past the vault's claim is reported by IRealizer.ShortfallUnbooked and is
+    /// not booked by the close
     /// @param id The currency to terminate
     /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     function declareTermination(bytes32 id) external returns (uint256 vaultTake);
@@ -63,7 +64,8 @@ interface ITerminator {
     /// stretch below ends, the saved total is capped at one grace window. Each second above the floor takes
     /// half a second off the saved total, rounded up once per stretch above. Reverts while the protocol or id
     /// is paused, and once id is terminated. A close marks the AYC venues first and reverts as a whole when
-    /// the gas left is below what every venue read of the mark can use
+    /// the gas left is below what every venue read of the mark can use. A loss that mark leaves past the
+    /// vault's claim is reported by IRealizer.ShortfallUnbooked and is not booked by the close
     /// @param id The currency to check
     /// @return outcome What the call did
     /// @return vaultTake The amount the Vault's share was paid to the float when it terminates, else zero
