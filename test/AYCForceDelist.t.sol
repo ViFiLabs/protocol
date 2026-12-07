@@ -13,7 +13,6 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// @notice The forced delist's door, written as an interface so that the suite compiles against the code before it
 interface IForceDelistDoor {
     function forceDelistAdapter(address venue) external;
-    function writtenOff(address venue) external view returns (uint256);
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 }
 
@@ -21,7 +20,7 @@ interface IForceDelistDoor {
 /// it, whether the venue reverts in every call, burns its gas or has no code, and it is gated on storage alone
 contract AYCForceDelistTest is SilentVenueWriteDownBase {
     event AdapterDelisted(address indexed adapter);
-    event AdapterForceDelisted(address indexed adapter, uint256 writtenOff);
+    event AdapterForceDelisted(address indexed adapter);
 
     uint256 internal constant DEPOSIT = 20_000e6;
     bytes4 internal constant WATERMARK_NOT_ZERO = bytes4(keccak256("AYC__WatermarkNotZero(address,uint256)"));
@@ -67,12 +66,10 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         used = before - gasleft();
     }
 
-    function _assertRemoved(uint256 expectedWrittenOff) internal view {
+    function _assertRemoved() internal view {
         assertEq(meta.adapterCount(), 0, "the venue left the registry");
         assertEq(meta.aycMarked(address(venue)), 0, "no watermark");
         assertFalse(meta.admissionParams(address(venue)).exposureCap != 0, "its row is cleared");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), 0, "no written-down amount");
-        assertEq(door.writtenOff(address(venue)), expectedWrittenOff, "the written-off amount is stored");
     }
 
     function _assertRelistRefused() internal {
@@ -92,18 +89,16 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         _revertEveryCall();
         _stampAndWait();
         _writeDownToZero();
-        uint256 owed = IKeeperWriteDown(address(meta)).writtenDown(address(venue));
-        assertGt(owed, 0, "fixture: a write-down is outstanding");
 
         // A count of zero matches every call to the venue.
         vm.expectCall(address(venue), "", 0);
         vm.expectEmit(true, false, false, true, address(meta));
-        emit AdapterForceDelisted(address(venue), owed);
+        emit AdapterForceDelisted(address(venue));
         (bool ok, uint256 used) = _forceDelistAtTheGasCap();
         emit log_named_uint("gas of a forced delist of a venue that reverts in every call", used);
 
         assertTrue(ok);
-        _assertRemoved(owed);
+        _assertRemoved();
         _assertRelistRefused();
     }
 
@@ -112,7 +107,6 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         _burnEveryCall();
         _stampAndWait();
         _writeDownToZero();
-        uint256 owed = IKeeperWriteDown(address(meta)).writtenDown(address(venue));
 
         vm.expectCall(address(venue), "", 0);
         (bool ok, uint256 used) = _forceDelistAtTheGasCap();
@@ -120,7 +114,7 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
 
         assertTrue(ok, "it fits 2^24 gas");
         assertLt(used, TEST_READ_GAS, "and spends none of the venue's caps");
-        _assertRemoved(owed);
+        _assertRemoved();
         _assertRelistRefused();
     }
 
@@ -129,13 +123,11 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
         vm.etch(address(venue), "");
         _stampAndWait();
         _writeDownToZero();
-        uint256 owed = IKeeperWriteDown(address(meta)).writtenDown(address(venue));
-        assertGt(owed, 0, "fixture: a write-down is outstanding");
 
         (bool ok,) = _forceDelistAtTheGasCap();
 
         assertTrue(ok);
-        _assertRemoved(owed);
+        _assertRemoved();
         _assertRelistRefused();
     }
 

@@ -54,15 +54,13 @@ interface IAYCRegistry {
     /// @dev Follows AdapterDelisted in the same call. Whatever the adapter holds stays in it, nothing counts it, and
     /// the adapter can never be listed again
     /// @param adapter The venue's adapter
-    /// @param writtenOff The venue's outstanding written-down amount, kept for its recovery, in USDC 6 dp
-    event AdapterForceDelisted(address indexed adapter, uint256 writtenOff);
+    event AdapterForceDelisted(address indexed adapter);
 
     /// @notice Emitted when the Curator redeems what a retired venue's adapter still holds
+    /// @dev The USDC is slack in the core, not a gain: nothing is booked
     /// @param adapter The venue's adapter
     /// @param redeemed The USDC the core received, in USDC 6 dp
-    /// @param claimed The part of it claimed against the venue's written-off amount, which joins the pending gain
-    /// for the next mark, in USDC 6 dp
-    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 claimed);
+    event AdapterRecovered(address indexed adapter, uint256 redeemed);
 
     /// @notice Emitted when the Curator writes a silent venue down
     /// @dev The venue's watermark is w from here on. lossBooked is the part of the fall that unrecognized gain
@@ -162,7 +160,8 @@ interface IAYCRegistry {
     /// zero while its principal is still nonzero, and whose watermark is at most the core's rounding reserve: it
     /// is retired. A retired venue leaves the registry with its principal, its watermark cleared and nothing
     /// swept, AdapterRetired is emitted after AdapterDelisted, and its shares and principal stay in the adapter,
-    /// where nothing counts them and the core has no way to recover them. The adapter can never be listed again.
+    /// where nothing counts them until recoverRetiredVenue redeems them to the core as slack. The adapter can never
+    /// be listed again.
     /// Value left above the gain ceiling by a full pull, or sent to the
     /// adapter since, is redeemed to the core as idle USDC, with no basis and no watermark, so it renews no
     /// gain allowance. A venue that cannot redeem it, and reverts with data, does not stop the delisting: the venue
@@ -183,9 +182,11 @@ interface IAYCRegistry {
     /// trusted when the call runs. The price doors stay shut until the window ends, so a call scheduled to become
     /// valid when it is admitted lands before they reopen. The fall goes against unrecognized gain first, which books nothing, then against the
     /// Vault's claim in the order a mark's loss takes it. A loss past the Vault's claim escalates into forced
-    /// realization in the same call. The watermark becomes w, even when unrecognized gain covered the whole fall,
-    /// and the fall adds to the venue's written-down amount. The venue stays listed and open and its silence stays
-    /// stamped. No token moves: whatever the venue holds stays in it
+    /// realization in the same call. The watermark becomes w, even when unrecognized gain covered the whole fall.
+    /// The loss is final: nothing keeps it outstanding. While the venue stays listed, a later read above the
+    /// lowered watermark books as an ordinary gain at a mark; only a retired venue's recovery lands as slack. The
+    /// venue stays listed and open and its silence stays stamped. No token moves: whatever the venue holds stays
+    /// in it
     /// @dev w is a judgment the core cannot check. A value too high keeps value that may not exist in the NAV, and
     /// nothing on chain corrects it. A value too low comes back as a gain at a later mark. When the venue's
     /// watermark sits above its last trusted read, write it down to at most that read, or a later loss on another
@@ -200,28 +201,25 @@ interface IAYCRegistry {
     /// reverts, burns its gas or has no code cannot block its removal. Reverts unless the venue is listed, a mark
     /// has seen it silent, its freeze window has ended since, and its watermark is zero. A venue is written down
     /// to zero first. The watermark is zero, so no value the core still counts is left behind.
-    /// The venue's row, its silence stamp and its written-down amount are cleared and the amount is kept as the
-    /// venue's written-off amount. The adapter can never be listed again, so a replacement venue comes in as a
-    /// new adapter address. Whatever the adapter holds stays in it, and recoverRetiredVenue is the only way to
-    /// redeem it
+    /// The venue's row and its silence stamp are cleared. The adapter can never be listed again, so a replacement
+    /// venue comes in as a new adapter address. Whatever the adapter holds stays in it, and recoverRetiredVenue
+    /// is the only way to redeem it
     /// @param venue The venue's adapter
     function forceDelistAdapter(address venue) external;
 
-    /// @notice Redeems what a retired or force-delisted venue's adapter still holds, and books back what it owed
+    /// @notice Redeems what a retired or force-delisted venue's adapter still holds
     /// @dev Governance only, through the Curator, so it waits the Curator delay and the Guardian can cancel it. This
     /// is the only way back for a retired venue, and it never goes through listAdapter. It reads the adapter's
-    /// value, redeems it to the core, and then sweeps what is left once the adapter's principal is zero. What the
-    /// core received is idle USDC. Of it, at most the venue's written-off amount is claimed. The claim joins the
-    /// pending gain and books at the next mark, against the slack that mark finds, as a gain paid out by a venue
-    /// does, so nothing is credited by this call. The written-off amount falls by the whole claim. A second call,
-    /// or value sent to the adapter since, claims nothing more once the written-off amount is spent, and the USDC it
-    /// brings stays idle. Reverts for an address that is not retired. Reverts
+    /// value, redeems it to the core, and then sweeps what is left once the adapter's principal is zero. A loss the
+    /// books have taken, through slack, the Vault's claim or a raise, is final, and nothing keeps it outstanding.
+    /// So the USDC the core receives is idle slack, backing outside the NAV: it absorbs later losses and lets
+    /// later venue gains book. This call credits nothing and adds nothing to the pending gain, and a second call,
+    /// or value sent to the adapter since, lands the same way. Reverts for an address that is not retired. Reverts
     /// when the adapter refuses the redemption, so it can be tried again later. A venue whose value reads zero
     /// while it keeps a principal pays nothing
     /// @param venue The retired venue's adapter
     /// @return redeemed The USDC the core received, in USDC 6 dp
-    /// @return claimed The part claimed against the written-off amount and added to the pending gain, in USDC 6 dp
-    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 claimed);
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed);
 
     /// @notice Deposits idle USDC into a listed venue
     /// @dev Governance only, through the Allocator. Reverts past the venue's principal cap or while the
@@ -240,20 +238,6 @@ interface IAYCRegistry {
     /// @param venue The venue's adapter
     /// @return params The admission row; zero if not listed
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
-
-    /// @notice Returns how much of a venue's write-downs a later gain has not yet booked back
-    /// @dev A mark that reads the venue trusted and books a gain for it lowers this amount by what it booked, so a
-    /// recovery books back at once. A write-down adds to it, and a venue that leaves the registry takes it along
-    /// as its written-off amount
-    /// @param venue The venue's adapter
-    /// @return amount The outstanding written-down amount, in USDC 6 dp; zero if none
-    function writtenDown(address venue) external view returns (uint256 amount);
-
-    /// @notice Returns how much a retired or force-delisted venue still owes back
-    /// @dev Set once when the venue leaves the registry. Zero for a venue that left by the ordinary rule
-    /// @param venue The venue's adapter
-    /// @return amount The amount a recovery can still book back, in USDC 6 dp
-    function writtenOff(address venue) external view returns (uint256 amount);
 
     /// @notice Returns when a venue's current silence was first found, which starts its freeze window
     /// @dev A mark that finds the venue unreadable or stale sets it, and later marks that find the venue still
@@ -286,9 +270,9 @@ interface IAYCRegistry {
     /// @return frozenHeld The last marks of silent venues still inside their freeze window, in USDC 6 dp
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 
-    /// @notice Returns the venue gain already paid out as USDC, and the claims of retired venues' recoveries, that no
-    /// mark has booked
-    /// @dev The next mark books at most this amount, and credits it only to live currencies
-    /// @return gain The paid-out gain and recovery claims waiting for the next mark, in USDC 6 dp
+    /// @notice Returns the venue gain already paid out as USDC that no mark has booked
+    /// @dev The next mark books at most this amount, and credits it only to live currencies. A retired venue's
+    /// recovery adds nothing to it
+    /// @return gain The paid-out gain waiting for the next mark, in USDC 6 dp
     function pendingGain() external view returns (uint256 gain);
 }
