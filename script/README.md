@@ -244,19 +244,21 @@ goes out straight after genesis.
 
 ## Step 3, enroll each AYC venue
 
-Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, and `[ayc].max_age` and
+Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, `[ayc].max_gain_rate_bps`, and `[ayc].max_age` and
 `[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
 `[ayc.gas.<chainId>.<venue>]` (`read_gas`, `write_gas`). The default cap is zero and
-disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The
+disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables gain recognition. The gain rate is bps of the
+venue's base a year, accepts 1,000..5,000 and is 2,000 at launch: one mark books a venue's gain no faster than
+that rate, and the rest of the gain waits for later marks. The
 maximum age accepts 1..30 days. The freeze window accepts 4 days (`MAX_CURATOR_DELAY` plus the one-day write-down lead) to `pause_max`. A
 write-down is admitted one day before the window ends, and the price doors reopen when it ends, so a write-down
 scheduled when the silence is stamped becomes valid at its admission and lands before the doors reopen, at any
-Curator delay up to 3 days. `pause_max` must be at least 4 days or the core refuses to deploy. Listing fixes the gain ceiling, the maximum age and the freeze window for that
+Curator delay up to 3 days. `pause_max` must be at least 4 days or the core refuses to deploy. Listing fixes the gain ceiling, the gain rate, the maximum age and the freeze window for that
 venue. The Curator changes the cap later with `stepAdapterCap`, inside the `[ayc.ramp]` bounds
 (see Config keys). The ramp does not change the freeze window, so set it for the venue's final size.
 A venue whose values differ from the shared `[ayc]` ones gets its own row,
 `[ayc.listing.<chainId>.<venue>]` (the venue address in lowercase hex, keyed like the gas row), with
-`max_age` and `freeze_window`; a key the row lacks takes the `[ayc]` value.
+`max_age`, `freeze_window` and `max_gain_rate_bps`; a key the row lacks takes the `[ayc]` value.
 
 ```
 make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VENUE=<venue>
@@ -779,9 +781,9 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta floor's band (1% to 50% of genesis) and the grace window |
-| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps`, `[ayc].max_gain_rate_bps`, `[ayc].max_age`, `[ayc].freeze_window`, and `read_gas`, `write_gas` in `[ayc.gas.<chainId>.<venue>]` | step 3 | principal cap in USDC6 at listing (later moved by `stepAdapterCap`), gain ceiling and gain rate in bps, maximum price age and freeze window in seconds, and the read and withdrawal gas caps (later raised by `stepAdapterCap`) of each venue, one row for each venue |
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
-| `config.toml` | `max_age`, `freeze_window` in `[ayc.listing.<chainId>.<venue>]` | step 3 | one venue's own age and freeze window, in seconds, in place of the shared `[ayc]` values; the shipped row is sUSDS's |
+| `config.toml` | `max_age`, `freeze_window`, `max_gain_rate_bps` in `[ayc.listing.<chainId>.<venue>]` | step 3 | one venue's own age and freeze window, in seconds, and gain rate, in bps a year, in place of the shared `[ayc]` values; the shipped row is sUSDS's |
 | `config.toml` | `[ayc].susds_max_premium_bps` | step 3, `deploy-susds-adapter` | how far above par sUSDS may be priced before the sUSDS adapter refuses a deposit, bps |
 | `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain; `theta_min` is its first theta floor, a WAD fraction of the genesis invariant |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
