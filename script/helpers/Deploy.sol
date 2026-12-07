@@ -782,8 +782,8 @@ library Deploy {
     /// @notice Canon's role store, and the FIRST contract a deployment creates: the core takes
     /// its address as a constructor immutable, so it cannot be deployed after.
     /// @dev NO POST-DEPLOY READBACK, for `metaVifi`'s reason: the appointment, the execution
-    /// window and both delays are constructor-set (genesis passes zero delays; see `GenesisParams`), and the constructor refuses each
-    /// out-of-range value by name before a transaction is broadcast.
+    /// window and both delays are constructor-set (genesis passes zero delays; see `GenesisParams`), and the
+    /// constructor refuses each out-of-range value by name before a transaction is broadcast.
     function governance(VifiGovernance.Appointment memory a, VifiGovernance.Delays memory d, uint32 window)
         internal
         returns (VifiGovernance)
@@ -1552,10 +1552,10 @@ library Deploy {
     }
 
     /// @notice The Admin's calls that set the grant delay of each of the five roles to `delay`, leaving out a
-    /// role that already reads `delay`.
+    /// role whose grant delay reads `delay`.
     /// @dev `setGrantDelay` is an Admin door, not the Owner's. Every change applies five days after the call
-    /// (OpenZeppelin's minimum setback), and the live read shows only the value in force, so a role whose
-    /// change is still pending is proposed again if it differs from the value in force.
+    /// (OpenZeppelin's minimum setback), and the live read shows only the value in force. To count a pending
+    /// change, a caller reads at a time past the setback, as `ProposeSetRoleDelays` does by warping first.
     function grantDelayCalls(VifiGovernance gov, uint32 delay) internal view returns (SafeBatch.Call[] memory calls) {
         uint64[5] memory roles =
             [gov.ADMIN_ROLE(), gov.OWNER_ROLE(), gov.CURATOR_ROLE(), gov.ALLOCATOR_ROLE(), gov.GUARDIAN_ROLE()];

@@ -226,60 +226,85 @@ contract RoleDelaysTest is Test {
         core = address(new CoreGovernanceStub(address(g)));
     }
 
-    function _batchPath(string memory stem) internal view returns (string memory) {
-        return string.concat("output/safe/", vm.toString(block.chainid), "/set-role-delays.", stem, ".json");
-    }
-
-    function _clearBatches() internal {
-        if (vm.exists(_batchPath("owner"))) vm.removeFile(_batchPath("owner"));
-        if (vm.exists(_batchPath("admin"))) vm.removeFile(_batchPath("admin"));
-    }
-
-    /// @dev The Owner's batch is the one grantRole call from the Owner Safe, the Admin's is five setGrantDelay
-    /// calls from the Admin Safe, and the simulation leaves the Curator at the delay.
-    function test_proposal_writesTheOwnerBatchAndTheAdminBatch() public {
+    /// @dev The Owner's batch is the one grantRole call, the Admin's is five setGrantDelay calls, and the
+    /// simulation leaves the Curator at the delay. The tests read the batches the run returns: the files they
+    /// are also written to are shared by every test in the suite, which forge runs in parallel.
+    function test_proposal_buildsTheOwnerBatchAndTheAdminBatch() public {
         (VifiGovernance g, address core) = _sepoliaGovernance();
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
-        _clearBatches();
 
-        new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
+            new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
 
         (, uint32 current,,) = g.getAccess(g.CURATOR_ROLE(), holders.curator);
         assertEq(current, CURATOR_DELAY, "the simulation left the Curator at the delay");
 
-        string memory ownerJson = vm.readFile(_batchPath("owner"));
-        assertEq(vm.parseJsonAddress(ownerJson, ".meta.createdFromSafeAddress"), holders.owner, "the Owner Safe");
+        assertEq(ownerCalls.length, 1, "one Owner call");
+        assertEq(ownerCalls[0].to, address(g), "to the governance");
         assertEq(
-            vm.parseJsonBytes(ownerJson, ".transactions[0].data"),
+            ownerCalls[0].data,
             abi.encodeCall(IAccessManager.grantRole, (g.CURATOR_ROLE(), holders.curator, CURATOR_DELAY)),
             "grantRole for the Curator"
         );
-        assertFalse(vm.keyExistsJson(ownerJson, ".transactions[1]"), "one call");
 
-        string memory adminJson = vm.readFile(_batchPath("admin"));
-        assertEq(vm.parseJsonAddress(adminJson, ".meta.createdFromSafeAddress"), holders.admin, "the Admin Safe");
+        assertEq(adminCalls.length, 5, "five Admin calls");
         assertEq(
-            vm.parseJsonBytes(adminJson, ".transactions[0].data"),
+            adminCalls[0].data,
             abi.encodeCall(IAccessManager.setGrantDelay, (g.ADMIN_ROLE(), GRANT_DELAY)),
             "setGrantDelay for the first role"
         );
-        assertTrue(vm.keyExistsJson(adminJson, ".transactions[4]"), "five calls");
-        assertFalse(vm.keyExistsJson(adminJson, ".transactions[5]"), "and no more");
     }
 
-    /// @dev A grant delay of zero on a table at zero writes no Admin batch, and a run with nothing left to
+    /// @dev A grant delay of zero on a table at zero builds no Admin batch, and a run with nothing left to
     /// change stops by name.
     function test_proposal_leavesOutABatchWithNothingToChangeAndStopsWhenAllIsSet() public {
         (, address core) = _sepoliaGovernance();
-        _clearBatches();
 
-        new ProposeSetRoleDelays().run(core, CURATOR_DELAY, 0);
-        assertTrue(vm.exists(_batchPath("owner")), "the Owner batch is written");
-        assertFalse(vm.exists(_batchPath("admin")), "no Admin batch at an unchanged grant delay");
+        (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
+            new ProposeSetRoleDelays().run(core, CURATOR_DELAY, 0);
+        assertEq(ownerCalls.length, 1, "the Owner batch is built");
+        assertEq(adminCalls.length, 0, "no Admin batch at an unchanged grant delay");
 
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(bytes("role delays: already at the targets"));
         script.run(core, CURATOR_DELAY, 0);
+    }
+
+    /// @dev The first run leaves the grant delay pending for five days. A rerun inside that time has nothing
+    /// to propose, so a signed duplicate cannot restart the five-day clock.
+    function test_proposal_aRerunWhileTheGrantDelayIsPendingStopsWithNothingToPropose() public {
+        (, address core) = _sepoliaGovernance();
+        new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+
+        vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK - 1);
+        ProposeSetRoleDelays script = new ProposeSetRoleDelays();
+        vm.expectRevert(bytes("role delays: already at the targets"));
+        script.run(core, CURATOR_DELAY, GRANT_DELAY);
+    }
+
+    /// @dev A role that reads the target now but has another value pending is proposed, and the time the
+    /// script warps through is not left behind.
+    function test_proposal_proposesARoleWhoseInForceValueIsTheTargetButAnotherIsPending() public {
+        (VifiGovernance g, address core) = _sepoliaGovernance();
+        VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
+        new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK);
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), GRANT_DELAY, "the target is in force");
+
+        _send(holders.admin, Deploy.grantDelayCalls(g, GRANT_DELAY + 1 days));
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), GRANT_DELAY, "still the target in force");
+
+        uint256 startedAt = vm.getBlockTimestamp();
+        (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
+            new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        assertEq(vm.getBlockTimestamp(), startedAt, "the script leaves the clock where it found it");
+        assertEq(ownerCalls.length, 0, "the Curator is already at its delay");
+        assertEq(adminCalls.length, 5, "all five roles are proposed again");
+        assertEq(
+            adminCalls[0].data,
+            abi.encodeCall(IAccessManager.setGrantDelay, (g.ADMIN_ROLE(), GRANT_DELAY)),
+            "back to the target"
+        );
     }
 
     /// @dev A Curator delay above the compiled cap stops the run in the Owner simulation, by the contract's name.

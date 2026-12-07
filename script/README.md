@@ -259,9 +259,9 @@ batches to `output/safe/<chainId>/`:
   long as the Curator's delay: the Owner can revoke the Curator and appoint it again with any execution delay,
   waiting only the grant delay, so a shorter grant delay makes the Curator's delay a starting value.
 
-A role already at its target is left out, and a run with nothing to change stops. The script reads only the
-value in force, so it cannot see a grant delay change that is still pending: do not run it again within five
-days of the Admin batch. Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
+A role already at its target is left out, and a run with nothing to change stops. A grant delay change that
+is still pending counts as done, so a rerun within five days of the Admin batch proposes nothing for it.
+Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
 transaction". Then check: `getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
 after five days `getRoleGrantDelay(role)` returns `GRANT_DELAY` for every role.
 

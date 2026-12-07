@@ -13,16 +13,26 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// @dev This script sends no transaction. The Owner Safe sends `grantRole` for the Curator (a raise applies at
 /// once, a cut after the difference). The Admin Safe sends `setGrantDelay` for each of the five roles, because
 /// that door is the Admin's, and it applies five days later. A call whose role already reads the target is left
-/// out, so a rerun after the batch has run writes nothing. Each batch is simulated as its Safe first, and the
-/// result is read back from the role. The values are arguments, never config.
+/// out, and a change still pending counts as done, so a rerun after the batch has run writes nothing. Each
+/// batch is simulated as its Safe first, and the result is read back from the role. The values are arguments,
+/// never config. It returns the two batches for the test that drives it.
 contract ProposeSetRoleDelays is ScriptUtils {
-    function run(address core, uint32 curatorDelay, uint32 grantDelay) external {
+    function run(address core, uint32 curatorDelay, uint32 grantDelay)
+        external
+        returns (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls)
+    {
         _requireCode(core, "core");
         VifiGovernance gov = VifiGovernance(address(MetaVifi(core).governance()));
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(_config(), block.chainid);
 
-        SafeBatch.Call[] memory ownerCalls = Deploy.curatorDelayCalls(gov, holders.curator, curatorDelay);
-        SafeBatch.Call[] memory adminCalls = Deploy.grantDelayCalls(gov, grantDelay);
+        ownerCalls = Deploy.curatorDelayCalls(gov, holders.curator, curatorDelay);
+        // A grant delay change is pending for the minimum setback, and the live read shows only the value in
+        // force. Reading after that wait counts every pending change, so a rerun never proposes one twice.
+        // The clock is read through the cheatcode: the compiler may re-read `block.timestamp` after a warp.
+        uint256 nowTimestamp = vm.getBlockTimestamp();
+        vm.warp(nowTimestamp + gov.minSetback());
+        adminCalls = Deploy.grantDelayCalls(gov, grantDelay);
+        vm.warp(nowTimestamp);
         require(ownerCalls.length + adminCalls.length != 0, "role delays: already at the targets");
 
         string memory ownerPath;
@@ -41,7 +51,6 @@ contract ProposeSetRoleDelays is ScriptUtils {
             );
         }
         if (adminCalls.length != 0) {
-            uint256 nowTimestamp = block.timestamp;
             _runAs(holders.admin, adminCalls);
             vm.warp(nowTimestamp + gov.minSetback());
             require(gov.getRoleGrantDelay(gov.CURATOR_ROLE()) == grantDelay, "role delays: grant delay not applied");
