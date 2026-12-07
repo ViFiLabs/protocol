@@ -103,6 +103,15 @@ interface IAYCRegistry {
     /// @param maxAge The venue's maximum trusted price age, in seconds
     event AdapterPriceAging(address indexed adapter, uint256 age, uint256 maxAge);
 
+    /// @notice Emitted once for each venue a payout withdraws from to cover a shortfall of idle USDC
+    /// @dev Emitted after the venue paid, in the order the venues pay. Not emitted for a venue that is skipped or
+    /// whose withdrawal reverts. A venue that refuses a part and then pays its whole counted value emits once, for
+    /// the whole. A venue that refused its first ask emits only if it pays when asked again after later venues paid
+    /// @param adapter The venue's adapter
+    /// @param paid The USDC the venue delivered to the core, in USDC 6 dp
+    /// @param consumed The venue value the withdrawal used up, as the adapter reports it, in USDC 6 dp
+    event AdapterWithdrawn(address indexed adapter, uint256 paid, uint256 consumed);
+
     /// @notice Lists a venue the core can deposit idle USDC into
     /// @dev Governance only, through the Curator. Moves no funds. The cap may be at most the ramp's
     /// initial share of AUM; only the first listing in the core's life skips that bound. AUM is idle USDC
