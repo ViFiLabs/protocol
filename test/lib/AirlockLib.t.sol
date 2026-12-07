@@ -133,6 +133,25 @@ contract AirlockLibCapacityTest is Test {
         return (zStar + rStar) / USDC_TO_WAD;
     }
 
+    /// @dev The capacity with no edge rule: the budget arm while the pull's fiat, plus the fiat one
+    /// redemption-token wei costs, is over the position's fiat, and the whole residual otherwise.
+    function _capacityWithoutEdgeRule(Pool memory p, Books memory b) internal pure returns (uint256) {
+        (uint256 xR, uint256 yF) = _reserves(p);
+        uint256 sRes = Math.min(b.sRes, xR);
+        uint256 zStar = Math.min(b.zR, Math.mulDiv(b.zF, 1e18, b.rate));
+        uint256 pullFiat = Math.mulDiv(b.rate, xR, 1e18, Math.Rounding.Ceil);
+        uint256 q = Math.ceilDiv(b.rate, 1e18);
+        uint256 rStar;
+        if (pullFiat + q > yF) {
+            uint256 budget = b.zF - Math.mulDiv(zStar, b.rate, 1e18);
+            budget = budget > HOLDBACK ? budget - HOLDBACK : 0;
+            rStar = Math.min(sRes, Math.mulDiv(budget, xR, pullFiat + q - yF));
+        } else {
+            rStar = sRes;
+        }
+        return (zStar + rStar) / USDC_TO_WAD;
+    }
+
     /// @dev A state on the `pullFiat <= yF` side: the protocol rate at, or a few wei under, the position's
     /// own fiat per redemption token; parked fiat the binding side with at most `maxBudget` spare wei; and a
     /// residual that lands the capacity exactly on a 6 dp multiple, so the 6 dp floor hides no shortfall.
@@ -313,9 +332,9 @@ contract AirlockLibCapacityTest is Test {
         _assertEdgeRemovalExecutes(false, priceSeed, liqSeed, under, zfSeed, kSeed, below);
     }
 
-    /// @dev Away from the edge the capacity is the one shipped before: on the budget side always, and on the
-    /// surplus side whenever the share of the surplus that the residual draws is at least `EDGE_SURPLUS` fiat
-    /// wei.
+    /// @dev Away from the edge the capacity has no edge rule in it: on the budget side always, and on the
+    /// surplus side whenever the share of the surplus that the residual draws, less the fiat one
+    /// redemption-token wei costs, is at least `EDGE_SURPLUS` fiat wei.
     function test_fuzz_capacityOf_awayFromTheEdgeEqualsTheShippedFormula(
         bool ftIsC0,
         uint256 priceSeed,
@@ -336,7 +355,8 @@ contract AirlockLibCapacityTest is Test {
         b.zF = bound(zFSeed, 0, 2 * yF + 1e18);
         b.sRes = bound(sResSeed, 0, xR);
         uint256 pullFiat = Math.mulDiv(b.rate, xR, 1e18, Math.Rounding.Ceil);
-        vm.assume(pullFiat > yF || Math.mulDiv(yF - pullFiat, b.sRes, xR) >= EDGE_SURPLUS);
-        assertEq(_capacity(p, b), _capacityWithoutSurplusRule(p, b));
+        uint256 q = Math.ceilDiv(b.rate, 1e18);
+        vm.assume(pullFiat + q > yF || Math.mulDiv(yF - pullFiat - q, b.sRes, xR) >= EDGE_SURPLUS);
+        assertEq(_capacity(p, b), _capacityWithoutEdgeRule(p, b));
     }
 }
