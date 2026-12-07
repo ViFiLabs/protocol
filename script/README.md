@@ -668,6 +668,21 @@ Curator gets one direct batch; a delayed Curator gets schedule and execute batch
 request replaces the old one. Record both transactions for a delayed call. Anyone holding a
 valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `poke(id)`.
 
+A request must capture the source's observation date as `date` next to `rate`, with a pattern
+that matches any date (no date written into the request), or `publishRate` reverts for every
+proof. The date text is read as `Month-DD-YYYY`, for example `December-04-2026`. `OracleZk`
+refuses a proof with no date, an unreadable date, a date after the claim, or a date more than
+`MAX_SOURCE_AGE` (7 days) old at the publishing block; the refused proof reverts, so a stalled
+source shows up as failed feeder runs and then as `isStale` after `tau_stale`.
+
+**Moving from the date-less NGN request.** The `OracleZk` that reads the date is new code, and
+`OracleZk` is deployed by the gate's constructor, so a chain that runs the earlier build keeps
+ignoring the date and needs no rebind for it. A new deployment from this build binds the new
+`request_parameters` at admission. Before that, update the feeder's `sources.js` so
+`print-request-params.js` prints exactly the NGN line in `config/ngn.config.toml`, and run one
+feeder proof against it. Every other currency file still has a date-less request and cannot
+publish on this build until its own request captures a date.
+
 ## Re-anchoring the oracle after a large step
 
 `OracleGate.poke` refuses a print that is more than the band from the live rate, and the band is
