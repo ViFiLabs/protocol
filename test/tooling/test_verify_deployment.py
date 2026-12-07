@@ -28,7 +28,6 @@ VAULT_SLOT, VAULT_OFFSET = 7, 4
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
-    + f"\n[governance.{CHAIN}.delays]\ncurator = 0\ngrant = 0\n"
 )
 
 
@@ -91,7 +90,7 @@ class FakeCast:
         self.chain = CHAIN
         # None maps every gate door to the role it should hold; a number maps every door to that role.
         self.selector_role = None
-        # The Curator role's execution delay as the governance reports it; the config above says 0.
+        # The Curator role's execution delay as the governance reports it. The config holds none.
         self.curator_delay = 0
         self.guardian_door_role = ROLE_IDS["GUARDIAN_ROLE"]
         self.receipts = {}
@@ -302,14 +301,11 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.logs = None  # a call would raise
         self.assertEqual(self.run_verify(replay_events=False)[0], [])
 
-    def test_genesis_refuses_a_curator_delay_the_config_does_not_say(self):
+    def test_no_run_compares_a_curator_delay_with_the_config(self):
+        # The config holds no delay: the Owner sets it on the role after genesis. A role at any delay passes
+        # in both the genesis run and the per-recipe run.
         self.cast.curator_delay = 86400
-        self.assertRefused(self.run_verify()[0], "carries execution delay 86400, the config says 0")
-
-    def test_the_input_checks_accept_a_curator_delay_changed_after_genesis(self):
-        # The Owner changed the delay on the role. The propose recipes read the live value, so the config
-        # is not held to it; only the genesis verification compares the two.
-        self.cast.curator_delay = 86400
+        self.assertEqual(self.run_verify()[0], [])
         self.cast.logs = None  # a call would raise
         self.assertEqual(self.run_verify(replay_events=False)[0], [])
 
