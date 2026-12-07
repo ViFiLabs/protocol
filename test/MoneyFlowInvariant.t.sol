@@ -1589,6 +1589,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev A venue loss no mark has booked leaves the books above what the core holds, and the custody check waits
     /// for the mark; the mark then books the loss, and the price falls by it and no more
     function test_loseOnly_theCustodyCheckWaitsForTheMark() public {
+        handler.warp(AYC_GAIN_ELAPSED_CAP);
+        handler.mark(); // books the venue's gain, so the loss below is not hidden behind it
         handler.loseOnly(100e6);
 
         assertTrue(handler.dirty(), "the loss is unmarked");
@@ -1618,11 +1620,13 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev A leak the venue's unmarked gain hides from the books: the float pays out one unit more than it books, as
     /// a claim that debits one unit too little would, and the mark then recognizes less gain than the venue holds
     function test_mutant_custody_aLeakHiddenBehindTheUnmarkedGain() public {
-        handler.warp(30 days);
+        handler.warp(AYC_GAIN_ELAPSED_CAP);
+        handler.mark();
+        handler.warp(AYC_GAIN_ELAPSED_CAP);
         handler.mark();
         this.invariant_custody();
 
-        handler.warp(14 days); // the venue's gain stays inside the rate allowance, so the mark would book it but for the leak
+        handler.warp(AYC_GAIN_ELAPSED_CAP); // the venue's gain stays inside the rate allowance, so the mark would book it but for the leak
         _write(bytes32(_layoutSlot("aU")), meta.aU() + UNRECOGNIZED_BOUND + 1);
         assertGt(
             handler.held() - handler.booked(),
