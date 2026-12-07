@@ -275,7 +275,7 @@ contract OracleZkDeployTest is Test {
         string[5] memory names = _names();
         bytes32[5] memory feeder = [
             bytes32(0xeb9c786bd3fc33cf176124693ebfcfdc77c9d1302874bb4e6af2e99ffa9ca6ce), // KES
-            bytes32(0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2), // NGN
+            bytes32(0x27ad8771a6f94f303593c23bf41780f8952fb07f8ce110d8b8d73a118125a24f), // NGN
             bytes32(0x2fffff8bbba356816fbc1c0543521d4be488cb9d90e3de8253c49281891c25cb), // BRL
             bytes32(0xf7906335b061858eec9af1a94a015335cdc38a46b55d1c59657db753737df7e0), // COP
             bytes32(0x9fe608e5fc21be7a2c4243d8c57cb81bc86d47cb3f0eb98753f3eddcb94f5b29) // TTD

@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {DateText} from "test/utils/DateText.sol";
+import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -90,6 +92,11 @@ contract SwitchableVerifier {
 }
 
 contract OracleZkTest is OracleFixture {
+    // The event with the observation date, declared here so this suite compiles on a build without it.
+    event RatePublished(
+        bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 observedAt, address indexed submitter
+    );
+
     uint256 internal constant REPLACEMENT_KEY = 0xB0B;
 
     function setUp() public {
@@ -99,7 +106,9 @@ contract OracleZkTest is OracleFixture {
     function test_publishRate_verifiesAndDeliversAtomically() public {
         Reclaim.Proof memory proof = proofFor("129.35", uint32(vm.getBlockTimestamp()));
         vm.expectEmit(true, false, false, true);
-        emit IOracleZk.RatePublished(CCY, 129.35e18, uint64(vm.getBlockTimestamp()), address(this));
+        emit RatePublished(
+            CCY, 129.35e18, uint64(vm.getBlockTimestamp()), vm.getBlockTimestamp() / 1 days * 1 days, address(this)
+        );
         oracle.publishRate(CCY, abi.encode(proof));
         (uint256 rate, uint64 timestamp) = oracle.latestPrint(CCY);
         assertEq(rate, 129.35e18);
@@ -128,7 +137,7 @@ contract OracleZkTest is OracleFixture {
         vm.warp(vm.getBlockTimestamp() + guard.tauStale + 1);
         assertTrue(gate.isStale(CCY));
         Reclaim.Proof memory next = proofFor("129", uint32(vm.getBlockTimestamp()));
-        assertEq(next.signedClaim.claim.identifier, first.signedClaim.claim.identifier);
+        assertTrue(next.signedClaim.claim.identifier != first.signedClaim.claim.identifier, "a new date is a new claim");
         oracle.publishRate(CCY, abi.encode(next));
         assertFalse(gate.isStale(CCY));
         assertEq(gate.currencyState(CCY).acceptedAt, vm.getBlockTimestamp());
@@ -192,7 +201,7 @@ contract OracleZkTest is OracleFixture {
         proof = signedProof(
             "http",
             '{"url":"https://www.centralbank.go.ke.attacker.example/fx"}',
-            '{"extractedParameters":{"rate":"129"}}',
+            proofContext("129", DateText.format(vm.getBlockTimestamp())),
             uint32(vm.getBlockTimestamp())
         );
         vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
@@ -200,7 +209,7 @@ contract OracleZkTest is OracleFixture {
         proof = signedProof(
             "http",
             '{"url":"https://www.centralbank.go.ke/rates/forex-exchange-rates/","method":"GET","responseMatches":[]}',
-            '{"extractedParameters":{"rate":"129"}}',
+            proofContext("129", DateText.format(vm.getBlockTimestamp())),
             uint32(vm.getBlockTimestamp())
         );
         vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
@@ -210,7 +219,14 @@ contract OracleZkTest is OracleFixture {
     /// @dev The only rate is the proof's own extractedParameters.rate; a top-level sibling is ignored.
     function test_publishRate_ignoresSiblingRateDecoyAndRejectsMissingRate() public {
         Reclaim.Proof memory proof = signedProof(
-            "http", request, '{"rate":"129","extractedParameters":{"rate":"130.10"}}', uint32(vm.getBlockTimestamp())
+            "http",
+            request,
+            string.concat(
+                '{"rate":"129","extractedParameters":{"rate":"130.10","date":"',
+                DateText.format(vm.getBlockTimestamp()),
+                '"}}'
+            ),
+            uint32(vm.getBlockTimestamp())
         );
         oracle.publishRate(CCY, abi.encode(proof));
         (uint256 published,) = oracle.latestPrint(CCY);
@@ -520,6 +536,136 @@ contract OracleZkTest is OracleFixture {
         assertTrue(publish(CCY, at(10_200), t0 + 6), "a newer proof replaces it");
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Source observation date                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _withContext(string memory context, uint256 timestamp) internal view returns (bytes memory) {
+        return abi.encode(signedProof("http", request, context, uint32(timestamp)));
+    }
+
+    function test_publishRate_refusesAProofWithoutAnObservationDate() public {
+        uint256 timestamp = vm.getBlockTimestamp();
+        vm.expectRevert(DATE_NOT_IN_PROOF);
+        oracle.publishRate(CCY, _withContext('{"extractedParameters":{"rate":"129"}}', timestamp));
+        // A date that is not a string reads as missing, and so does an empty one.
+        vm.expectRevert(DATE_NOT_IN_PROOF);
+        oracle.publishRate(CCY, _withContext('{"extractedParameters":{"rate":"129","date":20261204}}', timestamp));
+        vm.expectRevert(DATE_NOT_IN_PROOF);
+        oracle.publishRate(CCY, _withContext('{"extractedParameters":{"rate":"129","date":""}}', timestamp));
+        // A date outside extractedParameters is not the proof's.
+        vm.expectRevert(DATE_NOT_IN_PROOF);
+        oracle.publishRate(
+            CCY, _withContext('{"date":"December-04-2026","extractedParameters":{"rate":"129"}}', timestamp)
+        );
+        (uint256 rate,) = oracle.latestPrint(CCY);
+        assertEq(rate, 0, "nothing was stored");
+        assertEq(gate.currencyState(CCY).acceptedAt, timestamp);
+    }
+
+    function test_publishRate_refusesAnUnreadableObservationDate() public {
+        string[6] memory bad = [
+            "2026-12-04", "Dec-04-2026", "December-4-2026", "December-04-2026 ", "February-30-2024", "december-04-2026"
+        ];
+        for (uint256 i = 0; i < bad.length; i++) {
+            vm.expectRevert(MALFORMED_DATE);
+            oracle.publishRate(CCY, abi.encode(proofForDate("129", bad[i], uint32(vm.getBlockTimestamp()))));
+        }
+    }
+
+    function test_publishRate_refusesAnObservationAfterTheClaim() public {
+        uint256 timestamp = vm.getBlockTimestamp();
+        uint256 tomorrow = (timestamp / 1 days + 1) * 1 days;
+        vm.expectRevert(abi.encodeWithSelector(OBSERVATION_AFTER_CLAIM, tomorrow, timestamp));
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", DateText.format(tomorrow), uint32(timestamp))));
+    }
+
+    /// @dev A claim signed in the first second of a day may carry that day's date.
+    function test_publishRate_acceptsAnObservationAtTheClaimsOwnFirstSecond() public {
+        uint256 midnight = (vm.getBlockTimestamp() / 1 days + 1) * 1 days;
+        vm.warp(midnight);
+        oracle.publishRate(CCY, abi.encode(proofFor("129", uint32(midnight))));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), midnight);
+    }
+
+    /// @dev The limit counts from 00:00 UTC of the observation date to this block, and is inclusive.
+    function test_publishRate_refusesAnObservationOlderThanTheLimit() public {
+        uint256 limit = SOURCE_AGE_LIMIT;
+        uint256 observed = vm.getBlockTimestamp() / 1 days * 1 days;
+        string memory date = DateText.format(observed);
+
+        vm.warp(observed + limit);
+        oracle.publishRate(CCY, abi.encode(proofForDate("129", date, uint32(observed + limit))));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), observed + limit, "the limit itself is accepted");
+
+        vm.warp(observed + limit + 1);
+        bytes memory late = abi.encode(proofForDate("129", date, uint32(observed + limit + 1)));
+        vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, observed, observed + 1));
+        oracle.publishRate(CCY, late);
+        assertEq(gate.lastAcceptedPublishedAt(CCY), observed + limit, "a refused proof changes nothing");
+    }
+
+    function test_fuzz_publishRate_gatesOnTheObservationAge(uint256 daysAgo, uint256 secondsIntoDay) public {
+        daysAgo = bound(daysAgo, 0, 20);
+        secondsIntoDay = bound(secondsIntoDay, 0, 1 days - 1);
+        uint256 today = vm.getBlockTimestamp() / 1 days + 1;
+        uint256 observed = (today - daysAgo) * 1 days;
+        uint256 current = today * 1 days + secondsIntoDay;
+        vm.warp(current);
+        bytes memory proof = abi.encode(proofForDate("129", DateText.format(observed), uint32(current)));
+        uint256 limit = SOURCE_AGE_LIMIT;
+        if (current - observed > limit) {
+            vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, observed, current - limit));
+            oracle.publishRate(CCY, proof);
+            assertEq(gate.lastAcceptedPublishedAt(CCY), 0);
+        } else {
+            oracle.publishRate(CCY, proof);
+            assertEq(gate.lastAcceptedPublishedAt(CCY), current);
+        }
+    }
+
+    /// @dev The age counts to the publishing block, not to the claim: a claim signed on time and carried to the
+    /// chain after the limit has passed is refused.
+    function test_publishRate_measuresTheAgeAtThePublishingBlock() public {
+        uint256 observed = vm.getBlockTimestamp() / 1 days * 1 days;
+        string memory date = DateText.format(observed);
+        uint256 claimedAt = observed + SOURCE_AGE_LIMIT - 1 hours;
+        bytes memory proof = abi.encode(proofForDate("129", date, uint32(claimedAt)));
+        vm.warp(claimedAt + 2 hours);
+        vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, observed, observed + 1 hours));
+        oracle.publishRate(CCY, proof);
+    }
+
+    function test_maxSourceAge_isTheRuledLimit() public {
+        (bool ok, bytes memory data) = address(oracle).staticcall(abi.encodeWithSignature("MAX_SOURCE_AGE()"));
+        assertTrue(ok, "OracleZk exposes the limit");
+        assertEq(abi.decode(data, (uint256)), SOURCE_AGE_LIMIT);
+    }
+
+    /// @dev A stored print the gate rejected is judged again by a later poke, so it reads as no print once
+    /// its source observation has aged past the limit, as it does once its epoch is retired.
+    function test_latestPrint_readsAsNoPrintOnceTheObservationAgesOut() public {
+        uint256 limit = SOURCE_AGE_LIMIT;
+        uint256 observed = vm.getBlockTimestamp() / 1 days * 1 days;
+        oracle.publishRate(
+            CCY, abi.encode(proofForDate("193.50", DateText.format(observed), uint32(vm.getBlockTimestamp())))
+        );
+        assertEq(gate.currencyState(CCY).pendingRate, 0, "the gate rejected it: 50% above the live rate");
+
+        vm.warp(observed + limit);
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(CCY);
+        assertEq(rate, 193.5e18);
+        assertEq(publishedAt, 1_700_000_000);
+
+        vm.warp(observed + limit + 1);
+        (rate, publishedAt) = oracle.latestPrint(CCY);
+        assertEq(rate, 0);
+        assertEq(publishedAt, 0);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+    }
+
     function test_registerProofRequest_deletesTheStoredPrint() public {
         assertFalse(publish(CCY, at(11_500), uint64(vm.getBlockTimestamp())));
         (uint256 stored,) = oracle.latestPrint(CCY);
@@ -584,5 +730,142 @@ contract OracleZkBaseVerifierTest is Test {
         emit log_named_uint("currentEpoch", epoch);
         emit log_named_uint("witnesses", current.witnesses.length);
         emit log_named_uint("minimumWitnessesForClaimCreation", current.minimumWitnessesForClaimCreation);
+    }
+}
+
+/// @notice OracleZk against the Central Bank of Nigeria's request in `config/ngn.config.toml` and its response.
+/// @dev `test/fixtures/cbn_nfem_rates_graph.json` is the bank's live response as fetched on 2026-12-07
+/// from the request's URL, and `test/fixtures/cbn_nfem_dates.txt` is every distinct rate date of the
+/// bank's full history endpoint on that day (2024-12-02 to 2026-12-04). The request's regex is run
+/// over the response by a regex engine outside the EVM, and its captures become the proof's
+/// extractedParameters, as the attestor builds them.
+contract OracleZkNgnRequestTest is OracleFixture {
+    string internal constant RESPONSE_PATH = "test/fixtures/cbn_nfem_rates_graph.json";
+    string internal constant DATES_PATH = "test/fixtures/cbn_nfem_dates.txt";
+    uint256 internal constant DEC_04_2026 = 1_796_342_400;
+
+    function configPath() internal pure override returns (string memory) {
+        return "config/ngn.config.toml";
+    }
+
+    function setUp() public {
+        deployOracle();
+    }
+
+    function test_request_capturesTheRateAndDateOfTheLastRecord() public {
+        (string memory rate, string memory date) = _extract(string(vm.ffi(_cat(RESPONSE_PATH))));
+        assertEq(rate, "1385.5655");
+        assertEq(date, "December-04-2026");
+    }
+
+    /// @dev One hash covers every day: only the captured values change with the day.
+    function test_request_hashDoesNotDependOnTheDate() public view {
+        (,, bytes32 hash) = oracle.proofRequests(CCY);
+        assertEq(hash, keccak256(bytes(request)));
+        assertEq(vm.indexOf(request, "2026"), type(uint256).max, "no date is written into the request");
+        assertEq(vm.indexOf(request, "December"), type(uint256).max);
+    }
+
+    /// @dev A record without the date next to the rate, or a response that is not an array of records,
+    /// gives no capture.
+    function test_request_capturesNothingFromAShapeItDoesNotKnow() public {
+        string memory moved =
+            '[{"closingrate":"1364.0000","weightedAvgRate":"1358.3385","ratedate":"November-11-2026"}]';
+        (string memory rate, string memory date) = _extract(moved);
+        assertEq(rate, "");
+        assertEq(date, "");
+        (rate, date) = _extract('{"weightedAvgRate":"1358.3385","ratedate":"November-11-2026"}');
+        assertEq(rate, "");
+        assertEq(date, "");
+    }
+
+    /// @dev Monday morning, before the bank has published Monday's rate: the response still ends on Friday.
+    function test_publishRate_recordedResponseOverTheWeekend() public {
+        uint256 monday = DEC_04_2026 + 3 days + 8 hours;
+        vm.warp(monday);
+        (string memory rate, string memory date) = _extract(string(vm.ffi(_cat(RESPONSE_PATH))));
+        vm.expectEmit(true, false, false, true, address(oracle));
+        emit IOracleZk.RatePublished(CCY, 1385.5655e18, uint64(monday), DEC_04_2026, address(this));
+        oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(monday))));
+        assertEq(gate.currencyState(CCY).pendingRate, 1385.5655e18);
+    }
+
+    /// @dev The bank's Easter weekend of 2026: the record of Thursday 2 April stands until Tuesday 7 April.
+    function test_publishRate_easterGapPasses() public {
+        uint256 tuesdayMorning = 1_775_520_000 + 6 hours;
+        vm.warp(tuesdayMorning);
+        (string memory rate, string memory date) = _extract(_response("April-02-2026", "1385.5655"));
+        assertEq(date, "April-02-2026");
+        oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(tuesdayMorning))));
+        assertEq(gate.currencyState(CCY).pendingRate, 1385.5655e18);
+    }
+
+    /// @dev A source that has stopped: the proof is fresh by claim time and the record is a week old.
+    function test_publishRate_aStalledSourceIsRefused() public {
+        uint256 stalled = DEC_04_2026 + SOURCE_AGE_LIMIT + 12 hours;
+        vm.warp(stalled);
+        (string memory rate, string memory date) = _extract(string(vm.ffi(_cat(RESPONSE_PATH))));
+        vm.expectRevert(abi.encodeWithSelector(SOURCE_TOO_OLD, DEC_04_2026, stalled - 7 days));
+        oracle.publishRate(CCY, abi.encode(proofForDate(rate, date, uint32(stalled))));
+    }
+
+    /// @dev Every pair of consecutive dates in two years of the bank's history. The longest gap is five
+    /// days. The proof that still carries the earlier date, signed in the last second before the day of the
+    /// next date ends (a full day of publication lag), passes for every gap of four days or more.
+    function test_publishRate_everyGapInTheBanksHistoryPasses() public {
+        string[] memory dates = vm.split(string(vm.ffi(_cat(DATES_PATH))), "\n");
+        uint256 count = dates.length;
+        assertEq(count, 498);
+        uint256 longest;
+        uint256 checked;
+        for (uint256 i = 1; i < count; i++) {
+            uint256 previous = ReclaimProofUtils.parseMonthNameDate(dates[i - 1]);
+            uint256 next = ReclaimProofUtils.parseMonthNameDate(dates[i]);
+            assertGt(next, previous, "dates ascend");
+            uint256 gap = next - previous;
+            if (gap > longest) longest = gap;
+            if (gap < 4 days) continue;
+            uint256 lastSecond = next + 1 days - 1;
+            vm.warp(lastSecond);
+            oracle.publishRate(CCY, abi.encode(proofForDate("1385.5655", dates[i - 1], uint32(lastSecond))));
+            assertEq(gate.lastAcceptedPublishedAt(CCY), lastSecond);
+            checked++;
+        }
+        assertEq(longest, 5 days, "the longest gap in the history");
+        assertEq(checked, 9, "gaps of four and five days");
+        assertGe(SOURCE_AGE_LIMIT, longest + 1 days, "the limit covers the longest gap and a day of lag");
+    }
+
+    function _cat(string memory path) internal pure returns (string[] memory command) {
+        command = new string[](2);
+        command[0] = "cat";
+        command[1] = path;
+    }
+
+    /// @dev Python's regex engine runs the request's pattern over the response, as the attestor's does.
+    function _extract(string memory response) internal returns (string memory rate, string memory date) {
+        string[] memory command = new string[](6);
+        command[0] = "python3";
+        command[1] = "-I";
+        command[2] = "-c";
+        command[3] =
+            "import re,sys,json;m=re.search(sys.argv[1].replace('(?<','(?P<'),sys.argv[2]);print(json.dumps(m.groupdict() if m else {'rate':'','date':''}))";
+        command[4] = vm.parseJsonString(request, ".responseMatches[0].value");
+        command[5] = response;
+        string memory out = string(vm.ffi(command));
+        rate = vm.parseJsonString(out, ".rate");
+        date = vm.parseJsonString(out, ".date");
+    }
+
+    /// @dev A response in the bank's shape: an array of records, each with the date before the rate.
+    function _response(string memory date, string memory rate) internal pure returns (string memory) {
+        return string.concat(
+            '[{"id":1,"closingrate":"1364.0000","ratedate":"November-11-2026","highestrate":"1365.0000","lowestrate":"1352.7500","weightedAvgRate":"1358.3385","simpleAvgRate":"1359.2454","noOfDeals":"256"},',
+            '{"id":2,"closingrate":"1391.0000","ratedate":"',
+            date,
+            '","highestrate":"1392.0000","lowestrate":"1380.0000","weightedAvgRate":"',
+            rate,
+            '","simpleAvgRate":"1388.3337","noOfDeals":"0","noOfDeals_InterBank":"142","nfeM_Total_Turnover":"0.0000","interBank_Total_Turnover":"325012839.3600"}]'
+        );
     }
 }

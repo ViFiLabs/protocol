@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
+import {DateText} from "test/utils/DateText.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 contract ReclaimProofUtilsHarness {
@@ -20,6 +21,10 @@ contract ReclaimProofUtilsHarness {
 
     function rate(string memory input) external pure returns (uint256) {
         return ReclaimProofUtils.parseRate(input);
+    }
+
+    function date(string memory input) external pure returns (uint256) {
+        return ReclaimProofUtils.parseMonthNameDate(input);
     }
 
     function hasRateExtraction(string memory input) external pure returns (bool) {
@@ -194,5 +199,137 @@ contract ReclaimProofUtilsTest is Test {
         assertFalse(parser.prefix("https://bank.test", "https://bank.test/"));
         assertFalse(parser.prefix("x", ""));
         assertTrue(parser.prefix("https://bank.test/fx", "https://bank.test/"));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Observation date                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    uint256 internal constant LAST_EPOCH_DAY = 2_932_896; // 9999-12-31
+
+    /// @dev Reference times from `date -u`, not from the parser.
+    function test_parseMonthNameDate_matchesReferenceTimes() public view {
+        assertEq(parser.date("January-01-1970"), 0);
+        assertEq(parser.date("February-29-1972"), 68_169_600);
+        assertEq(parser.date("December-31-1999"), 946_598_400);
+        assertEq(parser.date("February-29-2000"), 951_782_400);
+        assertEq(parser.date("March-01-2000"), 951_868_800);
+        assertEq(parser.date("February-29-2024"), 1_709_164_800);
+        assertEq(parser.date("April-02-2026"), 1_775_088_000);
+        assertEq(parser.date("April-07-2026"), 1_775_520_000);
+        assertEq(parser.date("December-04-2026"), 1_796_342_400);
+        assertEq(parser.date("March-01-2100"), 4_107_542_400);
+        assertEq(parser.date("December-31-9999"), 253_402_214_400);
+    }
+
+    function test_parseMonthNameDate_readsEveryMonthName() public view {
+        string[12] memory names = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December"
+        ];
+        uint256[12] memory lengths = [uint256(31), 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        uint256 previousFirst = parser.date("January-01-2026") - 1 days;
+        for (uint256 i = 0; i < 12; i++) {
+            uint256 first = parser.date(string.concat(names[i], "-01-2026"));
+            assertEq(first, previousFirst + 1 days, "months follow one another");
+            uint256 last = parser.date(string.concat(names[i], "-", vm.toString(lengths[i]), "-2026"));
+            assertEq(last, first + (lengths[i] - 1) * 1 days);
+            previousFirst = last;
+        }
+        assertEq(previousFirst, parser.date("December-31-2026"));
+    }
+
+    function test_parseMonthNameDate_refusesMalformedText() public {
+        string[40] memory bad = [
+            "",
+            "-",
+            "December",
+            "December-04",
+            "December-04-",
+            "December-04-2026 ",
+            " December-04-2026",
+            "December-04-2026\n",
+            "December-4-2026",
+            "December-004-2026",
+            "December-04-26",
+            "December-04-20266",
+            "December-00-2026",
+            "December-32-2026",
+            "December-31-1969",
+            "December-31-0001",
+            "April-31-2026",
+            "June-31-2026",
+            "September-31-2026",
+            "November-31-2026",
+            "February-30-2024",
+            "February-29-2025",
+            "February-29-2100",
+            "december-04-2026",
+            "DECEMBER-04-2026",
+            "Dec-04-2026",
+            "Decembe-04-2026",
+            "Decembers-04-2026",
+            "Sept-04-2026",
+            "2026-12-04",
+            "04-12-2026",
+            "December 04 2026",
+            "December/04/2026",
+            "December-04/2026",
+            "December-0a-2026",
+            "December-04-20x6",
+            "December--4-2026",
+            "-December-04-2026",
+            "December-04-2026-",
+            "Decemb\x00r-04-2026"
+        ];
+        for (uint256 i = 0; i < bad.length; i++) {
+            vm.expectRevert(Errors.ReclaimProofUtils__MalformedDate.selector);
+            parser.date(bad[i]);
+        }
+    }
+
+    /// @dev Every day from 1970 to 9999 reads back as the 00:00 UTC of the day the independent calendar wrote.
+    function test_fuzz_parseMonthNameDate_roundTripsEveryDay(uint256 epochDay) public view {
+        epochDay = bound(epochDay, 0, LAST_EPOCH_DAY);
+        assertEq(parser.date(DateText.formatDay(epochDay)), epochDay * 1 days);
+    }
+
+    /// @dev Consecutive days differ by exactly one day, across every month and year end.
+    function test_fuzz_parseMonthNameDate_isStrictlyIncreasingByOneDay(uint256 epochDay) public view {
+        epochDay = bound(epochDay, 0, LAST_EPOCH_DAY - 1);
+        assertEq(parser.date(DateText.formatDay(epochDay + 1)) - parser.date(DateText.formatDay(epochDay)), 1 days);
+    }
+
+    /// @dev One byte of a valid date replaced by any byte: the parser either refuses it with the date error
+    /// or reads a text the calendar writes back identically, so it accepts nothing but the canonical form.
+    function test_fuzz_parseMonthNameDate_acceptsOnlyTheCanonicalText(uint256 epochDay, uint256 position, uint8 value)
+        public
+        view
+    {
+        bytes memory text = bytes(DateText.formatDay(bound(epochDay, 0, LAST_EPOCH_DAY)));
+        text[bound(position, 0, text.length - 1)] = bytes1(value);
+        try parser.date(string(text)) returns (uint256 parsed) {
+            assertEq(DateText.format(parsed), string(text));
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), Errors.ReclaimProofUtils__MalformedDate.selector);
+        }
+    }
+
+    /// @dev Arbitrary bytes: the same two outcomes.
+    function test_fuzz_parseMonthNameDate_neverReadsArbitraryBytes(bytes memory input) public view {
+        try parser.date(string(input)) returns (uint256 parsed) {
+            assertEq(DateText.format(parsed), string(input));
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), Errors.ReclaimProofUtils__MalformedDate.selector);
+        }
     }
 }

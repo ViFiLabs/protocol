@@ -10,6 +10,11 @@ library ReclaimProofUtils {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     uint256 internal constant MAX_JSON_LENGTH = 16_384;
     uint256 internal constant MAX_DEPTH = 16;
+    uint256 internal constant DATE_MIN_YEAR = 1970; // the Unix epoch's year
+    uint256 internal constant DATE_MAX_LENGTH = 17; // "September-30-9999", the longest valid text
+    uint256 internal constant DATE_TAIL_LENGTH = 8; // "-DD-YYYY", what follows the month name
+    uint256 internal constant DAYS_PER_YEAR = 365;
+    uint256 internal constant LEAP_YEARS_BEFORE_1970 = 477; // leap years in years 1 to 1969
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Field extraction                     */
@@ -130,6 +135,40 @@ library ReclaimProofUtils {
         uint256 factor = 10 ** (18 - decimals);
         require(value != 0 && value <= type(uint128).max / factor, Errors.ReclaimProofUtils__MalformedRate());
         return value * factor;
+    }
+
+    /// @notice Parses a calendar date written as a full English month name, a two-digit day and a four-digit
+    /// year, joined by dashes, into the Unix time of 00:00 UTC on that day
+    /// @dev The text must match exactly, for example December-04-2026: a capitalised month name, a
+    /// zero-padded day that exists in that month, and a year from 1970 to 9999. Reverts with
+    /// ReclaimProofUtils__MalformedDate otherwise
+    function parseMonthNameDate(string memory text) internal pure returns (uint256 timestamp) {
+        bytes memory chars = bytes(text);
+        require(chars.length <= DATE_MAX_LENGTH, Errors.ReclaimProofUtils__MalformedDate());
+        // The month name runs to the first dash, and a fixed-width tail follows it.
+        uint256 dash = 0;
+        while (dash < chars.length && chars[dash] != "-") dash++;
+        require(dash != 0 && dash + DATE_TAIL_LENGTH == chars.length, Errors.ReclaimProofUtils__MalformedDate());
+        uint256 month = _monthNumber(_slice(chars, 0, dash));
+        require(month != 0 && chars[dash + 3] == "-", Errors.ReclaimProofUtils__MalformedDate());
+        require(_digit(chars[dash + 1]) && _digit(chars[dash + 2]), Errors.ReclaimProofUtils__MalformedDate());
+        uint256 day = (uint8(chars[dash + 1]) - 48) * 10 + uint8(chars[dash + 2]) - 48;
+        uint256 year;
+        for (uint256 i = dash + 4; i < chars.length; i++) {
+            require(_digit(chars[i]), Errors.ReclaimProofUtils__MalformedDate());
+            year = year * 10 + uint8(chars[i]) - 48;
+        }
+        require(year >= DATE_MIN_YEAR, Errors.ReclaimProofUtils__MalformedDate());
+        bool leap = _isLeapYear(year);
+        require(day != 0 && day <= _daysInMonth(month, leap), Errors.ReclaimProofUtils__MalformedDate());
+        // Whole years since 1970 at 365 days, plus the leap days they held, plus the months and days
+        // elapsed in this year.
+        uint256 elapsed =
+            DAYS_PER_YEAR * (year - DATE_MIN_YEAR) + _leapYearsThrough(year - 1) - LEAP_YEARS_BEFORE_1970 + day - 1;
+        for (uint256 m = 1; m < month; m++) {
+            elapsed += _daysInMonth(m, leap);
+        }
+        return elapsed * 1 days;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -289,5 +328,36 @@ library ReclaimProofUtils {
 
     function _digit(bytes1 c) private pure returns (bool) {
         return c >= "0" && c <= "9";
+    }
+
+    function _monthNumber(bytes memory name) private pure returns (uint256) {
+        bytes32 hash = keccak256(name);
+        if (hash == keccak256("January")) return 1;
+        if (hash == keccak256("February")) return 2;
+        if (hash == keccak256("March")) return 3;
+        if (hash == keccak256("April")) return 4;
+        if (hash == keccak256("May")) return 5;
+        if (hash == keccak256("June")) return 6;
+        if (hash == keccak256("July")) return 7;
+        if (hash == keccak256("August")) return 8;
+        if (hash == keccak256("September")) return 9;
+        if (hash == keccak256("October")) return 10;
+        if (hash == keccak256("November")) return 11;
+        if (hash == keccak256("December")) return 12;
+        return 0;
+    }
+
+    function _isLeapYear(uint256 year) private pure returns (bool) {
+        return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    }
+
+    /// @dev The number of leap years among years 1 to `year`.
+    function _leapYearsThrough(uint256 year) private pure returns (uint256) {
+        return year / 4 - year / 100 + year / 400;
+    }
+
+    function _daysInMonth(uint256 month, bool leap) private pure returns (uint256) {
+        if (month == 2) return leap ? 29 : 28;
+        return month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
     }
 }

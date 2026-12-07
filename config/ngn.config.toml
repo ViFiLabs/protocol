@@ -181,9 +181,13 @@ premium = "66450000000000000000"
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://www.cbn.gov.ng/"
 # The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
-# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
-# dates is what lets one hash cover every day's proof.
-request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"weightedAvgRate\":\"(?<rate>[\\d.]+)\"[^{}]*\\}\\s*\\]"}],"responseRedactions":[],"url":"https://www.cbn.gov.ng/api/GetAllNFEM_RatesGRAPH"}'
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte. The regex captures
+# the rate and the observation date of the last record in the bank's response, as `rate` and `date`.
+# The date pattern matches any date, so one hash still covers every day's proof. The date is written
+# Month-DD-YYYY, for example December-04-2026. OracleZk refuses a proof with no date, a date it cannot
+# read, or a date more than `MAX_SOURCE_AGE` (7 days) old. The longest gap between two dates in the
+# bank's last two years of rates is 5 days (Easter, Christmas and Eid weekends).
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"ratedate\":\"(?<date>[A-Za-z]+-\\d{2}-\\d{4})\"[^{}]*\"weightedAvgRate\":\"(?<rate>[\\d.]+)\"[^{}]*\\}\\s*\\]"}],"responseRedactions":[],"url":"https://www.cbn.gov.ng/api/GetAllNFEM_RatesGRAPH"}'
 # The rate the gate starts from, NGN per USD with 18 decimals (1329e18 = 1,329 NGN per USD).
 genesis_rate = "1329000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.

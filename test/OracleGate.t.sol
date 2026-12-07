@@ -7,6 +7,7 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {DateText} from "test/utils/DateText.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
@@ -199,7 +200,7 @@ contract OracleGateTest is OracleFixture {
         vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
         oracle.publishRate(CCY, oldRequest);
 
-        string memory context = '{"extractedParameters":{"rate":"129.35"}}';
+        string memory context = proofContext("129.35", DateText.format(block.timestamp));
         oracle.publishRate(CCY, abi.encode(signedProof("http", moved, context, uint32(block.timestamp))));
         assertEq(gate.rate(CCY), genesisRate, "the accepted print waits its delay");
         vm.warp(vm.getBlockTimestamp() + delay);
@@ -855,6 +856,53 @@ contract OracleGateTest is OracleFixture {
 
     /// @dev A pending print does not refresh the live rate's freshness. Its own age counts from its
     /// deadline, when it went live.
+    /// @dev The bank stops publishing and the feeder keeps proving its last record: each proof is fresh by claim
+    /// time and carries the one old date. Daily proofs renew the live rate until that date is older than the
+    /// limit, then every proof is refused and the stale fallback starts tauStale after the last renewal.
+    function test_stalledSource_doesNotRenewStaleness() public {
+        uint256 limit = SOURCE_AGE_LIMIT;
+        uint256 start = vm.getBlockTimestamp();
+        uint256 observed = start / 1 days * 1 days;
+        string memory date = DateText.format(observed);
+        uint256 lastRenewed = start;
+        for (uint256 day = 1; day <= 10; day++) {
+            vm.warp(start + day * 1 days);
+            bytes memory proof = abi.encode(proofForDate(rateText(genesisRate), date, uint32(vm.getBlockTimestamp())));
+            if (vm.getBlockTimestamp() - observed > limit) {
+                vm.expectPartialRevert(SOURCE_TOO_OLD);
+                oracle.publishRate(CCY, proof);
+            } else {
+                oracle.publishRate(CCY, proof);
+                lastRenewed = vm.getBlockTimestamp();
+            }
+            assertEq(_state().acceptedAt, lastRenewed, "only a proof inside the limit renews the live rate");
+            assertEq(gate.isStale(CCY), vm.getBlockTimestamp() - lastRenewed > guard.tauStale);
+        }
+        assertEq(lastRenewed, start + 6 days, "the last renewal");
+        assertTrue(gate.isStale(CCY), "the stale fallback starts");
+        // A proof of a new record renews it at once.
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(genesisRate), uint32(vm.getBlockTimestamp()))));
+        assertFalse(gate.isStale(CCY));
+    }
+
+    /// @dev A holiday gap of the bank's kind: its last record stands for five days, and the feeder's proofs carry
+    /// that record's date throughout. The currency stays fresh, and the next record renews it as usual.
+    function test_holidayGap_keepsTheCurrencyFresh() public {
+        uint256 start = vm.getBlockTimestamp();
+        string memory date = DateText.format(start);
+        for (uint256 day = 1; day <= 5; day++) {
+            vm.warp(start + day * 1 days);
+            oracle.publishRate(
+                CCY, abi.encode(proofForDate(rateText(genesisRate), date, uint32(vm.getBlockTimestamp())))
+            );
+            assertEq(_state().acceptedAt, vm.getBlockTimestamp(), "each proof renews the live rate");
+            assertFalse(gate.isStale(CCY));
+        }
+        vm.warp(start + 5 days + 12 hours);
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(at(10_200)), uint32(vm.getBlockTimestamp()))));
+        assertEq(_state().pendingRate, at(10_200), "the new record is judged as any print");
+    }
+
     function test_isStale_countsFromWhenTheRateWentLive() public {
         uint64 registeredAt = _state().acceptedAt;
         uint64 t = registeredAt + guard.tauStale - 10 minutes;
@@ -1760,12 +1808,7 @@ contract OracleGateTest is OracleFixture {
 
     /// @dev A proof of the replacement request, signed by the same witness set.
     function _newSourceProof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
-        string memory context = string.concat(
-            '{"contextAddress":"0x0","contextMessage":"","extractedParameters":{"rate":"',
-            rateText(rate),
-            '"},"providerHash":"0x4e2a4f1d5b0c7a1f9e5c3d2b8a6f4e1c0d9b7a5f3e1c2d4b6a8f0e2c4d6b8a0f"}'
-        );
-        return signedProof("http", NEW_REQUEST, context, timestamp);
+        return signedProof("http", NEW_REQUEST, proofContext(rateText(rate), DateText.format(timestamp)), timestamp);
     }
 
     function _bindNewSource() internal {
@@ -2351,7 +2394,9 @@ contract OraclePendingHandler is Test {
     }
 
     function _proof(uint256 rate, uint32 timestamp) internal view returns (Reclaim.Proof memory proof) {
-        string memory context = string.concat('{"extractedParameters":{"rate":"', _rateText(rate), '"}}');
+        string memory context = string.concat(
+            '{"extractedParameters":{"rate":"', _rateText(rate), '","date":"', DateText.format(timestamp), '"}}'
+        );
         proof.claimInfo = Claims.ClaimInfo("http", s_onAlt ? ALT_REQUEST : s_request, context);
         proof.signedClaim.claim = Claims.CompleteClaimData({
             identifier: Claims.hashClaimInfo(proof.claimInfo),

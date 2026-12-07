@@ -73,6 +73,7 @@ library DataTypes {
         uint128 rate; // Fiat per USD, 18 decimals.
         uint64 publishedAt; // Signed observation time, Unix seconds.
         uint32 epoch; // The verifier epoch the claim named when the print was stored.
+        uint32 observedDay; // The source's observation date, in whole days since 1970-01-01 UTC.
     }
 
     /// @notice The Curator-tunable guard for one currency.
