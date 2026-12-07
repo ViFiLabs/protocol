@@ -739,6 +739,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         aU -= absorbed;
 
         delivered = amount - tolerated - (friction - absorbed);
+        emit ICustodian.FloatDrawn(amount, absorbed, delivered, release);
         usdc.safeTransfer(msg.sender, delivered);
     }
 
@@ -750,6 +751,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         booked = amount < free ? amount : free;
         aU -= booked;
         tU += booked;
+        emit ICustodian.ManagerFeeAccrued(booked);
     }
 
     /// @inheritdoc IManagerFees
@@ -782,6 +784,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function releaseFloat(uint256 amount) external nonReentrant onlyVault {
         if (amount > aResU) revert Errors.Vault__ReleaseExceedsReserve(amount, aResU);
         aResU -= amount;
+        emit ICustodian.FloatReleased(amount);
     }
 
     /// @inheritdoc IAirlock
@@ -958,9 +961,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // applies. Open: whether to derive one ceiling from the other.
         uint256 custody = maxDraw();
         uint256 queued = deployableFloat();
+        uint256 floatBefore = aU;
         aU = AirlockLib.registerCurrency(
             currencies, currencyIds, poolManager, id, c, g, address(usdc), aU, custody < queued ? custody : queued
         );
+        emit IRegistry.CurrencyRegistered(id, address(c.ft), address(c.rt), thetaMin, floatBefore - aU);
     }
 
     /// @inheritdoc IRealizer

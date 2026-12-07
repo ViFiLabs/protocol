@@ -3,6 +3,25 @@ pragma solidity 0.8.30;
 
 /// @notice Interface for the core as custodian of the vifiUSDC vault's float
 interface ICustodian {
+    /// @notice Emitted when the vault draws USDC out of the float
+    /// @dev The float falls by amount plus absorbed. The reservation falls by fromReserve. The deposit and
+    /// reservation doors have no event of their own: the vault's Deposit and EpochFunded events carry the
+    /// same amounts
+    /// @param amount The USDC the vault asked for, in USDC 6 dp
+    /// @param absorbed The venue friction the free float bore on top of amount, in USDC 6 dp
+    /// @param delivered The USDC sent to the vault, in USDC 6 dp. Below amount by the tolerated residue and by
+    /// the friction the free float could not bear
+    /// @param fromReserve The part of the reservation the draw released, in USDC 6 dp
+    event FloatDrawn(uint256 amount, uint256 absorbed, uint256 delivered, uint256 fromReserve);
+
+    /// @notice Emitted when the vault releases reserved USDC that no redemption can collect
+    /// @param amount The reservation released, in USDC 6 dp. The float does not move
+    event FloatReleased(uint256 amount);
+
+    /// @notice Emitted when the vault moves its fees out of the float into the manager's balance
+    /// @param booked The fees booked, in USDC 6 dp. The float falls and the purse rises by this amount
+    event ManagerFeeAccrued(uint256 booked);
+
     /// @notice Pulls USDC from the vault into the float
     /// @dev Vault only; the vault approves the core first. The Guardian pause does not stop it here; the
     /// vault's own entries refuse while the protocol is paused

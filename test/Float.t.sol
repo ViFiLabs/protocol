@@ -7,6 +7,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 
 contract FloatTest is ForkFixture {
     MetaVifi internal metaVifi;
@@ -250,6 +251,61 @@ contract FloatReservationTest is ForkFixture {
 
         vm.prank(lp);
         assertEq(metaVifi.accrueManagerFee(1), 0, "with no free float, nothing books and nothing reverts");
+    }
+
+    /// @dev The draw names the whole debit and the reservation it released, so the float and the reservation can be
+    /// rebuilt from the log. A draw above the reservation releases only what the reservation held.
+    function test_drawFloat_emitsTheDrawAndTheReservationItReleased() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(100e6);
+
+        vm.expectEmit(address(metaVifi));
+        emit ICustodian.FloatDrawn(400e6, 0, 400e6, 100e6);
+        vm.prank(lp);
+        metaVifi.drawFloat(400e6);
+
+        vm.prank(lp);
+        metaVifi.reserveFloat(500e6);
+        vm.expectEmit(address(metaVifi));
+        emit ICustodian.FloatDrawn(200e6, 0, 200e6, 200e6);
+        vm.prank(lp);
+        metaVifi.drawFloat(200e6);
+    }
+
+    /// @dev A release moves no dollar: the reservation falls and the float stays whole.
+    function test_releaseFloat_emitsTheReleaseAndMovesNoUsdc() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(400e6);
+
+        vm.expectEmit(address(metaVifi));
+        emit ICustodian.FloatReleased(150e6);
+        vm.prank(lp);
+        metaVifi.releaseFloat(150e6);
+
+        assertEq(metaVifi.aResU(), 250e6, "the reservation fell by the release");
+        assertEq(metaVifi.aU(), 1_000e6, "and the float did not move");
+    }
+
+    function test_releaseFloat_isVaultOnly() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(MetaVifi.NotVault.selector);
+        metaVifi.releaseFloat(1);
+    }
+
+    /// @dev The event carries what was booked and not what was asked: a short free float books less.
+    function test_accrueManagerFee_emitsWhatItBooked() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(900e6);
+
+        vm.expectEmit(address(metaVifi));
+        emit ICustodian.ManagerFeeAccrued(100e6);
+        vm.prank(lp);
+        metaVifi.accrueManagerFee(200e6);
+
+        vm.expectEmit(address(metaVifi));
+        emit ICustodian.ManagerFeeAccrued(0);
+        vm.prank(lp);
+        metaVifi.accrueManagerFee(1);
     }
 
     function testFuzz_unreservedFloat_neverExceedsTheFloat(uint256 ceiling) public {

@@ -5,6 +5,7 @@ import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -76,6 +77,8 @@ contract AYCDrawFloatTest is Test {
     /// receives one unit less.
     function test_drawFloat_oneUnitResidualPaysOneLess() public {
         venue.lose(1);
+        vm.expectEmit(address(core));
+        emit ICustodian.FloatDrawn(10e6, 0, 10e6 - 1, 0);
         uint256 delivered = core.drawFloat(10e6);
         assertEq(delivered, 10e6 - 1);
         assertEq(core.aU(), 0);
@@ -85,6 +88,8 @@ contract AYCDrawFloatTest is Test {
     /// @dev A draw below the float uses no tolerance and is paid in full.
     function test_drawFloat_oneUnitResidualSmallDrawPaysFull() public {
         venue.lose(1);
+        vm.expectEmit(address(core));
+        emit ICustodian.FloatDrawn(5e6, 0, 5e6, 0);
         uint256 delivered = core.drawFloat(5e6);
         assertEq(delivered, 5e6);
         assertEq(core.aU(), 5e6);
