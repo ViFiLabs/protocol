@@ -143,6 +143,35 @@ contract vpAMMHookTest is ForkFixture {
         new ViFiFactory(core, MAX_GAMMA, wrong, address(oracleGate));
     }
 
+    /// @notice The factory refuses a zero door: the zero address carries none of the door's four bits.
+    function test_factoryRefusesAZeroDoor() public {
+        uint160 expected = uint160(
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.BEFORE_DONATE_FLAG
+        );
+        vm.expectRevert(
+            abi.encodeWithSelector(ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), expected)
+        );
+        new ViFiFactory(core, MAX_GAMMA, address(0), address(oracleGate));
+    }
+
+    /// @notice A door built for the zero address, which its constructor takes, is refused by the factory.
+    function test_factoryRefusesADoorBuiltForNoCore() public {
+        (address mined, uint256 salt) =
+            Deploy.minevpAMMHook(address(this), Addresses.POOL_MANAGER, address(0), hookSalt);
+        hookSalt = salt + 1;
+        vpAMMHook orphan = Deploy.getvpAMMHook(Addresses.POOL_MANAGER, address(0), bytes32(salt));
+        assertEq(address(orphan), mined, "the orphan door deployed at the mined salt");
+        assertEq(orphan.metaVifi(), address(0), "and admits no core");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ViFiFactory.vpAMMHookCoreMismatch.selector, address(orphan), address(0), address(core)
+            )
+        );
+        new ViFiFactory(core, MAX_GAMMA, address(orphan), address(oracleGate));
+    }
+
     /// @notice The broadcast route `DeployVifi` runs: mine against the canonical CREATE2 proxy, then
     /// deploy through the real proxy on the fork, and land on the mined address.
     function test_doorDeploysThroughTheCanonicalCreate2Proxy() public {

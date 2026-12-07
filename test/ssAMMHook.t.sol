@@ -7,6 +7,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {FT} from "src/tokens/FT.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
@@ -694,6 +695,21 @@ contract ssAMMHookTest is ForkFixture {
 
         vm.expectRevert(ssAMMHook.AlreadyBound.selector);
         fresh.bindCurrency(address(rentStub), bytes32(0));
+    }
+
+    /// @dev A zero core would leave the hook reading as unbound, so the initializer could bind it again. It is
+    /// refused, and the initializer binds afterwards as usual.
+    function test_bindCurrency_refusesAZeroCore() public {
+        ssAMMHook fresh = _deployHookFor(SSAMM_A);
+        (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, _parityPriceX96(ftFirst));
+
+        vm.expectRevert(Errors.ssAMM__ZeroCore.selector);
+        fresh.bindCurrency(address(0), bytes32(0));
+        assertEq(fresh.core(), address(0), "nothing was bound");
+
+        fresh.bindCurrency(address(rentStub), bytes32(0));
+        assertEq(fresh.core(), address(rentStub), "the initializer still binds");
     }
 
     /// @dev A mined hook whose pool nobody has opened has no initializer, so nobody can bind it.

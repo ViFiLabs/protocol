@@ -163,6 +163,40 @@ contract PendingLossWindowTest is PendingLossFixture {
         assertFalse(meta.currency(id).terminated, "nothing closes inside the window");
     }
 
+    // Puts half of what can be deployed into the currency's hub and returns the hub. Genesis leaves the hub empty, and
+    // an empty hub cannot tell a write-down by what was raised from one by what was asked
+    function _fundHub() internal returns (uint256 hub) {
+        meta.pushToHub(id, meta.deployableFloat() / 2);
+        hub = meta.currency(id).hU;
+        assertGt(hub, 0, "not vacuous: the hub holds dollars before the raise");
+    }
+
+    // The raise writes the hubs down by what the pulls put in them, whether or not the pools could raise the whole
+    // need: the hub ends where it started, and no currency closes
+    function test_record_theRaiseWritesTheHubDownByExactlyWhatItRaised() public {
+        uint256 hubBefore = _fundHub();
+        _impair(_lossCeiling() - ROOM);
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+        assertGt(realized, 0, "not vacuous: the pools raised something");
+        assertGt(unmet, 0, "and not vacuous: they could not raise the whole need");
+        assertEq(meta.currency(id).hU, hubBefore, "the hub took in what was raised and gave it all back");
+        assertFalse(meta.currency(id).terminated, "nothing closed");
+    }
+
+    // Whatever the loss the equity covers, the hub ends where it started
+    function test_fuzz_record_theRaiseWritesTheHubDownByExactlyWhatItRaised(uint256 lossSeed) public {
+        uint256 hubBefore = _fundHub();
+        // A loss of one raw unit rounds to nothing in the pools, so the fuzz starts at one dollar past the claim
+        uint256 lo = _vaultClaim() + 1e6;
+        uint256 hi = _lossCeiling() - _lossCeiling() / 1_000;
+        if (hi <= lo) return;
+        _impair(bound(lossSeed, lo, hi));
+        (uint256 realized,) = keeper.realizeForLoss();
+        assertGt(realized, 0, "something was raised");
+        assertFalse(meta.currency(id).terminated, "the equity covers the loss");
+        assertEq(meta.currency(id).hU, hubBefore, "and the hub took in what was raised and gave it all back");
+    }
+
     // A venue recovery ends the loss without any call to the core. The record is read at the next mark, and the
     // vault, which reads the books, already treats the loss as gone
     function test_record_aVenueRecoveryEndsItAtTheNextMark() public {

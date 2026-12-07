@@ -246,12 +246,14 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Binds this hook to its core and currency. Called once, by the factory, inside createCurrency
     /// @dev Only the address that initialized the pool may bind, and only once. The check uses the
     /// recorded initializer, not core_, which the caller supplies. There is no re-binding: a re-pointed
-    /// hook could send its rent accounting to a core that knows nothing of its shares
+    /// hook could send its rent accounting to a core that knows nothing of its shares. A zero core_ is
+    /// refused, since the hook would read as unbound and could be bound again
     /// @param core_ The MetaVifi this pool's currency lives in
     /// @param id The currency id, keccak256(bytes(currencyName))
     function bindCurrency(address core_, bytes32 id) external {
         if (core != address(0)) revert AlreadyBound();
         if (msg.sender != initializer) revert NotInitializer();
+        if (core_ == address(0)) revert Errors.ssAMM__ZeroCore();
         core = core_;
         currencyId = id;
     }

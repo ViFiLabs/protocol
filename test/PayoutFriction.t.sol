@@ -10,6 +10,7 @@ import {idleFloorOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -722,6 +723,8 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         assertEq(_freeFloat(), 0);
         assertGt(amount, _idle(), "not vacuous: the draw reaches into the venue");
 
+        vm.expectEmit(address(meta));
+        emit ICustodian.FloatDrawn(amount, 0, amount - 1, amount);
         vm.prank(lp);
         uint256 delivered = meta.drawFloat(amount);
 
@@ -738,6 +741,24 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         assertEq(afterB.qU, beforeB.qU, "fee book b");
         assertEq(afterB.sU, beforeB.sU, "escrow b");
         assertLe(_mU(_ids(a, b)), _valueAum(), "and the backing covers the books");
+    }
+
+    /// @dev A draw that leaves free float behind lets the float bear the venue's friction, so the vault is paid in
+    /// full and the float falls by the draw and the friction. The event names both
+    function test_drawFloat_emitsTheFrictionTheFreeFloatAbsorbed() public {
+        _stage(Door.Collect, Mode.Free, HUB, GAMMA_30BPS);
+        venue.setWithdrawalLoss(1);
+        uint256 amount = meta.aU() / 2;
+        assertGt(amount, _idle(), "not vacuous: the draw reaches into the venue");
+        uint256 floatBefore = meta.aU();
+
+        vm.expectEmit(address(meta));
+        emit ICustodian.FloatDrawn(amount, 1, amount, 0);
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(amount);
+
+        assertEq(delivered, amount, "the vault is paid in full");
+        assertEq(floatBefore - meta.aU(), amount + 1, "the float fell by the draw and the friction it bore");
     }
 
     /// @dev A deployment is optional, so its friction is never spent on a currency's books: it refuses with the
