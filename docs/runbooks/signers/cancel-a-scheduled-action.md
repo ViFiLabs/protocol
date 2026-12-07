@@ -26,6 +26,7 @@ Cancel when a scheduled Curator action should not happen:
 
 - it was not announced in the signers' channel, or does not match its announcement,
 - its arguments are wrong: a wrong address, an amount out of line, a currency's opening rate that is no longer right,
+- it is a currency admission (`createCurrency`) whose `ssammHook` or `varqHook` differs from the addresses in the proposal's output (the proposal recomputes both from the first-party code),
 - the Curator Safe or one of its signers may be compromised,
 - the conditions it was scheduled for have changed.
 
