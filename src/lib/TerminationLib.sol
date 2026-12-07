@@ -388,7 +388,8 @@ library TerminationLib {
     }
 
     /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate
-    /// locked now. Returns the vault's take and the new float, which the caller must write back
+    /// locked now. Returns the vault's take, the new float, which the caller must write back, and the mark's
+    /// shortfall, which the caller reports once if it is a door and ignores if it is the raise
     function runTermination(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -396,11 +397,13 @@ library TerminationLib {
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx,
         bytes32 id
-    ) public returns (uint256 vaultTake, uint256 newAU) {
-        // Final mark before closing. The unabsorbed shortfall is dropped on purpose: escalating
-        // here would re-enter the raise that may be closing this currency. It stays readable as
-        // maxDraw() < aU. Only the unreserved float absorbs a loss, as in MetaVifi._markLedger.
-        (, uint256 free,,) = WaterfallLib.markYield(
+    ) public returns (uint256 vaultTake, uint256 newAU, uint256 shortfall) {
+        // Final mark before closing. The unabsorbed shortfall is not escalated, on purpose: escalating
+        // here would re-enter the raise that may be closing this currency. It is returned for the door to
+        // report, and stays readable as maxDraw() < aU. Only the unreserved float absorbs a loss, as in
+        // MetaVifi._markLedger.
+        uint256 free;
+        (, free, shortfall,) = WaterfallLib.markYield(
             currencies, currencyIds, aycMarked, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, ctx.usdc, ayc
         );
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
@@ -470,7 +473,9 @@ library TerminationLib {
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
         if (residual <= vaultClaim) return;
 
-        (, ctx.aU) = runTermination(currencies, currencyIds, ayc, aycMarked, ctx, id);
+        // The mark inside a forced close reports no shortfall: the raise reports once through Realized, whatever
+        // the number of closes.
+        (, ctx.aU,) = runTermination(currencies, currencyIds, ayc, aycMarked, ctx, id);
     }
 
     /// @dev MetaVifi._impairmentResidual over ctx's float books: the unbooked loss and the vault claim in

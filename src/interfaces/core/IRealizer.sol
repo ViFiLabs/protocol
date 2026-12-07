@@ -11,6 +11,15 @@ interface IRealizer {
     /// could not raise. Once a close was due, what is past the Guarantors' rent and every holder's claim
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
+    /// @notice Emitted when a mark finds a loss that the vault's claim could not absorb
+    /// @dev Emitted once per mark, with the mark's whole shortfall summed over the venues: by markYield, and by
+    /// declareTermination and enforceTermination for the mark they make before their close. The close books none
+    /// of it. A close that the raise forces makes its own marks and emits nothing for them: this event reports
+    /// the mark that began the raise, and Realized reports the raise. Not emitted when the mark absorbs the loss
+    /// whole. Informational: do not use it to decide a payment
+    /// @param shortfall The loss past the vault's claim, in USDC 6 dp
+    event ShortfallUnbooked(uint256 shortfall);
+
     /// @notice Emitted when a loss lowers a currency's rent book
     /// @param ccy The currency whose rent book was written down
     /// @param amount The rent written off, in USDC 6 dp
@@ -28,7 +37,7 @@ interface IRealizer {
     /// that finds no shortfall measures the books against the backing it read, with no further venue call: it ends
     /// an open pending-loss record when at most the rounding allowance is unplaced, books a loss that the vault's
     /// claim covers, and sends a loss past the claim to the raise, which closes currencies once the window has run.
-    /// Each venue read
+    /// A loss the claim could not absorb is reported by ShortfallUnbooked before the raise starts. Each venue read
     /// runs under a fixed gas cap. Reverts as a whole, before any venue call, when the gas left is below
     /// what every venue read of the mark can use; give the transaction that gas or more. An escalation into
     /// the raise follows the same rule, for its write-down and for the mark of each currency it terminates

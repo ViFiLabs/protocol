@@ -1151,12 +1151,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// books and splits the escrow. The escrow keeps what circulating fiat tokens are owed at the locked rate,
     /// the rent book stays, and the vault's share goes to the float
     /// @dev declareTermination and enforceTermination run through here so the float the library returns is
-    /// written back in one place; a dropped write-back would strand the vault's whole take. The forced
-    /// terminations inside _raise reach TerminationLib.runTermination directly and come back with _raise's float
+    /// written back in one place; a dropped write-back would strand the vault's whole take. The final mark's
+    /// shortfall is reported here once and left unbooked. The forced terminations inside _raise reach
+    /// TerminationLib.runTermination directly, come back with _raise's float and report nothing of their own
     /// @param id The currency the calling path decided to close
     /// @return vaultTake The dollars the vault's share paid to the float, USDC 6 dp
     function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
-        (vaultTake, aU) = TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
+        uint256 shortfall;
+        (vaultTake, aU, shortfall) =
+            TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
+        // One report for the door's mark, whatever the number of venues or currencies.
+        if (shortfall != 0) emit IRealizer.ShortfallUnbooked(shortfall);
     }
 
     /// @dev Checks that every redemption token sits in the vpAMM position or the parked book, and that the core
@@ -1323,6 +1328,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 shortfall;
         uint256 backing;
         (y, shortfall, backing) = _markLedger();
+        if (shortfall != 0) emit IRealizer.ShortfallUnbooked(shortfall);
         _escalate(shortfall, backing);
     }
 
