@@ -10,14 +10,13 @@ import {Addresses} from "src/utils/Addresses.sol";
 
 /// @notice The recovery door, written as an interface so that the suite compiles against the code before it
 interface IRecoveryDoor {
-    function recoverRetiredVenue(address venue) external returns (uint256 redeemed, uint256 claimed);
+    function recoverRetiredVenue(address venue) external returns (uint256 redeemed);
 }
 
-/// @notice The Curator's door for a retired or force-delisted venue: it redeems what the adapter holds, claims the
-/// stored written-off amount once into the pending gain that the next mark books, and never goes through
-/// `listAdapter`
+/// @notice The Curator's door for a retired or force-delisted venue: it redeems what the adapter holds into the core
+/// as slack, books nothing, and never goes through `listAdapter`
 contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
-    event AdapterRecovered(address indexed adapter, uint256 redeemed, uint256 claimed);
+    event AdapterRecovered(address indexed adapter, uint256 redeemed);
 
     uint256 internal constant DEPOSIT = 20_000e6;
     bytes4 internal constant NOT_AUTHORIZED = bytes4(keccak256("NotAuthorized(address,bytes4)"));
@@ -25,7 +24,6 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
 
     IRecoveryDoor internal door;
     IForceDelistDoor internal delistDoor;
-    uint256 internal owed;
 
     /// @dev A silent venue that held DEPOSIT, written down to zero and force-delisted. Its adapter still holds the
     /// USDC, which a Curator recovery can redeem once the venue answers again
@@ -39,18 +37,24 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
         keeper.markYield();
         vm.warp(vm.getBlockTimestamp() + FREEZE_FLOOR);
         IKeeperWriteDown(address(keeper)).writeDown(address(venue), 0, EVIDENCE);
-        owed = IKeeperWriteDown(address(meta)).writtenDown(address(venue));
         delistDoor.forceDelistAdapter(address(venue));
-        assertEq(delistDoor.writtenOff(address(venue)), owed, "fixture: the written-off amount is stored");
-        assertGt(owed, 0);
         venue.scriptReads(GasScriptedVenue.Mode.Honest, 0);
     }
 
     /// @dev The fixture has one currency, so the bound is read over it alone
     function _assertBackingCoversTheCurrency(string memory when) internal view {
+        assertLe(_claims(), BackingBound.valueAum(meta), when);
+    }
+
+    function _claims() internal view returns (uint256) {
         bytes32[] memory ids = new bytes32[](1);
         ids[0] = idA;
-        assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), when);
+        return BackingBound.mU(meta, ids);
+    }
+
+    /// @dev The backing the books leave unused: idle USDC plus the venues' value, less every claim
+    function _slack() internal view returns (uint256) {
+        return BackingBound.valueAum(meta) - _claims();
     }
 
     function _escrow() internal view returns (uint256) {
@@ -58,102 +62,94 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   The stored amount, once                  */
+    /*                    The USDC lands as slack                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The recovery credits nothing: the claim joins the pending gain, and the next mark books it once
-    function test_recover_claimsTheStoredAmountIntoThePendingGainAndCreditsNothing() public {
+    /// @dev The recovery moves the adapter's USDC into the core and books nothing: the NAV, the float, the escrow and
+    /// the pending gain stay, the slack grows by what came back, and no mark books it
+    function test_recover_landsTheUSDCAsSlackAndBooksNothing() public {
         _retireAWrittenOffVenue();
+        uint256 navBefore = meta.nav();
         uint256 floatBefore = meta.aU();
         uint256 escrowBefore = _escrow();
         uint256 idleBefore = _idle();
+        uint256 slackBefore = _slack();
         assertEq(meta.pendingGain(), 0, "fixture: nothing is pending");
 
         vm.expectEmit(true, false, false, true, address(meta));
-        emit AdapterRecovered(address(venue), DEPOSIT, owed);
-        (uint256 redeemed, uint256 claimed) = door.recoverRetiredVenue(address(venue));
+        emit AdapterRecovered(address(venue), DEPOSIT);
+        uint256 redeemed = door.recoverRetiredVenue(address(venue));
 
         assertEq(redeemed, DEPOSIT, "the adapter's USDC came back");
-        assertEq(claimed, owed, "exactly the stored amount is claimed");
-        assertEq(meta.pendingGain(), owed, "and waits in the pending gain");
+        assertEq(_idle() - idleBefore, DEPOSIT, "the USDC is idle");
+        assertEq(_slack() - slackBefore, DEPOSIT, "and it is slack");
+        assertEq(meta.nav(), navBefore, "the NAV did not move");
+        assertEq(meta.pendingGain(), 0, "nothing joined the pending gain");
         assertEq(_escrow(), escrowBefore, "the recovery credits no currency");
         assertEq(meta.aU(), floatBefore, "the float is not credited");
-        assertEq(_idle() - idleBefore, DEPOSIT, "the USDC is idle");
-        assertEq(delistDoor.writtenOff(address(venue)), 0, "and the amount is spent");
         _assertBackingCoversTheCurrency("after the recovery");
 
-        // The next mark books the claim against the slack it finds, once.
-        assertEq(keeper.markYield(), owed, "the mark books the whole claim");
-        assertEq(_escrow() - escrowBefore, owed, "to the currency's headroom");
-        assertEq(meta.pendingGain(), 0, "and the pending gain is spent");
-        assertEq(meta.aU(), floatBefore, "the float is still not credited");
-        _assertBackingCoversTheCurrency("after the mark");
+        assertEq(keeper.markYield(), 0, "no mark books it");
+        assertEq(_escrow(), escrowBefore, "the escrow did not move");
+        assertEq(meta.nav(), navBefore, "nor the NAV");
 
-        // A second call finds nothing left in the adapter, and claims nothing.
-        (redeemed, claimed) = door.recoverRetiredVenue(address(venue));
-        assertEq(claimed, 0, "a second recovery claims nothing");
+        assertEq(door.recoverRetiredVenue(address(venue)), 0, "a second recovery finds nothing");
         assertEq(meta.pendingGain(), 0);
-        assertEq(keeper.markYield(), 0, "and the claim does not book twice");
-        assertEq(_escrow() - escrowBefore, owed, "the escrow did not move again");
     }
 
-    /// @dev USDC sent to the dead vault after the amount is spent comes back as idle USDC and claims nothing
-    function test_recover_aDonationAfterTheRecoveryClaimsNothing() public {
+    /// @dev USDC sent to the dead vault after a recovery comes back as idle USDC and books nothing
+    function test_recover_aDonationAfterTheRecoveryBooksNothing() public {
         _retireAWrittenOffVenue();
         door.recoverRetiredVenue(address(venue));
         uint256 escrowBefore = _escrow();
         uint256 idleBefore = _idle();
-        uint256 pendingBefore = meta.pendingGain();
+        uint256 navBefore = meta.nav();
 
         fundUSDC(address(venue), 777e6);
-        (uint256 redeemed, uint256 claimed) = door.recoverRetiredVenue(address(venue));
+        uint256 redeemed = door.recoverRetiredVenue(address(venue));
 
         assertEq(redeemed, 777e6);
-        assertEq(claimed, 0, "no stored amount is left to claim against");
-        assertEq(meta.pendingGain(), pendingBefore, "the pending gain did not move");
+        assertEq(meta.pendingGain(), 0, "the pending gain did not move");
         assertEq(_escrow(), escrowBefore, "the escrow did not move");
+        assertEq(meta.nav(), navBefore, "the NAV did not move");
         assertEq(_idle() - idleBefore, 777e6, "the donation is idle USDC");
     }
 
-    /// @dev A donation made before the recovery cannot claim more than the stored amount: the kept principal does not
-    /// widen what the venue can pay back, and the mark books no more than the claim
-    function test_recover_aDonationBeforeTheRecoveryCannotClaimMoreThanTheStoredAmount() public {
+    /// @dev A donation made before the recovery comes back with the rest, as slack, and books nothing
+    function test_recover_aDonationBeforeTheRecoveryComesBackAsSlack() public {
         _retireAWrittenOffVenue();
         uint256 escrowBefore = _escrow();
+        uint256 navBefore = meta.nav();
         fundUSDC(address(venue), IERC20(Addresses.USDC).balanceOf(address(venue)) + 5_000e6);
 
-        (uint256 redeemed, uint256 claimed) = door.recoverRetiredVenue(address(venue));
+        uint256 redeemed = door.recoverRetiredVenue(address(venue));
 
         assertEq(redeemed, DEPOSIT + 5_000e6);
-        assertEq(claimed, owed, "the gift above the stored amount is not claimed");
-        assertEq(meta.pendingGain(), owed);
-        assertEq(delistDoor.writtenOff(address(venue)), 0);
-        assertEq(keeper.markYield(), owed, "the mark books the claim and no more");
-        assertEq(_escrow() - escrowBefore, owed);
+        assertEq(meta.pendingGain(), 0);
+        assertEq(keeper.markYield(), 0, "the mark books nothing");
+        assertEq(_escrow(), escrowBefore);
+        assertEq(meta.nav(), navBefore);
     }
 
-    /// @dev A part of the stored amount comes back first, and a second recovery claims only the rest
-    function test_recover_aPartialPaymentClaimsWhatCameBackAndASecondOneClaimsTheRest() public {
+    /// @dev A part of the position comes back first and a second recovery brings the rest, each as slack
+    function test_recover_aPartialPaymentThenTheRestBooksNothingEitherTime() public {
         _retireAWrittenOffVenue();
         venue.lose(DEPOSIT / 4);
         uint256 escrowBefore = _escrow();
+        uint256 slackBefore = _slack();
 
-        (uint256 redeemed, uint256 claimed) = door.recoverRetiredVenue(address(venue));
+        uint256 redeemed = door.recoverRetiredVenue(address(venue));
 
         assertEq(redeemed, DEPOSIT - DEPOSIT / 4);
-        assertEq(claimed, redeemed, "what came back is claimed");
-        assertEq(delistDoor.writtenOff(address(venue)), owed - claimed, "and the rest stays owed");
-        assertEq(meta.pendingGain(), claimed);
-        assertEq(_escrow(), escrowBefore, "nothing is credited yet");
+        assertEq(meta.pendingGain(), 0);
+        assertEq(_escrow(), escrowBefore, "nothing is credited");
+        assertEq(_slack() - slackBefore, redeemed);
 
         fundUSDC(address(venue), DEPOSIT / 4);
-        (, uint256 second) = door.recoverRetiredVenue(address(venue));
-        assertEq(second, DEPOSIT / 4, "the second recovery claims only the remainder");
-        assertEq(delistDoor.writtenOff(address(venue)), 0);
-        assertEq(meta.pendingGain(), owed, "the claims add up to the stored amount");
-
-        assertEq(keeper.markYield(), owed, "one mark books both claims");
-        assertEq(_escrow() - escrowBefore, owed);
+        assertEq(door.recoverRetiredVenue(address(venue)), DEPOSIT / 4, "the second recovery brings the rest");
+        assertEq(meta.pendingGain(), 0);
+        assertEq(keeper.markYield(), 0, "no mark books either");
+        assertEq(_escrow(), escrowBefore);
     }
 
     /// @dev A retired adapter is outside the registry, so no mark books value that appears in it
@@ -165,7 +161,6 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
 
         assertEq(keeper.markYield(), 0, "the mark books no gain for it");
         assertEq(_escrow(), escrowBefore);
-        assertEq(delistDoor.writtenOff(address(venue)), owed, "and leaves the stored amount alone");
     }
 
     /// @dev A mark that comes before the recovery changes nothing: recovering and then marking leaves the same books
@@ -173,13 +168,11 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
     function test_recover_theMarkAfterARecoveryEndsAtTheSameBooksWhicheverMarkCameFirst() public {
         _retireAWrittenOffVenue();
         uint256 snapshot = vm.snapshotState();
-        uint256 escrowBefore = _escrow();
 
         door.recoverRetiredVenue(address(venue));
         keeper.markYield();
-        (uint256 floatA, uint256 escrowA, uint256 idleA, uint256 owedA, uint256 pendingA) =
-            (meta.aU(), _escrow(), _idle(), delistDoor.writtenOff(address(venue)), meta.pendingGain());
-        assertEq(escrowA - escrowBefore, owed, "fixture: the claim booked");
+        (uint256 floatA, uint256 escrowA, uint256 idleA, uint256 pendingA) =
+            (meta.aU(), _escrow(), _idle(), meta.pendingGain());
         assertTrue(vm.revertToState(snapshot));
 
         keeper.markYield();
@@ -189,7 +182,6 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
         assertEq(meta.aU(), floatA, "the float");
         assertEq(_escrow(), escrowA, "the escrow");
         assertEq(_idle(), idleA, "idle USDC");
-        assertEq(delistDoor.writtenOff(address(venue)), owedA, "the stored amount");
         assertEq(meta.pendingGain(), pendingA, "the pending gain");
     }
 
@@ -214,42 +206,48 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
     function test_recover_isCuratorOnly() public {
         _retireAWrittenOffVenue();
         address stranger = makeAddr("stranger");
+        uint256 idleBefore = _idle();
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(NOT_AUTHORIZED, stranger, IRecoveryDoor.recoverRetiredVenue.selector));
         door.recoverRetiredVenue(address(venue));
-        assertEq(delistDoor.writtenOff(address(venue)), owed);
+        assertEq(_idle(), idleBefore, "nothing moved");
     }
 
     /// @dev A venue that still refuses to answer makes the call revert, so it can be tried again later
     function test_recover_revertsWhileTheAdapterRefusesAndSucceedsLater() public {
         _retireAWrittenOffVenue();
+        uint256 idleBefore = _idle();
         venue.script(bytes4(keccak256("valuationInUSDC()")), GasScriptedVenue.Mode.Revert, 0);
         vm.expectRevert();
         door.recoverRetiredVenue(address(venue));
-        assertEq(delistDoor.writtenOff(address(venue)), owed, "nothing booked");
+        assertEq(_idle(), idleBefore, "nothing moved");
 
         venue.script(bytes4(keccak256("valuationInUSDC()")), GasScriptedVenue.Mode.Honest, 0);
-        (, uint256 claimed) = door.recoverRetiredVenue(address(venue));
-        assertEq(claimed, owed);
+        assertEq(door.recoverRetiredVenue(address(venue)), DEPOSIT);
     }
 
-    /// @dev Bounded over what comes back: the claim is at most what the adapter paid and at most what was owed, the
-    /// amount owed falls by exactly the claim, and the next mark books no more than the claim
+    /// @dev Bounded over what comes back: the idle USDC grows by exactly what the adapter paid, the slack with it, and
+    /// nothing is booked, whatever the loss and the gift
     /// forge-config: default.fuzz.runs = 256
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
-    function test_fuzz_recover_neverClaimsMoreThanWasPaidOrOwed(uint256 lostSeed, uint256 giftSeed) public {
+    function test_fuzz_recover_landsWhatWasPaidAsSlackAndBooksNothing(uint256 lostSeed, uint256 giftSeed) public {
         _retireAWrittenOffVenue();
         venue.lose(bound(lostSeed, 0, DEPOSIT));
         fundUSDC(address(venue), IERC20(Addresses.USDC).balanceOf(address(venue)) + bound(giftSeed, 0, 10_000e6));
+        uint256 navBefore = meta.nav();
+        uint256 escrowBefore = _escrow();
+        uint256 idleBefore = _idle();
+        uint256 slackBefore = _slack();
 
-        (uint256 redeemed, uint256 claimed) = door.recoverRetiredVenue(address(venue));
+        uint256 redeemed = door.recoverRetiredVenue(address(venue));
 
-        assertLe(claimed, redeemed, "no more than was paid");
-        assertLe(claimed, owed, "no more than was owed");
-        assertEq(delistDoor.writtenOff(address(venue)), owed - claimed, "the amount fell by the claim");
-        assertEq(meta.pendingGain(), claimed, "and the claim is pending");
-        assertLe(keeper.markYield(), claimed, "the mark books no more than the claim");
+        assertEq(_idle() - idleBefore, redeemed, "idle USDC grows by what was paid");
+        assertEq(_slack() - slackBefore, redeemed, "and so does the slack");
+        assertEq(meta.pendingGain(), 0, "nothing is pending");
+        assertEq(meta.nav(), navBefore, "the NAV did not move");
+        assertEq(keeper.markYield(), 0, "no mark books it");
+        assertEq(_escrow(), escrowBefore);
         _assertBackingCoversTheCurrency("after the mark");
     }
 }

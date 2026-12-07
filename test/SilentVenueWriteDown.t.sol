@@ -25,7 +25,6 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 /// before it
 interface IKeeperWriteDown {
     function writeDown(address venue, uint256 w, bytes32 evidence) external;
-    function writtenDown(address venue) external view returns (uint256);
 }
 
 /// @notice The fixture for the keeper door's suites: the real keeper and core with two currencies whose every loss
@@ -245,7 +244,6 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         assertEq(now_.beta, was.beta, "Beta is untouched");
         assertEq(navBefore - meta.navL(), loss, "navL fell by what was booked");
         assertEq(meta.aycMarked(address(venue)), marked - loss, "the watermark is w");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), loss, "the fall is recorded");
         _assertBackingCoversBuckets("after the float stage");
     }
 
@@ -331,9 +329,6 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         Claim memory now_ = _claim();
         assertEq(was.float - now_.float, bite, "the float paid the residual, not the loss");
         assertEq(now_.hub, was.hub, "nothing below the float was reached");
-        assertEq(
-            IKeeperWriteDown(address(meta)).writtenDown(address(venue)), DONATION + bite, "the whole fall is recorded"
-        );
         _assertBackingCoversBuckets("after slack and the float shared the loss");
     }
 
@@ -351,7 +346,6 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         assertEq(now_.float, was.float, "no bucket moved");
         assertEq(now_.hub, was.hub, "no bucket moved");
         assertEq(meta.aycMarked(address(venue)), marked - DONATION, "the watermark is still w");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), DONATION, "and the fall is recorded");
     }
 
     function test_writeDown_absorbsExactlyTheWholeVaultClaim() public {
@@ -382,7 +376,6 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         Claim memory now_ = _claim();
         assertEq(now_.float + now_.hub + now_.fees + now_.purse, 0, "the stages were spent, not unwound");
         assertEq(meta.aycMarked(address(venue)), marked - claim - 1, "the watermark is w");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), claim + 1, "the whole fall is recorded");
         _assertBackingCoversBuckets("the bound is restored inside the one call");
     }
 
@@ -433,12 +426,10 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
 
         vm.warp(start + MAX_CURATOR_DELAY);
         assertEq(vm.getBlockTimestamp(), start + FREEZE_FLOOR - WRITE_DOWN_LEAD, "the delay ends when it is admitted");
-        uint256 marked = meta.aycMarked(address(venue));
         vm.prank(curator);
         governance.execute(address(keeper), data);
 
         assertEq(meta.aycMarked(address(venue)), 0, "the scheduled write-down landed");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), marked, "and recorded the fall");
     }
 
     /// @dev A Curator whose delay is shorter than the window by more than the lead runs ahead of it, and the core
@@ -534,6 +525,5 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
         emit log_named_uint("gas of a write-down against a venue that burns every read", gasBefore - gasleft());
         assertTrue(ok, "the write-down fits the transaction cap");
         assertEq(meta.aycMarked(address(venue)), 0, "and it landed");
-        assertEq(IKeeperWriteDown(address(meta)).writtenDown(address(venue)), marked, "recording the fall");
     }
 }

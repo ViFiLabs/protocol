@@ -665,14 +665,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
-    /// @dev Books nothing: the claim joins the pending gain and the next mark books it, never to the float
-    function recoverRetiredVenue(address venue)
-        external
-        onlyGovernance
-        nonReentrant
-        returns (uint256 redeemed, uint256 claimed)
-    {
-        (redeemed, claimed) = AycLib.redeemRetired(ayc, venue);
+    /// @dev Books nothing: the USDC stays idle, outside the NAV, and joins neither the float nor the pending gain
+    function recoverRetiredVenue(address venue) external onlyGovernance nonReentrant returns (uint256 redeemed) {
+        redeemed = AycLib.redeemRetired(venue);
     }
 
     /// @inheritdoc IVARQ
@@ -1369,16 +1364,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return ayc.params[venue];
-    }
-
-    /// @inheritdoc IAYCRegistry
-    function writtenDown(address venue) external view returns (uint256) {
-        return AycLib.aycStore().writtenDown[venue];
-    }
-
-    /// @inheritdoc IAYCRegistry
-    function writtenOff(address venue) external view returns (uint256) {
-        return AycLib.aycStore().writtenOff[venue];
     }
 
     /// @inheritdoc IAYCRegistry
