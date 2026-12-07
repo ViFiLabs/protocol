@@ -49,7 +49,7 @@ contract MultiVenueTest is AycFixture {
     /// time since its last mark: about 38e6 on a venue of 10,000e6 after seven days at the listed rate. The gains
     /// below stay inside that
     function _wait() internal {
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
     }
 
     function test_markYield_twoVenuesCreditEachLiveEscrowAndOwnWatermarks() public {

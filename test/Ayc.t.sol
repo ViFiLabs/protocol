@@ -929,7 +929,7 @@ contract AycTest is AycFixture {
         deal(Addresses.SUSDS, donor, donation, true);
         vm.prank(donor);
         IERC20(Addresses.SUSDS).transfer(address(adapter), donation);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         _refreshSusdsRho();
 
         uint256 y = keeper.markYield();

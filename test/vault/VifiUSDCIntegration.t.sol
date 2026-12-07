@@ -535,7 +535,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     /// @dev The wait that lets a mark book a gain inside the rate allowance. The preview counts the whole unmarked
     /// gain and the mark books up to the allowance, so a preview equals its call only when the gain fits
     function _wait() internal {
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
     }
 
     /// @dev What one mark may book for a venue of `base` after a week at the listed rate

@@ -93,7 +93,7 @@ contract AYCSilentWatermarkTest is AycFixture {
 
     /// @dev The first venue gains and the second loses, and one mark books the net
     function _netTheTwoMoves(uint256 gain, uint256 loss) internal {
-        vm.warp(block.timestamp + GAIN_WINDOW);
+        vm.warp(vm.getBlockTimestamp() + GAIN_WINDOW);
         fundUSDC(address(venues[0]), IERC20(Addresses.USDC).balanceOf(address(venues[0])) + gain);
         venues[1].lose(loss);
         keeper.markYield();
