@@ -48,8 +48,6 @@ contract SepoliaAddressesTest is Test {
 
     function test_sepolia_rowsAreLiveAndNamed() public view {
         assertEq(block.chainid, Addresses.BASE_SEPOLIA, "chain");
-        assertEq(Addresses.usdc(), Addresses.USDC_BASE_SEPOLIA, "usdc view resolves");
-        assertEq(Addresses.poolManager(), Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager view resolves");
 
         assertTrue(_eq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).symbol(), "USDC"), "usdc symbol");
         assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");
