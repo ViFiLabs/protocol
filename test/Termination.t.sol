@@ -3690,6 +3690,55 @@ contract TerminationTest is ForkFixture {
         assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow left standing IS the user claim");
     }
 
+    /// @dev The same partition, closed through the harness's own lock with `navL()` read on both sides inside
+    /// the one call. No on-chain assertion in `terminate` sees the dollar ledgers move, so this pins the
+    /// escrow identity and the unmoved spot NAV together, where an assertion on the dead path would be dead code.
+    /// `navL()` rises by at most the one unit the 6-dp exercise floors and never falls
+    function test_terminate_closesThePartitionAndHoldsNavInOneCall() public {
+        bytes32 id = _terminable();
+        DataTypes.Currency memory before = meta.currency(id);
+        uint256 eBefore = before.sU + before.qU + before.bU + before.hU;
+        uint256 floatBefore = meta.aU();
+        uint256 lockedD = _dMark(meta, id);
+        uint256 navOutside = meta.navL();
+
+        vm.recordLogs();
+        (uint256 navBefore, uint256 navAfter, uint256 take) = meta.exposed_terminateReadingNav(id);
+        uint256 wF = _recordedWF(id);
+
+        DataTypes.Currency memory c = meta.currency(id);
+        assertGt(navBefore, 0, "not vacuous: there is a spot mark to hold");
+        assertEq(navBefore, navOutside, "the read inside the call is the read before it");
+        assertGe(navAfter, navBefore, "navL never falls across the close");
+        assertLe(navAfter - navBefore, 1, "and rises by no more than the exercise's one unit");
+        assertEq(navAfter, meta.navL(), "the read inside the call is the read after it");
+        assertEq(meta.aU() - floatBefore, take, "the vault's take is what reached the float");
+        assertEq(take + c.bU + c.sU, eBefore, "the escrow before is the take, the rent and the escrow left, exactly");
+        assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow left standing is the user claim");
+    }
+
+    /// @dev With a live sibling in the registry the same close leaves the sibling's ledgers and mark exactly as
+    /// they were, and `navL()`, which sweeps the whole registry, still moves by no more than one unit
+    function test_terminate_holdsNavAndLeavesALiveSiblingUntouched() public {
+        bytes32 dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        DataTypes.Currency memory sibling = meta.currency(live);
+        uint256 siblingMark = meta.navLP(live);
+        uint256 navOutside = meta.navL();
+        assertGt(sibling.bU + sibling.qU + sibling.hU, 0, "not vacuous: the sibling holds fee books and a hub");
+
+        (uint256 navBefore, uint256 navAfter,) = meta.exposed_terminateReadingNav(dead);
+
+        assertTrue(meta.currency(dead).terminated, "the entry closed");
+        assertEq(navBefore, navOutside, "the read inside the call is the read before it");
+        assertGe(navAfter, navBefore, "navL never falls across the close");
+        assertLe(navAfter - navBefore, 1, "and rises by no more than the exercise's one unit");
+        DataTypes.Currency memory after_ = meta.currency(live);
+        assertEq(abi.encode(after_), abi.encode(sibling), "the live sibling's entry is untouched");
+        assertEq(meta.navLP(live), siblingMark, "and so is its mark");
+    }
+
     /// @dev The partition's shape, term by term (`:848`): the Vault's share collapses through the
     /// hub to the float, and the rent and the user claim are held static. Every bucket named
     /// below is NON-EMPTY on entry -- the fixture charges a real `gamma`, splits it at
@@ -3721,6 +3770,11 @@ contract TerminationTest is ForkFixture {
     function _declareReadingWF(bytes32 id) internal returns (uint256 take, uint256 wF) {
         vm.recordLogs();
         take = _declare(id);
+        wF = _recordedWF(id);
+    }
+
+    /// @dev The `W_F` of id's `Terminated` event among the logs recorded since the last `vm.recordLogs`
+    function _recordedWF(bytes32 id) internal returns (uint256 wF) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].emitter != address(meta) || logs[i].topics[0] != TERMINATED_TOPIC) continue;
