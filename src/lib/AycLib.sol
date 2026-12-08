@@ -761,8 +761,8 @@ library AycLib {
         _requireGas(AYC_RECOVERY_BUDGET);
         IERC20 usdc = _usdc();
         uint256 idleBefore = usdc.balanceOf(address(this));
-        uint256 value = BaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS_MAX}();
-        if (value != 0) BaseAYCAdapter(venue).withdrawExact{gas: AYC_WRITE_GAS_MAX}(value, address(this));
+        uint256 venueValue = BaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS_MAX}();
+        if (venueValue != 0) BaseAYCAdapter(venue).withdrawExact{gas: AYC_WRITE_GAS_MAX}(venueValue, address(this));
         if (BaseAYCAdapter(venue).principal{gas: AYC_READ_GAS_MAX}() == 0) {
             BaseAYCAdapter(venue).sweep{gas: AYC_WRITE_GAS_MAX}(address(this));
         }
