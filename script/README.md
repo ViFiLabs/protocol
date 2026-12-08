@@ -711,22 +711,44 @@ deployed from this build. Do these in order:
    `ReclaimProofUtils__MalformedDate`), so a refused proof is logged by name. The feeder's
    `PrintAccepted` ABI has four fields and a gate from this build emits five, and its `REJECT_REASONS`
    list stops at `MOVE_BUDGET`; align both in the same edit (not run against such a gate).
-3. Rebind Sepolia NGN from the checkout the Sepolia gate was deployed from, not from this build. This
-   build changes the `bindProofRequest` selector (`0xcd50a65b` to `0x623c95a7`, because the request
-   struct gained the format and the age), the Sepolia gate has only the old one, and the Sepolia
-   governance has no permission for the new one, so `make propose-rebind-proof-request` from this build
-   reverts there. The Sepolia gate was created by `DeployVifi.s.sol` at `f9d22d1`; tag `v0.2.0` has the
-   same gate ABI, the rebind script and its make target, and its governance differs only by an added
-   `bindVault`. Check out `v0.2.0` in a clean worktree, replace the `request_parameters` line in its
-   `config/ngn.config.toml` with the line from this build's file, and confirm `cast keccak` of the
-   line's text is `0x27ad8771a6f94f303593c23bf41780f8952fb07f8ce110d8b8d73a118125a24f`, the hash the
-   feeder prints. Then run `make propose-rebind-proof-request ORACLE_GATE=<OracleGate>
-   GOVERNANCE=<VifiGovernance> CURRENCY=ngn CHAIN_ID=84532` there. That script checks only that the
-   request captures `rate`, so it takes the new line. Do not paste `max_source_age` or `date_format`
-   into that checkout: the old struct has no such fields. Until the rebind lands the Sepolia NGN feed is
-   stopped, and the feeder cannot do this step.
-4. Check one live proof. On Sepolia, run the feeder once for NGN, confirm the `publishRate` transaction
-   lands, and read `RatePublished`: it has no `observedAt`, because the old gate ignores the date. That
+3. Rebind Sepolia NGN with one Curator Safe transaction that calls the OLD `bindProofRequest`. Do not
+   use `make propose-rebind-proof-request` from this build or from `v0.2.0`. This build changes the
+   selector (`0xcd50a65b` to `0x623c95a7`, because the request struct gained the format and the age),
+   and the Sepolia gate has only the old one. At `v0.2.0` the make target runs `check-oracle-gate`
+   first, which runs `tooling/verify_deployment.py`, and that tool refuses the Sepolia record (`record
+   lacks AycLib, VifiUSDC: deploy the current genesis first`), so the target never reaches its script.
+   The Sepolia gate was created by `DeployVifi.s.sol` at `f9d22d1`. Its address is the `OracleGate`
+   entry of `broadcast/DeployVifi.s.sol/84532/run-latest.json` (also `deployments/84532.md`):
+   `0xd0354b1bB6914235bc7aCF19BB5355D667146fBc`. The old signature is the one in `v0.2.0`'s
+   `IOracleGate` and `DataTypes`: `bindProofRequest(bytes32,(address,string,bytes32))`, with the struct
+   `(verifier, trustedUrlPrefix, parametersHash)`. Build the call data with the verifier and prefix the
+   gate binds now (read them first) and the new hash:
+
+   ```
+   GATE=0xd0354b1bB6914235bc7aCF19BB5355D667146fBc
+   NGN=$(cast keccak NGN)
+   ZK=$(cast call $GATE "zk()(address)" --rpc-url https://sepolia.base.org)
+   cast call $ZK "proofRequests(bytes32)(address,string,bytes32)" $NGN --rpc-url https://sepolia.base.org
+   cast keccak "$(grep '^request_parameters' config/ngn.config.toml | sed "s/^request_parameters = '//; s/'\$//")"
+   cast calldata "bindProofRequest(bytes32,(address,string,bytes32))" $NGN "(<verifier>,<prefix>,<hash>)"
+   ```
+
+   Run the `cast keccak` line from this build's checkout: it must print
+   `0x27ad8771a6f94f303593c23bf41780f8952fb07f8ce110d8b8d73a118125a24f`, the hash the feeder prints, and
+   that value is `<hash>`. On 2026-12-07 the gate bound verifier `0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5`
+   (`Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA`), prefix `https://www.cbn.gov.ng/` and hash
+   `0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2` for NGN. Send the Safe
+   transaction from the Curator Safe (`curator` in `config.toml` `[governance.84532]`,
+   `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0`) to the gate, with the call data and no value. The
+   Sepolia governance lets the Curator call selector `0xcd50a65b` with no delay (`canCall` is `(true,
+   0)`, and it is `(false, 0)` for `0x623c95a7`), so the call runs at once. An `eth_call` of the same
+   call data from the Curator Safe returns without a revert [read-only check, 2026-12-07]. Record the
+   Safe transaction hash and the on-chain hash in `deployments/84532.md`. Until the rebind lands the
+   Sepolia NGN feed is stopped, and the feeder cannot do this step.
+4. Check the bound hash, then one live proof. On Sepolia, read the bound request back with
+   `cast call $ZK "proofRequests(bytes32)(address,string,bytes32)" $NGN --rpc-url https://sepolia.base.org`
+   (same `ZK` and `NGN` as step 3): the third value must be `0x27ad8771...a24f`. Then run the feeder once
+   for NGN, confirm the `publishRate` transaction lands, and read `RatePublished`: it has no `observedAt`, because the old gate ignores the date. That
    shows the new request and the print path work, not the date rule. On a gate deployed from this build,
    `RatePublished` carries `observedAt`, the bank's latest date at 00:00 UTC.
 
