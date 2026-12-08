@@ -302,7 +302,7 @@ library Deploy {
     /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled. The
     /// freeze window is seconds. The core refuses a window below `MIN_FREEZE_WINDOW` (`AYC__FreezeWindowBelowFloor`) or above `pause_max`
     /// (`AYC__FreezeWindowOutOfRange`) at listing, by name, so it is not guarded here.
-    /// The maximum age and the freeze window are the venue's own listing row when it has one, see
+    /// The maximum age, the freeze window and the gain rate are the venue's own listing row when it has one, see
     /// `resolveListingValue`. The gas caps are the venue's own row, see `resolveReadGas`.
     function resolveAdmissionParams(string memory toml, uint256 chainId, address venue)
         internal

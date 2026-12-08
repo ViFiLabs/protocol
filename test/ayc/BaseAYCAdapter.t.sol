@@ -31,6 +31,10 @@ contract BaseAYCAdapterTest is Test {
         );
     }
 
+    function gainCeilingBps(address) external pure returns (uint256) {
+        return MAX_GAIN_BPS;
+    }
+
     function _deposit(uint256 amount) internal {
         asset.mint(address(this), amount);
         adapter.deposit(amount);

@@ -30,6 +30,10 @@ contract AYCDepositFrictionTest is Test {
         p.maxGainBps = gainBps;
     }
 
+    function gainCeilingBps(address) external view returns (uint256) {
+        return gainBps;
+    }
+
     function setUp() public {
         usdc = new MockUSDC();
     }

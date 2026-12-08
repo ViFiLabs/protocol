@@ -283,6 +283,20 @@ contract AycTest is AycFixture {
         );
     }
 
+    /// @dev The narrow getter returns the listed gain ceiling and zero for a venue that is not listed
+    function test_gainCeilingBps_returnsTheListedCeilingAndZeroForAnUnlistedVenue() public {
+        assertEq(meta.gainCeilingBps(address(adapter)), MAX_GAIN_BPS, "the listed ceiling");
+        assertEq(meta.gainCeilingBps(address(adapter)), meta.admissionParams(address(adapter)).maxGainBps, "the row's");
+        assertEq(meta.gainCeilingBps(makeAddr("unlistedVenue")), 0, "zero when not listed");
+        // A ceiling that differs from the gain rate and from the fixture's, so the getter cannot read another field
+        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        meta.listAdapter(
+            address(second),
+            DataTypes.AdmissionParams(0, 1_234, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        assertEq(meta.gainCeilingBps(address(second)), 1_234, "the second venue's ceiling");
+    }
+
     /// @dev A new listing keeps the first venue reachable and preserves listing order.
     function test_listAdapter_acceptsASecondVenue() public {
         SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);

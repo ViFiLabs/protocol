@@ -98,6 +98,10 @@ contract AycLibHarness {
         return registry.params[venue];
     }
 
+    function gainCeilingBps(address venue) external view returns (uint256) {
+        return registry.params[venue].maxGainBps;
+    }
+
     function adapters(uint256 index) external view returns (address) {
         return registry.venues[index];
     }

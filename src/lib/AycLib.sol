@@ -76,8 +76,9 @@ uint256 constant AYC_VENUE_OVERHEAD_GAS = 40_000;
 uint256 constant AYC_RAISE_ROOM_FACTOR = 2;
 // The venue index that counts every cap as it is listed.
 uint256 constant AYC_NONE_DOUBLED = type(uint256).max;
-// The most capped reads one venue costs a mark: its valuation, its price time, and a principal read in each of
-// the two places that need one.
+// The most capped reads one venue costs a mark on any one path: its valuation, its price time, and at most two
+// principal reads. A principal read serves the venue's valuation state, a loss and a gain's allowance, and a venue
+// that is booked as a loss never reads the allowance.
 uint256 constant AYC_MARK_READS = 4;
 // The passes over every venue that the write-down of a raise makes: one to total the losses and one to assign them.
 uint256 constant AYC_RAISE_PASSES = 2;
@@ -392,11 +393,12 @@ library AycLib {
         // floor must stay idle. Open: whether the reserved dollars may sit in a venue.
         uint256 idle = usdc.balanceOf(address(this));
         require(idle >= amount && idle - amount >= floor, Errors.AYC__BufferFloorBreached(idle, amount, floor));
+        // A deposit into a venue whose watermark is zero starts its gain clock: nothing accrued while the venue
+        // held no capital.
+        if (marked[venue] == 0) aycStore().markedAt[venue] = block.timestamp;
         usdc.forceApprove(venue, amount);
         adapter.deposit(amount);
         uint256 afterValue = adapter.valuationInUSDC{gas: registry.params[venue].readGas}();
-        // A position's first deposit starts its gain clock: nothing accrued while the venue held no capital.
-        if (marked[venue] == 0) aycStore().markedAt[venue] = block.timestamp;
         if (afterValue >= beforeValue) {
             uint256 realized = Math.min(afterValue - beforeValue, amount);
             marked[venue] += realized;

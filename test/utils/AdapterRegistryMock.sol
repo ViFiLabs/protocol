@@ -19,6 +19,10 @@ contract AdapterRegistryMock {
         configured[venue] = true;
     }
 
+    function gainCeilingBps(address venue) external view returns (uint256) {
+        return configured[venue] ? gains[venue] : i_defaultGainBps;
+    }
+
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory) {
         return DataTypes.AdmissionParams(
             type(uint256).max,

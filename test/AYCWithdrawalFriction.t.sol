@@ -38,6 +38,10 @@ contract AYCWithdrawalFrictionTest is Test {
         p.maxGainBps = 10_000;
     }
 
+    function gainCeilingBps(address) external pure returns (uint256) {
+        return 10_000;
+    }
+
     function test_coarseSharePartPullRefusesExcessConsumption() public {
         usdc.mint(donor, 1_000e6 + 1);
         vm.startPrank(donor);
@@ -348,6 +352,10 @@ contract AYCWithdrawalRoundingTest is Test {
 
     function admissionParams(address) external view returns (DataTypes.AdmissionParams memory p) {
         p.maxGainBps = gainBps;
+    }
+
+    function gainCeilingBps(address) external view returns (uint256) {
+        return gainBps;
     }
 
     function setUp() public {
