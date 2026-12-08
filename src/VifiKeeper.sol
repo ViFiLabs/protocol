@@ -5,12 +5,14 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IssAMMEscrow} from "src/interfaces/IssAMMEscrow.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -64,7 +66,8 @@ contract VifiKeeper is IUnlockCallback {
         RemoveLiquidity,
         ClaimBook,
         SweepssAMM,
-        WriteDown
+        WriteDown,
+        ClaimEscrow
     }
 
     /// @notice The Issuer's signed consent to fund one currency's genesis: a Permit2 batch witness transfer of
@@ -272,9 +275,10 @@ contract VifiKeeper is IUnlockCallback {
     /// @notice Pays the caller their pro-rata share of both ssAMM reserves for their pending shares, once the
     /// cooldown has run. The hook pays the caller directly. Permissionless.
     /// @dev Reverts while the protocol or id is paused. A request made before the pause keeps its unlock time:
-    /// the pause does not move it, and the caller is paid once the pause has ended and the cooldown has run.
-    /// @return ftOut The FT paid, WAD.
-    /// @return fiatOut The rwaFiat paid.
+    /// the pause does not move it, and the caller is paid once the pause has ended and the cooldown has run. A leg
+    /// whose token refuses the transfer is held for the caller, and claimEscrow pays it later.
+    /// @return ftOut The FT paid now, WAD; zero if it was held back.
+    /// @return fiatOut The rwaFiat paid now; zero if it was held back.
     function removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)
         external
         whenNotPaused(id)
@@ -287,11 +291,24 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Pays the caller their pro-rata share of a terminated currency's ssAMM reserves, for all their
     /// shares, active and pending, with no cooldown. Permissionless.
-    /// @dev Reverts while the protocol or id is paused. The pause itself does not change the claim.
-    /// @return ftOut The FT paid, WAD.
-    /// @return fiatOut The rwaFiat paid.
+    /// @dev Reverts while the protocol or id is paused. The pause itself does not change the claim. A leg whose
+    /// token refuses the transfer is held for the caller, and claimEscrow pays it later.
+    /// @return ftOut The FT paid now, WAD; zero if it was held back.
+    /// @return fiatOut The rwaFiat paid now; zero if it was held back.
     function claimBook(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
+    }
+
+    /// @notice Pays the caller the leg an exit could not pay, because its token refused the transfer: a frozen
+    /// or blocklisted rwaFiat, for instance. The exit settled the caller's shares and paid the other leg; this
+    /// pays the leg it held back. Permissionless.
+    /// @dev Reverts while the protocol or id is paused, and reverts ssAMM__NothingEscrowed when nothing is held for
+    /// the caller. A transfer the token still refuses reverts this call and leaves the escrow as it was, so the
+    /// caller can try again once the token allows it. The hook forwards all the gas it is given to the token.
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function claimEscrow(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
+        (ftOut, fiatOut) = abi.decode(_run(Op.ClaimEscrow, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
     /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the core's parked
@@ -358,6 +375,11 @@ contract VifiKeeper is IUnlockCallback {
             metaVifi.writeDown(venue, w, evidence);
             return "";
         }
+        if (op == Op.ClaimEscrow) {
+            (bytes32 id, address owner) = abi.decode(args, (bytes32, address));
+            (uint256 ftOut, uint256 fiatOut) = _claimEscrow(id, owner);
+            return abi.encode(ftOut, fiatOut);
+        }
         if (op == Op.DeclareTermination) return abi.encode(metaVifi.declareTermination(abi.decode(args, (bytes32))));
         (DataTypes.ThetaOutcome outcome, uint256 vaultTake) = metaVifi.enforceTermination(abi.decode(args, (bytes32)));
         return abi.encode(outcome, vaultTake);
@@ -381,6 +403,14 @@ contract VifiKeeper is IUnlockCallback {
         metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1);
         uint256 navAfter = metaVifi.navL();
         if (navAfter + GENESIS_NAV_TOLERANCE < navBefore) revert GenesisDilutesVault(navBefore, navAfter);
+    }
+
+    /// @dev Asks id's hook to pay owner the legs an exit held back, and names them by token. The hook pays the
+    /// owner directly and admits only this contract.
+    function _claimEscrow(bytes32 id, address owner) internal returns (uint256 ftOut, uint256 fiatOut) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        (uint256 out0, uint256 out1) = IssAMMEscrow(address(c.ssammKey.hooks)).claimEscrow(owner);
+        (ftOut, fiatOut) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (out0, out1) : (out1, out0);
     }
 
     /// @dev Pulls the Issuer's USDC stake, then its rwaFiat seed, in one Permit2 batch. USDC goes first so it

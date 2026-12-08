@@ -20,6 +20,7 @@ import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
+import {IssAMMEscrow} from "src/interfaces/IssAMMEscrow.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -55,7 +56,9 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// @dev A swap is refused while the Guardian has paused the protocol or this pool's currency. The hook reads
 /// the two pause deadlines from its core on every swap, so a pause ends on its own at its deadline. The
 /// liquidity doors are gated by VifiKeeper, the contract users call, so the genesis deposit is not paused.
-contract ssAMMHook is BaseCustomCurve {
+/// @dev An exit pays each leg on its own. A leg the token refuses is held as an ERC-6909 claim above the
+/// reserves and recorded for its owner in the escrow ledger, so the other leg is still paid; see IssAMMEscrow.
+contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     using CurrencySettler for V4Currency;
     using SafeCast for uint256;
 
@@ -98,6 +101,11 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev USDC 6 dp to WAD; the core's rent accumulator is in WAD dollars per share. Declared here
     /// because the core imports this file, so this file cannot import it back.
     uint256 internal constant USDC_TO_WAD = 1e12;
+
+    /// @dev The most gas one exit forwards to a token's transfer. A plain ERC-20, even behind a proxy, uses a
+    /// small fraction of it. A token that burns gas or returns a huge revert reason then costs the exit at
+    /// most this much, and its leg is held for a claim, which forwards all the gas it has.
+    uint256 internal constant PAYOUT_ATTEMPT_GAS = 500_000;
 
     /// @dev The core whose bound factory may initialize this hook's pool. Fixed at deployment, so the mined
     /// address commits to it.
@@ -156,6 +164,15 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Pending shares in total. Share pricing and payouts divide by totalShares + totalPending,
     /// since pending shares still own reserves
     uint256 public totalPending;
+
+    /// @dev Each owner's escrowed legs, in token units, in key order. The pool holds them as ERC-6909 claims
+    /// above the reserves, so no swap, share price or other owner's payout reads them.
+    mapping(address => uint256) internal escrow0Of;
+    mapping(address => uint256) internal escrow1Of;
+
+    /// @dev The escrow ledger's totals per leg. A sweep leaves this much of the pool's claims in place.
+    uint128 internal escrowTotal0;
+    uint128 internal escrowTotal1;
 
     /// @dev BaseHook first checks that this address encodes getHookPermissions, so ZeroAmplification can
     /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
@@ -375,7 +392,9 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Pays the owner in userInputSalt their pending shares' slice of both reserves, once the
     /// commitment lock has run. Core only
     /// @dev Pays the whole pending balance and ignores params.liquidity. No rent moves here; it was banked
-    /// at the request. The ledgers move before the payout. Slippage bounds are in key order.
+    /// at the request. The ledgers move before the payout. Slippage bounds are in key order and are checked
+    /// against the owner's slice, paid or held. A leg the token refuses is escrowed for the owner, and the
+    /// returned delta carries only what was paid.
     function removeLiquidity(RemoveLiquidityParams calldata params)
         public
         override
@@ -394,8 +413,10 @@ contract ssAMMHook is BaseCustomCurve {
         (uint256 amount0, uint256 amount1,) = _getAmountOut(burn);
         _burn(burn, BalanceDeltaLibrary.ZERO_DELTA, BalanceDeltaLibrary.ZERO_DELTA, sharesOut);
 
-        delta = _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
         if (amount0 < params.amount0Min || amount1 < params.amount1Min) revert TooMuchSlippage();
+
+        (uint256 paid0, uint256 paid1) = _payOut(amount0, amount1, owner);
+        delta = toBalanceDelta(paid0.toInt128(), paid1.toInt128());
     }
 
     /// @dev Clears the owner's pending shares, paid out in full, and their lock. No rent checkpoint, since
@@ -438,10 +459,11 @@ contract ssAMMHook is BaseCustomCurve {
     /// and on a live one it would skip the commitment lock. Both legs are paid as they stand, with no
     /// conversion or valuation. Rent survives: the checkpoint banks it as pending first, and the
     /// Guarantor collects it later through MetaVifi.claimRent. No deadline or slippage bound, since a
-    /// pro-rata claim names no price. The ledgers move before the payout
+    /// pro-rata claim names no price. The ledgers move before the payout. A leg the token refuses is held
+    /// for the owner in escrow instead of paid, and the claim reports it as zero; see IssAMMEscrow
     /// @param owner The Guarantor, named by VifiKeeper as its own caller
-    /// @return amount0 The currency0 leg paid to the owner, rounded down
-    /// @return amount1 The currency1 leg paid to the owner, rounded down
+    /// @return amount0 The currency0 leg paid to the owner, rounded down; zero if the token refused it
+    /// @return amount1 The currency1 leg paid to the owner, rounded down; zero if the token refused it
     function claimBook(address owner) external returns (uint256 amount0, uint256 amount1) {
         _onlyCore();
         uint256 active = shares[owner];
@@ -461,7 +483,29 @@ contract ssAMMHook is BaseCustomCurve {
         // The debt re-bases onto the empty balance, so zero; what the shares earned is already pending.
         rentDebtOf[owner] = 0;
 
-        _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
+        (amount0, amount1) = _payOut(amount0, amount1, owner);
+    }
+
+    /// @inheritdoc IssAMMEscrow
+    /// @dev Admits only the keeper bound to the core, which names its own caller as owner. The ledger clears
+    /// before either transfer, and a transfer that fails reverts the call, so a failed claim leaves the escrow
+    /// as it was. Both legs are paid by the PoolManager against the claims the pool kept when the exit
+    /// could not pay them.
+    function claimEscrow(address owner) external returns (uint256 amount0, uint256 amount1) {
+        if (msg.sender != IBindings(core).keeper()) revert Errors.ssAMM__NotKeeper();
+        amount0 = escrow0Of[owner];
+        amount1 = escrow1Of[owner];
+        if (amount0 == 0 && amount1 == 0) revert Errors.ssAMM__NothingEscrowed();
+
+        delete escrow0Of[owner];
+        delete escrow1Of[owner];
+        escrowTotal0 -= amount0.toUint128();
+        escrowTotal1 -= amount1.toUint128();
+        emit EscrowClaimed(owner, amount0, amount1);
+
+        PoolKey memory key = poolKey();
+        if (amount0 != 0) _payInFull(key.currency0, amount0, owner);
+        if (amount1 != 0) _payInFull(key.currency1, amount1, owner);
     }
 
     /// @notice Pays out the value no active or pending share owns: claims and tokens held above the reserve
@@ -484,14 +528,14 @@ contract ssAMMHook is BaseCustomCurve {
             totalShares = 0;
         }
         PoolKey memory key = poolKey();
-        amount0 = _sweepLeg(key.currency0, reserve0, to0);
-        amount1 = _sweepLeg(key.currency1, reserve1, to1);
+        amount0 = _sweepLeg(key.currency0, reserve0 + escrowTotal0, to0);
+        amount1 = _sweepLeg(key.currency1, reserve1 + escrowTotal1, to1);
     }
 
-    /// @dev One leg of sweep: burns the ERC-6909 claims above reserve and pays them to the recipient, along
-    /// with any of the token the hook holds directly.
-    function _sweepLeg(V4Currency currency, uint256 reserve, address to) internal returns (uint256 amount) {
-        uint256 claims = poolManager.balanceOf(address(this), currency.toId()) - reserve;
+    /// @dev One leg of sweep: burns the ERC-6909 claims above owned, the reserve plus the escrowed legs, and
+    /// pays them to the recipient, along with any of the token the hook holds directly.
+    function _sweepLeg(V4Currency currency, uint256 owned, address to) internal returns (uint256 amount) {
+        uint256 claims = poolManager.balanceOf(address(this), currency.toId()) - owned;
         if (claims > 0) {
             currency.settle(poolManager, address(this), claims, true);
             currency.take(poolManager, to, claims, false);
@@ -503,57 +547,92 @@ contract ssAMMHook is BaseCustomCurve {
 
     /// @dev BaseCustomCurve settles inside an unlock of its own. This hook never opens one, so the
     /// settlement runs here inline, inside the lock VifiKeeper already holds. Reached only from the base's
-    /// addLiquidity, so the counterparty is msg.sender, the core, which pays both legs.
+    /// addLiquidity, so the payer is msg.sender, the core, which pays both legs.
     function _modifyLiquidity(bytes memory params)
         internal
         override
         returns (BalanceDelta callerDelta, BalanceDelta feesAccrued)
     {
         (int128 amount0, int128 amount1) = abi.decode(params, (int128, int128));
-        callerDelta = _moveLegs(amount0, amount1, msg.sender);
+        callerDelta = _pullLegs(amount0, amount1, msg.sender);
         // A custom curve accrues no v4 range fees, as in BaseCustomCurve.
         feesAccrued = BalanceDeltaLibrary.ZERO_DELTA;
     }
 
-    /// @dev The body of BaseCustomCurve.unlockCallback, with the counterparty named. A negative amount is a
-    /// withdrawal: the hook burns its claim and the PoolManager pays the counterparty. A positive amount is
-    /// a deposit: the counterparty pays the PoolManager and the hook takes the claim. Every settle has its
-    /// take, so the hook's own deltas net to zero inside the caller's lock.
-    /// @return delta The legs as the counterparty sees them: positive received, negative paid
-    function _moveLegs(int128 amount0, int128 amount1, address counterparty) internal returns (BalanceDelta delta) {
+    /// @dev The deposit half of BaseCustomCurve.unlockCallback, with the payer named: the payer pays the
+    /// PoolManager and the hook takes the claim. Every settle has its take, so the hook's own deltas net to
+    /// zero inside the caller's lock. Withdrawals go through _payOut.
+    /// @return delta The legs as the payer sees them: negative paid
+    function _pullLegs(int128 amount0, int128 amount1, address payer) internal returns (BalanceDelta delta) {
         PoolKey memory key = poolKey();
         int128 d0;
         int128 d1;
-        if (amount0 < 0) {
-            // forge-lint: disable-next-line(unsafe-typecast) , amount0 < 0 was just checked, so -amount0 is positive and within int128's magnitude
-            key.currency0.settle(poolManager, address(this), uint256(int256(-amount0)), true);
-            // forge-lint: disable-next-line(unsafe-typecast) , amount0 < 0 was just checked, so -amount0 is positive and within int128's magnitude
-            key.currency0.take(poolManager, counterparty, uint256(int256(-amount0)), false);
-            d0 = -amount0;
-        }
-        if (amount1 < 0) {
-            // forge-lint: disable-next-line(unsafe-typecast) , amount1 < 0 was just checked, so -amount1 is positive and within int128's magnitude
-            key.currency1.settle(poolManager, address(this), uint256(int256(-amount1)), true);
-            // forge-lint: disable-next-line(unsafe-typecast) , amount1 < 0 was just checked, so -amount1 is positive and within int128's magnitude
-            key.currency1.take(poolManager, counterparty, uint256(int256(-amount1)), false);
-            d1 = -amount1;
-        }
         if (amount0 > 0) {
             // forge-lint: disable-next-line(unsafe-typecast) , amount0 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
-            key.currency0.settle(poolManager, counterparty, uint256(int256(amount0)), false);
+            key.currency0.settle(poolManager, payer, uint256(int256(amount0)), false);
             // forge-lint: disable-next-line(unsafe-typecast) , amount0 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
             key.currency0.take(poolManager, address(this), uint256(int256(amount0)), true);
             d0 = -amount0;
         }
         if (amount1 > 0) {
             // forge-lint: disable-next-line(unsafe-typecast) , amount1 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
-            key.currency1.settle(poolManager, counterparty, uint256(int256(amount1)), false);
+            key.currency1.settle(poolManager, payer, uint256(int256(amount1)), false);
             // forge-lint: disable-next-line(unsafe-typecast) , amount1 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
             key.currency1.take(poolManager, address(this), uint256(int256(amount1)), true);
             d1 = -amount1;
         }
-        emit HookModifyLiquidity(PoolId.unwrap(key.toId()), counterparty, d0, d1);
+        emit HookModifyLiquidity(PoolId.unwrap(key.toId()), payer, d0, d1);
         delta = toBalanceDelta(d0, d1);
+    }
+
+    /// @dev Pays an exit's two legs to to, each on its own, and returns what was paid. A leg the token
+    /// refuses is escrowed for to instead of reverting the exit; see _tryPay. The reserves and shares have
+    /// already moved, so a held leg has left the book. Reached only from the core, which is locked, so
+    /// nothing a token calls during its transfer can reach the ledger written afterwards.
+    /// @dev A leg above int128, which v4 cannot pay, reverts here with the shares intact instead of being held
+    /// where no claim could pay it.
+    /// @return paid0 The currency0 leg paid, zero if the token refused it
+    /// @return paid1 The currency1 leg paid, zero if the token refused it
+    function _payOut(uint256 amount0, uint256 amount1, address to) internal returns (uint256 paid0, uint256 paid1) {
+        amount0.toInt128();
+        amount1.toInt128();
+        PoolKey memory key = poolKey();
+        if (amount0 != 0 && _tryPay(key.currency0, amount0, to)) paid0 = amount0;
+        if (amount1 != 0 && _tryPay(key.currency1, amount1, to)) paid1 = amount1;
+
+        uint256 held0 = amount0 - paid0;
+        uint256 held1 = amount1 - paid1;
+        if (held0 != 0 || held1 != 0) {
+            escrow0Of[to] += held0;
+            escrow1Of[to] += held1;
+            escrowTotal0 = (escrowTotal0 + held0).toUint128();
+            escrowTotal1 = (escrowTotal1 + held1).toUint128();
+            emit LegEscrowed(to, held0, held1);
+        }
+        // A withdrawal reads positive received, where _pullLegs reports a deposit negative.
+        emit HookModifyLiquidity(PoolId.unwrap(key.toId()), to, paid0.toInt128(), paid1.toInt128());
+    }
+
+    /// @dev One bounded attempt to pay amount of currency to to out of the PoolManager. The take comes first,
+    /// so a failure leaves the hook's claim unburned: the PoolManager undoes the call's own delta, and the
+    /// claim stays above the reserves, where the escrow ledger accounts for it. On success the claim is burned
+    /// against the take, which nets the hook's delta to zero. The failure is caught without reading its
+    /// reason, so a token's revert data is never copied here, and the gas forwarded is capped, so a token that
+    /// burns gas or returns a huge reason costs the exit a fixed amount.
+    function _tryPay(V4Currency currency, uint256 amount, address to) private returns (bool paid) {
+        try poolManager.take{gas: PAYOUT_ATTEMPT_GAS}(currency, to, amount) {
+            currency.settle(poolManager, address(this), amount, true);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /// @dev Pays amount of currency to to, burning the hook's claim for it. A refused transfer reverts, with
+    /// the token's own error wrapped by the PoolManager.
+    function _payInFull(V4Currency currency, uint256 amount, address to) private {
+        currency.take(poolManager, to, amount, false);
+        currency.settle(poolManager, address(this), amount, true);
     }
 
     /// @notice Always reverts NoUnlock: this hook never opens a lock
@@ -750,6 +829,16 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Returns both reserves in token units, in the key's currency order
     function reserves() external view returns (uint256 r0, uint256 r1) {
         return (reserve0, reserve1);
+    }
+
+    /// @inheritdoc IssAMMEscrow
+    function escrowOf(address owner) external view returns (uint256 amount0, uint256 amount1) {
+        return (escrow0Of[owner], escrow1Of[owner]);
+    }
+
+    /// @inheritdoc IssAMMEscrow
+    function escrowTotals() external view returns (uint256 amount0, uint256 amount1) {
+        return (escrowTotal0, escrowTotal1);
     }
 
     /// @notice Returns 10 ** (18 - decimals) for a token, read live from its decimals(). Reverts
