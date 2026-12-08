@@ -24,6 +24,10 @@ LIBRARIES = (
 )
 # The two builds an AYC venue adapter may be: the ERC-4626 adapter and the sUSDS adapter.
 ADAPTER_BUILDS = ("ERC4626Adapter", "SusdsAdapter")
+# Where the pinned third-party addresses live, and the adapter getters that must answer with them. The
+# sUSDS adapter holds its PSM3 and sUSDS as immutables, which the code comparison masks, so each is read back.
+ADDRESSES_SOURCE = "script/helpers/Addresses.sol"
+ADAPTER_PINS = {"SusdsAdapter": (("psm", "PSM3"), ("susds", "SUSDS"))}
 CONTRACTS = ("VifiGovernance", "MetaVifi", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
 # Role name on VifiGovernance -> key in [governance.<chainId>].
 ROLES = {
@@ -313,9 +317,18 @@ def read_table(text, header):
     return values
 
 
-def check_pointer(errors, label, actual, expected):
+def check_pointer(errors, label, actual, expected, source="the record says"):
     if address(actual) != address(expected):
-        errors.append(f"{label} is {actual}, the record says {expected}")
+        errors.append(f"{label} is {actual}, {source} {expected}")
+
+
+def pinned_address(root, name):
+    """The address constant `name` in this checkout's script/helpers/Addresses.sol."""
+    text = (Path(root) / ADDRESSES_SOURCE).read_text(encoding="utf-8")
+    hits = re.findall(rf"address\s+internal\s+constant\s+{name}\s*=\s*(0x[0-9a-fA-F]{{40}})\s*;", text)
+    if len(hits) != 1:
+        raise ValueError(f"{ADDRESSES_SOURCE} must pin exactly one address constant {name}")
+    return hits[0]
 
 
 def storage_address(cast, root, core, label):
@@ -426,14 +439,17 @@ def check_adapter(cast, root, adapter, names, errors):
 
     The code is the build's, so the immutables it reports are honest. Whether its vault is approved is
     the propose script's check, which knows the chain's default vault. An adapter is one of the two venue
-    builds: the ERC-4626 adapter or the sUSDS adapter.
+    builds: the ERC-4626 adapter or the sUSDS adapter. The sUSDS adapter's PSM3 and sUSDS are immutables, so they
+    are read back and compared with the constants pinned in script/helpers/Addresses.sol.
     """
     where = address(adapter)
     reasons = []
+    build = None
     for name in ADAPTER_BUILDS:
         attempt = []
         check_code(cast, root, name, where, {}, attempt)
         if not attempt:
+            build = name
             break
         reasons += attempt
     else:
@@ -441,6 +457,9 @@ def check_adapter(cast, root, adapter, names, errors):
     check_pointer(errors, "adapter.metaVifi()", cast.call(where, "metaVifi()(address)")[0], names["MetaVifi"])
     # Immutables are masked in the code comparison, so each one is read back and compared here.
     check_pointer(errors, "adapter.usdc()", cast.call(where, "usdc()(address)")[0], cast.call(names["MetaVifi"], "usdc()(address)")[0])
+    for getter, constant in ADAPTER_PINS.get(build, ()):
+        check_pointer(errors, f"adapter.{getter}()", cast.call(where, f"{getter}()(address)")[0],
+                      pinned_address(root, constant), f"the pinned {constant} in {ADDRESSES_SOURCE} is")
 
 
 def section(errors, label, function, *args):
