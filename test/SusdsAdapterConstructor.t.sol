@@ -32,6 +32,8 @@ contract SusdsAdapterConstructorTest is Test {
 
         assertEq(address(adapter.usdc()), usdc, "usdc");
         assertEq(adapter.maxPremiumBps(), MAX_PREMIUM_BPS, "premium bound");
+        assertEq(adapter.susds(), susds, "sUSDS getter");
+        assertEq(adapter.psm(), psm, "PSM3 getter");
         assertEq(IERC20(usdc).allowance(address(adapter), psm), type(uint256).max, "usdc approval to the PSM");
         assertEq(IERC20(susds).allowance(address(adapter), psm), type(uint256).max, "sUSDS approval to the PSM");
     }

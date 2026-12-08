@@ -86,6 +86,16 @@ contract SusdsAdapter is BaseAYCAdapter {
         return i_maxPremiumBps;
     }
 
+    /// @dev The sUSDS token this adapter holds, so a deployment check can compare it with the pinned address
+    function susds() external view returns (address) {
+        return address(i_susds);
+    }
+
+    /// @dev The PSM3 this adapter trades through, so a deployment check can compare it with the pinned address
+    function psm() external view returns (address) {
+        return address(i_psm);
+    }
+
     /// @dev The minimum out is par less the premium bound, never a live preview, which reads the same rate as the
     /// swap and so cannot bind. It refuses a rate provider that prices sUSDS far above its value
     function _deploy(uint256 usdcAmount) internal override {

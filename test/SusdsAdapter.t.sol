@@ -139,6 +139,12 @@ contract SusdsAdapterTest is ForkFixture {
         new SusdsAdapter(metaVifi, Addresses.SUSDS, Addresses.USDC, Addresses.PSM3, MAX_PREMIUM_BPS);
     }
 
+    /// @dev The deployment check reads these two and compares them with the pinned constants
+    function test_getters_returnThePinnedAddresses() public view {
+        assertEq(adapter.susds(), Addresses.SUSDS, "sUSDS");
+        assertEq(adapter.psm(), Addresses.PSM3, "PSM3");
+    }
+
     /// @dev THE VALUATION IS BALANCE-FED, AND THIS IS WHAT BOUNDS IT. Every ledger in
     /// `MetaVifi` is a written number precisely so a donation cannot inflate what the vault
     /// reports; this contract is the one place that discipline cannot hold, because the only
