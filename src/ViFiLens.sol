@@ -193,7 +193,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @dev The first check a door fails, in the order OtcLib runs them
     function _door(DataTypes.OtcDeskView memory d, uint256 gamma, bool forward, bool rateClosed)
         private
-        view
+        pure
         returns (DataTypes.OtcDoor)
     {
         uint256 price = forward ? d.pFwd : d.pRev;

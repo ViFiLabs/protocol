@@ -83,7 +83,7 @@ phases:
       # Regression tripwire for the Denaria class (unchecked signed-to-unsigned
       # casts): forge's own lint rule, scoped to this one rule, in lockstep
       # with pr.yml.
-      - forge lint --only-lint=unsafe-typecast src
+      - forge lint --only-lint=unsafe-typecast --deny warnings src
       # This build's shard of the suite; see pr.yml.
       - forge test --isolate -vvv --match-path "$(python3 tooling/ci/shard_tests.py)"
 

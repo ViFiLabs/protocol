@@ -99,7 +99,9 @@ phases:
       # A new unguarded `uint256(int256(...))` fails here; an intentionally
       # safe one carries a `forge-lint: disable-next-line(unsafe-typecast)`
       # comment with a reason, same convention as the existing disables.
-      - forge lint --only-lint=unsafe-typecast src
+      # `--deny warnings` is what makes a finding fail the step: without it
+      # forge lint exits 0 whatever it reports.
+      - forge lint --only-lint=unsafe-typecast --deny warnings src
       # --isolate runs each top-level call as its own transaction: required
       # for the gas accounting behind the snapshots to be accurate. The match
       # path is this build's shard (tooling/ci/shard_tests.py); forge compiles
