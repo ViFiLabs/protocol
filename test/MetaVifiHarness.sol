@@ -70,9 +70,27 @@ contract MetaVifiHarness is MetaVifi {
         poolManager.unlock(abi.encode(uint8(1), id, usdcFromHub));
     }
 
+    /// @notice Closes id through the effect declareTermination and enforceTermination share, and returns navL read
+    /// immediately before and after it inside the same call, with the vault's take. Skips the doors' own guards,
+    /// the Curator co-sign and the breach clock, so a test reaches the close at once
+    /// @dev The lock is opened here, as VifiKeeper opens it for the doors. The close itself is the production
+    /// code, run unchanged; only its caller differs
+    function exposed_terminateReadingNav(bytes32 id)
+        external
+        returns (uint256 navBefore, uint256 navAfter, uint256 vaultTake)
+    {
+        return abi.decode(poolManager.unlock(abi.encode(uint8(2), id, uint256(0))), (uint256, uint256, uint256));
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotInLock();
         (uint8 operation, bytes32 id, uint256 amount) = abi.decode(data, (uint8, bytes32, uint256));
+        if (operation == 2) {
+            if (currencies[id].terminated) revert CurrencyTerminated(id);
+            uint256 navBefore = navL();
+            uint256 vaultTake = _runTermination(id);
+            return abi.encode(navBefore, navL(), vaultTake);
+        }
         if (operation == 1) {
             DataTypes.Currency storage c = _currency(id);
             c.hU -= amount;
