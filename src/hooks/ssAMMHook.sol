@@ -487,25 +487,33 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     }
 
     /// @inheritdoc IssAMMEscrow
-    /// @dev Admits only the keeper bound to the core, which names its own caller as owner. The ledger clears
-    /// before either transfer, and a transfer that fails reverts the call, so a failed claim leaves the escrow
-    /// as it was. Both legs are paid by the PoolManager against the claims the pool kept when the exit
-    /// could not pay them.
+    /// @dev Keeper only, which names its own caller as owner. The ledger clears before the transfers and takes
+    /// back only the legs the token refused.
     function claimEscrow(address owner) external returns (uint256 amount0, uint256 amount1) {
         if (msg.sender != IBindings(core).keeper()) revert Errors.ssAMM__NotKeeper();
-        amount0 = escrow0Of[owner];
-        amount1 = escrow1Of[owner];
-        if (amount0 == 0 && amount1 == 0) revert Errors.ssAMM__NothingEscrowed();
+        uint256 held0 = escrow0Of[owner];
+        uint256 held1 = escrow1Of[owner];
+        if (held0 == 0 && held1 == 0) revert Errors.ssAMM__NothingEscrowed();
 
         delete escrow0Of[owner];
         delete escrow1Of[owner];
-        escrowTotal0 -= amount0.toUint128();
-        escrowTotal1 -= amount1.toUint128();
-        emit EscrowClaimed(owner, amount0, amount1);
+        escrowTotal0 -= held0.toUint128();
+        escrowTotal1 -= held1.toUint128();
 
         PoolKey memory key = poolKey();
-        if (amount0 != 0) _payInFull(key.currency0, amount0, owner);
-        if (amount1 != 0) _payInFull(key.currency1, amount1, owner);
+        if (held0 != 0 && _tryPay(key.currency0, held0, owner, gasleft())) amount0 = held0;
+        if (held1 != 0 && _tryPay(key.currency1, held1, owner, gasleft())) amount1 = held1;
+        if (amount0 == 0 && amount1 == 0) revert Errors.ssAMM__EscrowRefused();
+
+        uint256 left0 = held0 - amount0;
+        uint256 left1 = held1 - amount1;
+        if (left0 != 0 || left1 != 0) {
+            escrow0Of[owner] = left0;
+            escrow1Of[owner] = left1;
+            escrowTotal0 += left0.toUint128();
+            escrowTotal1 += left1.toUint128();
+        }
+        emit EscrowClaimed(owner, amount0, amount1);
     }
 
     /// @notice Pays out the value no active or pending share owns: claims and tokens held above the reserve
@@ -585,20 +593,16 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         delta = toBalanceDelta(d0, d1);
     }
 
-    /// @dev Pays an exit's two legs to to, each on its own, and returns what was paid. A leg the token
-    /// refuses is escrowed for to instead of reverting the exit; see _tryPay. The reserves and shares have
-    /// already moved, so a held leg has left the book. Reached only from the core, which is locked, so
-    /// nothing a token calls during its transfer can reach the ledger written afterwards.
-    /// @dev A leg above int128, which v4 cannot pay, reverts here with the shares intact instead of being held
-    /// where no claim could pay it.
+    /// @dev Pays an exit's two legs to to, each on its own, and escrows a leg the token refuses instead of
+    /// reverting the exit. A leg above int128 reverts, since no claim could pay it.
     /// @return paid0 The currency0 leg paid, zero if the token refused it
     /// @return paid1 The currency1 leg paid, zero if the token refused it
     function _payOut(uint256 amount0, uint256 amount1, address to) internal returns (uint256 paid0, uint256 paid1) {
         amount0.toInt128();
         amount1.toInt128();
         PoolKey memory key = poolKey();
-        if (amount0 != 0 && _tryPay(key.currency0, amount0, to)) paid0 = amount0;
-        if (amount1 != 0 && _tryPay(key.currency1, amount1, to)) paid1 = amount1;
+        if (amount0 != 0 && _tryPay(key.currency0, amount0, to, PAYOUT_ATTEMPT_GAS)) paid0 = amount0;
+        if (amount1 != 0 && _tryPay(key.currency1, amount1, to, PAYOUT_ATTEMPT_GAS)) paid1 = amount1;
 
         uint256 held0 = amount0 - paid0;
         uint256 held1 = amount1 - paid1;
@@ -613,26 +617,16 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         emit HookModifyLiquidity(PoolId.unwrap(key.toId()), to, paid0.toInt128(), paid1.toInt128());
     }
 
-    /// @dev One bounded attempt to pay amount of currency to to out of the PoolManager. The take comes first,
-    /// so a failure leaves the hook's claim unburned: the PoolManager undoes the call's own delta, and the
-    /// claim stays above the reserves, where the escrow ledger accounts for it. On success the claim is burned
-    /// against the take, which nets the hook's delta to zero. The failure is caught without reading its
-    /// reason, so a token's revert data is never copied here, and the gas forwarded is capped, so a token that
-    /// burns gas or returns a huge reason costs the exit a fixed amount.
-    function _tryPay(V4Currency currency, uint256 amount, address to) private returns (bool paid) {
-        try poolManager.take{gas: PAYOUT_ATTEMPT_GAS}(currency, to, amount) {
+    /// @dev One attempt to pay amount of currency to to out of the PoolManager, forwarding at most gasLimit. The
+    /// take comes first, so a failure leaves the hook's claim unburned. The failure is caught without reading
+    /// its reason, so a token's revert data is never copied here.
+    function _tryPay(V4Currency currency, uint256 amount, address to, uint256 gasLimit) private returns (bool paid) {
+        try poolManager.take{gas: gasLimit}(currency, to, amount) {
             currency.settle(poolManager, address(this), amount, true);
             return true;
         } catch {
             return false;
         }
-    }
-
-    /// @dev Pays amount of currency to to, burning the hook's claim for it. A refused transfer reverts, with
-    /// the token's own error wrapped by the PoolManager.
-    function _payInFull(V4Currency currency, uint256 amount, address to) private {
-        currency.take(poolManager, to, amount, false);
-        currency.settle(poolManager, address(this), amount, true);
     }
 
     /// @notice Always reverts NoUnlock: this hook never opens a lock

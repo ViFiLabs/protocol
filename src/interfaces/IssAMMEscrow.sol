@@ -13,20 +13,20 @@ interface IssAMMEscrow {
     /// @param amount1 The currency1 leg held back, in the token's own decimals
     event LegEscrowed(address indexed owner, uint256 amount0, uint256 amount1);
 
-    /// @notice Emitted when an owner's escrowed legs are paid out
+    /// @notice Emitted when an owner's escrowed legs are paid out, whole or in part
     /// @param owner The Guarantor paid
     /// @param amount0 The currency0 leg paid, in the token's own decimals
     /// @param amount1 The currency1 leg paid, in the token's own decimals
     event EscrowClaimed(address indexed owner, uint256 amount0, uint256 amount1);
 
-    /// @notice Pays owner every leg held for them, in full
-    /// @dev VifiKeeper only, inside a lock that is already open. Reverts with the token's error when a transfer
-    /// is still refused, which leaves the escrow as it was, so a claim can be retried any number of times. It
-    /// reverts ssAMM__NothingEscrowed when nothing is held. Unlike an exit, it forwards all the gas it has to
-    /// the token, so a caller must give it enough
+    /// @notice Pays owner each held leg that its token now accepts
+    /// @dev VifiKeeper only, inside a lock that is already open. A leg the token still refuses stays held for a
+    /// later claim. Reverts ssAMM__EscrowRefused, with nothing changed, when no leg could be paid, and
+    /// ssAMM__NothingEscrowed when nothing is held. Unlike an exit, it forwards all the gas it has to the
+    /// token, so a caller must give it enough
     /// @param owner The Guarantor, named by VifiKeeper as its own caller
-    /// @return amount0 The currency0 leg paid, in the token's own decimals
-    /// @return amount1 The currency1 leg paid, in the token's own decimals
+    /// @return amount0 The currency0 leg paid, in the token's own decimals; zero if held or not owed
+    /// @return amount1 The currency1 leg paid, in the token's own decimals; zero if held or not owed
     function claimEscrow(address owner) external returns (uint256 amount0, uint256 amount1);
 
     /// @notice Returns what is held for owner, in the key's currency order

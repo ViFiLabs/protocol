@@ -102,6 +102,7 @@ library Errors {
     error ssAMM__ZeroCore();
     error ssAMM__NotKeeper();
     error ssAMM__NothingEscrowed();
+    error ssAMM__EscrowRefused();
 
     error vpAMM__ProtocolFeeSet(uint24 protocolFee);
 

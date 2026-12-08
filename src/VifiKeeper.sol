@@ -299,14 +299,14 @@ contract VifiKeeper is IUnlockCallback {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
-    /// @notice Pays the caller the leg an exit could not pay, because its token refused the transfer: a frozen
-    /// or blocklisted rwaFiat, for instance. The exit settled the caller's shares and paid the other leg; this
-    /// pays the leg it held back. Permissionless.
-    /// @dev Reverts while the protocol or id is paused, and reverts ssAMM__NothingEscrowed when nothing is held for
-    /// the caller. A transfer the token still refuses reverts this call and leaves the escrow as it was, so the
-    /// caller can try again once the token allows it. The hook forwards all the gas it is given to the token.
-    /// @return ftOut The FT paid, WAD.
-    /// @return fiatOut The rwaFiat paid.
+    /// @notice Pays the caller each leg an exit could not pay because its token refused the transfer: a frozen
+    /// or blocklisted rwaFiat, for instance. A leg the token still refuses stays held for a later claim.
+    /// Permissionless.
+    /// @dev Reverts while the protocol or id is paused, with ssAMM__NothingEscrowed when nothing is held for the
+    /// caller, and with ssAMM__EscrowRefused, changing nothing, when no leg could be paid. The hook forwards all
+    /// the gas it is given to the token.
+    /// @return ftOut The FT paid, WAD; zero if held or not owed.
+    /// @return fiatOut The rwaFiat paid; zero if held or not owed.
     function claimEscrow(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimEscrow, abi.encode(id, msg.sender)), (uint256, uint256));
     }
