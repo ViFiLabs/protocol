@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
+import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
@@ -116,6 +117,36 @@ library TerminationLib {
         return _theta(CoreLib.currency(currencies, id), genesisDOf[id]);
     }
 
+    /// @dev The body of MetaVifi.terminationPending: true while any live currency is cosigned, reads below its
+    /// theta floor, or has breached for at least half a grace window. The core passes its registry and clocks by
+    /// reference plus the constants it cannot read across a delegatecall, so only a wrapper stays on the core
+    function terminationPending(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(bytes32 => uint256) storage cosignedAtOf,
+        mapping(bytes32 => uint256) storage thetaMinOf,
+        mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
+        mapping(bytes32 => uint256) storage pausedUntilOf,
+        mapping(bytes32 => uint256) storage genesisDOf,
+        uint256 globalPausedUntil,
+        uint256 graceWindow,
+        uint256 cosignLapse,
+        uint256 pendingGraceDivisor
+    ) external view returns (bool pending) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 id = currencyIds[i];
+            if (currencies[id].terminated) continue;
+            uint256 cosignedAt = cosignedAtOf[id];
+            if (cosignedAt != 0 && block.timestamp - cosignedAt < cosignLapse) return true;
+            if (_theta(CoreLib.currency(currencies, id), genesisDOf[id]) < thetaMinOf[id]) return true;
+            if (
+                ThetaClockLib.breachTime(clocks[id], block.timestamp, pausedUntilOf[id], globalPausedUntil)
+                        * pendingGraceDivisor >= graceWindow
+            ) return true;
+        }
+    }
+
     /// @dev Records id's genesis D from the pool as it stands, once: the call returns at once when a genesis D
     /// is already recorded. MetaVifi calls it after the Issuer's seed deposit, the first deposit a pool takes
     /// and the one that opens it, so the pool then holds only the seed and its D is the genesis D
@@ -152,23 +183,30 @@ library TerminationLib {
         return DataTypes.ThetaOutcome.Closed;
     }
 
-    /// @notice Stores a new pause deadline and updates the breach clocks that the change touches.
-    /// @dev A breach clock counts the time a currency stays below its theta floor, minus the paused
-    /// time. When a pause changes, each clock first adds the paused time it has earned so far. Then
-    /// it counts again from now, under the new deadline.
-    /// @dev A currency pause (`ccy` not zero) updates the clock of that currency. The global pause
-    /// (`ccy` zero) updates the clock of every currency, because it stops all of them.
-    /// @dev The global deadline has two copies: `MetaVifi.pausedUntil`, which the pause gates read, and
-    /// `pausedUntilOf[0]`, which the clocks read. No currency uses key zero. This function writes
-    /// `pausedUntilOf[ccy]`, so for the global pause it writes the second copy.
-    /// @param until The new deadline.
-    function repause(
+    /// @dev The body of MetaVifi.pause: bounds the duration, checks the scope, settles the previous window
+    /// on every clock it covers and records the new deadline for that scope. Returns the deadline for the
+    /// core to keep for a global pause, whose plain storage variable a delegatecall cannot write
+    function pause(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
         bytes32[] storage ids,
         mapping(bytes32 => uint256) storage pausedUntilOf,
+        uint256 pauseMax,
+        bool isGlobal,
         bytes32 ccy,
-        uint256 until
-    ) external {
+        uint256 duration
+    ) external returns (uint256 until) {
+        if (duration > pauseMax) revert MetaVifi.PauseDurationExceedsMax(duration, pauseMax);
+        until = block.timestamp + duration;
+        if (isGlobal) {
+            if (ccy != bytes32(0)) revert MetaVifi.PauseScopeMismatch(ccy);
+        } else {
+            CoreLib.currency(currencies, ccy); // existence check only; the pause lives in pausedUntilOf
+        }
+        // The previous window is settled before this one replaces it, so a Guardian that re-pauses, extends or
+        // releases early tolls exactly the time it actually stopped. The new window then starts here. An early
+        // release (duration == 0) starts nothing, because until is now and there is no time left in it to toll.
+        // A global window settles every clock, and the clock counts time that both scopes cover once.
         uint256 gUntil = pausedUntilOf[bytes32(0)];
         if (ccy != bytes32(0)) {
             _repause(clocks, ccy, pausedUntilOf[ccy], gUntil);
@@ -178,8 +216,11 @@ library TerminationLib {
             }
         }
         pausedUntilOf[ccy] = until;
+        emit ICircuitBreaker.PauseSet(isGlobal, ccy, until);
     }
 
+    /// @dev Settles the pause window that is being replaced on one clock, then restarts the clock under the
+    /// new deadline
     function _repause(mapping(bytes32 => DataTypes.ThetaClock) storage clocks, bytes32 id, uint256 cOld, uint256 gOld)
         private
     {

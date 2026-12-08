@@ -15,6 +15,7 @@ import {ExitMath} from "src/math/ExitMath.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
+import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
@@ -37,21 +38,35 @@ uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
 library AirlockLib {
     using SafeERC20 for IERC20;
 
-    /// @dev MetaVifi.registerCurrency's genesis, after the core has refused a known id and checked the theta
-    /// floor: checks the keys, debits the float, mints both legs, opens the vpAMM position and publishes the
-    /// entry. max is the lower of MetaVifi.maxDraw and MetaVifi.deployableFloat, which the caller computes.
-    /// Returns the new float for the caller to write back
+    /// @dev MetaVifi.registerCurrency's genesis, after the core has computed the ceiling: refuses a known id,
+    /// checks the theta floor against its bounds, records the floor, debits the float, mints both legs, opens
+    /// the vpAMM position, publishes the entry and emits CurrencyRegistered. max is the lower of
+    /// MetaVifi.maxDraw and MetaVifi.deployableFloat, which the caller computes. Returns the new float for the
+    /// caller to write back
     function registerCurrency(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
+        mapping(bytes32 => uint256) storage thetaMinOf,
         IPoolManager poolManager,
         bytes32 id,
         DataTypes.Currency memory c,
         GenesisMath.Genesis memory g,
         address usdc,
+        uint256 thetaMin,
+        uint256 thetaMinFloor,
+        uint256 thetaMinCeiling,
         uint256 aU,
         uint256 max
     ) external returns (uint256 newAU) {
+        // The inverse of CoreLib.currency(id): re-registering would orphan the first entry's pools and list
+        // id twice in currencyIds, which navL() would then double-count.
+        if (address(currencies[id].ft) != address(0)) revert MetaVifi.CurrencyExists(id);
+        // The theta floor is kept outside the Currency struct, which every swap copies and none needs
+        // it for. It must sit inside the configured bounds.
+        if (thetaMin < thetaMinFloor || thetaMin > thetaMinCeiling) {
+            revert MetaVifi.ThetaMinOutOfRange(thetaMin, thetaMinFloor, thetaMinCeiling);
+        }
+        thetaMinOf[id] = thetaMin;
         // The tokens, the vpAMM key and its token order arrive separately and money moves against all
         // of them, so _checkKeys checks them against each other. The ssAMM and VARQ hooks each bind
         // their own key, the vpAMM hook is the one the factory names, and the VARQ pool charges no fee.
@@ -97,6 +112,8 @@ library AirlockLib {
         // Genesis is the first writer of zR and zF, so the location checks hold from the first
         // state the currency publishes.
         CoreLib.assertLocations(currencies[id]);
+
+        emit IRegistry.CurrencyRegistered(id, address(c.ft), address(c.rt), thetaMin, aU - newAU);
     }
 
     /// @dev registerCurrency's mint: mints both legs to the core, opens the vpAMM position and writes the
