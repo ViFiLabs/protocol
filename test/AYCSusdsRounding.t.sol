@@ -32,7 +32,7 @@ contract AYCSusdsRoundingTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         registry = address(new AdapterRegistryMock(MAX_PREMIUM_BPS));
-        adapter = new SusdsAdapter(registry, MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(registry, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
     }
 
     function test_fuzz_withdrawExact_consumptionAndQuoteStayWithinTheBound(

@@ -88,7 +88,7 @@ abstract contract AycFixture is ForkFixture {
         meta = _deployCore();
         // `lp` stands in for the vault, as `Genesis.t.sol` binds it.
         meta.setVault(lp);
-        adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         meta.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
@@ -255,7 +255,8 @@ contract AycTest is AycFixture {
 
     function test_listAdapter_listsTheVenue() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
+        SusdsAdapter venue =
+            new SusdsAdapter(address(fresh), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         assertEq(fresh.adapterCount(), 0, "unbound until set");
         fresh.listAdapter(
             address(venue),
@@ -268,7 +269,8 @@ contract AycTest is AycFixture {
     /// @dev Admission is a Curator action. The fixture assigns no role to lp.
     function test_listAdapter_revertsForAnUnappointedCaller() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
+        SusdsAdapter venue =
+            new SusdsAdapter(address(fresh), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         vm.prank(lp);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
         fresh.listAdapter(
@@ -279,7 +281,8 @@ contract AycTest is AycFixture {
 
     /// @dev A new listing keeps the first venue reachable and preserves listing order.
     function test_listAdapter_acceptsASecondVenue() public {
-        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        SusdsAdapter second =
+            new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         meta.listAdapter(
             address(second), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );

@@ -217,7 +217,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// revert with `FrictionExceedsFloat`. It now pays the claim less the venue's
     /// rounding, and the books stay square. 5,000e6 is a measured 1-unit PSM3 rounding on this fixture.
     function test_redeem_theLastClaimPaysLessTheVenueFrictionInsteadOfReverting() public {
-        SusdsAdapter susds = new SusdsAdapter(address(core), 2_000);
+        SusdsAdapter susds = new SusdsAdapter(address(core), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 2_000);
         _listAboveTheRamp(
             core,
             address(susds),

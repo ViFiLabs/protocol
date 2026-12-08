@@ -1188,12 +1188,12 @@ library Deploy {
     }
 
     /// @notice The yielding-collateral venue that holds sUSDS and trades it for USDC through Sky's PSM3. Base mainnet
-    /// only: Sky has no Base Sepolia deployment, and the adapter's addresses are compile-time constants.
+    /// only: Sky has no Base Sepolia deployment, so the three addresses it is given are Base's.
     /// @dev `maxPremiumBps` comes from `[ayc].susds_max_premium_bps`. The adapter refuses every deposit once the
     /// live rate prices sUSDS above that bound, so a bound the rate has already passed is refused here, at the
     /// deploy, and not at the first `deployIdle`. The check mirrors the adapter's own minimum out for one USDC.
-    /// The adapter gives PSM3 an unlimited approval of both tokens, and PSM3 is a compile-time constant, so there
-    /// is no venue to approve: the listing is the Curator's own door (`listAdapterCall`).
+    /// The adapter gives PSM3 an unlimited approval of both tokens in its constructor, so there is no venue to
+    /// approve: the listing is the Curator's own door (`listAdapterCall`).
     function susdsAdapter(MetaVifi meta, string memory toml, uint256 chainId) internal returns (SusdsAdapter) {
         require(chainId == Addresses.BASE, "susds: Base mainnet only");
         require(address(meta.usdc()) == Addresses.USDC, "susds: core usdc");
@@ -1204,7 +1204,7 @@ library Deploy {
             IPSM3(Addresses.PSM3).previewSwapExactIn(Addresses.USDC, Addresses.SUSDS, AYC_PAR_PROBE) >= minOut,
             "susds_max_premium_bps: below the live premium"
         );
-        return new SusdsAdapter(address(meta), maxPremiumBps);
+        return new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, maxPremiumBps);
     }
 
     /// @notice The venue behind a deployed AYC adapter: the key of its gas and listing rows. An ERC-4626 adapter

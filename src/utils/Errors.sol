@@ -86,6 +86,11 @@ library Errors {
     error AYCAdapter__DepositFrictionExceeded(uint256 usdcIn, uint256 friction);
     error AYCAdapter__SweepWithBasis(uint256 principal);
 
+    error SusdsAdapter__ZeroSusds();
+    error SusdsAdapter__ZeroPsm();
+    error SusdsAdapter__PsmUsdcMismatch(address expected, address actual);
+    error SusdsAdapter__PsmSusdsMismatch(address expected, address actual);
+
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);

@@ -195,7 +195,8 @@ contract AYCRoundingUnitForkTest is Test {
     }
 
     function test_adapters_susdsDeclaresTheUnit() public {
-        SusdsAdapter adapter = new SusdsAdapter(address(this), MAX_PREMIUM_BPS);
+        SusdsAdapter adapter =
+            new SusdsAdapter(address(this), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         assertEq(adapter.valuationRoundingBound(), AYC_ROUNDING_UNIT);
     }
 }

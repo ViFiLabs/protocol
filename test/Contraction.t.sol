@@ -503,7 +503,7 @@ contract ContractionTest is ContractionFixture {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
-        SusdsAdapter sky = new SusdsAdapter(address(meta), 2_000);
+        SusdsAdapter sky = new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 2_000);
         _listAboveTheRamp(
             meta,
             address(sky),

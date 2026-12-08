@@ -210,7 +210,8 @@ contract AYCDepositFrictionLaunchVenueTest is ForkFixture {
     function test_fuzz_deposit_susdsLosesAtMostTwoRawUnits(uint256 firstSeed, uint256 timeSeed, uint256 secondSeed)
         public
     {
-        SusdsAdapter adapter = new SusdsAdapter(registry, MAX_PREMIUM_BPS);
+        SusdsAdapter adapter =
+            new SusdsAdapter(registry, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         assertLe(_deposit(address(adapter), bound(firstSeed, 1e6, 500_000e6)), SUSDS_FRICTION_MAX);
         vm.warp(vm.getBlockTimestamp() + bound(timeSeed, 0, 400 days));
         assertLe(_deposit(address(adapter), bound(secondSeed, 1e6, 500_000e6)), SUSDS_FRICTION_MAX);

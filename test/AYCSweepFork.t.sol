@@ -94,7 +94,7 @@ contract AYCSweepForkTest is ForkFixture {
 
     /// @dev An sUSDS venue with the excess left in it after the full pull
     function _strandSusds() internal returns (SusdsAdapter adapter) {
-        adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         _list(address(adapter));
         fundUSDC(address(this), EXCESS);
         USDC_TOKEN.approve(Addresses.PSM3, EXCESS);
