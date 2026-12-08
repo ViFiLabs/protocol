@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -97,7 +97,9 @@ abstract contract AYCSilentStampBase is Test {
         venue = new FaultyAYCAdapter(address(core), address(usdc));
         core.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(IN_VENUE, 2_000, MAX_PRICE_AGE, _freezeWindow(), TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                IN_VENUE, 2_000, TEST_GAIN_RATE_BPS, MAX_PRICE_AGE, _freezeWindow(), TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 }

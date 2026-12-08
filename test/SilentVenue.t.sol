@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
@@ -51,7 +51,9 @@ contract SilentVenueTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(silent),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
@@ -405,18 +407,24 @@ contract SilentVenueTest is AycFixture {
         vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, 0, FREEZE_FLOOR));
         meta.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 0, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         vm.expectRevert(abi.encodeWithSelector(FREEZE_WINDOW_BELOW_FLOOR, FREEZE_FLOOR - 1, FREEZE_FLOOR));
         meta.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR - 1, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, FREEZE_FLOOR - 1, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
 
         _listAboveTheRamp(
             meta,
             address(venue),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         assertEq(meta.admissionParams(address(venue)).freezeWindow, FREEZE_FLOOR);
     }
@@ -427,13 +435,17 @@ contract SilentVenueTest is AycFixture {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__FreezeWindowOutOfRange.selector, 7 days + 1, 7 days));
         meta.listAdapter(
             address(venue),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days + 1, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days + 1, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
 
         _listAboveTheRamp(
             meta,
             address(venue),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         assertEq(meta.admissionParams(address(venue)).freezeWindow, 7 days);
     }
@@ -450,7 +462,9 @@ contract SilentVenueTest is AycFixture {
         _listAboveTheRamp(
             meta,
             address(other),
-            DataTypes.AdmissionParams(100_000e6, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                100_000e6, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         meta.deployIdle(address(silent), VENUE_DEPOSIT);
         meta.deployIdle(address(other), VENUE_DEPOSIT);

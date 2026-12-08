@@ -7,7 +7,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
 /// @notice The doors this suite drives, written as an interface so that the suite compiles against the code
@@ -90,7 +90,7 @@ contract AYCWriteDownTest is Test {
     }
 
     function _params(uint256 cap) internal pure returns (DataTypes.AdmissionParams memory) {
-        return DataTypes.AdmissionParams(cap, 2_000, 21 days, FREEZE, TEST_READ_GAS, TEST_WRITE_GAS);
+        return DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, FREEZE, TEST_READ_GAS, TEST_WRITE_GAS);
     }
 
     /// @dev The venue stops answering and a mark stamps the silence

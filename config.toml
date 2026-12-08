@@ -275,6 +275,11 @@ rr_max = "1500000000000000000"
 # refused above ramp.initial_bps of AUM.
 exposure_cap = "500000000000"
 max_gain_bps = 2_000
+# The fastest a venue's gain books, bps of its base a year, fixed at listing. One mark books at most the larger of
+# the venue's watermark and the adapter's principal, times this rate, for the time since the venue's last mark,
+# counted up to 7 days. The rest of the gain stays unrecognized and books at later marks, and a loss books at once.
+# Code admits 1_000 to 5_000. 2_000 is 20% a year.
+max_gain_rate_bps = 2_000
 # Maximum price age in seconds. Code admits 1 to 30 days. 2_592_000 is 30 days.
 # An ERC-4626 venue's share price never goes stale, so it takes the longest age. A venue whose price
 # is relayed from outside lists with its own age in an [ayc.listing] row below.
@@ -289,8 +294,8 @@ freeze_window = 604_800
 susds_max_premium_bps = 2_000
 
 # Listing values that differ for one venue: [ayc.listing.<chainId>.<venue address in lowercase hex>], where
-# the venue is the contract the adapter wraps, keyed like the gas rows. Only max_age and freeze_window can be
-# set this way. A key the row lacks takes the [ayc] value above, so Morpho Prime has no row.
+# the venue is the contract the adapter wraps, keyed like the gas rows. Only max_age, freeze_window and
+# max_gain_rate_bps can be set this way. A key the row lacks takes the [ayc] value above, so Morpho Prime has no row.
 #
 # sUSDS (second venue, listed after Morpho Prime). Its price is Sky's savings rate, relayed to Base about
 # every 14 days: the last two relays, read from the rate provider's getRho() at Base block 65_157_871, were
@@ -315,20 +320,26 @@ freeze_window = 345_600
 # 150_000 to 3_000_000 for withdrawals. A venue with no row is refused by name.
 # Cold, one call per transaction; read = valuationInUSDC, priceUpdatedAt, withdrawableNow and principal, write =
 # withdrawExact for a part, a near-full and a full pull. The heaviest, with the block they were measured at:
-#   Morpho Prime: read 149_888 (block 50_753_601), write 364_173 (block 50_753_601, positions up to 20 million USDC).
-#   sUSDS:        read  44_978 (block 63_350_733), write 139_803 (block 63_350_733).
+#   Morpho Prime: read 139_815 (block 50_753_601), write 341_684 (block 50_753_601, a 20 million USDC position).
+#   sUSDS:        read  34_749 (block 50_753_601), write 129_137 (block 50_753_601).
+# Every figure above is measured on the code in this tree at the pinned block (test/AYCGasMonitor.t.sol, and the same
+# calls on a 20 million USDC Morpho Prime position). At the chain head, block 67_626_896, the same calls cost less:
+# Prime read 120_778 and write 315_598, sUSDS read 34_649 and write 128_897 (Prime on a 20 million USDC position at
+# block 67_627_178: write 315_610). The caps are derived from the pinned figures: 2 x 139_815 = 279_630, 2 x 341_684 =
+# 683_368, 2 x 34_749 = 69_498 and 2 x 129_137 = 258_274, each rounded up to the next 10_000. A venue's valuation reads
+# only the gain ceiling of its admission row, through the core's gainCeilingBps.
 [ayc.gas.8453.0xbeef0e0834849acc03f0089f01f4f1eeb06873c9]
-read_gas = 300_000
-write_gas = 730_000
+read_gas = 280_000
+write_gas = 690_000
 
 [ayc.gas.8453.0x5875eee11cf8398102fdad704c9e96607675467a]
-read_gas = 90_000
-write_gas = 280_000
+read_gas = 70_000
+write_gas = 260_000
 
 # Base Sepolia: the test venue is a mock that costs less than Prime; it is not measured, so it takes Prime's caps.
 [ayc.gas.84532.0x8d54c28c9bc204456c54c33e7e0304e1ab0ebfc5]
-read_gas = 300_000
-write_gas = 730_000
+read_gas = 280_000
+write_gas = 690_000
 
 # AYC venues that `make deploy-ayc-adapter VENUE=<address>` may wrap, per chain id. A venue is the
 # ERC-4626 contract that earns the yield. It is not vifiUSDC, the LP share vault.

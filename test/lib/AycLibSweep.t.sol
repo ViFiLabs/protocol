@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -27,7 +27,8 @@ contract AycLibSweepTest is Test {
         second = new FaultyAYCAdapter(address(core), address(asset));
         asset.mint(address(core), 200e6);
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(first), CAP);
     }
@@ -172,7 +173,8 @@ contract AycLibSweepTest is Test {
     /// sweep that paid: the other venue keeps its place, and the removed one carries no row, watermark or flag
     function test_delistAdapter_aCaughtFailureLeavesTheRegistryAsAPaidSweepDoes() public {
         core.listAdapter(
-            address(second), DataTypes.AdmissionParams(CAP, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(second),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         _emptyAtTheCeiling();
         first.setSweepFails(true);
@@ -194,7 +196,8 @@ contract AycLibSweepTest is Test {
         first.setSweepFails(false);
 
         core.listAdapter(
-            address(first), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(first),
+            DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         (bytes32[] memory topics,) = _delistAndRead(address(first));
 

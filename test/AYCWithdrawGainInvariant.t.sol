@@ -77,13 +77,16 @@ contract WithdrawGainHandler is Test {
         expected += carried > AYC_WITHDRAW_FRICTION_MAX ? hidden : hidden - carried;
     }
 
-    /// @dev A mark books every gain the venue recognised, once: the ledger then equals the expectation and a second
-    /// mark books nothing
+    /// @dev A mark after a week books each recognised gain at most once, the gain a pull carried in full and the gain
+    /// the venue still shows at the venue's rate. What it leaves unbooked is still in the venue, so a later mark can
+    /// book it, and a second mark in the same block books nothing
     function markAndCheck() external {
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         core.mark();
         marks++;
-        assertEq(booked(), expected, "every recognised gain is booked, once");
+        assertLe(booked(), expected, "no gain is booked twice");
         assertEq(core.pendingGain(), 0, "and nothing is left pending");
+        assertGe(core.valueGap(address(venue)), expected - booked(), "what is not booked is still in the venue");
         assertEq(core.mark(), 0, "a second mark books nothing");
     }
 }
@@ -120,14 +123,27 @@ contract AYCWithdrawGainInvariantTest is Test {
         assertEq(core.residual(), 0, "a claim is unbacked");
     }
 
-    /// @dev The handler walks its paths in a fixed order, so the campaign does not rely on a seed to book a carried gain
+    /// @dev The handler walks its paths in a fixed order, so the campaign does not rely on a seed to book a carried
+    /// gain. The gift fits one week's allowance, so the mark books every gain the venue recognised, once
     function test_handler_booksAGainRecognisedInsideAPull() public {
-        handler.gift(1e6);
+        handler.gift(100_000);
         handler.queueHidden(1e6);
         handler.pay(20e6);
         assertGt(handler.expected(), 1e6, "a hidden gain above the friction bound was carried");
         handler.markAndCheck();
-        assertGt(handler.booked(), 0);
+        assertEq(handler.booked(), handler.expected(), "every recognised gain is booked, once");
         assertEq(handler.marks(), 1);
+    }
+
+    /// @dev A gift beyond one week's allowance books in part, and the rest books at later marks until the ledger
+    /// equals what the venue recognised
+    function test_handler_aGiftBeyondTheAllowanceBooksOverSeveralMarks() public {
+        handler.gift(1e6);
+        handler.markAndCheck();
+        assertLt(handler.booked(), handler.expected(), "the first mark books only the allowance");
+        for (uint256 i = 0; i < 4 && handler.booked() < handler.expected(); i++) {
+            handler.markAndCheck();
+        }
+        assertEq(handler.booked(), handler.expected(), "the rest books at later marks, once");
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -116,7 +116,9 @@ contract AYCDelistBlockedVenueTest is DelistVenueFixture {
         meta.putFloat(PRINCIPAL);
         _list(
             address(adapter),
-            DataTypes.AdmissionParams(DEPOSIT, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                DEPOSIT, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         assertEq(IBaseAYCAdapter(address(adapter)).valuationInUSDC(), 0, "before a deposit the gift reads zero");
 

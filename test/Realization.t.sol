@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
@@ -206,7 +206,9 @@ contract RealizationTest is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -1051,9 +1053,23 @@ contract RealizationTest is ForkFixture {
         );
 
         vm.clearMockedCalls(); // the venue recovers to its old value
+        // The recovery is a gain like any other: no time has passed since the last mark, so none of it books yet
+        assertEq(keeper.markYield(), 0, "a recovery in the block of the loss waits for time to pass");
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        uint256 allowance = _weekAllowance();
         uint256 y = keeper.markYield();
-        assertApproxEqAbs(y, residual, ids.length, "the mark books the whole loss back, raise included");
-        assertApproxEqAbs(BackingBound.mU(meta, ids), mBefore, ids.length, "and the books are where they started");
+        assertApproxEqAbs(y, allowance, ids.length, "the mark books one week's allowance of the recovery");
+        assertLt(y, residual, "and the rest of the loss waits for later marks");
+        assertApproxEqAbs(
+            BackingBound.mU(meta, ids), mBefore - residual + y, ids.length, "the books carry what was booked back"
+        );
+    }
+
+    /// @dev What one mark after a week may book for the impaired venue: its base, the larger of its watermark and
+    /// principal, at the listed rate for seven days
+    function _weekAllowance() internal view returns (uint256) {
+        uint256 base = Math.max(meta.aycMarked(address(adapter)), adapter.principal());
+        return Math.mulDiv(base, TEST_GAIN_RATE_BPS * 7 days, 10_000 * 365 days);
     }
 
     function test_markYield_raiseLowersOnlyTheImpairedVenueWatermark() public {
@@ -1062,7 +1078,9 @@ contract RealizationTest is ForkFixture {
         _listAboveTheRamp(
             meta,
             address(healthy),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                OPEN_CAP, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         _fillFloat(10_000e6);
         meta.deployIdle(address(healthy), 9_000e6); // the extra float raises the buffer floor, so 1,000 stay idle
@@ -1083,7 +1101,11 @@ contract RealizationTest is ForkFixture {
         );
 
         vm.clearMockedCalls();
-        assertApproxEqAbs(keeper.markYield(), residual, ids.length, "recovery books the whole loss");
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        uint256 allowance = _weekAllowance();
+        uint256 y = keeper.markYield();
+        assertApproxEqAbs(y, allowance, ids.length, "the recovery books one week's allowance of the impaired venue");
+        assertLt(y, residual, "and the rest of the loss waits for later marks");
         assertEq(meta.aycMarked(address(healthy)), healthyMark, "recovery leaves the healthy venue unchanged");
     }
 

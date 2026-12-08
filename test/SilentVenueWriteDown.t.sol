@@ -6,7 +6,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
@@ -91,7 +91,13 @@ abstract contract SilentVenueWriteDownBase is ForkFixture {
         meta.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
-                type(uint256).max, MAX_GAIN_BPS, 21 days, FREEZE_FLOOR, TEST_READ_GAS, TEST_WRITE_GAS
+                type(uint256).max,
+                MAX_GAIN_BPS,
+                TEST_GAIN_RATE_BPS,
+                21 days,
+                FREEZE_FLOOR,
+                TEST_READ_GAS,
+                TEST_WRITE_GAS
             )
         );
     }

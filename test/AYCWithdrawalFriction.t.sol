@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -36,6 +36,10 @@ contract AYCWithdrawalFrictionTest is Test {
 
     function admissionParams(address) external pure returns (DataTypes.AdmissionParams memory p) {
         p.maxGainBps = 10_000;
+    }
+
+    function gainCeilingBps(address) external pure returns (uint256) {
+        return 10_000;
     }
 
     function test_coarseSharePartPullRefusesExcessConsumption() public {
@@ -115,7 +119,9 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         usdc.approve(address(adapter), type(uint256).max);
         core.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(10_000e6, 10_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                10_000e6, 10_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         adapter.seedPosition(10_000e6);
         core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), 10_000e6));
@@ -212,7 +218,8 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         ERC4626Adapter second = new ERC4626Adapter(address(core), address(usdc), address(secondVenue));
         usdc.mint(address(core), 100e6);
         core.listAdapter(
-            address(second), DataTypes.AdmissionParams(100e6, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(second),
+            DataTypes.AdmissionParams(100e6, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         core.deployIdle(address(second), 100e6);
 
@@ -288,7 +295,10 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
         usdc.mint(address(this), deposit);
         usdc.approve(address(adapter), type(uint256).max);
         core.listAdapter(
-            address(adapter), DataTypes.AdmissionParams(deposit, 10_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(adapter),
+            DataTypes.AdmissionParams(
+                deposit, 10_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         adapter.seedPosition(deposit);
         core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), deposit));
@@ -342,6 +352,10 @@ contract AYCWithdrawalRoundingTest is Test {
 
     function admissionParams(address) external view returns (DataTypes.AdmissionParams memory p) {
         p.maxGainBps = gainBps;
+    }
+
+    function gainCeilingBps(address) external view returns (uint256) {
+        return gainBps;
     }
 
     function setUp() public {

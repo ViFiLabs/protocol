@@ -10,7 +10,7 @@ import {
     AYC_WRITE_GAS_MIN,
     IBaseAYCAdapter
 } from "src/interfaces/IBaseAYCAdapter.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -48,15 +48,15 @@ contract AycLibGasCapsTest is Test {
 
     // The launch venues' caps from config.toml: twice the heaviest measured call at the pinned block and at the
     // chain head, rounded up to 10,000
-    uint256 internal constant PRIME_READ = 300_000;
-    uint256 internal constant PRIME_WRITE = 730_000;
-    uint256 internal constant SUSDS_READ = 90_000;
-    uint256 internal constant SUSDS_WRITE = 280_000;
+    uint256 internal constant PRIME_READ = 280_000;
+    uint256 internal constant PRIME_WRITE = 690_000;
+    uint256 internal constant SUSDS_READ = 70_000;
+    uint256 internal constant SUSDS_WRITE = 260_000;
     // The gas a floor probe starts the call with, below the smallest floor any listed set can have (a mark over one
     // venue at the compiled minimum reserves 203,175)
     uint256 internal constant PROBE_GAS = 140_000;
     // The largest read cap Prime can be raised to beside sUSDS at its caps, under the plain bound
-    uint256 internal constant LAUNCH_LARGEST_RAISE = 895_813;
+    uint256 internal constant LAUNCH_LARGEST_RAISE = 915_813;
 
     // A cap above the suite's caps and a read that costs between the two
     uint256 internal constant RAISED_READ = 340_000;
@@ -84,7 +84,7 @@ contract AycLibGasCapsTest is Test {
         pure
         returns (DataTypes.AdmissionParams memory)
     {
-        return DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, readGas, writeGas);
+        return DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, readGas, writeGas);
     }
 
     /// @dev Lists a venue with the given caps and, when held is nonzero, deploys that much into it
@@ -556,13 +556,13 @@ contract AycLibGasCapsTest is Test {
     }
 
     /// @dev The launch pair at their config.toml caps is listed with room for either to double: the plain figure
-    /// is 6,783,013 gas and the figure with one doubled 11,815,231, both under 2^24
+    /// is 6,112,050 gas and the figure with one doubled 10,808,788, both under 2^24
     function test_launch_thePairIsListedWithRoomForEitherToDouble() public {
         _prime();
         _susds();
         assertEq(core.adapterCount(), 2);
-        assertEq(_needed(reads, writes), 6_783_013, "the pair");
-        assertEq(_roomNeeded(reads, writes), 11_815_231, "the pair, the heaviest one doubled");
+        assertEq(_needed(reads, writes), 6_112_050, "the pair");
+        assertEq(_roomNeeded(reads, writes), 10_808_788, "the pair, the heaviest one doubled");
         // Prime raised to twice its read cap and sUSDS to twice its own are each accepted on their own
         for (uint256 i = 0; i < 2; i++) {
             uint256 snap = vm.snapshotState();
@@ -572,7 +572,8 @@ contract AycLibGasCapsTest is Test {
     }
 
     /// @dev Three more venues at the sUSDS caps are listed after the pair, five in all, each with room to double;
-    /// the sixth is refused by the venue limit before the bound is asked. The limit of five is what binds
+    /// the sixth is refused by the venue limit before the bound is asked. The limit of five is what binds, and the
+    /// fifth venue is listed through the real listing path
     function test_launch_threeLightVenuesFollowAndTheSixthIsRefusedForTheLimit() public {
         _prime();
         _susds();
@@ -580,8 +581,8 @@ contract AycLibGasCapsTest is Test {
             _venue(0, SUSDS_READ, SUSDS_WRITE);
         }
         assertEq(core.adapterCount(), 5);
-        assertEq(_needed(reads, writes), 11_437_815, "five venues");
-        assertEq(_roomNeeded(reads, writes), 16_470_035, "five venues, the heaviest one doubled");
+        assertEq(_needed(reads, writes), 9_760_409, "five venues");
+        assertEq(_roomNeeded(reads, writes), 14_457_146, "five venues, the heaviest one doubled");
         assertLe(_roomNeeded(reads, writes), TX_GAS);
         GasScriptedVenue sixth = new GasScriptedVenue(address(core), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
@@ -591,19 +592,24 @@ contract AycLibGasCapsTest is Test {
         assertEq(core.adapterCount(), 5, "a delisting frees the place");
     }
 
-    /// @dev A second venue at Prime's caps is refused beside the pair for want of room, with the model's figure,
-    /// although the plain bound still holds for it (11,857,167 gas)
-    function test_launch_aSecondPrimeLikeVenueIsRefusedForRoom() public {
+    /// @dev A second venue at Prime's caps is listed beside the pair, with room to double (10,850,723 gas plain,
+    /// 15,547,461 with one doubled), and a third is refused for want of room, with the model's figure, although the
+    /// plain bound still holds for it (15,589,396 gas)
+    function test_launch_aSecondPrimeLikeVenueIsListedAndAThirdIsRefusedForRoom() public {
         _prime();
         _susds();
+        _venue(0, PRIME_READ, PRIME_WRITE);
+        assertEq(core.adapterCount(), 3);
+        assertEq(_needed(reads, writes), 10_850_723, "three venues");
+        assertEq(_roomNeeded(reads, writes), 15_547_461, "three venues, the heaviest one doubled");
         reads.push(PRIME_READ);
         writes.push(PRIME_WRITE);
-        assertEq(_needed(reads, writes), 11_857_167, "three venues");
-        assertLe(_needed(reads, writes), TX_GAS, "fixture: the third fits the plain bound");
-        GasScriptedVenue third = new GasScriptedVenue(address(core), address(asset));
-        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, 16_889_386, TX_GAS));
-        core.listAdapter(address(third), _params(0, PRIME_READ, PRIME_WRITE));
-        assertEq(core.adapterCount(), 2);
+        assertEq(_needed(reads, writes), 15_589_396, "four venues");
+        assertLe(_needed(reads, writes), TX_GAS, "fixture: the fourth fits the plain bound");
+        GasScriptedVenue fourth = new GasScriptedVenue(address(core), address(asset));
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, 20_286_133, TX_GAS));
+        core.listAdapter(address(fourth), _params(0, PRIME_READ, PRIME_WRITE));
+        assertEq(core.adapterCount(), 3);
     }
 
     /// @dev The heaviest read cap one venue can be raised to beside the other launch venue, found by the model: a

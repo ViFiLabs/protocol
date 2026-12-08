@@ -1377,6 +1377,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IAYCRegistry
+    function gainCeilingBps(address venue) external view returns (uint256) {
+        return ayc.params[venue].maxGainBps;
+    }
+
+    /// @inheritdoc IAYCRegistry
     function silentSince(address venue) external view returns (uint256) {
         return ayc.silentSince[venue];
     }

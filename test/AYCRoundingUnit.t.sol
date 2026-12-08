@@ -48,6 +48,10 @@ contract AYCRoundingUnitTest is Test {
         p.maxGainBps = 10_000;
     }
 
+    function gainCeilingBps(address) external pure returns (uint256) {
+        return 10_000;
+    }
+
     function test_constants_dustIsTheUnitAndToleranceIsOneMore() public pure {
         assertEq(AYC_ROUNDING_UNIT, 1, "one raw USDC unit");
         assertEq(AYC_ROUNDING_DUST, AYC_ROUNDING_UNIT, "the pricing dust is the declared unit");

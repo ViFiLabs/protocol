@@ -13,7 +13,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {BackingBound} from "test/BackingBound.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
 import {PendingLossFixture} from "test/PendingLossWindow.t.sol";
@@ -357,7 +357,9 @@ contract ShortfallTwoVenuesTest is ShortfallFixture {
         adapter2 = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter2),
-            DataTypes.AdmissionParams(SLACK, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                SLACK, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         fundUSDC(address(meta), _idle() + SLACK);
         meta.deployIdle(address(adapter2), SLACK);

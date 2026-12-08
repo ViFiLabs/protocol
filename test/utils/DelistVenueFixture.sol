@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -58,7 +58,10 @@ abstract contract DelistVenueFixture is ForkFixture {
     }
 
     function _params(uint256 exposureCap) internal pure returns (DataTypes.AdmissionParams memory) {
-        return DataTypes.AdmissionParams(exposureCap, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS);
+        return
+            DataTypes.AdmissionParams(
+                exposureCap, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            );
     }
 
     /// @dev Lists the venue, deploys the float above the buffer floor and draws the whole counted value back

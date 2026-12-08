@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -195,7 +195,9 @@ contract SepoliaDeploymentTest is Test {
         adapter = Deploy.aycAdapter(meta, address(vault));
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
 
         // 4. The currency: admitted to the chain's oracle gate, per-currency hook mined and
@@ -338,10 +340,14 @@ contract SepoliaDeploymentTest is Test {
         uint256 vaultBal = IERC20(address(usdc)).balanceOf(address(vault));
         deal(address(usdc), address(vault), vaultBal + YIELD, true);
 
-        // 3. The mark recognizes it, `∝ E_U` across the live registry, into the purse. The one
-        //    wei of slack is the vault's `previewRedeem` floor, not a split error.
+        // 3. The mark recognizes it, `∝ E_U` across the live registry, into the purse, no faster than the venue's gain
+        //    rate allows: one week's allowance, and the rest of the yield waits for later marks. The one wei of
+        //    slack is the vault's `previewRedeem` floor, not a split error.
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        uint256 allowance = Math.mulDiv(VENUE_DEPOSIT, TEST_GAIN_RATE_BPS * 7 days, 10_000 * 365 days);
+        assertLt(allowance, YIELD, "not vacuous: the yield is larger than one week's allowance");
         uint256 gain = keeper.markYield();
-        assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
+        assertApproxEqAbs(gain, allowance, 1, "the gain is recognized to the allowance");
         assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 
         // 4. Deploy the rest of the idle balance above the buffer floor, so a withdrawal MUST come out of the
@@ -370,7 +376,10 @@ contract SepoliaDeploymentTest is Test {
         uint256 paid = vifiUsdc.redeem(claimable, lp, lp);
 
         assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, paid, "the LP was paid what it claimed");
-        assertApproxEqAbs(paid, WITHDRAW, 1, "and that is the amount it asked to exit");
+        // The epoch's own mark books more of the deferred yield, so the shares exit at a price above the quote taken
+        // at the request, by no more than the yield still unbooked
+        assertGe(paid, WITHDRAW - 1, "and that is at least the amount it asked to exit");
+        assertLe(paid, WITHDRAW + (YIELD - gain), "and no more than the yield still unbooked adds");
         assertEq(
             venueBefore - IERC20(address(usdc)).balanceOf(address(vault)),
             paid - kept,

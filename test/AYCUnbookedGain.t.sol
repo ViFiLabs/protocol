@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -35,6 +35,9 @@ import {CoreCaller} from "test/TestSwapper.sol";
 contract UnbookedGainTest is ForkFixture {
     uint256 internal constant MAX_GAIN_BPS = 2_000;
     uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant GAIN = 50e6;
+    // What a payout takes from the second venue above its 22,000 watermark: half of the gain
+    uint256 internal constant PAID_GAIN = 25e6;
 
     IERC20 internal constant USDC = IERC20(Addresses.USDC);
 
@@ -87,7 +90,9 @@ contract UnbookedGainTest is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, address(vault));
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(cap, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                cap, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
@@ -131,8 +136,10 @@ contract UnbookedGainTest is ForkFixture {
         meta.deployIdle(address(first), USDC.balanceOf(address(meta)) - meta.navL() / BUFFER_FLOOR_DIVISOR);
         keptIdle = USDC.balanceOf(address(meta));
 
-        // The second venue earns 1,000 USDC that no mark has booked yet.
-        MockUSDC(Addresses.USDC).mint(address(secondVault), 1_000e6);
+        // The second venue earns 50 USDC that no mark has booked yet, inside one week's gain allowance of its
+        // 22,000 USDC, which has passed since it was funded.
+        MockUSDC(Addresses.USDC).mint(address(secondVault), GAIN);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
 
         // The first venue is fully lent out and cannot pay, as in the suite's own
         // test_contraction_revertsWhenTheVenueCannotPay, so payouts reach the second venue.
@@ -143,45 +150,54 @@ contract UnbookedGainTest is ForkFixture {
         return meta.currency(id).sU;
     }
 
-    /// @dev CONTROL. The mark runs first and books the whole 1,000 to the currency's escrow. The payout
-    /// that follows changes nothing about it
+    /// @dev What the second venue reads above its watermark: the gain no mark has booked
+    function _gap() internal view returns (uint256) {
+        uint256 live = second.valuationInUSDC();
+        uint256 watermark = meta.aycMarked(address(second));
+        return live > watermark ? live - watermark : 0;
+    }
+
+    /// @dev CONTROL. The mark runs first and books the whole 50 to the currency's escrow, which is inside the
+    /// venue's allowance. The payout that follows changes nothing about it
     function test_control_markBeforeThePayoutBooksTheWholeGain() public {
         uint256 escrowBefore = _escrow();
         keeper.markYield();
         uint256 booked = _escrow() - escrowBefore;
         console.log("gain booked (raw)", booked);
-        assertApproxEqAbs(booked, 1_000e6, 2, "the whole gain is booked");
+        assertApproxEqAbs(booked, GAIN, 2, "the whole gain is booked");
     }
 
-    /// @dev A payout of 22,500 USDC reaches the second venue before the mark. It is more than the venue's
-    /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 500 over that
-    /// watermark, and the other 500 left with the payout and waits in pendingGain. The next mark books both,
-    /// so the whole 1,000 is booked once and nothing stays pending
+    /// @dev A payout of 22,025 USDC reaches the second venue before the mark. It is more than the venue's
+    /// 22,000 watermark, so AycLib::fund sets the watermark to zero. The venue is left worth 25 over that
+    /// watermark, and the other 25 left with the payout and waits in pendingGain. The next mark books the 25 that
+    /// left. The 25 the venue still holds waits on the bound of its cut base. Together every unit of the 50 is booked,
+    /// carried or unbooked, once, and nothing stays pending
     function test_pullAboveTheWatermarkBooksTheWholeGainOnce() public {
-        uint256 exit = 22_500e6 + keptIdle; // the idle USDC pays first, so the venue is asked for 22,500
+        uint256 exit = 22_000e6 + PAID_GAIN + keptIdle; // the idle USDC pays first, so the venue is asked for 22,025
         console.log("watermark before (raw)", meta.aycMarked(address(second)));
         console.log("value before (raw)", second.valuationInUSDC());
         uint256 escrowBefore = _escrow();
 
         holder.contract_(id, int256(exit), address(holder));
         assertEq(meta.aycMarked(address(second)), 0, "the payout cleared the watermark");
-        assertApproxEqAbs(meta.pendingGain(), 500e6, 2, "the core reports the gain that left with the payout");
+        assertApproxEqAbs(meta.pendingGain(), PAID_GAIN, 2, "the core reports the gain that left with the payout");
 
         keeper.markYield();
         uint256 booked = _escrow() + exit - escrowBefore;
         console.log("gain booked by the next mark (raw)", booked);
-        assertApproxEqAbs(booked, 1_000e6, 2, "the whole gain is booked");
+        assertGe(booked, PAID_GAIN - 2, "the part that left with the payout is booked");
+        assertApproxEqAbs(booked + _gap(), GAIN, 2, "booked and unbooked are the whole gain");
         assertEq(meta.pendingGain(), 0, "and none of it is pending");
 
-        // Later marks do not find the rest, with the first venue paying again or not.
+        // Later marks do not count the gain twice, with the first venue paying again or not.
         vm.clearMockedCalls();
         vm.warp(vm.getBlockTimestamp() + 1 days);
         keeper.markYield();
-        assertApproxEqAbs(_escrow() + exit - escrowBefore, 1_000e6, 2, "the gain is booked once");
+        assertApproxEqAbs(_escrow() + exit - escrowBefore + _gap(), GAIN, 2, "the gain is booked once");
     }
 
     function test_pendingGainWaitsWhenAnotherVenueIsSilentAtTheMark() public {
-        uint256 exit = 22_500e6 + keptIdle;
+        uint256 exit = 22_000e6 + PAID_GAIN + keptIdle;
         uint256 escrowBefore = _escrow();
         holder.contract_(id, int256(exit), address(holder));
 
@@ -192,7 +208,8 @@ contract UnbookedGainTest is ForkFixture {
 
         vm.clearMockedCalls();
         keeper.markYield();
-        assertApproxEqAbs(_escrow() + exit - escrowBefore, 1_000e6, 2, "pending gain is booked after recovery");
+        assertGe(_escrow() + exit - escrowBefore, PAID_GAIN - 2, "pending gain is booked after recovery");
+        assertApproxEqAbs(_escrow() + exit - escrowBefore + _gap(), GAIN, 2, "and the gain is whole");
         assertEq(meta.pendingGain(), 0, "and none of it is pending");
         assertEq(keeper.markYield(), 0, "the gain is not booked twice");
     }

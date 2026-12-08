@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -119,7 +119,8 @@ contract StepAdapterCapTest is ForkFixture {
     function test_stepAdapterCap_curatorStepsAndNoLedgerMoves() public {
         vm.prank(curator);
         meta.listAdapter(
-            address(venue), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(venue),
+            DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         uint256 aU = meta.aU();
@@ -149,7 +150,10 @@ contract StepAdapterCapTest is ForkFixture {
         asset.mint(address(delayed), AUM);
         bytes memory list = abi.encodeCall(
             MetaVifi.listAdapter,
-            (address(adapter), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS))
+            (
+                address(adapter),
+                DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            )
         );
         vm.prank(curator);
         governance.schedule(address(delayed), list, 0);

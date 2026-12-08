@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AYC_KEEP_EXPOSURE_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {AYC_RAISE_ROOM_FACTOR} from "src/lib/AycLib.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -126,7 +126,11 @@ contract AYCGasRelayFramesTest is ForkFixture {
             GasScriptedVenue v = new GasScriptedVenue(address(meta), Addresses.USDC);
             venues.push(v);
             _listAboveTheRamp(
-                meta, address(v), DataTypes.AdmissionParams(each, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+                meta,
+                address(v),
+                DataTypes.AdmissionParams(
+                    each, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+                )
             );
             meta.deployIdle(address(v), each);
         }
@@ -215,7 +219,8 @@ contract AYCGasRelayFramesTest is ForkFixture {
         GasScriptedVenue third = new GasScriptedVenue(address(meta), Addresses.USDC);
         vm.expectPartialRevert(Errors.AYC__NoRaiseRoom.selector);
         meta.listAdapter(
-            address(third), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(third),
+            DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 }

@@ -70,6 +70,7 @@ contract ProposeListAdapter is ScriptUtils {
         console.log("venue:          %s", adapter);
         console.log("exposureCap:    %s", params.exposureCap);
         console.log("maxGainBps:     %s", params.maxGainBps);
+        console.log("maxGainRateBps: %s", params.maxGainRateBps);
         console.log("maxAge:         %s", params.maxAge);
         console.log("freezeWindow:   %s", params.freezeWindow);
         console.log("readGas:        %s", params.readGas);
