@@ -437,7 +437,7 @@ Tool results on 2026-10-27 at the audit commit `ba7913f` (Foundry `1.8.1`).
 | Tool | Result |
 |------|--------|
 | `forge build --force --skip 'test/**' --sizes` | Passes in 44 s with 11 solc warnings. In `src/`: `math/ssAMMMath.sol:25` (shadowing), `lib/AycLib.sol:376` (a name used twice) and `lib/WaterfallLib.sol:94` (can be `view`). In `script/helpers/Deploy.sol` (out of scope): lines 563, 852, 1316. Five are in vendored code. |
-| `forge lint --only-lint=unsafe-typecast src` (the CI step) | 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:170`, `:376` and `VifiUSDCStorage.sol:180`, `:184`. The step now passes `--deny warnings`, so a new warning fails it. |
+| `forge lint --only-lint=unsafe-typecast src` (the CI step) | At the pinned commit: 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:170`, `:376` and `VifiUSDCStorage.sol:180`, `:184`. Since then the compiler warnings in `src/` are fixed and every `unsafe-typecast` cast is fixed or marked safe with its reason. The step passes `--deny warnings`, so a new warning fails it. |
 | Forge's built-in lint during the build | `src/`: 173 warnings and 249 notes. The largest warning groups: `unused-return` (29), `require-revert-in-loop` (26), `block-timestamp` (22), `reentrancy-events` (18). `forge fmt --check` and the event-surface and layout checks pass. |
 | `codespell` (2.4.1) | No typo in `src/`, `docs/` and the READMEs. |
 
