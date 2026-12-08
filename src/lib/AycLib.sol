@@ -337,6 +337,7 @@ library AycLib {
             // A call that ran out of gas and a bare revert() both return no data, which says nothing about
             // the venue. Revert data, even short, is a refusal and the delisting stands.
             require(reason.length != 0, Errors.AYC__SweepFailedSilently(venue));
+            // forge-lint: disable-next-line(unsafe-typecast) , only the leading four bytes of the revert data, its selector, are logged
             emit IAYCRegistry.AdapterSweepFailed(venue, bytes4(reason));
         }
     }
@@ -498,6 +499,7 @@ library AycLib {
         }
         if (
             !fullPullFallback || failure.length < 4
+                // forge-lint: disable-next-line(unsafe-typecast) , the length test above proves four bytes, and only the selector is compared
                 || bytes4(failure) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector
         ) {
             return AttemptState(0, true, false, failure);
