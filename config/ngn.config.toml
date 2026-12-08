@@ -181,9 +181,19 @@ premium = "66450000000000000000"
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://www.cbn.gov.ng/"
 # The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
-# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
-# dates is what lets one hash cover every day's proof.
-request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"weightedAvgRate\":\"(?<rate>[\\d.]+)\"[^{}]*\\}\\s*\\]"}],"responseRedactions":[],"url":"https://www.cbn.gov.ng/api/GetAllNFEM_RatesGRAPH"}'
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte. The regex captures
+# the rate and the observation date of the last record in the bank's response, as `rate` and `date`.
+# The date pattern matches any date, so one hash still covers every day's proof.
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"ratedate\":\"(?<date>[A-Za-z]+-\\d{2}-\\d{4})\"[^{}]*\"weightedAvgRate\":\"(?<rate>[\\d.]+)\"[^{}]*\\}\\s*\\]"}],"responseRedactions":[],"url":"https://www.cbn.gov.ng/api/GetAllNFEM_RatesGRAPH"}'
+# How the source writes its date, and the oldest source observation a print may carry, in seconds.
+# `month_name` is Month-DD-YYYY, for example December-04-2026; `iso` is 2026-12-04. OracleZk refuses a
+# proof with no date, a date it cannot read, or a date older than max_source_age. 691200 = 8 days, the
+# owner's confirmed value. In the bank's last two years of rates (498 dates, 2024-12-02 to 2026-12-04)
+# the longest gap between two dates is 5 days (Easter, Christmas and Eid weekends), which leaves 3 days
+# for the bank's publication lag and a margin. One Monday sample put that lag between 0.42 and 0.69 day.
+# Allowed range: from 1 day up to 14 days.
+date_format = "month_name"
+max_source_age = 691200
 # The rate the gate starts from, NGN per USD with 18 decimals (1329e18 = 1,329 NGN per USD).
 genesis_rate = "1329000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.
@@ -197,6 +207,7 @@ move_budget_bps = 2500
 tau_o = 86400
 # Move-budget window, seconds. 86400 = 1 day. Allowed range: 6 hours to 7 days.
 tau_m = 86400
-# Staleness, seconds. With no accepted print for this long, the core prices at lambda = 1.
+# Staleness, seconds. With no accepted print for this long, the currency is stale: isStale reads true and the
+# OTC desk shuts for it. Lambda is unaffected.
 # 259200 = 3 days. Must be above tau_o. Allowed range: 24 hours to 14 days.
 tau_stale = 259200

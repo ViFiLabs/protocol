@@ -59,11 +59,24 @@ library DataTypes {
     /*                       Oracle types                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The one approved Reclaim proof request for a currency: the verifier, the URL prefix,
-    ///         and the hash of the exact request JSON. The Curator binds it and may replace it.
-    /// @dev A trust anchor, not policy: it decides what the gate measures, not how tightly.
+    /// @notice How a source writes the date of its observation.
+    /// @dev Both readers take the date's UTC midnight. The format is part of the request, so it is bound
+    ///      and replaced together with the request hash.
+    enum SourceDateFormat {
+        MonthNameDayYear, // Full month name, two-digit day, four-digit year, joined by dashes.
+        IsoDate // Year, month and day in digits joined by dashes; a 'T' or space and a time may follow and are ignored.
+    }
+
+    /// @notice The one approved Reclaim proof request for a currency: the verifier, how the source
+    ///         writes its date, the longest age of that date, the URL prefix, and the hash of the exact
+    ///         request JSON. The Curator binds it and may replace it.
+    /// @dev A trust anchor, not policy: it decides what the gate measures, not how tightly. The date
+    ///      format and age are the source's own: a source that publishes on working days needs a longer
+    ///      age than one that publishes daily.
     struct RateProofRequestParams {
         address verifier; // Reclaim verifier the proof must pass.
+        SourceDateFormat dateFormat; // How the proof's date capture is written.
+        uint64 maxSourceAge; // Oldest source observation a print may carry, seconds.
         string trustedUrlPrefix; // HTTPS prefix the proof's request URL must start with.
         bytes32 parametersHash; // keccak256 of the exact request JSON the proof must sign.
     }
@@ -74,6 +87,7 @@ library DataTypes {
         uint128 rate; // Fiat per USD, 18 decimals.
         uint64 publishedAt; // Signed observation time, Unix seconds.
         uint32 epoch; // The verifier epoch the claim named when the print was stored.
+        uint32 observedDay; // The source's observation date, in whole days since 1970-01-01 UTC.
     }
 
     /// @notice The Curator-tunable guard for one currency.

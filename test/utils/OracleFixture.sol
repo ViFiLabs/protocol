@@ -6,6 +6,7 @@ import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManage
 import {OracleZk} from "src/oracle/OracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {DateText} from "test/utils/DateText.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {Claims} from "@reclaim/Claims.sol";
 import {StringUtils} from "@reclaim/StringUtils.sol";
@@ -19,6 +20,20 @@ abstract contract OracleFixture is Test {
     uint256 internal constant WITNESS_KEY = 0xA11CE;
     string internal constant CONFIG_PATH = "config/kes.config.toml";
 
+    // The ruled source-age limit and the new errors as literals, so the regressions below compile and fail
+    // on an OracleZk that has none of them.
+    uint64 internal constant SOURCE_AGE_LIMIT = 8 days;
+
+    // The publication event with the observation date, declared here so the suites compile on a build without it.
+    event RatePublished(
+        bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 observedAt, address indexed submitter
+    );
+    bytes4 internal constant DATE_NOT_IN_PROOF = bytes4(keccak256("OracleZk__ObservationDateNotInProof()"));
+    bytes4 internal constant OBSERVATION_AFTER_CLAIM =
+        bytes4(keccak256("OracleZk__ObservationAfterClaim(uint256,uint64)"));
+    bytes4 internal constant SOURCE_TOO_OLD = bytes4(keccak256("OracleZk__SourceObservationTooOld(uint256,uint256)"));
+    bytes4 internal constant MALFORMED_DATE = bytes4(keccak256("ReclaimProofUtils__MalformedDate()"));
+
     AccessManager internal governance;
     Reclaim internal verifier;
     OracleGate internal gate;
@@ -27,6 +42,14 @@ abstract contract OracleFixture is Test {
     string internal request;
     uint256 internal genesisRate;
     DataTypes.OracleGuardParams internal guard;
+    // The source's date format and age: the currency file's when it carries them, else the ruled defaults.
+    DataTypes.SourceDateFormat internal sourceFormat;
+    uint64 internal sourceAge = SOURCE_AGE_LIMIT;
+
+    /// @dev The currency file the oracle is built from; a suite for another source overrides it.
+    function configPath() internal view virtual returns (string memory) {
+        return CONFIG_PATH;
+    }
 
     function deployOracle() internal {
         deployOracleUnder(new AccessManager(address(this)));
@@ -36,10 +59,16 @@ abstract contract OracleFixture is Test {
     /// it can register and bind before the gate's doors are mapped to any other role.
     function deployOracleUnder(AccessManager _governance) internal {
         vm.warp(1_700_000_000);
-        string memory toml = vm.readFile(CONFIG_PATH);
+        string memory toml = vm.readFile(configPath());
         url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
         request = vm.parseTomlString(toml, ".zk_oracle.request_parameters");
         genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
+        if (vm.keyExistsToml(toml, ".zk_oracle.max_source_age")) {
+            sourceAge = uint64(vm.parseTomlUint(toml, ".zk_oracle.max_source_age"));
+            sourceFormat = keccak256(bytes(vm.parseTomlString(toml, ".zk_oracle.date_format"))) == keccak256("iso")
+                ? DataTypes.SourceDateFormat.IsoDate
+                : DataTypes.SourceDateFormat.MonthNameDayYear;
+        }
         guard = DataTypes.OracleGuardParams({
             bandBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.band_bps")),
             moveBudgetBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.move_budget_bps")),
@@ -60,7 +89,7 @@ abstract contract OracleFixture is Test {
     }
 
     function source(address v) internal view returns (DataTypes.RateProofRequestParams memory) {
-        return DataTypes.RateProofRequestParams(v, url, keccak256(bytes(request)));
+        return DataTypes.RateProofRequestParams(v, sourceFormat, sourceAge, url, keccak256(bytes(request)));
     }
 
     /// @dev The genesis rate moved to `bps` of itself: `at(11_000)` is 10% above genesis.
@@ -89,14 +118,30 @@ abstract contract OracleFixture is Test {
         proof.signedClaim.signatures[0] = abi.encodePacked(r, s, v);
     }
 
-    /// @dev A proof of the bound request, with the context shape a Reclaim attestor signs.
+    /// @dev A proof of the bound request, with the context shape a Reclaim attestor signs. The source
+    /// observed the rate on the day the claim was signed.
     function proofFor(string memory rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
-        string memory context = string.concat(
+        return proofForDate(rate, DateText.format(timestamp), timestamp);
+    }
+
+    /// @dev A proof of the bound request whose source observation date is `date`, as the page prints it.
+    function proofForDate(string memory rate, string memory date, uint32 timestamp)
+        internal
+        view
+        returns (Reclaim.Proof memory)
+    {
+        return signedProof("http", request, proofContext(rate, date), timestamp);
+    }
+
+    /// @dev The context a Reclaim attestor signs for a request that captures a rate and a date.
+    function proofContext(string memory rate, string memory date) internal pure returns (string memory) {
+        return string.concat(
             '{"contextAddress":"0x0","contextMessage":"","extractedParameters":{"rate":"',
             rate,
+            '","date":"',
+            date,
             '"},"providerHash":"0x4e2a4f1d5b0c7a1f9e5c3d2b8a6f4e1c0d9b7a5f3e1c2d4b6a8f0e2c4d6b8a0f"}'
         );
-        return signedProof("http", request, context, timestamp);
     }
 
     /// @dev The page text for an 18-decimal rate, for example 141.9e18 as "141.900000000000000000".

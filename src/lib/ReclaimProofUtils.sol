@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Strict JSON field extraction and decimal parsing for signed Reclaim data
@@ -10,6 +11,13 @@ library ReclaimProofUtils {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     uint256 internal constant MAX_JSON_LENGTH = 16_384;
     uint256 internal constant MAX_DEPTH = 16;
+    uint256 internal constant DATE_MIN_YEAR = 1970; // the Unix epoch's year
+    uint256 internal constant DATE_MAX_LENGTH = 17; // "September-30-9999", the longest valid text
+    uint256 internal constant DATE_TAIL_LENGTH = 8; // "-DD-YYYY", what follows the month name
+    uint256 internal constant ISO_DATE_LENGTH = 10; // "YYYY-MM-DD"
+    uint256 internal constant MONTHS_PER_YEAR = 12;
+    uint256 internal constant DAYS_PER_YEAR = 365;
+    uint256 internal constant LEAP_YEARS_BEFORE_1970 = 477; // leap years in years 1 to 1969
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Field extraction                     */
@@ -47,7 +55,15 @@ library ReclaimProofUtils {
     /// capture
     /// @dev Checks the request's configuration, not whether the remote page reports a correct rate
     function hasRateExtraction(string memory data) internal pure returns (bool) {
+        return hasNamedCapture(data, "rate");
+    }
+
+    /// @notice Returns whether a top-level responseMatches array holds a regex rule with a capture group of
+    /// the given name
+    /// @dev Checks the request's configuration, not whether the remote page reports the value
+    function hasNamedCapture(string memory data, string memory name) internal pure returns (bool) {
         bytes memory json = bytes(data);
+        bytes memory needle = abi.encodePacked("(?<", name, ">");
         uint256 root = _root(json);
         (uint256 start, uint256 end) = _member(json, root, bytes("responseMatches"));
         if (end == 0 || json[start] != "[") return false;
@@ -58,7 +74,7 @@ library ReclaimProofUtils {
                 (uint256 valueStart, uint256 valueEnd) = _member(json, cursor, bytes("value"));
                 if (
                     keccak256(bytes(_stringValue(json, typeStart, typeEnd))) == keccak256("regex") && valueEnd != 0
-                        && json[valueStart] == '"' && _contains(json, valueStart + 1, valueEnd - 1, bytes("(?<rate>"))
+                        && json[valueStart] == '"' && _contains(json, valueStart + 1, valueEnd - 1, needle)
                 ) return true;
             }
             cursor = _skip(json, _value(json, cursor, 0));
@@ -130,6 +146,56 @@ library ReclaimProofUtils {
         uint256 factor = 10 ** (18 - decimals);
         require(value != 0 && value <= type(uint128).max / factor, Errors.ReclaimProofUtils__MalformedRate());
         return value * factor;
+    }
+
+    /// @notice Parses a calendar date written as a full English month name, a two-digit day and a four-digit
+    /// year, joined by dashes, into the Unix time of 00:00 UTC on that day
+    /// @dev The text must match exactly, for example December-04-2026: a capitalised month name, a
+    /// zero-padded day that exists in that month, and a year from 1970 to 9999. Reverts with
+    /// ReclaimProofUtils__MalformedDate otherwise
+    function parseMonthNameDate(string memory text) internal pure returns (uint256 timestamp) {
+        bytes memory chars = bytes(text);
+        require(chars.length <= DATE_MAX_LENGTH, Errors.ReclaimProofUtils__MalformedDate());
+        // The month name runs to the first dash, and a fixed-width tail follows it.
+        uint256 dash = 0;
+        while (dash < chars.length && chars[dash] != "-") dash++;
+        require(dash != 0 && dash + DATE_TAIL_LENGTH == chars.length, Errors.ReclaimProofUtils__MalformedDate());
+        uint256 month = _monthNumber(_slice(chars, 0, dash));
+        require(month != 0 && chars[dash + 3] == "-", Errors.ReclaimProofUtils__MalformedDate());
+        require(_digit(chars[dash + 1]) && _digit(chars[dash + 2]), Errors.ReclaimProofUtils__MalformedDate());
+        uint256 day = (uint8(chars[dash + 1]) - 48) * 10 + uint8(chars[dash + 2]) - 48;
+        uint256 year;
+        for (uint256 i = dash + 4; i < chars.length; i++) {
+            require(_digit(chars[i]), Errors.ReclaimProofUtils__MalformedDate());
+            year = year * 10 + uint8(chars[i]) - 48;
+        }
+        return _midnight(year, month, day);
+    }
+
+    /// @notice Parses an ISO calendar date, YYYY-MM-DD, into the Unix time of 00:00 UTC on that day
+    /// @dev The date must end the text or be followed by a T or a space, and whatever follows that is not
+    /// read, so 2026-12-04, 2026-12-05T00:00:00.000 and 2026-12-04 13:09:23.81406 all parse. The year runs
+    /// from 1970 to 9999 and the day must exist in that month. Reverts with ReclaimProofUtils__MalformedDate
+    /// otherwise
+    function parseIsoDate(string memory text) internal pure returns (uint256 timestamp) {
+        bytes memory chars = bytes(text);
+        require(chars.length >= ISO_DATE_LENGTH, Errors.ReclaimProofUtils__MalformedDate());
+        require(
+            chars[4] == "-" && chars[7] == "-"
+                && (chars.length == ISO_DATE_LENGTH || chars[ISO_DATE_LENGTH] == "T" || chars[ISO_DATE_LENGTH] == " "),
+            Errors.ReclaimProofUtils__MalformedDate()
+        );
+        uint256 year = _digits(chars, 0, 4);
+        uint256 month = _digits(chars, 5, 2);
+        uint256 day = _digits(chars, 8, 2);
+        require(month != 0 && month <= MONTHS_PER_YEAR, Errors.ReclaimProofUtils__MalformedDate());
+        return _midnight(year, month, day);
+    }
+
+    /// @notice Parses a source's date text in the format its request declares
+    /// @dev Reverts with ReclaimProofUtils__MalformedDate when the text does not match the format
+    function parseDate(string memory text, DataTypes.SourceDateFormat format) internal pure returns (uint256) {
+        return format == DataTypes.SourceDateFormat.IsoDate ? parseIsoDate(text) : parseMonthNameDate(text);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -289,5 +355,59 @@ library ReclaimProofUtils {
 
     function _digit(bytes1 c) private pure returns (bool) {
         return c >= "0" && c <= "9";
+    }
+
+    function _monthNumber(bytes memory name) private pure returns (uint256) {
+        bytes32 hash = keccak256(name);
+        if (hash == keccak256("January")) return 1;
+        if (hash == keccak256("February")) return 2;
+        if (hash == keccak256("March")) return 3;
+        if (hash == keccak256("April")) return 4;
+        if (hash == keccak256("May")) return 5;
+        if (hash == keccak256("June")) return 6;
+        if (hash == keccak256("July")) return 7;
+        if (hash == keccak256("August")) return 8;
+        if (hash == keccak256("September")) return 9;
+        if (hash == keccak256("October")) return 10;
+        if (hash == keccak256("November")) return 11;
+        if (hash == keccak256("December")) return 12;
+        return 0;
+    }
+
+    /// @dev The decimal value of `length` digits of `chars` from `start`; reverts if any is not a digit.
+    function _digits(bytes memory chars, uint256 start, uint256 length) private pure returns (uint256 value) {
+        for (uint256 i = start; i < start + length; i++) {
+            require(_digit(chars[i]), Errors.ReclaimProofUtils__MalformedDate());
+            value = value * 10 + uint8(chars[i]) - 48;
+        }
+    }
+
+    /// @dev Unix time of 00:00 UTC on a calendar day; reverts if the year or day is out of range.
+    function _midnight(uint256 year, uint256 month, uint256 day) private pure returns (uint256) {
+        require(year >= DATE_MIN_YEAR, Errors.ReclaimProofUtils__MalformedDate());
+        bool leap = _isLeapYear(year);
+        require(day != 0 && day <= _daysInMonth(month, leap), Errors.ReclaimProofUtils__MalformedDate());
+        // Whole years since 1970 at 365 days, plus the leap days they held, plus the months and days
+        // elapsed in this year.
+        uint256 elapsed =
+            DAYS_PER_YEAR * (year - DATE_MIN_YEAR) + _leapYearsThrough(year - 1) - LEAP_YEARS_BEFORE_1970 + day - 1;
+        for (uint256 m = 1; m < month; m++) {
+            elapsed += _daysInMonth(m, leap);
+        }
+        return elapsed * 1 days;
+    }
+
+    function _isLeapYear(uint256 year) private pure returns (bool) {
+        return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    }
+
+    /// @dev The number of leap years among years 1 to `year`.
+    function _leapYearsThrough(uint256 year) private pure returns (uint256) {
+        return year / 4 - year / 100 + year / 400;
+    }
+
+    function _daysInMonth(uint256 month, bool leap) private pure returns (uint256) {
+        if (month == 2) return leap ? 29 : 28;
+        return month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
     }
 }

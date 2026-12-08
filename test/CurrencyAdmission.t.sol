@@ -229,6 +229,11 @@ contract CurrencyAdmissionTest is Test {
     /// @dev Everything `ProposeCurrencyAdmission` does for one file, then the batch executed as the Curator.
     function _admit(string memory path) internal returns (bytes32 id, uint256 approved) {
         string memory toml = vm.readFile(path);
+        // TTD ships without a max source age until the bank's date history is read, and the admission
+        // batch refuses such a file, so this test supplies one.
+        if (!vm.keyExistsToml(toml, ".zk_oracle.max_source_age")) {
+            toml = vm.replace(toml, 'date_format = "iso"', 'date_format = "iso"\nmax_source_age = 604800');
+        }
         (string memory name, string memory symbol, uint8 decimals) = Deploy.resolveRwaFiatMeta(toml);
         MockFiat fiat = new MockFiat(name, symbol, decimals);
 
@@ -606,7 +611,11 @@ contract CurrencyAdmissionTest is Test {
 
     function _oneGateCall() internal view returns (SafeBatch.Call[] memory calls) {
         DataTypes.RateProofRequestParams memory request = DataTypes.RateProofRequestParams({
-            verifier: address(1), trustedUrlPrefix: "https://", parametersHash: bytes32(0)
+            verifier: address(1),
+            dateFormat: DataTypes.SourceDateFormat.MonthNameDayYear,
+            maxSourceAge: 7 days,
+            trustedUrlPrefix: "https://",
+            parametersHash: bytes32(0)
         });
         calls = Deploy.proofRequestCall(g.oracleGate, keccak256("NGN"), request);
     }

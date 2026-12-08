@@ -12,6 +12,7 @@ import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
+import {ORACLE_MIN_SOURCE_AGE, ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -84,7 +85,7 @@ contract OracleZkDeployTest is Test {
     /// passes the compiled bounds. No source is bound yet.
     function test_shippedConfigs_registerEveryCurrency() public {
         OracleGate gate = _deploy();
-        string[5] memory names = _names();
+        string[6] memory names = _names();
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
             Deploy.ZkOracleParams memory p = configWrapper.resolveZkOracle(toml);
@@ -245,9 +246,11 @@ contract OracleZkDeployTest is Test {
         vm.expectRevert(bytes("oracle proof request unbound"));
         wrapper.currencyRateSource(toml, core);
 
-        (bytes32 id, DataTypes.RateProofRequestParams memory request) = configWrapper.resolveProofRequest(toml);
+        // KES ships without a date, so its request is refused; the NGN request is bound under KES's id.
+        (, DataTypes.RateProofRequestParams memory request) =
+            configWrapper.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
         request.verifier = address(this); // The official verifier has no code off-chain.
-        Deploy.bindProofRequest(gate, id, request);
+        Deploy.bindProofRequest(gate, keccak256("KES"), request);
         assertEq(address(wrapper.currencyRateSource(toml, core)), address(gate));
 
         vm.warp(block.timestamp + 3 days + 1);
@@ -259,39 +262,113 @@ contract OracleZkDeployTest is Test {
     /*                       Source binding                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_resolveProofRequest_readsTheShippedKesRequest() public view {
-        string memory toml = vm.readFile("config/kes.config.toml");
+    function test_resolveProofRequest_readsTheShippedNgnRequest() public view {
+        string memory toml = vm.readFile("config/ngn.config.toml");
         (bytes32 id, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(toml);
-        assertEq(id, keccak256("KES"));
+        assertEq(id, keccak256("NGN"));
         assertEq(source.verifier, Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA);
-        assertEq(source.trustedUrlPrefix, "https://www.centralbank.go.ke/");
+        assertEq(source.trustedUrlPrefix, "https://www.cbn.gov.ng/");
         assertEq(source.parametersHash, keccak256(bytes(vm.parseTomlString(toml, ".zk_oracle.request_parameters"))));
+        assertEq(uint8(source.dateFormat), uint8(DataTypes.SourceDateFormat.MonthNameDayYear));
+        assertEq(source.maxSourceAge, 8 days);
+    }
+
+    /// @dev Each source states its own date format and age: the Central Bank of Nigeria writes month names
+    /// and the others write ISO dates, and the ages come from each source's own history of dates.
+    function test_resolveProofRequest_readsEachSourcesDateFormatAndAge() public view {
+        string[4] memory names = ["ngn", "ars", "cop", "brl"];
+        DataTypes.SourceDateFormat[4] memory formats = [
+            DataTypes.SourceDateFormat.MonthNameDayYear,
+            DataTypes.SourceDateFormat.IsoDate,
+            DataTypes.SourceDateFormat.IsoDate,
+            DataTypes.SourceDateFormat.IsoDate
+        ];
+        uint64[4] memory ages = [uint64(8 days), 8 days, 8 days, 8 days];
+        for (uint256 i = 0; i < names.length; i++) {
+            (, DataTypes.RateProofRequestParams memory source) =
+                configWrapper.resolveProofRequest(vm.readFile(string.concat("config/", names[i], ".config.toml")));
+            assertEq(uint8(source.dateFormat), uint8(formats[i]), names[i]);
+            assertEq(source.maxSourceAge, ages[i], names[i]);
+        }
+    }
+
+    /// @dev A source with no date, or no age, cannot be told from a stalled one, so its file is refused
+    /// before broadcast. KES carries no date capture and TTD carries no age.
+    function test_resolveProofRequest_refusesADraftWithoutADatePolicy() public {
+        vm.expectRevert(bytes("date extraction"));
+        configWrapper.resolveProofRequest(vm.readFile("config/kes.config.toml"));
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(vm.readFile("config/ttd.config.toml"));
+    }
+
+    function test_resolveProofRequest_refusesABadDatePolicy() public {
+        string memory toml = vm.readFile("config/cop.config.toml");
+
+        vm.expectRevert(bytes("date extraction"));
+        configWrapper.resolveProofRequest(vm.replace(toml, "(?<date>", "("));
+
+        vm.expectRevert(bytes("date_format"));
+        configWrapper.resolveProofRequest(vm.replace(toml, 'date_format = "iso"', 'date_format = "rfc"'));
+        vm.expectRevert(bytes("date_format"));
+        configWrapper.resolveProofRequest(vm.replace(toml, 'date_format = "iso"', ""));
+
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 691200", "max_source_age = 0"));
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 691200", ""));
+        string memory above = vm.replace(
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_TAU_STALE_MAX + 1))
+        );
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(above);
+
+        // An age under one day refuses almost every honest proof, and an age written in days passes a
+        // bare non-zero check, so both fall under the floor.
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(vm.replace(toml, "max_source_age = 691200", "max_source_age = 7"));
+        string memory belowFloor = vm.replace(
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_MIN_SOURCE_AGE - 1))
+        );
+        vm.expectRevert(bytes("max_source_age"));
+        configWrapper.resolveProofRequest(belowFloor);
+
+        string memory floor = vm.replace(
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_MIN_SOURCE_AGE))
+        );
+        (, DataTypes.RateProofRequestParams memory floored) = configWrapper.resolveProofRequest(floor);
+        assertEq(floored.maxSourceAge, ORACLE_MIN_SOURCE_AGE);
+
+        string memory limit = vm.replace(
+            toml, "max_source_age = 691200", string.concat("max_source_age = ", vm.toString(ORACLE_TAU_STALE_MAX))
+        );
+        (, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(limit);
+        assertEq(source.maxSourceAge, ORACLE_TAU_STALE_MAX);
     }
 
     /// @dev Each shipped request is the feeder's fixed request: these are the hashes its
     /// `print-request-params.js` prints. A change on either side must change both, or every proof
     /// of that currency is refused on-chain.
     function test_shippedConfigs_carryTheFeederRequests() public view {
-        string[5] memory names = _names();
-        bytes32[5] memory feeder = [
+        string[6] memory names = _names();
+        bytes32[6] memory feeder = [
             bytes32(0xeb9c786bd3fc33cf176124693ebfcfdc77c9d1302874bb4e6af2e99ffa9ca6ce), // KES
-            bytes32(0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2), // NGN
-            bytes32(0x2fffff8bbba356816fbc1c0543521d4be488cb9d90e3de8253c49281891c25cb), // BRL
-            bytes32(0xf7906335b061858eec9af1a94a015335cdc38a46b55d1c59657db753737df7e0), // COP
-            bytes32(0x9fe608e5fc21be7a2c4243d8c57cb81bc86d47cb3f0eb98753f3eddcb94f5b29) // TTD
+            bytes32(0x27ad8771a6f94f303593c23bf41780f8952fb07f8ce110d8b8d73a118125a24f), // NGN
+            bytes32(0x6ce301b6ee0aecaa0d7e12eedbbe8f54e7f35ef2170273b6879ba656db0f2f62), // BRL
+            bytes32(0xba645d1454868d9cee17e68ac9d6556e772581397bcf90543199dba574a2ad3b), // COP
+            bytes32(0xa41a96bd4c6d49b562d6bd28ec92b23b513c4091eee90c3f4befd8f3911b098e), // TTD
+            bytes32(0xcdfa4253c58100f18b146105a5851593d3b77dd4eaeeda7630e3c19a6b8a58cd) // ARS
         ];
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
-            (, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(toml);
-            assertEq(source.parametersHash, feeder[i], names[i]);
+            assertEq(keccak256(bytes(vm.parseTomlString(toml, ".zk_oracle.request_parameters"))), feeder[i], names[i]);
         }
     }
 
-    /// @dev Every shipped source binds on the chain's one gate, which checks each against OracleZk's
-    /// source rules.
+    /// @dev Every shipped source that carries a date policy binds on the chain's one gate, which checks
+    /// each against OracleZk's source rules, and the gate stores its date format and age.
     function test_shippedConfigs_bindEverySource() public {
         OracleGate gate = _deploy();
-        string[5] memory names = _names();
+        string[4] memory names = ["ngn", "ars", "cop", "brl"];
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
             Deploy.registerOracle(gate, configWrapper.resolveZkOracle(toml));
@@ -301,6 +378,9 @@ contract OracleZkDeployTest is Test {
             (, string memory bound, bytes32 hash) = OracleZk(gate.zk()).proofRequests(id);
             assertEq(bound, vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix"));
             assertEq(hash, source.parametersHash);
+            (DataTypes.SourceDateFormat format, uint64 age) = OracleZk(gate.zk()).sourceDatePolicy(id);
+            assertEq(uint8(format), uint8(source.dateFormat), names[i]);
+            assertEq(age, source.maxSourceAge, names[i]);
         }
     }
 
@@ -346,8 +426,8 @@ contract OracleZkDeployTest is Test {
     /*                          Helpers                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function _names() internal pure returns (string[5] memory) {
-        return ["kes", "ngn", "brl", "cop", "ttd"];
+    function _names() internal pure returns (string[6] memory) {
+        return ["kes", "ngn", "brl", "cop", "ttd", "ars"];
     }
 
     /// @dev KES's registration values, read from the file exactly as it ships.

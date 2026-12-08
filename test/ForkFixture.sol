@@ -33,6 +33,7 @@ import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManage
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
+import {DateText} from "test/utils/DateText.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
 /// inherits this - 49 of the suite's 55. The exception is `test/Tokens.t.sol`, which is
@@ -165,7 +166,14 @@ abstract contract ForkFixture is Test {
                 id, NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
             );
             oracleGate.bindProofRequest(
-                id, DataTypes.RateProofRequestParams(address(this), "https://test.example/", keccak256("fixture"))
+                id,
+                DataTypes.RateProofRequestParams(
+                    address(this),
+                    DataTypes.SourceDateFormat.MonthNameDayYear,
+                    7 days,
+                    "https://test.example/",
+                    keccak256("fixture")
+                )
             );
         }
         return address(oracleGate);
@@ -185,7 +193,11 @@ abstract contract ForkFixture is Test {
         oracleGate.bindProofRequest(
             id,
             DataTypes.RateProofRequestParams(
-                address(verifier), "https://test.example/", keccak256(bytes(TEST_PROOF_REQUEST))
+                address(verifier),
+                DataTypes.SourceDateFormat.MonthNameDayYear,
+                7 days,
+                "https://test.example/",
+                keccak256(bytes(TEST_PROOF_REQUEST))
             )
         );
     }
@@ -193,8 +205,13 @@ abstract contract ForkFixture is Test {
     /// @dev A proof of the test request for `id`, rate `wad`, signed at `timestamp` by the test witness.
     function _testRateProof(bytes32 id, uint256 wad, uint32 timestamp) internal view returns (bytes memory) {
         Reclaim.Proof memory proof;
-        string memory context =
-            string.concat('{"extractedParameters":{"rate":"', _testRateText(wad), '"},"providerHash":"0x01"}');
+        string memory context = string.concat(
+            '{"extractedParameters":{"rate":"',
+            _testRateText(wad),
+            '","date":"',
+            DateText.format(timestamp),
+            '"},"providerHash":"0x01"}'
+        );
         proof.claimInfo = Claims.ClaimInfo("http", TEST_PROOF_REQUEST, context);
         (address verifier,,) = OracleZk(oracleGate.zk()).proofRequests(id);
         proof.signedClaim.claim = Claims.CompleteClaimData({

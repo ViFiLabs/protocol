@@ -89,7 +89,9 @@ interface IOracleGate is IRateSource {
     /// the live rate and its clock, including a pending print whose delay has passed, which the gate already
     /// serves. A new proof must then be newer than the live rate
     /// @param currencyId The registered currency
-    /// @param request The Reclaim verifier, the HTTPS prefix, and the hash of the exact request JSON
+    /// @param request The Reclaim verifier, the date format of the source, the oldest source observation a print
+    /// may carry in seconds (from one day up to the gate's longest tauStale, else OracleZk refuses the call
+    /// with OracleZk__SourceAgeOutOfRange), the HTTPS prefix, and the hash of the exact request JSON
     function bindProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request) external;
 
     /// @notice Commits a pending print whose delay has passed, then judges the currency's latest published

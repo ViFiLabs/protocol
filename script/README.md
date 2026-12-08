@@ -670,6 +670,93 @@ Curator gets one direct batch; a delayed Curator gets schedule and execute batch
 request replaces the old one. Record both transactions for a delayed call. Anyone holding a
 valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `poke(id)`.
 
+A request must capture the source's observation date as `date` next to `rate`, with a pattern
+that matches any date (no date written into the request), or `publishRate` reverts for every
+proof. The currency file also states how the source writes that date and how old it may be:
+
+| Key in `[zk_oracle]` | Meaning |
+|---|---|
+| `date_format` | `month_name` reads `Month-DD-YYYY` (`December-04-2026`). `iso` reads `YYYY-MM-DD`, optionally followed by `T` or a space and a time, which is ignored (`2026-12-05T00:00:00.000`). |
+| `max_source_age` | The oldest source observation a print may carry, in seconds: from 1 day up to 14 days (`MIN_SOURCE_AGE` and the gate's longest `tau_stale`). A date has a one-day resolution, so a shorter value, such as an age written in days instead of seconds, is refused. Take it from the source's own history of dates: the longest gap between two dates, the source's publication lag and a margin. |
+
+`OracleZk` refuses a proof with no date, a date that does not match the format, a date after the
+claim, or a date more than `max_source_age` old at the publishing block. The refused proof reverts,
+so a stalled source shows up as failed feeder runs, and as `isStale` (which shuts the OTC desk and
+raises the alert) `tau_stale` after the last print the gate accepted. `resolveProofRequest` refuses a
+currency file with no `date` capture, an unknown `date_format` or a missing or out-of-range
+`max_source_age`, so such a file cannot be admitted or rebound. Today NGN, ARS, COP and BRL carry a
+policy of 8 days each. The NGN value is confirmed. The ARS, COP and BRL values are drafts: measure the
+source's publication lag again before that currency is admitted. TTD carries a date capture but no age, because its endpoint serves only the latest quote and
+there is no history to set the age from, and KES carries no date capture; both are refused until they
+do.
+
+The COP table is reloaded about 55 minutes before the next date begins, so a proof signed between about
+23:00 and 00:00 UTC carries a date after its signed time and reverts. Do not schedule the COP feed in that
+window.
+
+**Moving the NGN feed to the date request.** The `OracleZk` that reads the date is new code, and
+`OracleZk` is deployed by the gate's constructor, so a chain that runs the earlier build keeps
+ignoring the date. A new deployment from this build binds the new `request_parameters`, format and age
+at admission. One feeder `sources.js` serves every chain, so the order matters: a feeder that prints
+the new NGN line while a chain still binds the old one stops sending for that chain, because it
+compares the proof's request hash with the bound hash first. The date rule is enforced only on a gate
+deployed from this build. Do these in order:
+
+1. Change only the NGN regex in the feeder's `sources.js`, so `print-request-params.js` prints exactly
+   the NGN `request_parameters` line in `config/ngn.config.toml`. The pattern reads `ratedate` and then
+   `weightedAvgRate` in each record, so `ratedate` must precede `weightedAvgRate` in the record, as it
+   does in the bank's response.
+2. Add the new errors to `ORACLE_ERROR_ABI` in the feeder's `feeder.js`
+   (`OracleZk__ObservationDateNotInProof`, `OracleZk__ObservationAfterClaim`,
+   `OracleZk__SourceObservationTooOld`, `OracleZk__SourceAgeOutOfRange`,
+   `OracleZk__ClaimEpochNotCurrent` (already missing before this change) and
+   `ReclaimProofUtils__MalformedDate`), so a refused proof is logged by name. The feeder's
+   `PrintAccepted` ABI has four fields and a gate from this build emits five, and its `REJECT_REASONS`
+   list stops at `MOVE_BUDGET`; align both in the same edit (not run against such a gate).
+3. Rebind Sepolia NGN with one Curator Safe transaction that calls the OLD `bindProofRequest`. Do not
+   use `make propose-rebind-proof-request` from this build or from `v0.2.0`. This build changes the
+   selector (`0xcd50a65b` to `0x623c95a7`, because the request struct gained the format and the age),
+   and the Sepolia gate has only the old one. At `v0.2.0` the make target runs `check-oracle-gate`
+   first, which runs `tooling/verify_deployment.py`, and that tool refuses the Sepolia record (`record
+   lacks AycLib, VifiUSDC: deploy the current genesis first`), so the target never reaches its script.
+   The Sepolia gate was created by `DeployVifi.s.sol` at `f9d22d1`. Its address is the `OracleGate`
+   entry of `broadcast/DeployVifi.s.sol/84532/run-latest.json` (also `deployments/84532.md`):
+   `0xd0354b1bB6914235bc7aCF19BB5355D667146fBc`. The old signature is the one in `v0.2.0`'s
+   `IOracleGate` and `DataTypes`: `bindProofRequest(bytes32,(address,string,bytes32))`, with the struct
+   `(verifier, trustedUrlPrefix, parametersHash)`. Build the call data with the verifier and prefix the
+   gate binds now (read them first) and the new hash:
+
+   ```
+   GATE=0xd0354b1bB6914235bc7aCF19BB5355D667146fBc
+   NGN=$(cast keccak NGN)
+   ZK=$(cast call $GATE "zk()(address)" --rpc-url https://sepolia.base.org)
+   cast call $ZK "proofRequests(bytes32)(address,string,bytes32)" $NGN --rpc-url https://sepolia.base.org
+   cast keccak "$(grep '^request_parameters' config/ngn.config.toml | sed "s/^request_parameters = '//; s/'\$//")"
+   cast calldata "bindProofRequest(bytes32,(address,string,bytes32))" $NGN "(<verifier>,<prefix>,<hash>)"
+   ```
+
+   Run the `cast keccak` line from this build's checkout: it must print
+   `0x27ad8771a6f94f303593c23bf41780f8952fb07f8ce110d8b8d73a118125a24f`, the hash the feeder prints, and
+   that value is `<hash>`. On 2026-12-07 the gate bound verifier `0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5`
+   (`Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA`), prefix `https://www.cbn.gov.ng/` and hash
+   `0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2` for NGN. Send the Safe
+   transaction from the Curator Safe (`curator` in `config.toml` `[governance.84532]`,
+   `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0`) to the gate, with the call data and no value. The
+   Sepolia governance lets the Curator call selector `0xcd50a65b` with no delay (`canCall` is `(true,
+   0)`, and it is `(false, 0)` for `0x623c95a7`), so the call runs at once. An `eth_call` of the same
+   call data from the Curator Safe returns without a revert [read-only check, 2026-12-07]. Record the
+   Safe transaction hash and the on-chain hash in `deployments/84532.md`. Until the rebind lands the
+   Sepolia NGN feed is stopped, and the feeder cannot do this step.
+4. Check the bound hash, then one live proof. On Sepolia, read the bound request back with
+   `cast call $ZK "proofRequests(bytes32)(address,string,bytes32)" $NGN --rpc-url https://sepolia.base.org`
+   (same `ZK` and `NGN` as step 3): the third value must be `0x27ad8771...a24f`. Then run the feeder once
+   for NGN, confirm the `publishRate` transaction lands, and read `RatePublished`: it has no `observedAt`, because the old gate ignores the date. That
+   shows the new request and the print path work, not the date rule. On a gate deployed from this build,
+   `RatePublished` carries `observedAt`, the bank's latest date at 00:00 UTC.
+
+ARS, COP and BRL follow the same order when their feeder lines change; each must print the line in its
+own currency file.
+
 ## Re-anchoring the oracle after a large step
 
 `OracleGate.poke` refuses a print that is more than the band from the live rate, and the band is
