@@ -14,6 +14,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
 /// @notice One currency admitted against a rwaFiat that can refuse transfers, with the Guarantor doors reached
@@ -35,6 +36,10 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
     uint256 internal constant FEE_ALPHA_BPS = 5_000;
     uint256 internal constant JOIN = 1_000e18;
     uint256 internal constant ROUTE_IN = 1_000e6;
+    /// @dev Half an FT leg that, joined twice, carries a reserve past int128 (which v4 cannot pay) and stays inside
+    /// uint128. One deposit leg cannot pass int128 itself. The 2^100 margin keeps the payout leg above int128
+    /// after the locked row's share is taken off.
+    uint256 internal constant OVERSIZE_HALF_FT_LEG = 2 ** 126 + 2 ** 100;
     /// @dev The most gas an exit forwards to a refused transfer; mirrors ssAMMHook.PAYOUT_ATTEMPT_GAS
     uint256 internal constant ATTEMPT_GAS = 500_000;
 
@@ -419,7 +424,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
     /*                        claimEscrow                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev While the token still refuses, the claim reverts with the token's wrapped error and every ledger and
+    /// @dev While the token still refuses, no leg can be paid: the claim reverts by name and every ledger and
     /// balance is as it was
     function test_claimEscrow_whileFrozen_revertsAndLeavesTheEscrowWhole() public {
         _pendingExit(bob, JOIN);
@@ -434,7 +439,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         (bool ok, bytes memory ret) = _claimEscrow(bob);
 
         assertFalse(ok, "the claim reverts");
-        assertEq(bytes4(ret), CustomRevert.WrappedError.selector, "with the token's error, wrapped");
+        assertEq(bytes4(ret), bytes4(keccak256("ssAMM__EscrowRefused()")), "refused by name");
         (, uint256 fiatAfter) = _escrowOf(bob);
         assertEq(fiatAfter, fiatHeld, "the owner's escrow is as it was");
         (, uint256 totalAfter) = _escrowTotals();
@@ -794,6 +799,240 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         vm.prank(bob);
         vm.expectRevert(IPoolManager.CurrencyNotSettled.selector);
         keeper.removeLiquidity(id, 0, 0);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             Held FT leg, both legs, partial claim          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Makes the FT refuse its transfer of amount to who, the way a custody shortfall would. The FT token
+    /// itself has no transfer restriction
+    function _refuseFtTo(address who, uint256 amount) internal {
+        vm.mockCallRevert(address(_ft()), abi.encodeWithSelector(IERC20.transfer.selector, who, amount), "ft refused");
+    }
+
+    /// @dev What an owner's held legs read as in key order, for the claim event
+    function _inKeyOrder(uint256 ftAmount, uint256 fiatAmount) internal view returns (uint256 a0, uint256 a1) {
+        (a0, a1) = _ftIs0() ? (ftAmount, fiatAmount) : (fiatAmount, ftAmount);
+    }
+
+    /// @dev A refused FT leg is held and the fiat leg is paid, the mirror of the frozen-fiat exit
+    function test_removeLiquidity_refusedFtLeg_paysTheFiatLegAndHoldsTheFtLeg() public {
+        uint256 shares = _pendingExit(bob, JOIN);
+        (uint256 expFt, uint256 expFiat) = _slice(shares);
+        assertGt(expFt, 0, "not vacuous: an FT leg is owed");
+        _refuseFtTo(bob, expFt);
+
+        (uint256 ftOut, uint256 fiatOut) = _remove(bob);
+
+        assertEq(ftOut, 0, "the FT leg was not paid");
+        assertEq(fiatOut, expFiat, "the fiat leg was paid in full");
+        assertEq(fiat.balanceOf(bob), expFiat, "bob holds the fiat leg");
+        (uint256 ftHeld, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(ftHeld, expFt, "the whole FT leg is held for bob");
+        assertEq(fiatHeld, 0, "no fiat is held");
+        assertEq(_claims(address(_ft())), _ftReserve() + expFt, "the pool keeps the FT claim above the reserve");
+        assertEq(hook.pendingShares(bob), 0, "the pending row cleared");
+    }
+
+    /// @dev Both legs refused: nothing is paid, both are held, a sweep leaves them, and a claim pays both once the
+    /// refusals end
+    function test_removeLiquidity_bothLegsRefused_holdsBothAndTheSweepLeavesThem() public {
+        uint256 shares = _pendingExit(bob, JOIN);
+        (uint256 expFt, uint256 expFiat) = _slice(shares);
+        fiat.setFrozen(true);
+        _refuseFtTo(bob, expFt);
+
+        (uint256 ftOut, uint256 fiatOut) = _remove(bob);
+
+        assertEq(ftOut + fiatOut, 0, "nothing was paid");
+        (uint256 ftHeld, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(ftHeld, expFt, "the FT leg is held");
+        assertEq(fiatHeld, expFiat, "and the fiat leg");
+        assertEq(_claims(address(_ft())), _ftReserve() + expFt, "the FT claim sits above the reserve");
+        assertEq(_claims(address(fiat)), _fiatReserve() + expFiat, "and the fiat claim");
+        (bool ok, bytes memory ret) = _claimEscrow(bob);
+        assertFalse(ok, "a claim while both are refused reverts");
+        assertEq(bytes4(ret), bytes4(keccak256("ssAMM__EscrowRefused()")), "by name");
+
+        fiat.setFrozen(false);
+        vm.clearMockedCalls();
+        keeper.sweepssAMM(id);
+        assertEq(_claims(address(_ft())), _ftReserve() + expFt, "the sweep left the FT leg");
+        assertEq(_claims(address(fiat)), _fiatReserve() + expFiat, "and the fiat leg");
+
+        (ok,) = _claimEscrow(bob);
+        assertTrue(ok, "the claim pays");
+        assertEq(_ft().balanceOf(bob), expFt, "the FT leg arrived");
+        assertEq(fiat.balanceOf(bob), expFiat, "and the fiat leg");
+        assertEq(_claims(address(_ft())), _ftReserve(), "the pool holds claims for its FT reserve alone");
+        assertEq(_claims(address(fiat)), _fiatReserve(), "and its fiat reserve alone");
+        (ftHeld, fiatHeld) = _escrowTotals();
+        assertEq(ftHeld + fiatHeld, 0, "nothing is held");
+    }
+
+    /// @dev Two held exits add up in the escrow, and one claim pays the sum
+    function test_removeLiquidity_twoHeldExits_addUpInTheEscrow() public {
+        uint256 first = _pendingExit(bob, JOIN);
+        (, uint256 expFirst) = _slice(first);
+        fiat.setFrozen(true);
+        _remove(bob);
+        fiat.setFrozen(false);
+        uint256 second = _pendingExit(bob, 2 * JOIN);
+        (, uint256 expSecond) = _slice(second);
+        fiat.setFrozen(true);
+        _remove(bob);
+
+        (, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(fiatHeld, expFirst + expSecond, "the second exit added to the first");
+        (, uint256 fiatTotal) = _escrowTotals();
+        assertEq(fiatTotal, expFirst + expSecond, "and so did the total");
+
+        fiat.setFrozen(false);
+        (bool ok,) = _claimEscrow(bob);
+        assertTrue(ok, "the claim pays");
+        assertEq(fiat.balanceOf(bob), expFirst + expSecond, "the sum, once");
+        assertEq(_claims(address(fiat)), _fiatReserve(), "the pool holds claims for its reserve alone");
+    }
+
+    /// @dev The FT leg is payable while the fiat leg is still frozen: the claim pays the FT leg, keeps the fiat leg
+    /// held, and a later claim pays the fiat leg with nothing paid twice
+    function test_claimEscrow_ftPayableFiatFrozen_paysTheFtLegAndKeepsTheFiatLeg() public {
+        uint256 shares = _pendingExit(bob, JOIN);
+        (uint256 expFt, uint256 expFiat) = _slice(shares);
+        fiat.setFrozen(true);
+        _refuseFtTo(bob, expFt);
+        _remove(bob);
+        vm.clearMockedCalls();
+
+        (uint256 e0, uint256 e1) = _inKeyOrder(expFt, 0);
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit EscrowClaimed(bob, e0, e1);
+        (bool ok, bytes memory ret) = _claimEscrow(bob);
+
+        assertTrue(ok, "the claim does not revert");
+        (uint256 ftOut, uint256 fiatOut) = abi.decode(ret, (uint256, uint256));
+        assertEq(ftOut, expFt, "it reports the FT leg paid");
+        assertEq(fiatOut, 0, "and no fiat");
+        assertEq(_ft().balanceOf(bob), expFt, "bob holds the FT leg");
+        (uint256 ftHeld, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(ftHeld, 0, "no FT is held");
+        assertEq(fiatHeld, expFiat, "the fiat leg stays held");
+        (ftHeld, fiatHeld) = _escrowTotals();
+        assertEq(ftHeld, 0, "no FT is held in total");
+        assertEq(fiatHeld, expFiat, "and the fiat total is the same leg");
+        assertEq(_claims(address(_ft())), _ftReserve(), "the FT claim equals its reserve");
+        assertEq(_claims(address(fiat)), _fiatReserve() + expFiat, "the fiat claim is the reserve plus the held leg");
+
+        (ok, ret) = _claimEscrow(bob);
+        assertFalse(ok, "a second claim while the fiat is frozen reverts");
+        assertEq(bytes4(ret), bytes4(keccak256("ssAMM__EscrowRefused()")), "by name");
+        assertEq(_ft().balanceOf(bob), expFt, "the FT leg is not paid twice");
+
+        fiat.setFrozen(false);
+        (ok, ret) = _claimEscrow(bob);
+        assertTrue(ok, "the claim pays once the freeze lifts");
+        (ftOut, fiatOut) = abi.decode(ret, (uint256, uint256));
+        assertEq(ftOut, 0, "no FT is left to pay");
+        assertEq(fiatOut, expFiat, "the fiat leg is paid");
+        assertEq(_ft().balanceOf(bob), expFt, "bob's FT is unchanged");
+        assertEq(fiat.balanceOf(bob), expFiat, "bob holds the fiat leg");
+        assertEq(_claims(address(fiat)), _fiatReserve(), "the pool holds claims for its reserve alone");
+        (ftHeld, fiatHeld) = _escrowTotals();
+        assertEq(ftHeld + fiatHeld, 0, "nothing is held");
+        (ok, ret) = _claimEscrow(bob);
+        assertFalse(ok, "a further claim reverts");
+        assertEq(bytes4(ret), bytes4(keccak256("ssAMM__NothingEscrowed()")), "because nothing is held");
+    }
+
+    /// @dev The mirror: the fiat leg is payable while the FT leg is still refused
+    function test_claimEscrow_fiatPayableFtRefused_paysTheFiatLegAndKeepsTheFtLeg() public {
+        uint256 shares = _pendingExit(bob, JOIN);
+        (uint256 expFt, uint256 expFiat) = _slice(shares);
+        fiat.setFrozen(true);
+        _refuseFtTo(bob, expFt);
+        _remove(bob);
+        fiat.setFrozen(false);
+
+        (bool ok, bytes memory ret) = _claimEscrow(bob);
+
+        assertTrue(ok, "the claim does not revert");
+        (uint256 ftOut, uint256 fiatOut) = abi.decode(ret, (uint256, uint256));
+        assertEq(ftOut, 0, "no FT was paid");
+        assertEq(fiatOut, expFiat, "the fiat leg was");
+        (uint256 ftHeld, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(ftHeld, expFt, "the FT leg stays held");
+        assertEq(fiatHeld, 0, "the fiat leg is gone from the escrow");
+        assertEq(_claims(address(_ft())), _ftReserve() + expFt, "the FT claim is the reserve plus the held leg");
+        assertEq(_claims(address(fiat)), _fiatReserve(), "the fiat claim equals its reserve");
+
+        vm.clearMockedCalls();
+        (ok, ret) = _claimEscrow(bob);
+        assertTrue(ok, "the claim pays the FT leg once it is accepted");
+        (ftOut, fiatOut) = abi.decode(ret, (uint256, uint256));
+        assertEq(ftOut, expFt, "the FT leg");
+        assertEq(fiatOut, 0, "and no fiat twice");
+        assertEq(fiat.balanceOf(bob), expFiat, "bob's fiat is unchanged");
+        assertEq(_ft().balanceOf(bob), expFt, "bob holds the FT leg");
+        (ftHeld, fiatHeld) = _escrowTotals();
+        assertEq(ftHeld + fiatHeld, 0, "nothing is held");
+    }
+
+    /// @dev A leg past int128 cannot be paid through v4, so each exit door refuses it before it touches a share or
+    /// a reserve. The suite runs once per leg order, so the guard of each leg is pinned
+    function test_exitDoors_ftLegPastInt128_revertWithTheBookIntact() public {
+        uint256 minted = _join(bob, OVERSIZE_HALF_FT_LEG);
+        minted += _join(bob, OVERSIZE_HALF_FT_LEG);
+        (uint256 r0, uint256 r1) = hook.reserves();
+
+        (, uint256 unlockAt) = _request(bob);
+        vm.warp(unlockAt);
+        vm.prank(bob);
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        keeper.removeLiquidity(id, 0, 0);
+
+        _terminate();
+        vm.prank(bob);
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        keeper.claimBook(id);
+
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(a0, r0, "reserve0 untouched");
+        assertEq(a1, r1, "reserve1 untouched");
+        assertEq(hook.pendingShares(bob), minted, "the shares stay pending with their owner");
+        (uint256 ftHeld, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(ftHeld + fiatHeld, 0, "nothing was held in place of the leg");
+    }
+
+    /// @dev A token that calls back from inside the claim transfer reaches nothing, and the claim pays
+    function test_claimEscrow_reentryFromTheToken_reachesNothing() public {
+        bytes[6] memory attempts = [
+            abi.encodeWithSignature("sweepssAMM(bytes32)", id),
+            abi.encodeWithSignature("claimEscrow(bytes32)", id),
+            abi.encodeWithSignature("sweep(address,address)", address(fiat), address(fiat)),
+            abi.encodeWithSignature("sweepssAMM(bytes32)", id),
+            abi.encodeWithSignature("claimEscrow(address)", bob),
+            abi.encodeWithSignature("unlock(bytes)", bytes(""))
+        ];
+        address[6] memory targets =
+            [address(keeper), address(keeper), address(hook), address(core), address(hook), Addresses.POOL_MANAGER];
+        for (uint256 i = 0; i < attempts.length; i++) {
+            uint256 snapshot = vm.snapshotState();
+            uint256 shares = _pendingExit(bob, JOIN);
+            (, uint256 expFiat) = _slice(shares);
+            fiat.setFrozen(true);
+            _remove(bob);
+            fiat.setFrozen(false);
+            fiat.armReentry(targets[i], attempts[i]);
+
+            (bool ok,) = _claimEscrow(bob);
+
+            assertTrue(ok, "the claim pays");
+            assertFalse(fiat.reentrySucceeded(), "the callback reached nothing");
+            assertEq(fiat.balanceOf(bob), expFiat, "bob is paid once");
+            assertEq(_claims(address(fiat)), _fiatReserve(), "the pool holds claims for its reserve alone");
+            vm.revertToState(snapshot);
+        }
     }
 }
 
