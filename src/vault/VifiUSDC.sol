@@ -368,6 +368,7 @@ contract VifiUSDC is
         // One epoch however long the vault sat idle: the next cutoff is the first grid point after
         // now. Cutoffs stay whole epoch lengths apart, never measured from now, so windows do not drift.
         uint64 length = epochLength;
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
         cutoff += ((uint64(block.timestamp) - cutoff) / length + 1) * length;
         uint64 eligible = cutoff + cooldown;
 
@@ -400,6 +401,7 @@ contract VifiUSDC is
     /// billed twice
     function _accrueTimeFees() internal {
         uint64 last = lastFeeAccrual;
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
         uint64 present = uint64(block.timestamp);
         uint16 mgmt = mgmtFeeBps;
         uint16 perf = perfFeeBps;

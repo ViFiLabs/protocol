@@ -180,10 +180,12 @@ abstract contract VifiUSDCStorage {
         // so epochs are settled in order from the first request.
         epochIndex = 1;
         settlementEpoch = 1;
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
         epochs[1].cutoffTime = uint64(block.timestamp) + _epochLength;
         epochs[1].eligibleTime = epochs[1].cutoffTime + _cooldown;
 
         // Started now, so the first accrual never reads a zero timestamp and bills for all time before it.
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
         lastFeeAccrual = uint64(block.timestamp);
     }
 

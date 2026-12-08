@@ -437,7 +437,7 @@ Tool results on 2026-10-27 at the audit commit `ba7913f` (Foundry `1.8.1`).
 | Tool | Result |
 |------|--------|
 | `forge build --force --skip 'test/**' --sizes` | Passes in 44 s with 11 solc warnings. In `src/`: `math/ssAMMMath.sol:25` (shadowing), `lib/AycLib.sol:376` (a name used twice) and `lib/WaterfallLib.sol:94` (can be `view`). In `script/helpers/Deploy.sol` (out of scope): lines 563, 852, 1316. Five are in vendored code. |
-| `forge lint --only-lint=unsafe-typecast src` (the CI step) | 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:170`, `:376` and `VifiUSDCStorage.sol:180`, `:184`. The step passes no `--deny`, so it never fails. |
+| `forge lint --only-lint=unsafe-typecast src` (the CI step) | At the pinned commit: 4 warnings, exit code 0: `uint64(block.timestamp)` at `VifiUSDC.sol:170`, `:376` and `VifiUSDCStorage.sol:180`, `:184`. Since then the compiler warnings in `src/` are fixed and every `unsafe-typecast` cast is fixed or marked safe with its reason. The step passes `--deny warnings`, so a new warning fails it. |
 | Forge's built-in lint during the build | `src/`: 173 warnings and 249 notes. The largest warning groups: `unused-return` (29), `require-revert-in-loop` (26), `block-timestamp` (22), `reentrancy-events` (18). `forge fmt --check` and the event-surface and layout checks pass. |
 | `codespell` (2.4.1) | No typo in `src/`, `docs/` and the READMEs. |
 
@@ -474,5 +474,4 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 |----------|------|-------|
 | Medium | Merge the reentrancy and CEI plan from the branch `docs/reentrancy-cei-plan`, and write the hostile-token tests that it lists as still to do | issue #56 |
 | Before mainnet deploy | Create the mainnet Safes and fill in the five role holders in `[governance.8453]`, and rule the grant delay. After genesis the Owner Safe sets the Curator delay (ruled at 1 day) and the Admin Safe sets the grant delay, with `make propose-set-role-delays` (section 6) | issue #307 |
-| Medium | Fix the three compiler warnings in `src/`. Make the `forge lint` CI step able to fail: fix the four casts, then pass `--deny warnings` (section 12) | issue #309 |
 | Medium | Decide on interfaces for `VifiKeeper` and `ViFiFactory` (section 12) | issue #221 |
