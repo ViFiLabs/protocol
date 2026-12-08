@@ -160,7 +160,8 @@ contract DeploySusdsAdapterTest is ForkFixture {
         wrapper.susdsAdapter(core, _bound("5000"), Addresses.BASE);
     }
 
-    /// @dev Sky has no Base Sepolia deployment and the adapter's addresses are compile-time constants
+    /// @dev Sky has no Base Sepolia deployment, so the helper gives the adapter Base's three addresses and refuses any
+    /// other chain
     function test_susdsAdapter_refusesAnyChainButBaseMainnet() public {
         vm.expectRevert(bytes("susds: Base mainnet only"));
         wrapper.susdsAdapter(core, shipped, Addresses.BASE_SEPOLIA);

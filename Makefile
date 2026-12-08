@@ -463,7 +463,8 @@ check-governance: check-inputs
 	@test "$(GOVERNANCE)" != "0x0000000000000000000000000000000000000000" || { echo "error: GOVERNANCE unset - pass GOVERNANCE=<VifiGovernance address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@$(VERIFY) --governance "$(GOVERNANCE)"
 
-# An AYC adapter is deployed per venue and is not in the genesis record, so its code is the proof.
+# An AYC adapter is deployed per venue and is not in the genesis record, so its code is the proof. An sUSDS adapter's
+# PSM3 and sUSDS are immutables, so they are also read back against the constants pinned in script/helpers/Addresses.sol.
 check-adapter: check-inputs
 	@test "$(ADAPTER)" != "0x0000000000000000000000000000000000000000" || { echo "error: ADAPTER unset - pass ADAPTER=<adapter address> (deploy-ayc-adapter or deploy-susds-adapter printed it)"; exit 1; }
 	@$(VERIFY) --adapter "$(ADAPTER)"
