@@ -141,9 +141,11 @@ interface IVifiUSDC {
     function pendingManagerFees() external view returns (uint256 assets);
 
     /// @notice Deposits assets USDC and mints shares at the live NAV, after the entry fee
-    /// @dev Marks AYC yield through VifiKeeper and accrues time fees first, so existing holders keep what they
-    /// earned; the mark opens a v4 lock, so this cannot run inside another. The call reverts as a whole if the
-    /// gas left is below what every venue read of the mark can use. NAV uses circulating fiat's gross
+    /// @dev Marks AYC yield through VifiKeeper and accrues time fees first, so existing holders keep the gain the
+    /// mark books. A venue's gain books no faster than its rate bound. A gain above that bound is not in the
+    /// price, and a depositor shares in it when it books. This is accepted, and it arises only for a gain larger
+    /// than a bound allows. The mark opens a v4 lock, so this cannot run inside another. The call reverts as a
+    /// whole if the gas left is below what every venue read of the mark can use. NAV uses circulating fiat's gross
     /// exit value. The Deposit event records the gross assets. Reverts while termination is pending, while
     /// paused, while a silent AYC venue
     /// is frozen, while a loss awaits marking, when the price is undefined (see maxDeposit), on a first deposit
@@ -154,8 +156,8 @@ interface IVifiUSDC {
     function deposit(uint256 assets, address receiver) external returns (uint256 shares);
 
     /// @notice Mints exactly shares and charges their gross USDC cost
-    /// @dev Marks and accrues first, with the same reverts as deposit, including the gas rule of the mark.
-    /// The cost includes the entry fee and
+    /// @dev Marks and accrues first, with the same reverts as deposit, including the gas rule of the mark and the
+    /// gain above a venue's rate bound that stays out of the price. The cost includes the entry fee and
     /// rounds up. NAV uses circulating fiat's gross exit value; termination pending also blocks mint. The vault
     /// itself is refused as receiver
     /// @param shares The shares to mint, 18 dp

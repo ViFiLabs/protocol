@@ -628,8 +628,9 @@ contract VifiUSDC is
     }
 
     /// @dev Every price is set on a fresh mark. Reverts while a loss awaits marking; the keeper marks losses
-    /// first. Books any AYC gain through VifiKeeper.markYield, so a depositor cannot buy in below it
-    /// and a redeemer is not priced below it
+    /// first. Books the AYC gain each venue's rate bound allows through VifiKeeper.markYield. A gain above a
+    /// bound stays unbooked and is not in the price, so a deposit buys in below it and a redeemer is paid
+    /// without it. Accepted: it arises only for a gain larger than a venue's allowance
     function _markBeforePricing() internal {
         (,, bool lossMarked) = ICustodian(i_metaVifi).vaultLiquidity();
         if (!lossMarked) revert Errors.Vault__LossNotMarked();
