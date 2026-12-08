@@ -5,6 +5,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
+import {ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 
 /// @dev The gate's activation delay, declared once here so deploy scripts can read it as well.
 uint64 constant ORACLE_ACTIVATION_DELAY = 1 hours;
@@ -36,7 +37,7 @@ abstract contract OracleGateStorage is IOracleGate {
 
     /// @notice The range the Curator may set for the live age after which a rate is stale
     uint64 public constant TAU_STALE_MIN = 24 hours;
-    uint64 public constant TAU_STALE_MAX = 14 days;
+    uint64 public constant TAU_STALE_MAX = ORACLE_TAU_STALE_MAX;
 
     /// @notice How long an accepted print waits before the gate serves it as the live rate
     uint64 public constant ACTIVATION_DELAY = ORACLE_ACTIVATION_DELAY;

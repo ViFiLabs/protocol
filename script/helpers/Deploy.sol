@@ -49,6 +49,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ORACLE_ACTIVATION_DELAY, ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
+import {ORACLE_MIN_SOURCE_AGE, ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -1587,7 +1588,23 @@ library Deploy {
         bytes32 method = keccak256(bytes(ReclaimProofUtils.extractTopLevelStringField(parameters, "method")));
         require(method == keccak256("GET") || method == keccak256("POST"), "request method");
         require(ReclaimProofUtils.hasRateExtraction(parameters), "rate extraction");
+        // A source without an observation date cannot be told from a stalled one, so the draft is refused.
+        require(ReclaimProofUtils.hasNamedCapture(parameters, "date"), "date extraction");
         request.parametersHash = keccak256(bytes(parameters));
+        request.dateFormat = _sourceDateFormat(toml);
+        require(StdConstants.VM.keyExistsToml(toml, ".zk_oracle.max_source_age"), "max_source_age");
+        uint256 maxSourceAge = _tolerantUint(toml, ".zk_oracle.max_source_age");
+        require(maxSourceAge >= ORACLE_MIN_SOURCE_AGE && maxSourceAge <= ORACLE_TAU_STALE_MAX, "max_source_age");
+        // forge-lint: disable-next-line(unsafe-typecast) , the require above caps the age at a uint64 constant
+        request.maxSourceAge = uint64(maxSourceAge);
+    }
+
+    function _sourceDateFormat(string memory toml) private view returns (DataTypes.SourceDateFormat) {
+        require(StdConstants.VM.keyExistsToml(toml, ".zk_oracle.date_format"), "date_format");
+        bytes32 name = keccak256(bytes(toml.readString(".zk_oracle.date_format")));
+        if (name == keccak256("month_name")) return DataTypes.SourceDateFormat.MonthNameDayYear;
+        require(name == keccak256("iso"), "date_format");
+        return DataTypes.SourceDateFormat.IsoDate;
     }
 
     function _currencyId(string memory toml) private pure returns (bytes32) {

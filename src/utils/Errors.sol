@@ -108,8 +108,12 @@ library Errors {
     error OracleZk__OnlyGate(address caller);
     error OracleZk__ProofRequestUnbound(bytes32 currencyId);
     error OracleZk__InvalidProofRequest();
+    error OracleZk__SourceAgeOutOfRange(uint64 maxSourceAge);
     error OracleZk__WrongProofRequest();
     error OracleZk__RateNotInProof();
+    error OracleZk__ObservationDateNotInProof();
+    error OracleZk__ObservationAfterClaim(uint256 observedAt, uint64 claimedAt);
+    error OracleZk__SourceObservationTooOld(uint256 observedAt, uint256 oldestAllowed);
     error OracleZk__InvalidTimestamp();
     error OracleZk__ProofNotNewer(uint64 offered, uint64 stored);
     error OracleZk__ClaimEpochNotCurrent(uint32 claimEpoch, uint32 currentEpoch);
@@ -137,4 +141,5 @@ library Errors {
 
     error ReclaimProofUtils__MalformedJson();
     error ReclaimProofUtils__MalformedRate();
+    error ReclaimProofUtils__MalformedDate();
 }
