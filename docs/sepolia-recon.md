@@ -4,7 +4,7 @@ What it would take to deploy this POC to Base Sepolia (chain `84532`).
 
 The POC's thesis is that it **rents** infrastructure rather than building it. Rented
 infrastructure only works where it exists, so the deployment question reduces to: which of
-the ten addresses in `src/utils/Addresses.sol` exist on Base Sepolia, and what replaces each that
+the ten addresses in `script/helpers/Addresses.sol` exist on Base Sepolia, and what replaces each that
 does not.
 
 **Method.** Every address below was verified on-chain with `cast code` / `cast call` against

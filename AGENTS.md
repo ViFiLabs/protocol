@@ -39,7 +39,7 @@ The core deployables sit at the `src/` root; everything else is grouped by domai
 | `src/vault/` | The vifiUSDC share vault (`VifiUSDC`, `VifiUSDCStorage`). |
 | `src/oracle/` | Rate-source / oracle contracts, each with its storage base (`OracleGate` + `OracleGateStorage`, `OracleZk` + `OracleZkStorage`). |
 | `src/interfaces/` | `I`-prefixed external interfaces. Nest third-party interfaces in a subfolder (e.g. `src/interfaces/stableswap/`). |
-| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, `Addresses.sol`). |
+| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`). |
 | `src/mocks/` | Testnet-only stand-ins. Self-label them as non-mainnet in a header comment. |
 
 ---
@@ -157,7 +157,8 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 **Chain handling**:
 - Operator addresses are resolved from `config.toml` (global, or keyed by chain id), never hardcoded per deploy. Chain binding lives at the invocation layer: the deploy recipe pins `--chain-id` from `CHAIN_ID=` (default Base Sepolia), which forge checks against the RPC; scripts stay chain-agnostic and read `block.chainid`. There is no Solidity chain registry.
 - `block.chainid` switches are used ONLY for immutable infra that genuinely differs per chain (factory addresses, verifier, mock-vs-real gating).
-- Prefer a resolution-order fallback for infra: hardcoded official mapping (`Addresses.sol`) -> fresh deploy + configure.
+- Prefer a resolution-order fallback for infra: the official mapping in `Deploy.networkConfig` (over the constants in `script/helpers/Addresses.sol`) -> fresh deploy + configure.
+- **Addresses are injected at deployment.** A contract under `src/` takes every third-party address it depends on as a constructor argument and never imports `Addresses`. The deploy helper supplies them: `Deploy.networkConfig` for an address that differs per chain, the `Addresses` constant for a venue that exists on one chain. Where a dependency reports its own parts, the constructor checks the arguments against them (a PSM3 names its own USDC and sUSDS).
 - Avoid in-script forking as the default: only `createSelectFork` when NOT anvil / NOT test / NOT script context (Foundry treats in-script forking as multi-chain execution, which breaks linked libraries).
 
 **Foundry idioms**:
@@ -186,7 +187,7 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 
 - **TOML for human-edited config; disposable JSON run reports for script output.** The two live in different directories so fs_permissions enforce the split: `config.toml` sits at the repo root under a read-only grant, run reports under a read-write grant on `output/`. Foundry permits an access if *any* granted path covers it, so the human file must stay outside every read-write directory.
 - **Placement rule: config is what we control.** A value belongs in `config.toml` only if ViFi decides it and an operator may legitimately retune it per deployment or environment without a code change: `[governance.<CHAIN_ID>]` (the Safes that hold each role), `[treasury_adapter.<CHAIN_ID>].address`, future protocol params. Values we do *not* decide are facts, not config, and live in Solidity - where the compiler checksums addresses and a typo'd name is a build error instead of a silent lookup miss:
-  - Canonical third-party contract addresses (USDC etc.): constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN>`, each with a block-explorer link comment, only for chains the Makefile's `RPC_URL_<id>` table covers.
+  - Canonical third-party contract addresses (USDC etc.): constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN>`, each with a block-explorer link comment, only for chains the Makefile's `RPC_URL_<id>` table covers. Scripts and tests read them; `src/` never does (section 7, chain handling).
   - Chain ids: passed to deploy recipes as `CHAIN_ID=` and pinned via `--chain-id`, which forge checks against the RPC. No Solidity chain registry.
 
   When adding a value, ask who sets it: fixed by a third party -> Solidity constant; a ViFi decision an operator tunes -> `config.toml`; produced by a deploy -> the committed `broadcast/` artifact (plus a disposable `output/` run report), never either of the first two.

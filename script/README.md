@@ -16,7 +16,7 @@ else; operator parameters come from `config.toml` and the currency files.
 
 Two kinds of address differ between chains, and each has one home.
 
-**The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/utils/Addresses.sol`
+**The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `script/helpers/Addresses.sol`
 (`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
 PoolManager and AYC venue a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to the USDC argument a step takes:
@@ -324,8 +324,8 @@ make deploy-susds-adapter          CORE=<MetaVifi> CHAIN_ID=8453
 make propose-list-adapter          CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
 ```
 
-`deploy-susds-adapter` takes no `VENUE`: PSM3 and sUSDS are compile-time constants, so there is no venue
-address to approve. Any key deploys, like `deploy-ayc-adapter`, and the broadcast record is committed the
+`deploy-susds-adapter` takes no `VENUE`: the deploy helper gives the adapter Base's USDC, sUSDS and PSM3, and
+its constructor refuses a PSM3 that names other tokens, so there is no venue address to approve. Any key deploys, like `deploy-ayc-adapter`, and the broadcast record is committed the
 same way. The adapter's premium bound is `[ayc].susds_max_premium_bps`. The script refuses a zero or
 too-loose bound, a chain other than Base mainnet, a core over another USDC, and a bound the live rate has
 already passed, which would refuse every deposit. `propose-list-adapter` accepts either adapter. It names an

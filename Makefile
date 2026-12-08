@@ -518,7 +518,7 @@ deploy-ayc-adapter: check-release check-password check-sender check-rpc check-co
 		--broadcast
 
 # The sUSDS venue, the second AYC venue after Morpho Prime: a SusdsAdapter over Sky's PSM3, Base mainnet
-# only (CHAIN_ID=8453). It takes no VENUE: PSM3 and sUSDS are compile-time constants. The premium bound
+# only (CHAIN_ID=8453). It takes no VENUE: the deploy helper passes Base's USDC, sUSDS and PSM3. The premium bound
 # is [ayc].susds_max_premium_bps in config.toml. Any key deploys, like deploy-ayc-adapter. List it with
 # propose-list-adapter once Morpho Prime is listed.
 deploy-susds-adapter-simulate: check-password check-sender check-rpc check-core
