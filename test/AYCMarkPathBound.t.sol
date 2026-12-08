@@ -69,6 +69,11 @@ abstract contract AYCMarkPathBase is ForkFixture {
     /// @dev The largest read cap the first venue can be raised to with the others at their caps
     function _largestRaise() internal pure virtual returns (uint256);
 
+    /// @dev The index of the venue whose doubling is refused after the venues before it were doubled, one by one
+    function _refusedDoubling() internal pure virtual returns (uint256) {
+        return 1;
+    }
+
     function setUp() public virtual override {
         vm.chainId(Addresses.BASE);
         vm.warp(1_760_000_000);
@@ -298,12 +303,17 @@ abstract contract AYCMarkPathBase is ForkFixture {
         meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, 992_146, AYC_KEEP_GAS_CAP);
     }
 
-    /// @dev The audit's second case: two venues doubled, which the old bound said fits and which did not fit through
-    /// three frames. The first doubling is accepted and the second is refused
-    function test_twoVenuesDoubled_theSecondDoublingIsRefused() public {
-        meta.stepAdapterCap(address(venues[0]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(0), 2 * _writeCap(0));
+    /// @dev The audit's second case: venues doubled one after another, which the old bound said fits and which did
+    /// not fit through three frames. The doublings before the refused one are accepted, and the refused one reverts
+    function test_venuesDoubled_theLastDoublingIsRefused() public {
+        uint256 refused = _refusedDoubling();
+        for (uint256 i = 0; i < refused; i++) {
+            meta.stepAdapterCap(address(venues[i]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(i), 2 * _writeCap(i));
+        }
         vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
-        meta.stepAdapterCap(address(venues[1]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(1), 2 * _writeCap(1));
+        meta.stepAdapterCap(
+            address(venues[refused]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(refused), 2 * _writeCap(refused)
+        );
     }
 }
 
@@ -315,15 +325,21 @@ contract AYCMarkPathLaunchSetTest is AYCMarkPathBase {
     }
 
     function _readCap(uint256 i) internal pure override returns (uint256) {
-        return i == 0 ? 300_000 : 90_000;
+        return i == 0 ? 280_000 : 70_000;
     }
 
     function _writeCap(uint256 i) internal pure override returns (uint256) {
-        return i == 0 ? 730_000 : 280_000;
+        return i == 0 ? 690_000 : 260_000;
     }
 
     function _largestRaise() internal pure override returns (uint256) {
-        return 618_313;
+        return 698_313;
+    }
+
+    /// @dev At the launch caps Prime and the first sUSDS-weight venue can both be doubled; the third doubling does
+    /// not fit
+    function _refusedDoubling() internal pure override returns (uint256) {
+        return 2;
     }
 }
 

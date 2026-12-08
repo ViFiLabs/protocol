@@ -696,14 +696,14 @@ contract NetworkConfigTest is Test {
         string memory toml = vm.readFile("config.toml");
         address prime = Addresses.MORPHO_PRIME_USDC;
         address susds = Addresses.SUSDS;
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 152_083));
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 366_564));
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 47_173));
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 142_194));
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 310_000);
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 740_000);
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 100_000);
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 290_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 139_815));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 341_684));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 34_749));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 129_137));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 280_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 690_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 70_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 260_000);
         // The Base Sepolia test venue is listed there too
         wrapper.readGas(toml, 84532, 0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5);
     }
