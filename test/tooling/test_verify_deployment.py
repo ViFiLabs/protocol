@@ -545,6 +545,31 @@ class DeploymentVerifierTest(unittest.TestCase):
         (self.root / "script" / "helpers" / "Addresses.sol").write_text("library Addresses {}\n", encoding="utf-8")
         self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
 
+    def write_addresses(self, text):
+        (self.root / "script" / "helpers" / "Addresses.sol").write_text(text, encoding="utf-8")
+
+    def test_a_checkout_that_pins_the_psm3_twice_is_an_error_not_a_pass(self):
+        adapter = addr(0xAE1)
+        self.susds_adapter(adapter)
+        self.write_addresses(ADDRESSES_SOL + f"address internal constant PSM3 = {addr(0xBAD)};\n")
+        self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
+
+    def test_a_commented_out_constant_is_not_a_pin(self):
+        adapter = addr(0xAE2)
+        self.susds_adapter(adapter)
+        decoys = (f"// address internal constant PSM3 = {addr(0xDEAD)};\n"
+                  f"/* address internal constant SUSDS = {addr(0xDEAD)};\n   more */\n")
+        self.write_addresses(decoys + ADDRESSES_SOL)
+        self.assertEqual(self.run_verify(adapter=adapter)[0], [])
+
+    def test_a_commented_out_constant_does_not_stand_in_for_a_renamed_one(self):
+        adapter = addr(0xAE3)
+        self.susds_adapter(adapter)
+        self.cast.pointers[("adapter", "psm()(address)")] = addr(0xDEAD)
+        self.write_addresses(f"// address internal constant PSM3 = {addr(0xDEAD)};\n"
+                             + ADDRESSES_SOL.replace("PSM3", "PSM3_REAL"))
+        self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
+
 
 class FundFloatRecipeTest(unittest.TestCase):
     def test_the_record_check_runs_before_the_deposit_is_sent(self):

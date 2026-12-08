@@ -325,6 +325,8 @@ def check_pointer(errors, label, actual, expected, source="the record says"):
 def pinned_address(root, name):
     """The address constant `name` in this checkout's script/helpers/Addresses.sol."""
     text = (Path(root) / ADDRESSES_SOURCE).read_text(encoding="utf-8")
+    # A commented-out constant is not a pin.
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
     hits = re.findall(rf"address\s+internal\s+constant\s+{name}\s*=\s*(0x[0-9a-fA-F]{{40}})\s*;", text)
     if len(hits) != 1:
         raise ValueError(f"{ADDRESSES_SOURCE} must pin exactly one address constant {name}")
