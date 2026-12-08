@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {SilentVenueWriteDownBase} from "test/SilentVenueWriteDown.t.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 
 /// @notice What a written-down venue that answers again books at the next trusted mark, through the real keeper and
 /// core. Nothing records the write-down as owed: the booking is the mark's own gain rule

@@ -6,7 +6,7 @@ import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";

@@ -6,7 +6,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Test} from "@forge-std/Test.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";

@@ -5,7 +5,7 @@ import {console} from "@forge-std/console.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {SsammOnlySwapper} from "test/StaleExit.t.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";

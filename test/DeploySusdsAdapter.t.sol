@@ -10,7 +10,7 @@ import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";

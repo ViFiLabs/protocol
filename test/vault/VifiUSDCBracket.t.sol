@@ -5,7 +5,7 @@ import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ContractionFixture} from "test/Contraction.t.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";

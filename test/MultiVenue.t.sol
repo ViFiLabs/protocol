@@ -7,7 +7,7 @@ import {aycValueOf} from "test/utils/AycViews.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract MultiVenueTest is AycFixture {

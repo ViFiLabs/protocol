@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";

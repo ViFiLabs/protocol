@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";

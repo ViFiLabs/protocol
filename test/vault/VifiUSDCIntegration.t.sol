@@ -17,7 +17,7 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";

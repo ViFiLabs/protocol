@@ -7,7 +7,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {HolderCutFixture} from "test/utils/HolderCutFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, AYC_ROUNDING_DUST, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";

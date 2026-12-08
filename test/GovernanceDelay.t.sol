@@ -9,7 +9,7 @@ import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP, IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {Errors} from "src/utils/Errors.sol";

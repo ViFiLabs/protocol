@@ -7,7 +7,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MoneyFlowFixture, CURRENCY_COUNT} from "test/utils/MoneyFlowFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, AYC_ROUNDING_DUST, BUFFER_FLOOR_DIVISOR, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiLens} from "src/ViFiLens.sol";

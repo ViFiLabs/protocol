@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {BackingBound} from "test/BackingBound.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";

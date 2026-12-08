@@ -6,7 +6,7 @@ import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";

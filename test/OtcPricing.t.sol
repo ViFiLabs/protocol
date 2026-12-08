@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";

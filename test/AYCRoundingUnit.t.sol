@@ -13,7 +13,7 @@ import {
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {FractionalQuoteAYCAdapter, OverRoundedAYCAdapter, AycMarkOrderHarness} from "test/AYCMarkOrder.t.sol";

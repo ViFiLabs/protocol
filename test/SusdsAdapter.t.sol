@@ -6,7 +6,7 @@ import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {Deploy} from "script/helpers/Deploy.sol";

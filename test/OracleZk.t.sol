@@ -5,7 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {DateText} from "test/utils/DateText.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";

@@ -9,7 +9,7 @@ import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {SsammOnlySwapper} from "test/StaleExit.t.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";

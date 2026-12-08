@@ -6,7 +6,7 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {SilentVenueWriteDownBase, IKeeperWriteDown} from "test/SilentVenueWriteDown.t.sol";
 import {IForceDelistDoor} from "test/AYCForceDelist.t.sol";
 import {BackingBound} from "test/BackingBound.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 
 /// @notice The recovery door, written as an interface so that the suite compiles against the code before it
 interface IRecoveryDoor {

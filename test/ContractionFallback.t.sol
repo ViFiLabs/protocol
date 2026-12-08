@@ -8,7 +8,7 @@ import {IUniversalRouter} from "test/UniversalRouter.t.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";

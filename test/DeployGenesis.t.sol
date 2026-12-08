@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {VmSafe} from "@forge-std/Vm.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";

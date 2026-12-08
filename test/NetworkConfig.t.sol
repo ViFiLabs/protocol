@@ -8,7 +8,7 @@ import {
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -154,7 +154,7 @@ contract NetworkConfigTest is Test {
         wrapper.resolve(address(0), makeAddr("codeless"), "usdc");
     }
 
-    /// @dev The mainnet table must name the same cNGN `src/utils/Addresses.sol` carries the
+    /// @dev The mainnet table must name the same cNGN `script/helpers/Addresses.sol` carries the
     /// evidence for, so the TOML cannot drift from the constants the fork tests pin.
     function test_resolveCurrency_baseTableIsTheEvidencedConstants() public view {
         ViFiFactory.CurrencyParams memory p = wrapper.resolveCurrency(currencyToml, Addresses.BASE);

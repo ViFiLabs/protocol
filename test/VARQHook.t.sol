@@ -7,7 +7,7 @@ import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
 import {CoreCaller, TestSwapper} from "./TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";

@@ -10,7 +10,7 @@ import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {MetaVifi, BUFFER_FLOOR_DIVISOR, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 
 /// @notice Two fee-bearing currencies on a venue that burns 0 to 2 raw units on each part pull, driven through every
 /// payout door with the float whole, reserved, drawn and gone. A payout that pulls from the venue is run twice from

@@ -7,7 +7,7 @@ import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";

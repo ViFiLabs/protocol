@@ -6,7 +6,7 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -715,7 +715,7 @@ library Deploy {
     /// @notice The network config for `chainId`. A chain with none gets an empty one rather
     /// than a revert, so every dependency there is the operator's to supply.
     /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
-    /// branch here and nothing else. The addresses are `src/utils/Addresses.sol`'s evidence-carrying
+    /// branch here and nothing else. The addresses are `script/helpers/Addresses.sol`'s evidence-carrying
     /// constants, only selected here. A zero field is not a gap: it is the dependency the
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its

@@ -7,7 +7,7 @@ import {aycValueOf} from "test/utils/AycViews.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice A gain books only from slack above every booked claim, including the manager purse
