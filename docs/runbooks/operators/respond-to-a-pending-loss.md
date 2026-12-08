@@ -26,6 +26,8 @@ After every `markYield`, read the record:
 3. Alert when the first value is not zero, with the deadline: the first value plus the second.
 4. Read the remainder: `cast call <MetaVifi> "vaultLiquidity()(uint256,uint256,bool)"` returns `lossMarked` last. It is `false` while more than one raw USDC unit is unbooked. The record and the claim gates use a larger allowance, 2 raw units for each registered currency, so a remainder between the two refuses the vault and opens no record.
 
+A mark that leaves a loss standing past the vault's claim emits `ShortfallUnbooked(shortfall)` once: `markYield` before any raise, and `declareTermination` or `enforceTermination` for the mark before the close. The figure is the loss standing at that mark, a level and not a flow: while the loss stays unbooked, every later mark reports it again, so never add the figures up. A declared or enforced close books none of that loss and opens no record, so the event is the only log of it until the next `markYield` books what the closed currency's take covers. A currency that the raise closes reports through `Realized` alone.
+
 The raise also emits `Realized(residual, realized, unmet)`. A nonzero `unmet` after a mark is the remainder.
 
 ## Step 2: Find the remainder
