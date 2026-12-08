@@ -24,7 +24,6 @@ library Errors {
     error Core__OtcReverseBelowReference(uint256 pRev, uint256 minPRev);
     error Core__OtcForwardCapacityTooHigh(uint256 capacity, uint256 maxCapacity);
     error Core__OtcHubTooHigh(uint256 hub, uint256 maxHub);
-    error Core__DeprecatedSelector();
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
     error Core__PendingLossWindowOutOfRange(uint256 window, uint256 floor, uint256 ceiling);
@@ -50,7 +49,6 @@ library Errors {
     error AYC__FreezeWindowBelowFloor(uint256 freezeWindow, uint256 minimum);
     error AYC__ExposureCapExceeded(address venue, uint256 principal, uint256 amount, uint256 cap);
     error AYC__BufferFloorBreached(uint256 idle, uint256 amount, uint256 floor);
-    error AYC__DeprecatedSelector();
     error AYC__UnreadableVenue(address venue);
     error AYC__StaleVenue(address venue, uint256 updatedAt, uint256 maxAge);
     error AYC__VenueFrozen(uint256 held);

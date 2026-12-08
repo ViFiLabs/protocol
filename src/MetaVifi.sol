@@ -52,7 +52,6 @@ import {IAdmin} from "src/interfaces/core/IAdmin.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
-import {IDeprecated} from "src/interfaces/core/IDeprecated.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -625,11 +624,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         keeper = keeper_;
     }
 
-    /// @inheritdoc IDeprecated
-    function setAdapter(address) external pure {
-        revert Errors.AYC__DeprecatedSelector();
-    }
-
     /// @inheritdoc IAYCRegistry
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
         AycLib.listAdapter(ayc, aycMarked, venue, params, i_pauseMax);
@@ -905,11 +899,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         OtcLib.setPrices(otcOf, currencies, poolManager, ccy, pFwd, pRev);
     }
 
-    /// @inheritdoc IDeprecated
-    function setOtcPremiumLimit(bytes32, uint256) external pure {
-        revert Errors.Core__DeprecatedSelector();
-    }
-
     /// @inheritdoc IOTCDesk
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
         OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
@@ -923,11 +912,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IOTCDesk
     function otcSnapshot(bytes32 ccy) external view returns (DataTypes.OtcSnapshot memory) {
         return OtcLib.snapshotOf(ccy);
-    }
-
-    /// @inheritdoc IDeprecated
-    function deployIdle(uint256) external pure {
-        revert Errors.AYC__DeprecatedSelector();
     }
 
     /// @inheritdoc IAYCRegistry

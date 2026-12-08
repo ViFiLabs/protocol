@@ -17,7 +17,6 @@ import {IAdmin} from "src/interfaces/core/IAdmin.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
-import {IDeprecated} from "src/interfaces/core/IDeprecated.sol";
 
 /// @notice Interface for the core, assembled from the slices in src/interfaces/core/
 /// @dev Declares nothing of its own: every function and event lives in the slice that owns it
@@ -37,6 +36,5 @@ interface IMetaVifi is
     IAdmin,
     IBindings,
     IThetaSync,
-    IManagerFees,
-    IDeprecated
+    IManagerFees
 {}
