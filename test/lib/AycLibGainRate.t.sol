@@ -13,6 +13,7 @@ import {
     AYC_GAIN_YEAR
 } from "src/lib/AycLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {AycMarkOrderHarness} from "test/AYCMarkOrder.t.sol";
 import {AdapterAssetMock, BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -33,6 +34,12 @@ contract GainRateHarness is AycMarkOrderHarness {
 
     function markedAtOf(address venue) external view returns (uint256) {
         return AycLib.aycStore().markedAt[venue];
+    }
+
+    /// @dev A second live currency, so that a gain splits over two escrows and the floored shares leave a residue
+    function addSecondCurrency(uint256 escrowAmount) external {
+        currencyIds.push(SECOND_ID);
+        currencies[SECOND_ID].sU = escrowAmount;
     }
 }
 
@@ -455,5 +462,63 @@ contract AycLibGainRateTest is Test {
         uint256 y = core.mark();
         uint256 expected = Math.mulDiv(10e6, rate * Math.min(elapsed, CAP), BPS * YEAR);
         assertEq(y, expected, "only the second venue has a gain, and it books at its own rate");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 What the clock and the base do             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A mark that books a loss stamps the clock, so a gain a day later counts one day and not four
+    function test_markYield_aLossMarkStampsTheClock() public {
+        vm.warp(START + 3 days);
+        asset.burn(address(venue), 1e6);
+        core.mark();
+        assertEq(core.markedAtOf(address(venue)), START + 3 days, "the loss mark stamped");
+        _earn(5e6);
+        uint256 y = _markAfter(1 days);
+        assertEq(y, _allowance(PRINCIPAL, 1 days), "one day counts, not four");
+    }
+
+    /// @dev A principal read that fails counts as zero, so the base is the watermark and the mark books less
+    function test_markYield_aFailedPrincipalReadFallsBackToTheWatermark() public {
+        asset.burn(address(venue), 4e6);
+        core.mark();
+        assertEq(core.markedOf(address(venue)), PRINCIPAL - 4e6);
+        _earn(9e6);
+        vm.mockCallRevert(address(venue), abi.encodeWithSelector(IBaseAYCAdapter.principal.selector), "");
+        uint256 y = _markAfter(CAP);
+        vm.clearMockedCalls();
+        assertEq(y, _allowance(PRINCIPAL - 4e6, CAP), "the base is the watermark");
+        assertLt(y, _allowance(PRINCIPAL, CAP), "less than on the principal");
+    }
+
+    /// @dev A deposit into a venue whose watermark is zero restarts its clock even when the venue holds a position,
+    /// so the next allowance counts from that deposit
+    function test_deploy_aDepositIntoAZeroWatermarkVenueWithAPositionRestartsTheClock() public {
+        BaseAYCAdapterHarness other = _newVenue();
+        asset.mint(address(core), 10e6);
+        core.listWithRate(address(other), 10e6, WIDE_CEILING, RATE);
+        core.deploy(address(other), 4e6);
+        core.forceMarked(address(other), 0);
+        asset.mint(address(other), 1e6);
+        vm.warp(START + 6 days);
+        core.deploy(address(other), 1e6);
+        assertEq(core.markedAtOf(address(other)), START + 6 days, "the deposit restarted the clock");
+        uint256 before = core.markedOf(address(other));
+        _markAfter(1 days);
+        assertEq(core.markedOf(address(other)) - before, _allowance(5e6, 1 days), "one day on the principal books");
+    }
+
+    /// @dev The watermark moves by the amount credited to the escrows, not by the gain the mark meant to book: when
+    /// the floored shares of two escrows leave a unit, that unit stays unrecognized and is booked at a later mark
+    function test_markYield_theWatermarkMovesByTheCreditedAmount() public {
+        core.addSecondCurrency(30e6);
+        asset.mint(address(core), 30e6);
+        _earn(1e6);
+        uint256 allowance = _allowance(PRINCIPAL, 1 days);
+        uint256 y = _markAfter(1 days);
+        assertLt(y, allowance, "the floored shares left a residue");
+        assertEq(core.markedOf(address(venue)), PRINCIPAL + y, "the watermark followed the credit");
+        assertEq(_unrecognized(), 1e6 - y, "the residue is still in the venue");
     }
 }
