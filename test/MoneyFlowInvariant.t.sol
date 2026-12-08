@@ -644,7 +644,8 @@ contract MoneyFlowHandler is Test {
     /// from the core's storage
     function _allowance() internal view returns (uint256) {
         bytes32 slot = keccak256(abi.encode(address(i_adapter), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
-        uint256 elapsed = Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_core), slot)), AYC_GAIN_ELAPSED_CAP);
+        uint256 elapsed =
+            Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_core), slot)), AYC_GAIN_ELAPSED_CAP);
         uint256 base = Math.max(i_core.aycMarked(address(i_adapter)), i_adapter.principal());
         return Math.mulDiv(base, TEST_GAIN_RATE_BPS * elapsed, AYC_GAIN_BPS * AYC_GAIN_YEAR);
     }
