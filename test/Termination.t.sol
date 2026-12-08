@@ -3715,6 +3715,7 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.aU() - floatBefore, take, "the vault's take is what reached the float");
         assertEq(take + c.bU + c.sU, eBefore, "the escrow before is the take, the rent and the escrow left, exactly");
         assertEq(c.sU, _userClaim(wF, lockedD), "and the escrow left standing is the user claim");
+        assertEq(c.qU + c.hU, 0, "the vault's fee book and the hub left through the take");
     }
 
     /// @dev With a live sibling in the registry the same close leaves the sibling's ledgers and mark exactly as
