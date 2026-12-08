@@ -19,11 +19,11 @@ library ssAMMMath {
 
     /// @notice Returns the invariant D for reserves x and y at amplification a
     /// @param x One reserve, WAD
-    /// @param y The other reserve, WAD
+    /// @param _y The other reserve, WAD
     /// @param a The amplification
     /// @return The invariant, WAD
-    function d(uint256 x, uint256 y, uint256 a) internal pure returns (uint256) {
-        uint256 s = x + y;
+    function d(uint256 x, uint256 _y, uint256 a) internal pure returns (uint256) {
+        uint256 s = x + _y;
         if (s == 0) return 0;
 
         uint256 ann = a * N * N;
@@ -32,7 +32,7 @@ library ssAMMMath {
             // Built as two divisions so no step cubes D directly and overflows.
             uint256 dP = dInvariant;
             dP = Math.mulDiv(dP, dInvariant, x * N);
-            dP = Math.mulDiv(dP, dInvariant, y * N);
+            dP = Math.mulDiv(dP, dInvariant, _y * N);
 
             uint256 dPrev = dInvariant;
             dInvariant = Math.mulDiv(ann * s + dP * N, dInvariant, (ann - 1) * dInvariant + (N + 1) * dP);
@@ -48,15 +48,15 @@ library ssAMMMath {
     /// to settle on and reads as zero, with ok true. For the core's theta read, which must never block a
     /// swap, a withdrawal, a claim or a termination check
     /// @param x One reserve, WAD
-    /// @param y The other reserve, WAD
+    /// @param _y The other reserve, WAD
     /// @param a The amplification
     /// @return ok False when the invariant could not be settled: an intermediate value overflowed or
     /// Newton's method did not close in MAX_ITERATIONS steps
     /// @return dInvariant The invariant, WAD; zero when a reserve is zero or ok is false
-    function tryD(uint256 x, uint256 y, uint256 a) internal pure returns (bool ok, uint256 dInvariant) {
-        if (x == 0 || y == 0) return (true, 0);
+    function tryD(uint256 x, uint256 _y, uint256 a) internal pure returns (bool ok, uint256 dInvariant) {
+        if (x == 0 || _y == 0) return (true, 0);
 
-        (bool okS, uint256 s) = Math.tryAdd(x, y);
+        (bool okS, uint256 s) = Math.tryAdd(x, _y);
         (bool okAnn, uint256 ann) = Math.tryMul(a, N * N);
         (bool okAnnS, uint256 annS) = Math.tryMul(ann, s);
         // ann is zero only for a zero amplification, which d reverts on too.
@@ -65,7 +65,7 @@ library ssAMMMath {
         dInvariant = s;
         for (uint256 i = 0; i < MAX_ITERATIONS; i++) {
             uint256 dPrev = dInvariant;
-            (ok, dInvariant) = _tryStep(x, y, ann, annS, dPrev);
+            (ok, dInvariant) = _tryStep(x, _y, ann, annS, dPrev);
             if (!ok) return (false, 0);
             if (_within1(dInvariant, dPrev)) return (true, dInvariant);
         }
@@ -81,15 +81,15 @@ library ssAMMMath {
     /// either reserve at zero reads zero, as in tryD. A sum past 256 bits reads type(uint256).max. For the
     /// core's theta read
     /// @param x One reserve, WAD
-    /// @param y The other reserve, WAD
+    /// @param _y The other reserve, WAD
     /// @param a The amplification
     /// @return The invariant, WAD, or the sum of the reserves when neither order settles
-    function readD(uint256 x, uint256 y, uint256 a) internal pure returns (uint256) {
-        (bool ok, uint256 dInvariant) = tryD(x, y, a);
+    function readD(uint256 x, uint256 _y, uint256 a) internal pure returns (uint256) {
+        (bool ok, uint256 dInvariant) = tryD(x, _y, a);
         if (ok) return dInvariant;
-        (ok, dInvariant) = tryD(y, x, a);
+        (ok, dInvariant) = tryD(_y, x, a);
         if (ok) return dInvariant;
-        (ok, dInvariant) = Math.tryAdd(x, y);
+        (ok, dInvariant) = Math.tryAdd(x, _y);
         return ok ? dInvariant : type(uint256).max;
     }
 
@@ -121,13 +121,13 @@ library ssAMMMath {
 
     /// @dev One Newton step of d, with every product and sum checked. ok is false on an overflow or a
     /// zero divisor, where d's own step would revert
-    function _tryStep(uint256 x, uint256 y, uint256 ann, uint256 annS, uint256 dInvariant)
+    function _tryStep(uint256 x, uint256 _y, uint256 ann, uint256 annS, uint256 dInvariant)
         private
         pure
         returns (bool ok, uint256 next)
     {
         (bool okX, uint256 x2) = Math.tryMul(x, N);
-        (bool okY, uint256 y2) = Math.tryMul(y, N);
+        (bool okY, uint256 y2) = Math.tryMul(_y, N);
         if (!okX || !okY) return (false, 0);
 
         uint256 dP;
