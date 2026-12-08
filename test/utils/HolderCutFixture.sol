@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
@@ -75,7 +75,9 @@ abstract contract HolderCutFixture is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         ViFiFactory factory = _deployFactory(meta);
         meta.setFactory(address(factory));

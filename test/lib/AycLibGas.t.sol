@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {
@@ -25,8 +25,8 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 contract AycLibGasTest is Test {
     // Restated: the transaction gas cap (EIP-7825) and the measured heaviest cold calls on Base
     uint256 internal constant TX_GAS = 16_777_216;
-    uint256 internal constant MEASURED_READ = 145_515; // Morpho Prime valuation
-    uint256 internal constant MEASURED_WRITE = 364_173; // Morpho Prime withdrawal
+    uint256 internal constant MEASURED_READ = 139_815; // Morpho Prime valuation
+    uint256 internal constant MEASURED_WRITE = 341_684; // Morpho Prime withdrawal
     uint256 internal constant HELD = 100e6;
     uint256 internal constant PAY = 50e6;
 
@@ -55,7 +55,8 @@ contract AycLibGasTest is Test {
         v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), held);
         core.listAdapter(
-            address(v), DataTypes.AdmissionParams(held, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(v),
+            DataTypes.AdmissionParams(held, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         venues.push(v);
         if (held != 0) core.deployIdle(address(v), held);
@@ -186,8 +187,8 @@ contract AycLibGasTest is Test {
         assertEq(AYC_WRITE_GAS_MIN, 150_000);
         assertEq(AYC_READ_GAS_MAX, 1_200_000);
         assertEq(AYC_WRITE_GAS_MAX, 3_000_000);
-        assertLe(AYC_READ_GAS_MIN, 90_000, "the lightest launch venue's read cap is inside the range");
-        assertLe(AYC_WRITE_GAS_MIN, 280_000, "the lightest launch venue's withdrawal cap is inside the range");
+        assertLe(AYC_READ_GAS_MIN, 70_000, "the lightest launch venue's read cap is inside the range");
+        assertLe(AYC_WRITE_GAS_MIN, 260_000, "the lightest launch venue's withdrawal cap is inside the range");
         assertGe(TEST_READ_GAS, 2 * MEASURED_READ, "the suite's read cap is at least twice the heaviest cold read");
         assertGe(TEST_WRITE_GAS, 2 * MEASURED_WRITE, "the suite's write cap is at least twice the heaviest withdrawal");
     }
@@ -361,7 +362,8 @@ contract AycLibGasTest is Test {
         GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
         core.listAdapter(
-            address(v), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(v),
+            DataTypes.AdmissionParams(HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         bytes memory data = abi.encodeCall(core.deployIdle, (address(v), HELD));
 
@@ -382,7 +384,10 @@ contract AycLibGasTest is Test {
         v.script(IBaseAYCAdapter.isSynchronous.selector, GasScriptedVenue.Mode.Burn, 0);
         bytes memory data = abi.encodeCall(
             core.listAdapter,
-            (address(v), DataTypes.AdmissionParams(0, 0, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS))
+            (
+                address(v),
+                DataTypes.AdmissionParams(0, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            )
         );
         (bool ok,) = _call(address(core), data, TX_GAS);
         assertFalse(ok, "the listing fails as a whole");
@@ -506,7 +511,10 @@ contract AycLibGasTest is Test {
         GasScriptedVenue raised = new GasScriptedVenue(address(core), address(asset));
         asset.mint(address(core), HELD);
         core.listAdapter(
-            address(raised), DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, TEST_READ_GAS, 2 * TEST_WRITE_GAS)
+            address(raised),
+            DataTypes.AdmissionParams(
+                HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, 2 * TEST_WRITE_GAS
+            )
         );
         core.deployIdle(address(raised), HELD);
         venues.push(raised);
@@ -688,9 +696,9 @@ contract AycLibGasTest is Test {
         assertTrue(_isFloorRevert(ok, ret));
     }
 
-    /// @dev The compiled launch caps of the lightest launch venue, read 90,000 and withdrawal 280,000 (config.toml)
-    uint256 internal constant LAUNCH_SUSDS_READ = 90_000;
-    uint256 internal constant LAUNCH_SUSDS_WRITE = 280_000;
+    /// @dev The compiled launch caps of the lightest launch venue, read 70,000 and withdrawal 260,000 (config.toml)
+    uint256 internal constant LAUNCH_SUSDS_READ = 70_000;
+    uint256 internal constant LAUNCH_SUSDS_WRITE = 260_000;
 
     function _fiveLaunchVenues() internal returns (GasScriptedVenue[] memory five) {
         five = new GasScriptedVenue[](5);
@@ -699,7 +707,9 @@ contract AycLibGasTest is Test {
             asset.mint(address(core), HELD);
             core.listAdapter(
                 address(five[i]),
-                DataTypes.AdmissionParams(HELD, 2_000, 21 days, 7 days, LAUNCH_SUSDS_READ, LAUNCH_SUSDS_WRITE)
+                DataTypes.AdmissionParams(
+                    HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, LAUNCH_SUSDS_READ, LAUNCH_SUSDS_WRITE
+                )
             );
             venues.push(five[i]);
             core.deployIdle(address(five[i]), HELD);

@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {AYC_WRITE_GAS_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -84,7 +84,9 @@ contract GovernanceDelayTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
         meta.listAdapter(
             makeAddr("adapter"),
-            DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
     }
 
@@ -282,7 +284,9 @@ contract GovernanceDelayTest is ForkFixture {
             MetaVifi.listAdapter,
             (
                 adapter,
-                DataTypes.AdmissionParams(type(uint256).max, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+                DataTypes.AdmissionParams(
+                    type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+                )
             )
         );
     }
@@ -293,8 +297,9 @@ contract GovernanceDelayTest is ForkFixture {
 
     function test_submitAdapter_queuesCuratorAdmissionAndExecutesAfterDelay() public {
         ERC4626Adapter venue = Deploy.aycAdapter(meta, Addresses.MORPHO_PRIME_USDC);
-        DataTypes.AdmissionParams memory params =
-            DataTypes.AdmissionParams(25_000e6, 500, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS);
+        DataTypes.AdmissionParams memory params = DataTypes.AdmissionParams(
+            25_000e6, 500, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+        );
         SafeBatch.Call[] memory calls = Deploy.listAdapterCall(meta, venue, params);
 
         vm.startPrank(curator);
@@ -615,7 +620,10 @@ contract GovernanceDelayTest is ForkFixture {
 
         bytes memory listing = abi.encodeCall(
             MetaVifi.listAdapter,
-            (_testAdapter(), DataTypes.AdmissionParams(0, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS))
+            (
+                _testAdapter(),
+                DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            )
         );
         vm.prank(curator);
         governance.schedule(address(meta), listing, 0);

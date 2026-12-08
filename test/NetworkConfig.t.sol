@@ -8,6 +8,7 @@ import {
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
+import {AYC_GAIN_RATE_MAX_BPS, AYC_GAIN_RATE_MIN_BPS} from "src/lib/AycLib.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -490,7 +491,7 @@ contract NetworkConfigTest is Test {
     function test_resolveAdmissionParams_readsQuotedUsdcCapAndZeroGainCeiling() public view {
         DataTypes.AdmissionParams memory params = _admission(
             string.concat(
-                '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_age = 1814400\nfreeze_window = 86400',
+                '[ayc]\nexposure_cap = "25000000000"\nmax_gain_bps = 0\nmax_gain_rate_bps = 2000\nmax_age = 1814400\nfreeze_window = 86400',
                 _gasRow("300000", "730000")
             )
         );
@@ -505,23 +506,29 @@ contract NetworkConfigTest is Test {
     function test_resolveAdmissionParams_acceptsZeroCapAndRefusesOutOfRangeGain() public {
         DataTypes.AdmissionParams memory params = _admission(
             string.concat(
-                "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_age = 1814400\nfreeze_window = 0",
+                "[ayc]\nexposure_cap = 0\nmax_gain_bps = 10000\nmax_gain_rate_bps = 2000\nmax_age = 1814400\nfreeze_window = 0",
                 _gasRow("300000", "730000")
             )
         );
         assertEq(params.exposureCap, 0);
         assertEq(params.maxGainBps, 10_000);
         vm.expectRevert(bytes("max_gain_bps"));
-        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001\nmax_age = 1814400");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 10001\nmax_gain_rate_bps = 2000\nmax_age = 1814400");
     }
 
     function test_resolveAdmissionParams_acceptsMaxAgeBounds() public view {
         string memory row = _gasRow("300000", "730000");
         DataTypes.AdmissionParams memory minimum = _admission(
-            string.concat("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0", row)
+            string.concat(
+                "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 86400\nfreeze_window = 0",
+                row
+            )
         );
         DataTypes.AdmissionParams memory maximum = _admission(
-            string.concat("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 0", row)
+            string.concat(
+                "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 2592000\nfreeze_window = 0",
+                row
+            )
         );
         assertEq(minimum.maxAge, 1 days);
         assertEq(maximum.maxAge, 30 days);
@@ -529,16 +536,17 @@ contract NetworkConfigTest is Test {
 
     function test_resolveAdmissionParams_refusesMaxAgeOutsideRange() public {
         vm.expectRevert(bytes("max_age"));
-        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 0");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 0");
         vm.expectRevert(bytes("max_age"));
-        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86399");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 86399");
         vm.expectRevert(bytes("max_age"));
-        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592001");
+        _admission("[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 2592001");
     }
 
     /// @dev The gas caps are read from the venue's row and refused outside the compiled range, at both ends
     function test_resolveAdmissionParams_readsAndRangeChecksTheGasCaps() public {
-        string memory head = "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 86400\nfreeze_window = 0";
+        string memory head =
+            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 86400\nfreeze_window = 0";
         DataTypes.AdmissionParams memory top = _admission(string.concat(head, _gasRow("1200000", "3000000")));
         assertEq(top.readGas, AYC_READ_GAS_MAX);
         assertEq(top.writeGas, AYC_WRITE_GAS_MAX);
@@ -576,7 +584,7 @@ contract NetworkConfigTest is Test {
     }
 
     string internal constant SHARED =
-        "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 2592000\nfreeze_window = 604800";
+        "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 2592000\nfreeze_window = 604800";
 
     function _listingRow(string memory venueKey, string memory body) internal pure returns (string memory) {
         return string.concat("\n[ayc.listing.8453.", venueKey, "]\n", body);
@@ -639,7 +647,46 @@ contract NetworkConfigTest is Test {
 
     function test_resolveAdmissionParams_refusesMissingCap() public {
         vm.expectRevert();
-        _admission("[ayc]\nmax_gain_bps = 2000\nmax_age = 1814400");
+        _admission("[ayc]\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 1814400");
+    }
+
+    /// @dev The gain rate is read from the shared table, checked against the compiled range at both ends, and a
+    /// venue's own listing row wins over the shared value
+    function test_resolveAdmissionParams_readsAndRangeChecksTheGainRate() public {
+        string memory gas = _gasRow("300000", "730000");
+        string memory head =
+            "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 1814400\nfreeze_window = 0\nmax_gain_rate_bps = ";
+        assertEq(_admission(string.concat(head, "2000", gas)).maxGainRateBps, 2_000);
+        assertEq(_admission(string.concat(head, "1000", gas)).maxGainRateBps, AYC_GAIN_RATE_MIN_BPS);
+        assertEq(_admission(string.concat(head, "5000", gas)).maxGainRateBps, AYC_GAIN_RATE_MAX_BPS);
+        vm.expectRevert(bytes("max_gain_rate_bps"));
+        _admission(string.concat(head, "999", gas));
+        vm.expectRevert(bytes("max_gain_rate_bps"));
+        _admission(string.concat(head, "5001", gas));
+        vm.expectRevert(bytes("max_gain_rate_bps"));
+        _admission(string.concat(head, "0", gas));
+        string memory row = _listingRow(GAS_VENUE_KEY, "max_gain_rate_bps = 3000");
+        assertEq(_admission(string.concat(head, "2000", gas, row)).maxGainRateBps, 3_000, "the venue's row wins");
+        vm.expectRevert(bytes("max_gain_rate_bps"));
+        _admission(string.concat(head, "2000", gas, _listingRow(GAS_VENUE_KEY, "max_gain_rate_bps = 5001")));
+    }
+
+    /// @dev A config with no gain rate is refused by name, not read as zero
+    function test_resolveAdmissionParams_refusesAMissingGainRate() public {
+        vm.expectRevert();
+        _admission(
+            string.concat(
+                "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 1814400\nfreeze_window = 0",
+                _gasRow("300000", "730000")
+            )
+        );
+    }
+
+    /// @dev The committed config lists every launch venue at the ruled rate, 20% a year, inside the compiled range
+    function test_configToml_everyLaunchVenueListsAtTheRuledGainRate() public view {
+        string memory toml = vm.readFile("config.toml");
+        assertEq(Deploy.resolveMaxGainRateBps(toml, GAS_CHAIN, Addresses.MORPHO_PRIME_USDC), 2_000);
+        assertEq(Deploy.resolveMaxGainRateBps(toml, GAS_CHAIN, Addresses.SUSDS), 2_000);
     }
 
     /// @dev The committed rows: each launch venue's caps are twice its heaviest measured call rounded up to the next
@@ -649,14 +696,14 @@ contract NetworkConfigTest is Test {
         string memory toml = vm.readFile("config.toml");
         address prime = Addresses.MORPHO_PRIME_USDC;
         address susds = Addresses.SUSDS;
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 149_888));
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 364_173));
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 44_978));
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 139_803));
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 300_000);
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 730_000);
-        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 90_000);
-        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 280_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 139_815));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), _upTo10k(2 * 341_684));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 34_749));
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), _upTo10k(2 * 129_137));
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, prime), 280_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, prime), 690_000);
+        assertEq(wrapper.readGas(toml, GAS_CHAIN, susds), 70_000);
+        assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 260_000);
         // The Base Sepolia test venue is listed there too
         wrapper.readGas(toml, 84532, 0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5);
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -104,7 +104,8 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
     function _list(MockERC4626 venueVault, uint256 cap) internal returns (ERC4626Adapter adapter) {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, address(venueVault));
         meta.listAdapter(
-            address(adapter), DataTypes.AdmissionParams(cap, 2_000, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(adapter),
+            DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
@@ -162,8 +163,9 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
     }
 
     /// @dev The second venue still shows 500 over its watermark, and 500 more already left it with the payout.
-    /// The deposit's own mark books both, and the previews count both: previewDeposit is no more than
-    /// deposit and previewMint no less than mint
+    /// The deposit's own mark books the 500 that left whole and the 500 the venue shows at its rate over the base the
+    /// payout left, and the previews count both whole: previewDeposit is no more than deposit and previewMint no
+    /// less than mint, and both are strictly on the safe side while the shown part waits
     function test_previews_stayOnTheSafeSideAfterAPaidOutGain() public {
         _payOutPastTheWatermark();
 
@@ -175,7 +177,8 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
         vm.revertToState(snapshot);
         console.log("gain the venues show over their watermarks (raw USDC)", shown);
         console.log("gain the next mark books (raw USDC)                  ", booked);
-        assertGt(booked, shown + 400e6, "the mark books paid-out gain that no venue shows");
+        assertGt(booked, 400e6, "the mark books the gain that left the venue, which no venue shows");
+        assertLt(booked, shown + 400e6, "and the part the venue still shows only at its rate");
 
         uint256 quotedShares = vault.previewDeposit(ASSETS);
         uint256 quotedAssets = vault.previewMint(SHARES);
@@ -184,8 +187,8 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
 
         assertLe(quotedShares, mintedShares, "previewDeposit is no more than deposit");
         assertGe(quotedAssets, paidAssets, "previewMint is no less than mint");
-        assertEq(quotedShares, mintedShares, "the previews count what the mark books");
-        assertEq(quotedAssets, paidAssets, "the previews count what the mark books");
+        assertLt(quotedShares, mintedShares, "the preview counts the shown gain whole, so it quotes fewer shares");
+        assertGt(quotedAssets, paidAssets, "and a higher cost");
     }
 
     /// @dev The same payout, then the rest of the second venue goes out in a second exit and the empty venue is

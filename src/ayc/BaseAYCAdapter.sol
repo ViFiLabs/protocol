@@ -122,8 +122,8 @@ abstract contract BaseAYCAdapter is BaseAYCAdapterStorage, ReentrancyGuardTransi
     function valuationInUSDC() public view returns (uint256) {
         uint256 gross = _grossValueUSD();
         if (gross == 0 || principal == 0) return 0;
-        DataTypes.AdmissionParams memory params = IAYCRegistry(i_metaVifi).admissionParams(address(this));
-        uint256 ceiling = principal + Math.mulDiv(principal, params.maxGainBps, 10_000);
+        uint256 ceiling =
+            principal + Math.mulDiv(principal, IAYCRegistry(i_metaVifi).gainCeilingBps(address(this)), 10_000);
         return gross < ceiling ? gross : ceiling;
     }
 

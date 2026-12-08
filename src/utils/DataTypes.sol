@@ -24,6 +24,7 @@ library DataTypes {
     struct AdmissionParams {
         uint256 exposureCap; // Remaining principal, USDC 6 decimals.
         uint256 maxGainBps; // Maximum admitted gain over principal, bps.
+        uint256 maxGainRateBps; // Fastest admitted gain, bps of the venue's base a year.
         uint256 maxAge; // Maximum price age, seconds.
         uint256 freezeWindow; // How long a silent venue closes the vault's price doors, seconds.
         uint256 readGas; // Gas the core forwards to each of the venue's reads, at least the compiled floor.

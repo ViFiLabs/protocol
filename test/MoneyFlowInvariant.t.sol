@@ -13,6 +13,8 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {AycLib, AYC_GAIN_BPS, AYC_GAIN_ELAPSED_CAP, AYC_GAIN_YEAR} from "src/lib/AycLib.sol";
+import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -102,8 +104,9 @@ contract MoneyFlowHandler is Test {
     bytes public firstRevertData;
     /// @dev The most the booked dollars exceeded the held ones right after a mark
     uint256 public maxUnbackedAfterMark;
-    /// @dev The most venue gain a mark left unrecognized, USDC 6 dp: the venue's value above its watermark. A leak
-    /// from the float lowers the room a mark has to credit a gain, so it shows here and not in the books
+    /// @dev The most venue gain a mark left unrecognized although the venue's rate allowance covered it, USDC 6 dp: the
+    /// smaller of the venue's value above its watermark and its allowance, less what the mark booked. A leak from the
+    /// float lowers the room a mark has to credit a gain, so it shows here and not in the books
     uint256 public maxUnrecognizedAfterMark;
     /// @dev The venue gain the marks booked, USDC 6 dp, so a run that marked nothing is visible
     uint256 public yieldMarked;
@@ -636,8 +639,22 @@ contract MoneyFlowHandler is Test {
         return true;
     }
 
+    /// @dev The gain one mark may book for the venue now: its base, the larger of the watermark and the adapter's
+    /// principal, at the listed rate for the time since the venue's clock, counted up to the cap. The clock is read
+    /// from the core's storage
+    function _allowance() internal view returns (uint256) {
+        bytes32 slot = keccak256(abi.encode(address(i_adapter), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
+        uint256 elapsed =
+            Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_core), slot)), AYC_GAIN_ELAPSED_CAP);
+        uint256 base = Math.max(i_core.aycMarked(address(i_adapter)), i_adapter.principal());
+        return Math.mulDiv(base, TEST_GAIN_RATE_BPS * elapsed, AYC_GAIN_BPS * AYC_GAIN_YEAR);
+    }
+
     function _mark(bytes4 action, Snap memory s) internal {
         uint256 loss = pendingLoss;
+        uint256 markedBefore = i_core.aycMarked(address(i_adapter));
+        uint256 liveBefore = i_adapter.valuationInUSDC();
+        uint256 bookable = liveBefore > markedBefore ? Math.min(liveBefore - markedBefore, _allowance()) : 0;
         try i_keeper.markYield() returns (uint256 y) {
             landed[action]++;
             yieldMarked += y;
@@ -645,9 +662,11 @@ contract MoneyFlowHandler is Test {
             pendingLoss = 0;
             uint256 gap = unbacked();
             if (gap > maxUnbackedAfterMark) maxUnbackedAfterMark = gap;
-            uint256 live = i_adapter.valuationInUSDC();
             uint256 marked = i_core.aycMarked(address(i_adapter));
-            if (live > marked && live - marked > maxUnrecognizedAfterMark) maxUnrecognizedAfterMark = live - marked;
+            uint256 advanced = marked > markedBefore ? marked - markedBefore : 0;
+            if (bookable > advanced && bookable - advanced > maxUnrecognizedAfterMark) {
+                maxUnrecognizedAfterMark = bookable - advanced;
+            }
             settle(action, s, 0, loss, 0);
         } catch (bytes memory reason) {
             _refusal(action, reason);
@@ -1074,7 +1093,8 @@ contract MoneyFlowHandler is Test {
         this.warp(1 days);
         this.loseOnly(100e6);
         this.mark();
-        this.gainAndMark(1_000e6);
+        this.warp(AYC_GAIN_ELAPSED_CAP);
+        this.gainAndMark(100e6);
         this.loseAndMark(100e6);
         this.fulfillEpoch();
         this.redeem(0, 0);
@@ -1570,6 +1590,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev A venue loss no mark has booked leaves the books above what the core holds, and the custody check waits
     /// for the mark; the mark then books the loss, and the price falls by it and no more
     function test_loseOnly_theCustodyCheckWaitsForTheMark() public {
+        handler.warp(AYC_GAIN_ELAPSED_CAP);
+        handler.mark(); // books the venue's gain, so the loss below is not hidden behind it
         handler.loseOnly(100e6);
 
         assertTrue(handler.dirty(), "the loss is unmarked");
@@ -1599,11 +1621,13 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev A leak the venue's unmarked gain hides from the books: the float pays out one unit more than it books, as
     /// a claim that debits one unit too little would, and the mark then recognizes less gain than the venue holds
     function test_mutant_custody_aLeakHiddenBehindTheUnmarkedGain() public {
-        handler.warp(30 days);
+        handler.warp(AYC_GAIN_ELAPSED_CAP);
+        handler.mark();
+        handler.warp(AYC_GAIN_ELAPSED_CAP);
         handler.mark();
         this.invariant_custody();
 
-        handler.warp(30 days);
+        handler.warp(AYC_GAIN_ELAPSED_CAP); // the venue's gain stays inside the rate allowance, so the mark would book it but for the leak
         _write(bytes32(_layoutSlot("aU")), meta.aU() + UNRECOGNIZED_BOUND + 1);
         assertGt(
             handler.held() - handler.booked(),

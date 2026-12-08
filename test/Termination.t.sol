@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -426,7 +426,9 @@ contract TerminationTest is ForkFixture {
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(
             address(adapter),
-            DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
@@ -4533,6 +4535,7 @@ contract TerminationTest is ForkFixture {
         (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 gain = 500e6;
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         _repriceVenue(marked + gain);
         DataTypes.Currency memory deadBefore = meta.currency(dead);
         uint256 liveBefore = meta.currency(live).sU;
@@ -5261,7 +5264,10 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _atTheDoor();
         FaultyAYCAdapter sibling = new FaultyAYCAdapter(address(meta), Addresses.USDC);
         meta.listAdapter(
-            address(sibling), DataTypes.AdmissionParams(0, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            address(sibling),
+            DataTypes.AdmissionParams(
+                0, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         sibling.setUnreadable(true);
         _close(id);
@@ -5299,12 +5305,27 @@ contract TerminationTest is ForkFixture {
             aycValueOf(meta) - meta.aycMarked(address(adapter)), gain, tolerance, "the gain is still in the venue"
         );
 
-        // A currency admitted later takes the gain at the next mark
+        // A currency admitted later takes the gain at the next mark, no faster than the venue's gain rate allows. The
+        // mark above ran the venue's clock, so a week passes first
         bytes32 live = _openCurrency(ZETA_HALF, "GHS");
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        gain = aycValueOf(meta) - meta.aycMarked(address(adapter));
+        uint256 allowance = Math.mulDiv(
+            Math.max(meta.aycMarked(address(adapter)), adapter.principal()),
+            TEST_GAIN_RATE_BPS * 7 days,
+            10_000 * 365 days
+        );
+        assertGt(gain, allowance, "not vacuous: the gain is larger than one week's allowance");
         uint256 liveEscrow = meta.currency(live).sU;
         uint256 booked = keeper.markYield();
-        assertApproxEqAbs(booked, gain, tolerance, "the mark books the whole gain");
+        assertApproxEqAbs(booked, allowance, tolerance, "the mark books one week's allowance of the gain");
         assertEq(meta.currency(live).sU - liveEscrow, booked, "to the new currency's escrow");
+        assertApproxEqAbs(
+            aycValueOf(meta) - meta.aycMarked(address(adapter)),
+            gain - booked,
+            tolerance,
+            "and the rest stays in the venue"
+        );
         assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
     }
 }

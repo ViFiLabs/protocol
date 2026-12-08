@@ -5,6 +5,9 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {AycLib, AYC_GAIN_RATE_MAX_BPS} from "src/lib/AycLib.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AycMarkOrderHarness} from "test/AYCMarkOrder.t.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {HarvestOnWithdrawAdapter} from "test/utils/HarvestOnWithdrawAdapter.sol";
@@ -12,6 +15,20 @@ import {HarvestOnWithdrawAdapter} from "test/utils/HarvestOnWithdrawAdapter.sol"
 /// @dev The suite's ledger harness with its claims settable, so a pull can take a whole venue
 contract WithdrawGainHarness is AycMarkOrderHarness {
     constructor(IERC20 _usdc) AycMarkOrderHarness(_usdc) {}
+
+    /// @dev Lists the venue at the fastest admitted gain rate, so the weekly marks of a test book a carried gain in
+    /// few weeks
+    function listFast(address venue, uint256 cap, uint256 gainBps) external {
+        AycLib.listAdapter(
+            registry,
+            marked,
+            venue,
+            DataTypes.AdmissionParams(
+                cap, gainBps, AYC_GAIN_RATE_MAX_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            ),
+            7 days
+        );
+    }
 
     function setClaims(uint256 escrowAmount, uint256 floatAmount) external {
         currencies[ID].sU = escrowAmount;
@@ -38,7 +55,7 @@ abstract contract WithdrawGainBase is Test {
         core = new WithdrawGainHarness(IERC20(address(asset)));
         venue = new HarvestOnWithdrawAdapter(address(core), address(asset));
         asset.mint(address(core), PRINCIPAL);
-        core.listWithGainBps(address(venue), PRINCIPAL, _gainBps());
+        core.listFast(address(venue), PRINCIPAL, _gainBps());
         core.deploy(address(venue), PRINCIPAL);
         assertEq(venue.valuationInUSDC(), PRINCIPAL);
         assertEq(asset.balanceOf(address(core)), 0, "a payout must pull the venue");
@@ -47,6 +64,17 @@ abstract contract WithdrawGainBase is Test {
     /// @dev Gain credited to the escrow so far, given that pulled USDC has already left it
     function _booked(uint256 paid) internal view returns (uint256) {
         return core.escrow() + paid - ESCROW;
+    }
+
+    /// @dev Marks a week apart until a mark books nothing more, and returns the total booked: the venue's gain books
+    /// no faster than its gain rate allows, so what a pull carried and what the venue still shows book over weeks
+    function _markAll() internal returns (uint256 total) {
+        for (uint256 week = 0; week < 200; week++) {
+            vm.warp(vm.getBlockTimestamp() + 7 days);
+            uint256 y = core.mark();
+            total += y;
+            if (y == 0) break;
+        }
     }
 }
 
@@ -101,7 +129,7 @@ contract AycLibWithdrawGainTest is WithdrawGainBase {
         core.pay(PULL);
         assertEq(core.pendingGain(), PULL, "the pull's part is carried");
         assertEq(core.markedOf(address(venue)), PRINCIPAL, "no value was consumed");
-        assertEq(core.mark(), 15e6, "carried part and the mark's part together");
+        assertEq(_markAll(), 15e6, "carried part and the mark's part together");
         assertEq(core.mark(), 0);
         assertEq(_booked(PULL), 15e6);
     }
@@ -109,6 +137,11 @@ contract AycLibWithdrawGainTest is WithdrawGainBase {
     /// @dev A gain the venue already showed above its watermark and a hidden gain, over two pulls: the escrow is
     /// credited the sum of what the venue recognised, whichever way the pulls fall, except that a hidden gain inside
     /// the friction bound stays unbooked
+    /// Run count capped per profile: a run books its gains over weekly marks, and 1,000 runs of this suite took 40 s
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_pull_visibleAndHiddenGainsBookOnceOverTwoPulls(
         uint256 visibleSeed,
         uint256 firstHiddenSeed,
@@ -128,13 +161,18 @@ contract AycLibWithdrawGainTest is WithdrawGainBase {
         core.pay(firstPull);
         venue.setHiddenGain(secondHidden);
         core.pay(secondPull);
-        core.mark();
+        _markAll();
         assertEq(core.mark(), 0, "a second mark books nothing");
         assertEq(_booked(firstPull + secondPull), expected, "each gain is booked once");
         assertEq(core.pendingGain(), 0);
     }
 
     /// @dev Marking first and paying second books the same total, when the hidden gain clears the bound
+    /// Run count capped per profile, see the test above
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
     function test_fuzz_pull_payThenMarkEqualsMarkThenPay(uint256 visibleSeed, uint256 hiddenSeed, uint256 pullSeed)
         public
     {
@@ -147,14 +185,14 @@ contract AycLibWithdrawGainTest is WithdrawGainBase {
 
         venue.setHiddenGain(hidden);
         core.pay(pull);
-        core.mark();
+        _markAll();
         uint256 payFirst = _booked(pull);
 
         vm.revertToState(snapshot);
         asset.mint(address(venue), hidden); // the same gain, recognised before the pull instead of inside it
-        core.mark();
+        _markAll();
         core.pay(pull);
-        core.mark();
+        _markAll();
         assertEq(_booked(pull), payFirst, "the order of the pull and the mark does not change what is booked");
         assertEq(payFirst, visible + hidden);
     }
@@ -208,7 +246,7 @@ contract AycLibWithdrawGainCeilingTest is WithdrawGainBase {
         uint256 principalAfter = venue.principal();
         assertEq(after_, principalAfter + principalAfter * 2_000 / 10_000, "the read is held at the ceiling");
         assertEq(core.pendingGain(), PULL - (before_ - after_), "the carry is the pull less what the read fell by");
-        core.mark();
+        _markAll();
         assertEq(core.mark(), 0, "booked once");
         uint256 booked = _booked(PULL);
         assertEq(booked, PULL + after_ - PRINCIPAL, "every unit above the watermark, once");
@@ -233,7 +271,7 @@ contract AycLibWithdrawGainCeilingTest is WithdrawGainBase {
         uint256 ceiling = redeposit + redeposit * 2_000 / 10_000;
         assertEq(venue.valuationInUSDC(), ceiling, "the basis plus the stranded gain, held at the ceiling");
         assertEq(core.markedOf(address(venue)), redeposit);
-        assertEq(core.mark(), ceiling - redeposit, "the mark books the part the ceiling allows");
+        assertEq(_markAll(), ceiling - redeposit, "the marks book the part the ceiling allows");
         assertEq(core.mark(), 0, "once");
     }
 

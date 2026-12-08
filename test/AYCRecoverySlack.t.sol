@@ -233,8 +233,9 @@ contract AYCRecoverySlackTest is Test {
     /// @dev A venue whose watermark carried booked gain is written down by more than its principal and then retired.
     /// Nothing is stored for it, and what it later pays is slack
     function test_retire_aWrittenDownVenueIsRetiredWithNothingStoredAndItsPayoutIsSlack() public {
-        uint256 gain = FIRST_IN / 10;
+        uint256 gain = FIRST_IN / 400; // inside what one mark books after a week at the listed rate
         asset.mint(address(first), gain);
+        vm.warp(vm.getBlockTimestamp() + WINDOW);
         assertEq(core.mark(), gain, "fixture: the gain books, so the watermark is above the principal");
         first.setPriceUpdatedAt(vm.getBlockTimestamp() - MAX_AGE - 1);
         core.mark();

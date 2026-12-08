@@ -27,6 +27,14 @@ import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
 uint256 constant AYC_MAX_AGE_MIN = 1 days;
 uint256 constant AYC_MAX_AGE_MAX = 30 days;
 uint256 constant AYC_AGE_WARN_BPS = 7_000;
+// The range a venue's gain rate may be listed in, bps of its base a year.
+uint256 constant AYC_GAIN_RATE_MIN_BPS = 1_000;
+uint256 constant AYC_GAIN_RATE_MAX_BPS = 5_000;
+// The longest time since a venue's last mark that one mark counts toward its gain allowance.
+uint256 constant AYC_GAIN_ELAPSED_CAP = 7 days;
+// The scale of the gain rate: bps over a 365-day year.
+uint256 constant AYC_GAIN_BPS = 10_000;
+uint256 constant AYC_GAIN_YEAR = 365 days;
 // A venue that refused its pull in fund is asked again at most this many times, and only for the
 // first refusal. One retry bounds the extra calls a payout can make to one venue's reads and one pull.
 uint256 constant AYC_FUND_RETRIES = 1;
@@ -68,8 +76,9 @@ uint256 constant AYC_VENUE_OVERHEAD_GAS = 40_000;
 uint256 constant AYC_RAISE_ROOM_FACTOR = 2;
 // The venue index that counts every cap as it is listed.
 uint256 constant AYC_NONE_DOUBLED = type(uint256).max;
-// The most capped reads one venue costs a mark: its valuation, its price time, and a principal read in each of
-// the two places that need one.
+// The most capped reads one venue costs a mark on any one path: its valuation, its price time, and at most two
+// principal reads. A principal read serves the venue's valuation state, a loss and a gain's allowance, and a venue
+// that is booked as a loss never reads the allowance.
 uint256 constant AYC_MARK_READS = 4;
 // The passes over every venue that the write-down of a raise makes: one to total the losses and one to assign them.
 uint256 constant AYC_RAISE_PASSES = 2;
@@ -135,6 +144,7 @@ library AycLib {
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
         mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
+        mapping(address venue => uint256 markedAt) markedAt; // Listing, a position's first deposit, or the last mark that read the venue.
     }
 
     // The calls a recovery makes: a valuation, a redemption, a principal read and a sweep, each at the compiled
@@ -168,6 +178,10 @@ library AycLib {
         require(venue.code.length != 0, Errors.AYC__AdapterHasNoCode(venue));
         require(params.maxGainBps <= 10_000, Errors.AYC__GainCeilingOutOfRange(params.maxGainBps));
         require(
+            params.maxGainRateBps >= AYC_GAIN_RATE_MIN_BPS && params.maxGainRateBps <= AYC_GAIN_RATE_MAX_BPS,
+            Errors.AYC__GainRateOutOfRange(params.maxGainRateBps)
+        );
+        require(
             params.maxAge >= AYC_MAX_AGE_MIN && params.maxAge <= AYC_MAX_AGE_MAX,
             Errors.AYC__MaxAgeOutOfRange(params.maxAge)
         );
@@ -198,6 +212,7 @@ library AycLib {
         registry.params[venue] = params;
         registry.roundingBound[venue] = roundingBound;
         registry.capRaisedAt[venue] = block.timestamp;
+        aycStore().markedAt[venue] = block.timestamp;
         registry.venues.push(venue);
         emit IAYCRegistry.AdapterListed(venue, params);
     }
@@ -379,6 +394,9 @@ library AycLib {
         // floor must stay idle. Open: whether the reserved dollars may sit in a venue.
         uint256 idle = usdc.balanceOf(address(this));
         require(idle >= amount && idle - amount >= floor, Errors.AYC__BufferFloorBreached(idle, amount, floor));
+        // A deposit into a venue whose watermark is zero starts its gain clock: nothing accrued while the venue
+        // held no capital.
+        if (marked[venue] == 0) aycStore().markedAt[venue] = block.timestamp;
         usdc.forceApprove(venue, amount);
         adapter.deposit(amount);
         uint256 afterValue = adapter.valuationInUSDC{gas: registry.params[venue].readGas}();
@@ -909,6 +927,26 @@ library AycLib {
             (uint256 live,) = read(registry, marked, venue);
             total += live;
         }
+    }
+
+    /// @dev Stamps a mark that read the venue and returns the time since the previous stamp. Internal, for the mark
+    function stampMark(address venue) internal returns (uint256 elapsed) {
+        AycStorage storage $ = aycStore();
+        elapsed = block.timestamp - $.markedAt[venue];
+        $.markedAt[venue] = block.timestamp;
+    }
+
+    /// @dev The most gain one mark may book for a venue: its base, the larger of the watermark and the adapter's
+    /// principal, at the venue's rate for the elapsed time, which counts at most AYC_GAIN_ELAPSED_CAP. Rounds down.
+    /// A principal read that fails counts as zero, so the base falls back to the watermark. Internal, for the mark
+    function gainAllowance(address venue, uint256 readGas, uint256 rateBps, uint256 watermark, uint256 elapsed)
+        internal
+        view
+        returns (uint256)
+    {
+        (bool answered, uint256 principal) = readWord(venue, BaseAYCAdapter(venue).principal.selector, readGas);
+        uint256 base = answered ? Math.max(watermark, principal) : watermark;
+        return Math.mulDiv(base, rateBps * Math.min(elapsed, AYC_GAIN_ELAPSED_CAP), AYC_GAIN_BPS * AYC_GAIN_YEAR);
     }
 
     /// @dev The library's own namespace. Internal, so the other libraries that book against the same per-venue

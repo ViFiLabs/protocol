@@ -22,8 +22,8 @@ uint256 constant MIN_FREEZE_WINDOW = MAX_CURATOR_DELAY + WRITE_DOWN_LEAD;
 interface IAYCRegistry {
     /// @notice Emitted when a venue is listed
     /// @param adapter The venue's adapter
-    /// @param params The venue's principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age
-    /// and freeze window, in seconds, and its read and withdrawal gas caps, in gas
+    /// @param params The venue's principal cap, in USDC 6 dp, gain ceiling and gain rate, in bps, maximum price
+    /// age and freeze window, in seconds, and its read and withdrawal gas caps, in gas
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 
     /// @notice Emitted when a venue is delisted
@@ -127,11 +127,20 @@ interface IAYCRegistry {
     /// guaranteed to fit. A venue with lower caps takes less of that room, so how many venues fit depends on their
     /// caps. A payout asks the venues one at a time and does not bound the listing: a venue that burns its gas costs the payout the gas it
     /// burns, and a payout the transaction cannot carry through the next venue reverts as a whole. An adapter
-    /// that delistAdapter retired with a basis left in it is never listed again
+    /// that delistAdapter retired with a basis left in it is never listed again.
+    /// The gain rate is fixed at listing and bounds how fast the venue's gain books. A mark books at most the
+    /// larger of the venue's watermark and its adapter's principal, times the rate, for the time since the
+    /// venue's last mark, counted up to seven days, over a 365-day year. The rest of the gain stays unrecognized
+    /// and books at later marks. A loss is never bounded and books at once. A venue that was written down and
+    /// reads above its lowered watermark books the difference under the same bound. A deposit into a venue whose
+    /// watermark is zero starts its clock, whether or not the venue holds a position, so the venue's first
+    /// allowance counts from that deposit. Gain a payout carried out of a venue (pendingGain) is not bounded: it is
+    /// USDC that arrived, not a valuation, so the next mark books it whole
     /// @param venue The venue's adapter
-    /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps, maximum price age, in
-    /// seconds (1 day to 30 days), freeze window, in seconds (4 days to the pause maximum), read gas cap
-    /// (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000 gas)
+    /// @param params The principal cap, in USDC 6 dp, gain ceiling, in bps (at most 10,000), gain rate, in bps a
+    /// year (1,000 to 5,000), maximum price age, in seconds (1 day to 30 days), freeze window, in seconds (4 days
+    /// to the pause maximum), read gas cap (50,000 to 1,200,000 gas) and withdrawal gas cap (150,000 to 3,000,000
+    /// gas)
     function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external;
 
     /// @notice Steps a listed venue's principal cap inside the exposure-cap ramp, and raises its gas caps
@@ -239,6 +248,12 @@ interface IAYCRegistry {
     /// @return params The admission row; zero if not listed
     function admissionParams(address venue) external view returns (DataTypes.AdmissionParams memory params);
 
+    /// @notice Returns a venue's gain ceiling, the one field of its admission row that its valuation needs
+    /// @dev A narrow read, so a venue's valuation does not load the whole row. Zero if not listed
+    /// @param venue The venue's adapter
+    /// @return bps The most the venue may show over its principal, in bps
+    function gainCeilingBps(address venue) external view returns (uint256 bps);
+
     /// @notice Returns when a venue's current silence was first found, which starts its freeze window
     /// @dev A mark that finds the venue unreadable or stale sets it, and later marks that find the venue still
     /// silent keep it. A mark or a deployIdle that reads the venue trusted clears it, and so does the venue
@@ -271,8 +286,9 @@ interface IAYCRegistry {
     function aycStatus() external view returns (uint256 total, address[] memory unreadable, uint256 frozenHeld);
 
     /// @notice Returns the venue gain already paid out as USDC that no mark has booked
-    /// @dev The next mark books at most this amount, and credits it only to live currencies. A retired venue's
-    /// recovery adds nothing to it
+    /// @dev The next mark books at most this amount, and credits it only to live currencies. It is USDC that
+    /// arrived, not a valuation, so the venue's gain rate does not bound it. A retired venue's recovery adds
+    /// nothing to it
     /// @return gain The paid-out gain waiting for the next mark, in USDC 6 dp
     function pendingGain() external view returns (uint256 gain);
 }

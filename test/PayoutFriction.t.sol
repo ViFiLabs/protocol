@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
@@ -78,7 +78,9 @@ abstract contract PayoutFrictionBase is AycFixture {
         _listAboveTheRamp(
             meta,
             address(venue),
-            DataTypes.AdmissionParams(OPEN_CAP, MAX_GAIN_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+            DataTypes.AdmissionParams(
+                OPEN_CAP, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
         );
         swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
