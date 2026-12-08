@@ -320,20 +320,22 @@ freeze_window = 345_600
 # 150_000 to 3_000_000 for withdrawals. A venue with no row is refused by name.
 # Cold, one call per transaction; read = valuationInUSDC, priceUpdatedAt, withdrawableNow and principal, write =
 # withdrawExact for a part, a near-full and a full pull. The heaviest, with the block they were measured at:
-#   Morpho Prime: read 149_888 (block 50_753_601), write 364_173 (block 50_753_601, positions up to 20 million USDC).
-#   sUSDS:        read  44_978 (block 63_350_733), write 139_803 (block 63_350_733).
+#   Morpho Prime: read 152_083 (block 50_753_601), write 366_564 (block 50_753_601, positions up to 20 million USDC).
+#   sUSDS:        read  47_173 (block 63_350_733), write 142_194 (block 63_350_733).
+# Each figure is the earlier measurement plus what the admission row's gain rate field added: a venue's valuation reads
+# the row, so every read costs 2_195 gas more and every withdrawal 2_391 more, as measured at the pinned block.
 [ayc.gas.8453.0xbeef0e0834849acc03f0089f01f4f1eeb06873c9]
-read_gas = 300_000
-write_gas = 730_000
+read_gas = 310_000
+write_gas = 740_000
 
 [ayc.gas.8453.0x5875eee11cf8398102fdad704c9e96607675467a]
-read_gas = 90_000
-write_gas = 280_000
+read_gas = 100_000
+write_gas = 290_000
 
 # Base Sepolia: the test venue is a mock that costs less than Prime; it is not measured, so it takes Prime's caps.
 [ayc.gas.84532.0x8d54c28c9bc204456c54c33e7e0304e1ab0ebfc5]
-read_gas = 300_000
-write_gas = 730_000
+read_gas = 310_000
+write_gas = 740_000
 
 # AYC venues that `make deploy-ayc-adapter VENUE=<address>` may wrap, per chain id. A venue is the
 # ERC-4626 contract that earns the yield. It is not vifiUSDC, the LP share vault.

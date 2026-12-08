@@ -401,7 +401,7 @@ and never reopens. A raise must fit the `[ayc.ramp]` bounds. Each venue's read a
 withdrawal gas caps are set at listing from that venue's own row, `[ayc.gas.<chainId>.<venue>]` in `config.toml` (the
 venue address in lowercase hex, the contract the adapter wraps); a venue with no row is refused by name. Each cap is
 about twice the heaviest call measured for that venue at the pinned block and at the chain head, rounded up to the next
-10,000: Morpho Prime 300,000 gas for reads and 730,000 for withdrawals, sUSDS 90,000 and 280,000. A venue that needs more gas than its cap reads as silent
+10,000: Morpho Prime 310,000 gas for reads and 740,000 for withdrawals, sUSDS 100,000 and 290,000. A venue that needs more gas than its cap reads as silent
 or refuses until the cap is raised. At twice its measured use a venue sits at about half of its cap. The gas monitor
 (`test/AYCGasMonitor.t.sol`, run at the chain head with `VIFI_FORK_LATEST=true`) warns at 60% of a cap and fails at 75%,
 so a venue's cost can grow by about a fifth before the warning, by half before the failure and to double before the
