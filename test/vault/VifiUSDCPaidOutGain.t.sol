@@ -6,7 +6,7 @@ import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";

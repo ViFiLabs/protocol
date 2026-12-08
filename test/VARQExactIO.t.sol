@@ -8,7 +8,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {CallbackCaller} from "./VARQ.t.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";

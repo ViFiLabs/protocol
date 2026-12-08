@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";

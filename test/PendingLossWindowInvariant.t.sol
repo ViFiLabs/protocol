@@ -9,7 +9,7 @@ import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {PendingLossFixture} from "test/PendingLossWindow.t.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {AYC_ROUNDING_DUST, MetaVifi, PULL_ROUNDINGS_PER_CURRENCY, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";

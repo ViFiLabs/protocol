@@ -6,7 +6,7 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {BaseAYCAdapterHarness} from "test/utils/BaseAYCAdapterHarness.sol";
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";

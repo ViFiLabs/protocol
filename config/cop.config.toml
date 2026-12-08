@@ -113,6 +113,6 @@ tau_m = 86400
 tau_stale = 259200
 
 # Base mainnet: add a table once the cCOP token is verified against its
-# explorers and recorded in `src/utils/Addresses.sol`. `ProposeCurrencyAdmission` refuses this chain until then.
+# explorers and recorded in `script/helpers/Addresses.sol`. `ProposeCurrencyAdmission` refuses this chain until then.
 # [currency.8453]
 # rwa = "..."

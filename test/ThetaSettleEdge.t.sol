@@ -10,7 +10,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {SsammSwapper} from "test/SsammSwapper.sol";
 import {EdgeFiat} from "test/EdgeFiat.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";

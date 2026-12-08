@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";

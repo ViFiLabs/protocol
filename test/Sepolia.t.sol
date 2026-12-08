@@ -6,7 +6,7 @@ import {Test} from "@forge-std/Test.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -48,8 +48,6 @@ contract SepoliaAddressesTest is Test {
 
     function test_sepolia_rowsAreLiveAndNamed() public view {
         assertEq(block.chainid, Addresses.BASE_SEPOLIA, "chain");
-        assertEq(Addresses.usdc(), Addresses.USDC_BASE_SEPOLIA, "usdc view resolves");
-        assertEq(Addresses.poolManager(), Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager view resolves");
 
         assertTrue(_eq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).symbol(), "USDC"), "usdc symbol");
         assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");

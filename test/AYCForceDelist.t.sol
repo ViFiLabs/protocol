@@ -7,7 +7,7 @@ import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycC
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {SilentVenueWriteDownBase, IKeeperWriteDown} from "test/SilentVenueWriteDown.t.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The forced delist's door, written as an interface so that the suite compiles against the code before it

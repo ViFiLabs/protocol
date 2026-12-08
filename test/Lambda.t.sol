@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, EPSILON, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";

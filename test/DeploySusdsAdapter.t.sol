@@ -10,12 +10,13 @@ import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+import {Psm3IdentityMock} from "test/utils/Psm3IdentityMock.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the deploy helper is reached through this
 /// thin wrapper.
@@ -159,7 +160,8 @@ contract DeploySusdsAdapterTest is ForkFixture {
         wrapper.susdsAdapter(core, _bound("5000"), Addresses.BASE);
     }
 
-    /// @dev Sky has no Base Sepolia deployment and the adapter's addresses are compile-time constants
+    /// @dev Sky has no Base Sepolia deployment, so the helper gives the adapter Base's three addresses and refuses any
+    /// other chain
     function test_susdsAdapter_refusesAnyChainButBaseMainnet() public {
         vm.expectRevert(bytes("susds: Base mainnet only"));
         wrapper.susdsAdapter(core, shipped, Addresses.BASE_SEPOLIA);
@@ -220,6 +222,17 @@ contract DeploySusdsAdapterTest is ForkFixture {
         wrapper.listedVenue(shipped, Addresses.BASE, usdcOnly);
         vm.expectRevert(bytes("adapter: no vault and not an sUSDS adapter"));
         wrapper.listedVenue(shipped, Addresses.BASE, susdsOnly);
+    }
+
+    /// @dev The adapter takes its PSM3 as an argument, so one built over the real tokens and another PSM3 passes its
+    /// own constructor; it holds no approval for the real PSM3 and is refused here
+    function test_listedVenue_anSusdsAdapterOverAnotherPsm3IsRefused() public {
+        address otherPsm = address(new Psm3IdentityMock(Addresses.USDC, Addresses.SUSDS));
+        SusdsAdapter adapter = new SusdsAdapter(
+            address(core), Addresses.USDC, Addresses.SUSDS, otherPsm, Deploy.resolveSusdsMaxPremiumBps(shipped)
+        );
+        vm.expectRevert(bytes("adapter: no vault and not an sUSDS adapter"));
+        wrapper.listedVenue(shipped, Addresses.BASE, address(adapter));
     }
 
     function test_listedVenue_aVaultlessAdapterIsRefusedOffBase() public {

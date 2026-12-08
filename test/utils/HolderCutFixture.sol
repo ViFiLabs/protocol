@@ -5,7 +5,7 @@ import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycC
 import {ForkFixture} from "test/ForkFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";

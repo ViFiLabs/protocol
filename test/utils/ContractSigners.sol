@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 
 /// @notice A contract Issuer that consents the way a Safe's `SignMessageLib` does: its owner
 /// approves a digest on-chain, and `isValidSignature` answers for approved digests only.

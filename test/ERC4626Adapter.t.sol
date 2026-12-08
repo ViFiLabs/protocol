@@ -5,7 +5,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
 import {ZeroAssetsRefusingVault} from "test/utils/AdversarialVaults.sol";
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";

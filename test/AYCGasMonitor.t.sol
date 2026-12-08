@@ -6,7 +6,7 @@ import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AycFixture} from "test/Ayc.t.sol";
 

@@ -6,7 +6,7 @@ import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -96,7 +96,7 @@ contract AYCSweepForkTest is ForkFixture {
 
     /// @dev An sUSDS venue with the excess left in it after the full pull
     function _strandSusds() internal returns (SusdsAdapter adapter) {
-        adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         _list(address(adapter));
         fundUSDC(address(this), EXCESS);
         USDC_TOKEN.approve(Addresses.PSM3, EXCESS);

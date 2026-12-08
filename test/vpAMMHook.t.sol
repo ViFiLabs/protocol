@@ -6,7 +6,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";

@@ -9,7 +9,7 @@ import {BackingBound} from "test/BackingBound.sol";
 import {aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {USDC_TO_WAD} from "src/MetaVifi.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice A silent venue counts at its watermark, and the mark lets a watermark sit off live value: a

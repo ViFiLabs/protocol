@@ -9,7 +9,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {OtcBoundsModel} from "test/utils/OtcBoundsModel.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";

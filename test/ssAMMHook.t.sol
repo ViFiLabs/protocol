@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {FT} from "src/tokens/FT.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {Errors} from "src/utils/Errors.sol";

@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";

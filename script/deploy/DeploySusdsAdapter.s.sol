@@ -11,7 +11,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @dev Any key may deploy, the same as `deploy-ayc-adapter`: deploying a contract carries no privilege by itself.
 /// The privileged step is listing it (`propose-list-adapter`), the Curator's own door, which this script does not
 /// call. The adapter takes its premium bound from `[ayc].susds_max_premium_bps` in `config.toml`, and the venue
-/// has no address to pass: PSM3 and sUSDS are compile-time constants.
+/// has no address to pass: `Deploy.susdsAdapter` gives the adapter Base's USDC, sUSDS and PSM3.
 contract DeploySusdsAdapter is ScriptUtils {
     function run(address core) external returns (SusdsAdapter adapter) {
         _requireCode(core, "core");

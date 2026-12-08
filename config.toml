@@ -348,7 +348,7 @@ write_gas = 690_000
 # is that its asset is USDC. A fake venue passes that check and could take the adapter's USDC.
 #
 # How: leave VENUE unset to use the built-in default (Morpho on Base mainnet, in
-# src/utils/Addresses.sol). Any other venue must be listed here for its chain, or the script
+# script/helpers/Addresses.sol). Any other venue must be listed here for its chain, or the script
 # refuses. config.toml is part of the release tag, so adding a venue is a reviewed release.
 #
 # Admission rule for an ERC-4626 venue: a share unit worth at most 1 raw USDC (the script refuses a venue

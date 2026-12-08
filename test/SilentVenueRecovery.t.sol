@@ -6,7 +6,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {SilentVenueWriteDownBase} from "test/SilentVenueWriteDown.t.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 
 /// @notice What a written-down venue that answers again books at the next trusted mark, through the real keeper and

@@ -12,7 +12,7 @@ import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {OtcBoundsModel} from "test/utils/OtcBoundsModel.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";

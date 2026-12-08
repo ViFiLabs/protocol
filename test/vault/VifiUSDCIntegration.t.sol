@@ -18,7 +18,7 @@ import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -220,7 +220,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// revert with `FrictionExceedsFloat`. It now pays the claim less the venue's
     /// rounding, and the books stay square. 5,000e6 is a measured 1-unit PSM3 rounding on this fixture.
     function test_redeem_theLastClaimPaysLessTheVenueFrictionInsteadOfReverting() public {
-        SusdsAdapter susds = new SusdsAdapter(address(core), 2_000);
+        SusdsAdapter susds = new SusdsAdapter(address(core), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 2_000);
         _listAboveTheRamp(
             core,
             address(susds),

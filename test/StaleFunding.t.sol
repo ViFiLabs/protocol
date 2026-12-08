@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "test/ForkFixture.sol";
 import {ControlledRateSource} from "test/Factory.t.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper, CoreCaller} from "test/TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";

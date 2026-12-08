@@ -5,7 +5,7 @@ import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {IV4FeeController, IOwned} from "test/utils/IV4FeeController.sol";
 import {CoreCaller} from "test/TestSwapper.sol";
 import {OutsiderSwapper} from "test/OutsiderSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";

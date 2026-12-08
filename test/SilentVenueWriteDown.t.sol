@@ -12,7 +12,7 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";

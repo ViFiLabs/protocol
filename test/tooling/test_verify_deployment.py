@@ -25,6 +25,14 @@ HOLDERS = {"admin": addr(0xA1), "owner": addr(0xA2), "curator": addr(0xA3), "all
 ROLE_IDS = {"ADMIN_ROLE": 0, "OWNER_ROLE": 4, "CURATOR_ROLE": 1, "ALLOCATOR_ROLE": 2, "GUARDIAN_ROLE": 3}
 NAMES = {name: addr(0x1000 + i) for i, name in enumerate(vd.LIBRARIES + vd.CONTRACTS)}
 VAULT_SLOT, VAULT_OFFSET = 7, 4
+# Stand-ins for the pinned PSM3 and sUSDS, written into the checkout's Addresses.sol so the tool reads them there.
+PSM3, SUSDS = addr(0x95), addr(0x5D5)
+ADDRESSES_SOL = (
+    "library Addresses {\n"
+    f"    address internal constant PSM3 = {PSM3};\n"
+    f"    address internal constant SUSDS = {SUSDS};\n"
+    "}\n"
+)
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
@@ -191,6 +199,8 @@ class DeploymentVerifierTest(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / "src" / "A.sol").write_text("contract A {}", encoding="utf-8")
         (self.root / "config.toml").write_text(CONFIG, encoding="utf-8")
+        (self.root / "script" / "helpers").mkdir(parents=True)
+        (self.root / "script" / "helpers" / "Addresses.sol").write_text(ADDRESSES_SOL, encoding="utf-8")
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "tagged source")
         self.commit = git(self.root, "rev-parse", "--short", "HEAD")
@@ -456,6 +466,8 @@ class DeploymentVerifierTest(unittest.TestCase):
             path.write_text(json.dumps(artifact(name)), encoding="utf-8")
         self.cast.pointers[("adapter", "metaVifi()(address)")] = NAMES["MetaVifi"]
         self.cast.pointers[("adapter", "usdc()(address)")] = USDC
+        self.cast.pointers[("adapter", "psm()(address)")] = PSM3
+        self.cast.pointers[("adapter", "susds()(address)")] = SUSDS
         original_call = self.cast.call
         self.cast.call = lambda to, sig, *a: [self.cast.pointers[("adapter", sig)]] if to.lower() == adapter else original_call(to, sig, *a)
 
@@ -488,6 +500,75 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.codes[adapter] = onchain_code(name, adapter)
         self.cast.pointers[("adapter", "metaVifi()(address)")] = addr(0xBAD)
         self.assertRefused(self.run_verify(adapter=adapter)[0], "adapter.metaVifi()")
+
+    def susds_adapter(self, address_):
+        self.adapter_at(address_)
+        self.cast.codes[address_] = onchain_code("SusdsAdapter", address_)
+
+    def test_the_susds_adapter_must_hold_the_pinned_psm3(self):
+        adapter = addr(0xADC)
+        self.susds_adapter(adapter)
+        self.assertEqual(self.run_verify(adapter=adapter)[0], [])
+        self.cast.pointers[("adapter", "psm()(address)")] = addr(0xBAD)
+        errors = self.run_verify(adapter=adapter)[0]
+        self.assertRefused(errors, f"adapter.psm() is {addr(0xBAD)}, the pinned PSM3 in script/helpers/Addresses.sol is {PSM3}")
+        self.assertEqual(len(errors), 1)
+
+    def test_the_susds_adapter_must_hold_the_pinned_susds(self):
+        adapter = addr(0xADD)
+        self.susds_adapter(adapter)
+        self.cast.pointers[("adapter", "susds()(address)")] = addr(0xBAD)
+        errors = self.run_verify(adapter=adapter)[0]
+        self.assertRefused(errors, f"adapter.susds() is {addr(0xBAD)}, the pinned SUSDS in script/helpers/Addresses.sol is {SUSDS}")
+        self.assertEqual(len(errors), 1)
+
+    def test_the_susds_adapter_over_the_two_pins_swapped_is_refused(self):
+        adapter = addr(0xADE)
+        self.susds_adapter(adapter)
+        self.cast.pointers[("adapter", "psm()(address)")] = SUSDS
+        self.cast.pointers[("adapter", "susds()(address)")] = PSM3
+        errors = self.run_verify(adapter=adapter)[0]
+        self.assertRefused(errors, "adapter.psm()")
+        self.assertRefused(errors, "adapter.susds()")
+
+    def test_the_erc4626_adapter_is_not_asked_for_a_psm3(self):
+        adapter = addr(0xADF)
+        self.adapter_at(adapter)
+        self.cast.codes[adapter] = onchain_code("ERC4626Adapter", adapter)
+        del self.cast.pointers[("adapter", "psm()(address)")]
+        del self.cast.pointers[("adapter", "susds()(address)")]
+        self.assertEqual(self.run_verify(adapter=adapter)[0], [])
+
+    def test_a_checkout_that_pins_no_psm3_is_an_error_not_a_pass(self):
+        adapter = addr(0xAE0)
+        self.susds_adapter(adapter)
+        (self.root / "script" / "helpers" / "Addresses.sol").write_text("library Addresses {}\n", encoding="utf-8")
+        self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
+
+    def write_addresses(self, text):
+        (self.root / "script" / "helpers" / "Addresses.sol").write_text(text, encoding="utf-8")
+
+    def test_a_checkout_that_pins_the_psm3_twice_is_an_error_not_a_pass(self):
+        adapter = addr(0xAE1)
+        self.susds_adapter(adapter)
+        self.write_addresses(ADDRESSES_SOL + f"address internal constant PSM3 = {addr(0xBAD)};\n")
+        self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
+
+    def test_a_commented_out_constant_is_not_a_pin(self):
+        adapter = addr(0xAE2)
+        self.susds_adapter(adapter)
+        decoys = (f"// address internal constant PSM3 = {addr(0xDEAD)};\n"
+                  f"/* address internal constant SUSDS = {addr(0xDEAD)};\n   more */\n")
+        self.write_addresses(decoys + ADDRESSES_SOL)
+        self.assertEqual(self.run_verify(adapter=adapter)[0], [])
+
+    def test_a_commented_out_constant_does_not_stand_in_for_a_renamed_one(self):
+        adapter = addr(0xAE3)
+        self.susds_adapter(adapter)
+        self.cast.pointers[("adapter", "psm()(address)")] = addr(0xDEAD)
+        self.write_addresses(f"// address internal constant PSM3 = {addr(0xDEAD)};\n"
+                             + ADDRESSES_SOL.replace("PSM3", "PSM3_REAL"))
+        self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
 
 
 class FundFloatRecipeTest(unittest.TestCase):

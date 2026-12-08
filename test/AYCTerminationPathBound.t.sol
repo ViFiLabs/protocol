@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {console} from "@forge-std/console.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {AYC_KEEP_EXPOSURE_CAP, AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {GasRelay} from "test/AYCGasRelayFrames.t.sol";
 import {GasVenueFixture} from "test/AYCGasBurningVenues.t.sol";

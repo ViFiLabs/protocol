@@ -6,7 +6,7 @@ import {AdapterRegistryMock} from "test/utils/AdapterRegistryMock.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -42,7 +42,7 @@ contract SusdsAdapterTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         metaVifi = address(new AdapterRegistryMock(MAX_GAIN_BPS));
-        adapter = new SusdsAdapter(metaVifi, MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(metaVifi, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
     }
 
     function _deposit(uint256 usdcIn) internal {
@@ -127,7 +127,22 @@ contract SusdsAdapterTest is ForkFixture {
     /// but also unfixable -- there is no setter).
     function test_constructor_revertsForZeroMetaVifi() public {
         vm.expectRevert(Errors.AYCAdapter__ZeroMetaVifi.selector);
-        new SusdsAdapter(address(0), MAX_PREMIUM_BPS);
+        new SusdsAdapter(address(0), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
+    }
+
+    /// @dev The live PSM3 binds USDC and sUSDS; the same two tokens in each other's place are refused, so an
+    /// adapter cannot be built that would approve the PSM3 for tokens it does not trade.
+    function test_constructor_refusesTheLivePsmForSwappedTokenArguments() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.SusdsAdapter__PsmUsdcMismatch.selector, Addresses.SUSDS, Addresses.USDC)
+        );
+        new SusdsAdapter(metaVifi, Addresses.SUSDS, Addresses.USDC, Addresses.PSM3, MAX_PREMIUM_BPS);
+    }
+
+    /// @dev The deployment check reads these two and compares them with the pinned constants
+    function test_getters_returnThePinnedAddresses() public view {
+        assertEq(adapter.susds(), Addresses.SUSDS, "sUSDS");
+        assertEq(adapter.psm(), Addresses.PSM3, "PSM3");
     }
 
     /// @dev THE VALUATION IS BALANCE-FED, AND THIS IS WHAT BOUNDS IT. Every ledger in
@@ -224,7 +239,7 @@ contract SusdsAdapterTest is ForkFixture {
         assertGt(livePremiumBps, 1_000, "not vacuous: the live premium really is past the tight bound");
         assertLt(livePremiumBps, MAX_PREMIUM_BPS, "and inside the one the fixture ships");
 
-        SusdsAdapter tight = new SusdsAdapter(metaVifi, 1_000);
+        SusdsAdapter tight = new SusdsAdapter(metaVifi, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 1_000);
         fundUSDC(metaVifi, 1_000e6);
         vm.startPrank(metaVifi);
         USDC.approve(address(tight), 1_000e6);
@@ -284,7 +299,7 @@ contract SusdsAdapterTest is ForkFixture {
     /// policy and the deploy is refused with the figure in the payload.
     function test_constructor_refusesAPremiumBoundThatIsNotABound() public {
         vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, 5_001));
-        new SusdsAdapter(metaVifi, 5_001);
+        new SusdsAdapter(metaVifi, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 5_001);
     }
 
     /// @notice THE DEPLOYED POLICY IS THE CONFIG VALUE, NOT THIS FILE'S LITERAL, so the two

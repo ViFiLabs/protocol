@@ -14,7 +14,7 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";

@@ -10,7 +10,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";

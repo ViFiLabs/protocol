@@ -13,7 +13,7 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {HolderCutFixture} from "test/utils/HolderCutFixture.sol";
 import {CoreCaller} from "test/TestSwapper.sol";
 import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 

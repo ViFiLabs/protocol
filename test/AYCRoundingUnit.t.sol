@@ -13,7 +13,7 @@ import {
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {FractionalQuoteAYCAdapter, OverRoundedAYCAdapter, AycMarkOrderHarness} from "test/AYCMarkOrder.t.sol";
@@ -199,7 +199,8 @@ contract AYCRoundingUnitForkTest is Test {
     }
 
     function test_adapters_susdsDeclaresTheUnit() public {
-        SusdsAdapter adapter = new SusdsAdapter(address(this), MAX_PREMIUM_BPS);
+        SusdsAdapter adapter =
+            new SusdsAdapter(address(this), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         assertEq(adapter.valuationRoundingBound(), AYC_ROUNDING_UNIT);
     }
 }

@@ -7,7 +7,7 @@ import {aycValueOf, aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
@@ -88,7 +88,7 @@ abstract contract AycFixture is ForkFixture {
         meta = _deployCore();
         // `lp` stands in for the vault, as `Genesis.t.sol` binds it.
         meta.setVault(lp);
-        adapter = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         meta.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(
@@ -257,7 +257,8 @@ contract AycTest is AycFixture {
 
     function test_listAdapter_listsTheVenue() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
+        SusdsAdapter venue =
+            new SusdsAdapter(address(fresh), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         assertEq(fresh.adapterCount(), 0, "unbound until set");
         fresh.listAdapter(
             address(venue),
@@ -272,7 +273,8 @@ contract AycTest is AycFixture {
     /// @dev Admission is a Curator action. The fixture assigns no role to lp.
     function test_listAdapter_revertsForAnUnappointedCaller() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_PREMIUM_BPS);
+        SusdsAdapter venue =
+            new SusdsAdapter(address(fresh), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         vm.prank(lp);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
         fresh.listAdapter(
@@ -289,7 +291,8 @@ contract AycTest is AycFixture {
         assertEq(meta.gainCeilingBps(address(adapter)), meta.admissionParams(address(adapter)).maxGainBps, "the row's");
         assertEq(meta.gainCeilingBps(makeAddr("unlistedVenue")), 0, "zero when not listed");
         // A ceiling that differs from the gain rate and from the fixture's, so the getter cannot read another field
-        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        SusdsAdapter second =
+            new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         meta.listAdapter(
             address(second),
             DataTypes.AdmissionParams(0, 1_234, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
@@ -299,7 +302,8 @@ contract AycTest is AycFixture {
 
     /// @dev A new listing keeps the first venue reachable and preserves listing order.
     function test_listAdapter_acceptsASecondVenue() public {
-        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        SusdsAdapter second =
+            new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         meta.listAdapter(
             address(second),
             DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)

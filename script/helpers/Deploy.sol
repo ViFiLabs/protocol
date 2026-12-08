@@ -6,7 +6,7 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
@@ -736,7 +736,7 @@ library Deploy {
     /// @notice The network config for `chainId`. A chain with none gets an empty one rather
     /// than a revert, so every dependency there is the operator's to supply.
     /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
-    /// branch here and nothing else. The addresses are `src/utils/Addresses.sol`'s evidence-carrying
+    /// branch here and nothing else. The addresses are `script/helpers/Addresses.sol`'s evidence-carrying
     /// constants, only selected here. A zero field is not a gap: it is the dependency the
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
@@ -1209,12 +1209,12 @@ library Deploy {
     }
 
     /// @notice The yielding-collateral venue that holds sUSDS and trades it for USDC through Sky's PSM3. Base mainnet
-    /// only: Sky has no Base Sepolia deployment, and the adapter's addresses are compile-time constants.
+    /// only: Sky has no Base Sepolia deployment, so the three addresses it is given are Base's.
     /// @dev `maxPremiumBps` comes from `[ayc].susds_max_premium_bps`. The adapter refuses every deposit once the
     /// live rate prices sUSDS above that bound, so a bound the rate has already passed is refused here, at the
     /// deploy, and not at the first `deployIdle`. The check mirrors the adapter's own minimum out for one USDC.
-    /// The adapter gives PSM3 an unlimited approval of both tokens, and PSM3 is a compile-time constant, so there
-    /// is no venue to approve: the listing is the Curator's own door (`listAdapterCall`).
+    /// The adapter gives PSM3 an unlimited approval of both tokens in its constructor, so there is no venue to
+    /// approve: the listing is the Curator's own door (`listAdapterCall`).
     function susdsAdapter(MetaVifi meta, string memory toml, uint256 chainId) internal returns (SusdsAdapter) {
         require(chainId == Addresses.BASE, "susds: Base mainnet only");
         require(address(meta.usdc()) == Addresses.USDC, "susds: core usdc");
@@ -1225,7 +1225,7 @@ library Deploy {
             IPSM3(Addresses.PSM3).previewSwapExactIn(Addresses.USDC, Addresses.SUSDS, AYC_PAR_PROBE) >= minOut,
             "susds_max_premium_bps: below the live premium"
         );
-        return new SusdsAdapter(address(meta), maxPremiumBps);
+        return new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, maxPremiumBps);
     }
 
     /// @notice The venue behind a deployed AYC adapter: the key of its gas and listing rows. An ERC-4626 adapter

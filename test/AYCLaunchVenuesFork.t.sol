@@ -5,7 +5,7 @@ import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycC
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -48,7 +48,8 @@ contract AYCLaunchVenuesForkTest is ForkFixture {
     /// @dev A payout that leaves one raw unit of the venue's counted value behind: the basis stays at one and the
     /// venue then reads zero
     function test_susds_anHonestPayoutThatLeavesOneUnitRetiresTheRow() public {
-        SusdsAdapter venue = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        SusdsAdapter venue =
+            new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         _list(address(venue));
         meta.deployIdle(address(venue), deployableIdleOf(meta));
         uint256 live = venue.valuationInUSDC();
@@ -98,7 +99,8 @@ contract AYCLaunchVenuesForkTest is ForkFixture {
     }
 
     function test_susds_aPullShowsNoHiddenGain() public {
-        SusdsAdapter venue = new SusdsAdapter(address(meta), MAX_PREMIUM_BPS);
+        SusdsAdapter venue =
+            new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         _list(address(venue));
         _pullShowsNoHiddenGain(venue, 7 days);
     }

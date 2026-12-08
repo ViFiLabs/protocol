@@ -5,7 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {ssAMMSwapRouter} from "./ssAMMHook.t.sol";
 import {HookCoreStub} from "./ForkFixture.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {FT} from "src/tokens/FT.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";

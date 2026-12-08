@@ -12,7 +12,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Addresses} from "src/utils/Addresses.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 

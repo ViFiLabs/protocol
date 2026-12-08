@@ -3,12 +3,12 @@ pragma solidity 0.8.30;
 
 /// @notice Third-party addresses, keyed by chain. Each comment records the contract's own answer to a call.
 /// @dev USDS, sUSDS, PSM3 and the Morpho vault exist on Base mainnet only. A constant cannot switch on
-/// block.chainid, so anything that must work on both chains reads the views below.
+/// block.chainid, so anything that must work on both chains reads the view below.
 library Addresses {
     uint256 internal constant BASE = 8453;
     uint256 internal constant BASE_SEPOLIA = 84532;
 
-    /// @dev Refused by every view for a chain with no row, rather than served a Base address
+    /// @dev Refused by the view for a chain with no row, rather than served a Base address
     /// that holds no code there.
     error UnsupportedChain(uint256 chainId);
 
@@ -63,20 +63,12 @@ library Addresses {
 
     // ======================================= Chain-resolved views =======================================
 
-    /// @notice True on Base mainnet, false on Base Sepolia; reverts on any other chain. Every view below gates
+    /// @notice True on Base mainnet, false on Base Sepolia; reverts on any other chain. `reclaimVerifier` gates
     /// on it.
     function isMainnet() internal view returns (bool) {
         if (block.chainid == BASE) return true;
         if (block.chainid == BASE_SEPOLIA) return false;
         revert UnsupportedChain(block.chainid);
-    }
-
-    function usdc() internal view returns (address) {
-        return isMainnet() ? USDC : USDC_BASE_SEPOLIA;
-    }
-
-    function poolManager() internal view returns (address) {
-        return isMainnet() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
     }
 
     function reclaimVerifier() internal view returns (address) {
