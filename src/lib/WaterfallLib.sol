@@ -159,7 +159,7 @@ library WaterfallLib {
         uint256 tU,
         IERC20 usdc,
         DataTypes.AycRegistry storage registry
-    ) private returns (MarkContext memory ctx, MarkSnapshot memory snapshot) {
+    ) private view returns (MarkContext memory ctx, MarkSnapshot memory snapshot) {
         uint256 total;
         (total, snapshot.values, snapshot.readable, snapshot.updatedAt) = AycLib.snapshot(registry, aycMarked);
         uint256 idle = usdc.balanceOf(address(this));

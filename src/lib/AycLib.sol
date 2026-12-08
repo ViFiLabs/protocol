@@ -337,6 +337,7 @@ library AycLib {
             // A call that ran out of gas and a bare revert() both return no data, which says nothing about
             // the venue. Revert data, even short, is a refusal and the delisting stands.
             require(reason.length != 0, Errors.AYC__SweepFailedSilently(venue));
+            // forge-lint: disable-next-line(unsafe-typecast) , only the leading four bytes of the revert data, its selector, are logged
             emit IAYCRegistry.AdapterSweepFailed(venue, bytes4(reason));
         }
     }
@@ -498,6 +499,7 @@ library AycLib {
         }
         if (
             !fullPullFallback || failure.length < 4
+                // forge-lint: disable-next-line(unsafe-typecast) , the length test above proves four bytes, and only the selector is compared
                 || bytes4(failure) != Errors.AYCAdapter__WithdrawFrictionExceeded.selector
         ) {
             return AttemptState(0, true, false, failure);
@@ -761,8 +763,8 @@ library AycLib {
         _requireGas(AYC_RECOVERY_BUDGET);
         IERC20 usdc = _usdc();
         uint256 idleBefore = usdc.balanceOf(address(this));
-        uint256 value = BaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS_MAX}();
-        if (value != 0) BaseAYCAdapter(venue).withdrawExact{gas: AYC_WRITE_GAS_MAX}(value, address(this));
+        uint256 venueValue = BaseAYCAdapter(venue).valuationInUSDC{gas: AYC_READ_GAS_MAX}();
+        if (venueValue != 0) BaseAYCAdapter(venue).withdrawExact{gas: AYC_WRITE_GAS_MAX}(venueValue, address(this));
         if (BaseAYCAdapter(venue).principal{gas: AYC_READ_GAS_MAX}() == 0) {
             BaseAYCAdapter(venue).sweep{gas: AYC_WRITE_GAS_MAX}(address(this));
         }
