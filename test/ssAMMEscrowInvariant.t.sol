@@ -138,6 +138,21 @@ contract EscrowHandler is Test {
         }
     }
 
+    /// @dev The figures a release reads before the keeper call. They live in memory so that release and its checks
+    /// each hold fewer stack slots
+    struct ReleaseLocals {
+        uint256 r0;
+        uint256 r1;
+        uint256 owed0;
+        uint256 owed1;
+        uint256 owedFt;
+        uint256 owedFiat;
+        uint256 heldFtBefore;
+        uint256 heldFiatBefore;
+        uint256 ftBefore;
+        uint256 fiatBefore;
+    }
+
     /// @dev Releases one owner's pending shares, under whatever the token currently refuses, and checks that what
     /// was paid and what was held add up to the slice the shares owned
     function release(uint256 actorSeed) public {
@@ -148,61 +163,88 @@ contract EscrowHandler is Test {
         if (block.timestamp < unlockAt) vm.warp(unlockAt);
         _syncFtRefusals();
 
-        (uint256 r0, uint256 r1) = hook.reserves();
+        ReleaseLocals memory l;
+        (l.r0, l.r1) = hook.reserves();
         uint256 supply = hook.totalShares() + hook.totalPending();
-        (uint256 owed0, uint256 owed1) = (Math.mulDiv(r0, pending, supply), Math.mulDiv(r1, pending, supply));
-        (uint256 owedFt, uint256 owedFiat) = ftIs0 ? (owed0, owed1) : (owed1, owed0);
-        (uint256 heldFtBefore, uint256 heldFiatBefore) = _held(who);
-        (uint256 ftBefore, uint256 fiatBefore) = (ft.balanceOf(who), fiat.balanceOf(who));
+        (l.owed0, l.owed1) = (Math.mulDiv(l.r0, pending, supply), Math.mulDiv(l.r1, pending, supply));
+        (l.owedFt, l.owedFiat) = ftIs0 ? (l.owed0, l.owed1) : (l.owed1, l.owed0);
+        (l.heldFtBefore, l.heldFiatBefore) = _held(who);
+        (l.ftBefore, l.fiatBefore) = (ft.balanceOf(who), fiat.balanceOf(who));
 
         vm.prank(who);
         try keeper.removeLiquidity{gas: CLAIM_GAS}(id, 0, 0) returns (uint256 ftOut, uint256 fiatOut) {
-            (uint256 heldFt, uint256 heldFiat) = _held(who);
-            if (ftOut + (heldFt - heldFtBefore) != owedFt) mismatches++;
-            if (fiatOut + (heldFiat - heldFiatBefore) != owedFiat) mismatches++;
-            if (ft.balanceOf(who) - ftBefore != ftOut || fiat.balanceOf(who) - fiatBefore != fiatOut) mismatches++;
-            (uint256 n0, uint256 n1) = hook.reserves();
-            if (r0 - n0 != owed0 || r1 - n1 != owed1) mismatches++;
-            if (heldFt + heldFiat > heldFtBefore + heldFiatBefore) exitsHeld++;
-            else exitsPaid++;
+            _checkRelease(who, l, ftOut, fiatOut);
         } catch {
             unexpected++;
         }
+    }
+
+    /// @dev Checks one release's payouts and held legs against the figures release read before the keeper call
+    function _checkRelease(address who, ReleaseLocals memory l, uint256 ftOut, uint256 fiatOut) internal {
+        (uint256 heldFt, uint256 heldFiat) = _held(who);
+        if (ftOut + (heldFt - l.heldFtBefore) != l.owedFt) mismatches++;
+        if (fiatOut + (heldFiat - l.heldFiatBefore) != l.owedFiat) mismatches++;
+        if (ft.balanceOf(who) - l.ftBefore != ftOut || fiat.balanceOf(who) - l.fiatBefore != fiatOut) mismatches++;
+        (uint256 n0, uint256 n1) = hook.reserves();
+        if (l.r0 - n0 != l.owed0 || l.r1 - n1 != l.owed1) mismatches++;
+        if (heldFt + heldFiat > l.heldFtBefore + l.heldFiatBefore) exitsHeld++;
+        else exitsPaid++;
+    }
+
+    /// @dev The figures a claim reads before the keeper call. They live in memory so that claim and its checks each
+    /// hold fewer stack slots
+    struct ClaimLocals {
+        uint256 heldFt;
+        uint256 heldFiat;
+        uint256 expectFt;
+        uint256 expectFiat;
+        uint256 totalFt;
+        uint256 totalFiat;
+        uint256 ftBefore;
+        uint256 fiatBefore;
     }
 
     /// @dev Claims one owner's escrow. The claim pays each held leg whose token accepts it and keeps the others held,
     /// and it reverts with everything as it was only when no held leg could be paid
     function claim(uint256 actorSeed) public {
         address who = _actor(actorSeed);
-        (uint256 heldFt, uint256 heldFiat) = _held(who);
-        if (heldFt + heldFiat == 0) return;
+        ClaimLocals memory l;
+        (l.heldFt, l.heldFiat) = _held(who);
+        if (l.heldFt + l.heldFiat == 0) return;
         _syncFtRefusals();
         bool fiatPayable = !fiat.frozen() && !fiat.blocked(who);
         // A refusing token that burns gas or returns a huge reason is covered by its own tests.
         if (!fiatPayable && fiat.refusal() != FreezableFiat.Refusal.Revert) return;
-        uint256 expectFt = ftRefused[actorSeed % actors.length] ? 0 : heldFt;
-        uint256 expectFiat = fiatPayable ? heldFiat : 0;
-        (uint256 totalFt, uint256 totalFiat) = _totals();
-        (uint256 ftBefore, uint256 fiatBefore) = (ft.balanceOf(who), fiat.balanceOf(who));
+        l.expectFt = ftRefused[actorSeed % actors.length] ? 0 : l.heldFt;
+        l.expectFiat = fiatPayable ? l.heldFiat : 0;
+        (l.totalFt, l.totalFiat) = _totals();
+        (l.ftBefore, l.fiatBefore) = (ft.balanceOf(who), fiat.balanceOf(who));
 
         vm.prank(who);
         (bool ok,) = address(keeper).call{gas: CLAIM_GAS}(abi.encodeCall(VifiKeeper.claimEscrow, (id)));
 
-        if (ok != (expectFt + expectFiat != 0)) unexpected++;
+        if (ok != (l.expectFt + l.expectFiat != 0)) unexpected++;
+        _checkClaim(who, l, ok);
+    }
+
+    /// @dev Books one claim's outcome and checks the balances against the figures claim read before the keeper call
+    function _checkClaim(address who, ClaimLocals memory l, bool ok) internal {
         (uint256 nowFt, uint256 nowFiat) = _held(who);
         (uint256 nowTotalFt, uint256 nowTotalFiat) = _totals();
         if (!ok) {
             claimsRefused++;
-            expectFt = 0;
-            expectFiat = 0;
+            l.expectFt = 0;
+            l.expectFiat = 0;
         } else if (nowFt + nowFiat != 0) {
             claimsPartial++;
         } else {
             claimsPaid++;
         }
-        if (nowFt != heldFt - expectFt || nowFiat != heldFiat - expectFiat) mismatches++;
-        if (nowTotalFt != totalFt - expectFt || nowTotalFiat != totalFiat - expectFiat) mismatches++;
-        if (ft.balanceOf(who) - ftBefore != expectFt || fiat.balanceOf(who) - fiatBefore != expectFiat) mismatches++;
+        if (nowFt != l.heldFt - l.expectFt || nowFiat != l.heldFiat - l.expectFiat) mismatches++;
+        if (nowTotalFt != l.totalFt - l.expectFt || nowTotalFiat != l.totalFiat - l.expectFiat) mismatches++;
+        if (ft.balanceOf(who) - l.ftBefore != l.expectFt || fiat.balanceOf(who) - l.fiatBefore != l.expectFiat) {
+            mismatches++;
+        }
     }
 
     /// @dev One step of a sequence the fuzzer draws as a single number

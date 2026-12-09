@@ -894,15 +894,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             currencyIds,
             thetaMinOf,
             poolManager,
-            id,
+            AirlockLib.RegisterParams({
+                id: id,
+                usdc: address(usdc),
+                thetaMin: thetaMin,
+                thetaMinFloor: i_thetaMinFloor,
+                thetaMinCeiling: i_thetaMinCeiling,
+                aU: aU,
+                max: custody < queued ? custody : queued
+            }),
             c,
-            g,
-            address(usdc),
-            thetaMin,
-            i_thetaMinFloor,
-            i_thetaMinCeiling,
-            aU,
-            custody < queued ? custody : queued
+            g
         );
     }
 

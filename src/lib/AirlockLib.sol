@@ -38,9 +38,21 @@ uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
 library AirlockLib {
     using SafeERC20 for IERC20;
 
+    /// @dev The plain values of registerCurrency, bundled into one struct so the entry point stays within the
+    /// stack limit of its calldata decoder. MetaVifi.registerCurrency builds it
+    struct RegisterParams {
+        bytes32 id;
+        address usdc;
+        uint256 thetaMin;
+        uint256 thetaMinFloor;
+        uint256 thetaMinCeiling;
+        uint256 aU;
+        uint256 max;
+    }
+
     /// @dev MetaVifi.registerCurrency's genesis, after the core has computed the ceiling: refuses a known id,
     /// checks the theta floor against its bounds, records the floor, debits the float, mints both legs, opens
-    /// the vpAMM position, publishes the entry and emits CurrencyRegistered. max is the lower of
+    /// the vpAMM position, publishes the entry and emits CurrencyRegistered. p.max is the lower of
     /// MetaVifi.maxDraw and MetaVifi.deployableFloat, which the caller computes. Returns the new float for the
     /// caller to write back
     function registerCurrency(
@@ -48,51 +60,44 @@ library AirlockLib {
         bytes32[] storage currencyIds,
         mapping(bytes32 => uint256) storage thetaMinOf,
         IPoolManager poolManager,
-        bytes32 id,
+        RegisterParams memory p,
         DataTypes.Currency memory c,
-        GenesisMath.Genesis memory g,
-        address usdc,
-        uint256 thetaMin,
-        uint256 thetaMinFloor,
-        uint256 thetaMinCeiling,
-        uint256 aU,
-        uint256 max
+        GenesisMath.Genesis memory g
     ) external returns (uint256 newAU) {
         // The inverse of CoreLib.currency(id): re-registering would orphan the first entry's pools and list
         // id twice in currencyIds, which navL() would then double-count.
-        if (address(currencies[id].ft) != address(0)) revert MetaVifi.CurrencyExists(id);
+        if (address(currencies[p.id].ft) != address(0)) revert MetaVifi.CurrencyExists(p.id);
         // The theta floor is kept outside the Currency struct, which every swap copies and none needs
         // it for. It must sit inside the configured bounds.
-        if (thetaMin < thetaMinFloor || thetaMin > thetaMinCeiling) {
-            revert MetaVifi.ThetaMinOutOfRange(thetaMin, thetaMinFloor, thetaMinCeiling);
+        if (p.thetaMin < p.thetaMinFloor || p.thetaMin > p.thetaMinCeiling) {
+            revert MetaVifi.ThetaMinOutOfRange(p.thetaMin, p.thetaMinFloor, p.thetaMinCeiling);
         }
-        thetaMinOf[id] = thetaMin;
+        thetaMinOf[p.id] = p.thetaMin;
         // The tokens, the vpAMM key and its token order arrive separately and money moves against all
         // of them, so _checkKeys checks them against each other. The ssAMM and VARQ hooks each bind
         // their own key, the vpAMM hook is the one the factory names, and the VARQ pool charges no fee.
-        _checkKeys(id, c, usdc);
+        _checkKeys(p.id, c, p.usdc);
         // The pooled redemption tokens are WAD and the float is USDC 6 dp; the division rounds down
-        // and the core keeps the remainder.
-        uint256 draw = g.xR / USDC_TO_WAD;
-        // The genesis buffer leg, booked to hU below.
-        uint256 hub = g.cU / USDC_TO_WAD;
+        // and the core keeps the remainder. The legs are written into the memory entry here, so the
+        // checks below and the store read the same figures.
+        c.sU = g.xR / USDC_TO_WAD;
+        // The genesis buffer leg, booked to hU and moved to headroom once the entry is published.
+        c.hU = g.cU / USDC_TO_WAD;
         {
             // Checked as one claim on the float, not two: a genesis that could fund the mint but not
             // the buffer is refused outright rather than half-executed.
-            uint256 committed = draw + hub - GenesisMath.issuerUsdc(c.provision);
-            if (committed > max) revert MetaVifi.DrawExceedsMax(committed, max);
-            newAU = aU - committed;
+            uint256 committed = c.sU + c.hU - GenesisMath.issuerUsdc(c.provision);
+            if (committed > p.max) revert MetaVifi.DrawExceedsMax(committed, p.max);
+            newAU = p.aU - committed;
         }
 
-        _mintGenesis(poolManager, id, c, g);
+        _mintGenesis(poolManager, p.id, c, g);
 
         // Published in one store, after the mint, so nothing reached during the mint sees a
         // half-built entry. The ledger fields are overwritten so they stay the core's to write.
         // Open: a re-entrant registerCurrency at the same id passes CurrencyExists. The caller
         // writes the float after this function returns, so it would also size its ceiling from the
         // undebited float, and the outer write would overwrite its debit; only the factory reaches it.
-        c.sU = draw;
-        c.hU = hub;
         // Genesis charges no fee, so both fee books start at zero. Zeroed rather than trusted: a
         // nonzero value would credit fee income nobody paid and count it into navL().
         c.qU = 0;
@@ -103,17 +108,17 @@ library AirlockLib {
         // arrive already closed or with a locked rate.
         c.terminated = false;
         c.lockedD = 0;
-        currencies[id] = c;
-        currencyIds.push(id);
+        currencies[p.id] = c;
+        currencyIds.push(p.id);
 
         // Moves the genesis buffer from the hub into headroom, by the same path a live deploy takes.
-        CoreLib.deployToHeadroom(currencies[id], hub);
+        CoreLib.deployToHeadroom(currencies[p.id], c.hU);
 
         // Genesis is the first writer of zR and zF, so the location checks hold from the first
         // state the currency publishes.
-        CoreLib.assertLocations(currencies[id]);
+        CoreLib.assertLocations(currencies[p.id]);
 
-        emit IRegistry.CurrencyRegistered(id, address(c.ft), address(c.rt), thetaMin, aU - newAU);
+        emit IRegistry.CurrencyRegistered(p.id, address(c.ft), address(c.rt), p.thetaMin, p.aU - newAU);
     }
 
     /// @dev registerCurrency's mint: mints both legs to the core, opens the vpAMM position and writes the
