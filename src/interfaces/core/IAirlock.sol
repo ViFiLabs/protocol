@@ -31,8 +31,10 @@ interface IAirlock {
     function deployHubToHeadroom(bytes32 id, uint256 d) external;
 
     /// @notice Moves id's headroom above the rrMax cap back to its hub
-    /// @dev Permissionless. Reverts when there is no excess, or when id is terminated. Rounds so the
-    /// headroom left is at or above the cap
+    /// @dev Permissionless. The excess is measured against the redemption supply at the time of the call, so after
+    /// a contraction it includes headroom that a later expansion needs. Only deployHubToHeadroom returns vented
+    /// dollars to headroom. Reverts when there is no excess, or when id is terminated. Rounds so the headroom
+    /// left is at or above the cap
     /// @param id The currency
     /// @return e The dollars moved, in USDC 6 dp
     function convertExcessHeadroom(bytes32 id) external returns (uint256 e);
