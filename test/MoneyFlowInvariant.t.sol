@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MoneyFlowFixture, CURRENCY_COUNT} from "test/utils/MoneyFlowFixture.sol";
+import {MoneyFlowFixture, CURRENCY_COUNT, GENESIS_CAP, GenesisKit, genesisName} from "test/utils/MoneyFlowFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -29,12 +29,15 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
+import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 
-/// @notice Two currencies, three vault holders and a router against the real core, keeper, vault and Morpho venue.
-/// Every action is bounded to what the core accepts. A refusal the design makes by name is counted apart, and any
-/// other revert counts as a handler revert, which fails the campaign
-/// @dev The handler holds the Allocator role, so it moves the hubs and the headroom and deploys idle USDC itself. It
-/// never reads `msg.sender`: the actor of each action is picked from a fuzzed seed
+/// @notice Two currencies, up to two more created at run time, three vault holders and a router against the real
+/// core, keeper, vault and Morpho venue. Every action is bounded to what the core accepts. A refusal the design makes
+/// by name is counted apart, and any other revert counts as a handler revert, which fails the campaign
+/// @dev The handler holds the Allocator and Curator roles, so it moves the hubs and the headroom, deploys idle USDC
+/// and creates currencies itself. It never reads `msg.sender`: the actor of each action is picked from a fuzzed seed
 contract MoneyFlowHandler is Test {
     using PoolIdLibrary for PoolKey;
     uint256 internal constant MAX_BUY = 30_000e6; // USDC 6 dp
@@ -60,9 +63,24 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant MIN_LOSS = 1e6;
     /// @dev A loss the float and hubs absorb alone, so no mark reaches the Guarantors or a raise
     uint256 internal constant MAX_LOSS_BPS = 500;
-    /// @dev Raw USDC units a call may move the vault's value by through floors and venue rounding: two for each
+    /// @dev Raw USDC units a call may move the vault's value by through floors and venue rounding, for each live
     /// currency the call can touch
-    uint256 internal constant ROUNDING_UNITS = 2 * CURRENCY_COUNT;
+    uint256 internal constant ROUNDING_UNITS_PER_CURRENCY = 2;
+    /// @dev The most currencies a run holds: the fixture's and the ones it creates
+    uint256 internal constant MAX_CURRENCIES = CURRENCY_COUNT + GENESIS_CAP;
+    /// @dev A run-time genesis draws its provision from this range, USDC 6 dp, and from no more than the float
+    /// can fund
+    uint256 internal constant MIN_GENESIS = 10_000e6;
+    uint256 internal constant MAX_GENESIS = 100_000e6;
+    /// @dev Raw units a provision scaled down to the float's room is lowered by, so the floors of the draw cannot
+    /// lift it back over the room
+    uint256 internal constant GENESIS_ROOM_SLACK = 4;
+    /// @dev The keeper's bound on how far navL may fall across a genesis, USDC 6 dp: the price rule allows a genesis
+    /// this much and no more
+    uint256 internal constant GENESIS_NAV_TOLERANCE = 1;
+    /// @dev The Issuer's seed permits for run-time geneses take nonces from here, clear of the fixture's
+    uint256 internal constant GENESIS_NONCE_BASE = 1 << 128;
+    uint256 internal constant PERMIT_LIFETIME = 1 hours;
 
     /// @dev The vault's price and the fee books before a call, and each currency's headroom
     struct Snap {
@@ -70,7 +88,7 @@ contract MoneyFlowHandler is Test {
         uint256 supply; // `totalSupply()`
         uint256 pending; // `pendingManagerFees()`, USDC 6 dp
         uint256 purse; // `tU`
-        uint256[CURRENCY_COUNT] headroom; // `sU - S_R / 1e12`, USDC 6 dp
+        uint256[MAX_CURRENCIES] headroom; // `sU - S_R / 1e12`, USDC 6 dp, in the order of the handler's ids
         uint256 nav; // `nav()`, WAD of USDC
     }
 
@@ -91,10 +109,14 @@ contract MoneyFlowHandler is Test {
     ViFiLens internal immutable i_lens;
     address internal immutable i_gate;
 
-    bytes32[CURRENCY_COUNT] internal ids;
-    uint256[CURRENCY_COUNT] internal startRate;
+    /// @dev The live currencies: the fixture's, then the ones the run created, in order
+    bytes32[] internal ids;
+    mapping(bytes32 => uint256) internal startRate;
     address[ACTOR_COUNT] internal actors; // the vault holders: the first is the seed depositor
     address[GUARANTOR_COUNT] internal guarantors; // the Guarantors who add and remove ssAMM liquidity
+    GenesisKit internal kit;
+    /// @dev The currencies the run created, which is also the index of the next hook pair
+    uint256 public genesisCount;
 
     /// @dev Calls that landed and calls refused by name, per action
     mapping(bytes4 => uint256) public landed;
@@ -158,13 +180,18 @@ contract MoneyFlowHandler is Test {
         i_router = router;
         i_lens = lens;
         i_gate = gate;
-        ids = currencyIds;
         actors = vaultHolders;
         guarantors = [makeAddr("moneyFlowGuarantorA"), makeAddr("moneyFlowGuarantorB")];
         for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
-            startRate[i] = core.currency(currencyIds[i]).rateSource.rate(currencyIds[i]);
+            ids.push(currencyIds[i]);
+            startRate[currencyIds[i]] = core.currency(currencyIds[i]).rateSource.rate(currencyIds[i]);
         }
         deal(Addresses.USDC, address(router), ROUTER_USDC, true);
+    }
+
+    /// @dev Hands the handler what a genesis needs. Set once, before the opening script
+    function setGenesisKit(GenesisKit memory genesisKit) external {
+        kit = genesisKit;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -172,7 +199,7 @@ contract MoneyFlowHandler is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function booked() public view returns (uint256) {
-        return BackingBound.mU(i_core, _idList());
+        return BackingBound.mU(i_core, idList());
     }
 
     function held() public view returns (uint256) {
@@ -185,15 +212,17 @@ contract MoneyFlowHandler is Test {
         return b > h ? b - h : 0;
     }
 
-    function _idList() internal view returns (bytes32[] memory list) {
-        list = new bytes32[](CURRENCY_COUNT);
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
-            list[i] = ids[i];
-        }
+    /// @dev Every live currency, the ones the run created included
+    function idList() public view returns (bytes32[] memory) {
+        return ids;
+    }
+
+    function currencyCount() external view returns (uint256) {
+        return ids.length;
     }
 
     function _id(uint256 which) internal view returns (bytes32) {
-        return ids[which % CURRENCY_COUNT];
+        return ids[which % ids.length];
     }
 
     function _actor(uint256 which) internal view returns (address) {
@@ -249,7 +278,7 @@ contract MoneyFlowHandler is Test {
 
     /// @dev Called at the end of every action
     function _observe() internal {
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
+        for (uint256 i = 0; i < ids.length; i++) {
             DataTypes.Currency memory c = i_core.currency(ids[i]);
             uint256 supply = c.rt.totalSupply();
             uint256 escrow = c.sU * USDC_TO_WAD;
@@ -268,7 +297,7 @@ contract MoneyFlowHandler is Test {
         s.pending = i_vault.pendingManagerFees();
         s.purse = i_core.tU();
         s.nav = i_core.nav();
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
+        for (uint256 i = 0; i < ids.length; i++) {
             s.headroom[i] = _headroom(ids[i]);
         }
     }
@@ -281,8 +310,9 @@ contract MoneyFlowHandler is Test {
     /// @dev The headroom the currencies spent across a call, USDC 6 dp. An expansion at an oracle rate below the
     /// protocol rate issues redemption tokens above par from it, and the vault's price may fall by up to that: the
     /// market-making channel, which the design lets move the vault's value
+    /// A currency the call created had no headroom before it, so it adds nothing here
     function _headroomSpent(Snap memory s) internal view returns (uint256 spent) {
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
+        for (uint256 i = 0; i < ids.length; i++) {
             uint256 now_ = _headroom(ids[i]);
             if (s.headroom[i] > now_) spent += s.headroom[i] - now_;
         }
@@ -305,7 +335,7 @@ contract MoneyFlowHandler is Test {
         uint256 explained = (fees + loss + channel) * USDC_TO_WAD;
         uint256 unexplained = fall > explained ? fall - explained : 0;
         if (unexplained / USDC_TO_WAD > maxFallUnits) maxFallUnits = unexplained / USDC_TO_WAD;
-        uint256 allowed = explained + ROUNDING_UNITS * USDC_TO_WAD;
+        uint256 allowed = explained + ROUNDING_UNITS_PER_CURRENCY * ids.length * USDC_TO_WAD;
         if (fall > allowed) {
             if (navBreaches == 0) {
                 firstBreachAction = action;
@@ -314,6 +344,100 @@ contract MoneyFlowHandler is Test {
             }
             navBreaches++;
         }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           Genesis                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The Curator creates a currency through the keeper, funded by the Issuer's signed seed permit, at most
+    /// GENESIS_CAP times a run, each on the next hook pair mined at setUp. The provision is drawn from the seed and
+    /// lowered to what the float can fund, the lower of the core's custody ceiling and its deployable float, and the
+    /// call is left out when that is under MIN_GENESIS. The new currency's rate is mocked at the rate the gate
+    /// registered it at, as the fixture's are, and every later action may draw it
+    /// @dev The price rule allows a genesis the keeper's own tolerance on navL, and rounding
+    function genesis(uint256 seed) external {
+        if (genesisCount == GENESIS_CAP) return;
+        ViFiFactory.CurrencyParams memory p = _genesisParams(seed);
+        if (p.provision == 0) return;
+        Snap memory s = snapshot();
+        try i_keeper.createCurrency(p, _seedPermit(p)) returns (bytes32 id) {
+            landed[this.genesis.selector]++;
+            _admitted(id);
+        } catch (bytes memory reason) {
+            _refusal(this.genesis.selector, reason);
+        }
+        settle(this.genesis.selector, s, GENESIS_NAV_TOLERANCE, 0, 0);
+    }
+
+    /// @dev The next genesis's parameters: the kit's template, the next name and hook pair, and a provision the float
+    /// can fund, zero when it can fund none. Mocks the new currency's rate at the one the gate registered
+    function _genesisParams(uint256 seed) internal returns (ViFiFactory.CurrencyParams memory p) {
+        p = kit.template;
+        p.currencyName = genesisName(genesisCount);
+        p.ssammHook = kit.ssammHooks[genesisCount];
+        p.varqHook = kit.varqHooks[genesisCount];
+        bytes32 id = keccak256(bytes(p.currencyName));
+        uint256 rate = IRateSource(i_gate).rate(id);
+        vm.mockCall(i_gate, abi.encodeCall(IRateSource.rate, (id)), abi.encode(rate));
+        p.provision = _genesisProvision(seed, rate);
+    }
+
+    /// @dev A provision drawn from the seed, lowered to the float's room when its draw is larger. Zero when the room
+    /// cannot fund MIN_GENESIS
+    function _genesisProvision(uint256 seed, uint256 rate) internal view returns (uint256 provision) {
+        uint256 room = Math.min(i_core.maxDraw(), i_core.deployableFloat());
+        provision = bound(seed, MIN_GENESIS, MAX_GENESIS);
+        uint256 draw = _genesisDraw(provision, rate);
+        if (draw > room) {
+            provision = Math.mulDiv(provision, room, draw);
+            provision = provision > GENESIS_ROOM_SLACK ? provision - GENESIS_ROOM_SLACK : 0;
+        }
+        if (provision < MIN_GENESIS || _genesisDraw(provision, rate) > room) return 0;
+    }
+
+    /// @dev What a genesis of `provision` takes from the float, USDC 6 dp: the escrow and the buffer the core books,
+    /// each floored to USDC, less the Issuer's stake
+    function _genesisDraw(uint256 provision, uint256 rate) internal view returns (uint256) {
+        GenesisMath.Genesis memory g =
+            GenesisMath.construct(provision * USDC_TO_WAD, rate, kit.template.premium, kit.template.buffer);
+        return g.xR / USDC_TO_WAD + g.cU / USDC_TO_WAD - GenesisMath.issuerUsdc(provision);
+    }
+
+    /// @dev The Issuer's consent to fund `p`, capped at whatever the keeper pulls, valid for PERMIT_LIFETIME
+    function _seedPermit(ViFiFactory.CurrencyParams memory p)
+        internal
+        view
+        returns (VifiKeeper.IssuerPermit memory permit)
+    {
+        permit.usdcAmount = type(uint256).max;
+        permit.rwaAmount = type(uint256).max;
+        permit.nonce = GENESIS_NONCE_BASE + genesisCount;
+        permit.deadline = vm.getBlockTimestamp() + PERMIT_LIFETIME;
+        (uint8 v, bytes32 r, bytes32 sig) = vm.sign(kit.issuerKey, _seedDigest(p, permit));
+        permit.signature = abi.encodePacked(r, sig, v);
+    }
+
+    /// @dev The digest the Issuer signs for `permit`: USDC then the rwaFiat, at the rate the gate holds for `p`
+    function _seedDigest(ViFiFactory.CurrencyParams memory p, VifiKeeper.IssuerPermit memory permit)
+        internal
+        view
+        returns (bytes32)
+    {
+        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        permitted[0] = ISignatureTransfer.TokenPermissions({token: Addresses.USDC, amount: permit.usdcAmount});
+        permitted[1] = ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.rwaAmount});
+        uint256 rate = IRateSource(i_gate).rate(keccak256(bytes(p.currencyName)));
+        return Permit2Digest.seedDigest(
+            block.chainid, Addresses.PERMIT2, address(i_keeper), p, rate, permitted, permit.nonce, permit.deadline
+        );
+    }
+
+    /// @dev Adds a created currency to the live ones every later action draws from
+    function _admitted(bytes32 id) internal {
+        ids.push(id);
+        startRate[id] = i_core.currency(id).rateSource.rate(id);
+        genesisCount++;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1062,8 +1186,9 @@ contract MoneyFlowHandler is Test {
     function print(uint256 seed, uint256 which, bool down) external {
         Snap memory s = snapshot();
         uint256 b = bound(seed, 0, MAX_PRINT_BPS);
-        uint256 rate = Math.mulDiv(startRate[which % CURRENCY_COUNT], down ? BPS - b : BPS + b, BPS);
-        vm.mockCall(i_gate, abi.encodeCall(IRateSource.rate, (_id(which))), abi.encode(rate));
+        bytes32 id = _id(which);
+        uint256 rate = Math.mulDiv(startRate[id], down ? BPS - b : BPS + b, BPS);
+        vm.mockCall(i_gate, abi.encodeCall(IRateSource.rate, (id)), abi.encode(rate));
         landed[this.print.selector]++;
         settle(this.print.selector, s, 0, 0, 0);
     }
@@ -1112,11 +1237,13 @@ contract MoneyFlowHandler is Test {
         this.sweep(0);
         this.addDepth(2_000e6, 1);
         this.removeDepth(1e18, 1);
+        this.genesis(50_000e6);
     }
 }
 
-/// @notice The money flows of the core in any order: custody of the booked dollars, solvency of every currency's
-/// escrow, and the place of every redemption token and parked fiat token, after every call
+/// @notice The money flows of the core in any order, currencies created at run time included: custody of the booked
+/// dollars, solvency of every currency's escrow, and the place of every redemption token and parked fiat token,
+/// after every call
 /// forge-config: default.invariant.fail-on-revert = true
 /// forge-config: pr.invariant.fail-on-revert = true
 /// forge-config: ci.invariant.fail-on-revert = true
@@ -1129,11 +1256,6 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     uint256 internal constant ZF_OFFSET = 19;
     uint256 internal constant XR_OFFSET = 29;
     uint256 internal constant QU_OFFSET = 22;
-    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp. A mark credits its gain to each live currency by
-    /// flooring the currency's share, which loses at most one unit for all but one currency, and the booked dollars
-    /// may sit one unit above idle USDC plus the venue's watermark. The listing's rounding reserve is zero for a
-    /// venue that declares a rounding bound of one unit
-    uint256 internal constant UNRECOGNIZED_BOUND = CURRENCY_COUNT - 1 + AYC_ROUNDING_DUST;
 
     MoneyFlowHandler internal handler;
     bytes4[] internal actions;
@@ -1143,6 +1265,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         super.setUp();
         address[3] memory holders = [lp, makeAddr("moneyFlowHolderA"), makeAddr("moneyFlowHolderB")];
         handler = new MoneyFlowHandler(meta, vault, keeper, adapter, router, lens, gate, ids, holders);
+        handler.setGenesisKit(_genesisKit());
         governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
         handler.prelude();
@@ -1175,6 +1298,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _target(MoneyFlowHandler.sweep.selector, "sweep");
         _target(MoneyFlowHandler.donate.selector, "donate");
         _target(MoneyFlowHandler.reverseCycle.selector, "reverseCycle");
+        _target(MoneyFlowHandler.genesis.selector, "genesis");
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: actions}));
         targetSender(makeAddr("moneyFlowSender"));
@@ -1197,6 +1321,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         emit log_named_uint("OTC desk fills", handler.deskFills());
         emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
+        emit log_named_uint("currencies created", handler.genesisCount());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1219,9 +1344,18 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(handler.maxUnbackedAfterMark(), 0, "a mark left booked dollars with no backing");
         assertLe(
             handler.maxUnrecognizedAfterMark(),
-            UNRECOGNIZED_BOUND,
+            _unrecognizedBound(),
             "a mark left venue gain unrecognized beyond rounding"
         );
+    }
+
+    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp. A mark credits its gain to each live currency by
+    /// flooring the currency's share, which loses at most one unit for all but one currency, and the booked dollars
+    /// may sit one unit above idle USDC plus the venue's watermark. The listing's rounding reserve is zero for a
+    /// venue that declares a rounding bound of one unit. Currencies are only ever added, so the bound read now
+    /// covers every earlier mark
+    function _unrecognizedBound() internal view returns (uint256) {
+        return handler.currencyCount() - 1 + AYC_ROUNDING_DUST;
     }
 
     /// @dev Every expansion, a left-out one included, books the fee the currency charges to the vault's and the
@@ -1237,8 +1371,9 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev Every live currency's escrow covers its redemption supply, in the floored form the core checks. The lens's
     /// `cU` reads the same two fields with the same floor, so it adds no independent check and is not asserted
     function invariant_solvency() public view {
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
-            DataTypes.Currency memory c = meta.currency(ids[i]);
+        bytes32[] memory live = handler.idList();
+        for (uint256 i = 0; i < live.length; i++) {
+            DataTypes.Currency memory c = meta.currency(live[i]);
             assertGe(c.sU, c.rt.totalSupply() / USDC_TO_WAD, "the escrow is below the redemption supply");
         }
     }
@@ -1246,8 +1381,9 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev Every redemption token sits in the pool or the parked book, as the ledgers say, and the core holds the
     /// parked fiat it books
     function invariant_locations() public view {
-        for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
-            DataTypes.Currency memory c = meta.currency(ids[i]);
+        bytes32[] memory live = handler.idList();
+        for (uint256 i = 0; i < live.length; i++) {
+            DataTypes.Currency memory c = meta.currency(live[i]);
             assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), "X_R is not what the PoolManager holds");
             assertEq(c.zR, c.rt.balanceOf(address(meta)), "Z_R is not what the core holds");
             assertEq(c.rt.totalSupply(), c.xR + c.zR, "the redemption supply is not X_R plus Z_R");
@@ -1627,24 +1763,25 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         handler.mark();
         this.invariant_custody();
 
+        uint256 limit = _unrecognizedBound();
         handler.warp(AYC_GAIN_ELAPSED_CAP); // the venue's gain stays inside the rate allowance, so the mark would book it but for the leak
-        _write(bytes32(_layoutSlot("aU")), meta.aU() + UNRECOGNIZED_BOUND + 1);
+        _write(bytes32(_layoutSlot("aU")), meta.aU() + limit + 1);
         assertGt(
             handler.held() - handler.booked(),
-            UNRECOGNIZED_BOUND + 1,
+            limit + 1,
             "the venue's unmarked gain covers the leak, so the books alone do not show it"
         );
         handler.mark();
 
         assertEq(handler.maxUnbackedAfterMark(), 0, "the books are backed after the mark");
-        assertGt(handler.maxUnrecognizedAfterMark(), UNRECOGNIZED_BOUND, "the mark left the leak as unrecognized gain");
+        assertGt(handler.maxUnrecognizedAfterMark(), limit, "the mark left the leak as unrecognized gain");
         vm.expectRevert(
             bytes(
                 string.concat(
                     "a mark left venue gain unrecognized beyond rounding: ",
                     vm.toString(handler.maxUnrecognizedAfterMark()),
                     " > ",
-                    vm.toString(UNRECOGNIZED_BOUND)
+                    vm.toString(limit)
                 )
             )
         );
@@ -1726,5 +1863,34 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(bytes4(handler.firstRevertData()), VifiUSDC.ProtocolPaused.selector, "refused by the pause");
         vm.expectRevert();
         this.invariant_noHandlerCallReverts();
+    }
+
+    /// @dev The opening script creates a currency through the keeper. It is live, and every later action draws it
+    function test_prelude_createsACurrency() public view {
+        assertEq(handler.landed(MoneyFlowHandler.genesis.selector), 1, "the genesis landed");
+        assertEq(handler.genesisCount(), 1, "one currency was created");
+        assertEq(handler.handlerReverts(), 0, "nothing reverted");
+        bytes32[] memory live = handler.idList();
+        assertEq(live.length, CURRENCY_COUNT + 1, "the new currency is live");
+        assertEq(live[CURRENCY_COUNT], keccak256(bytes(genesisName(0))), "under the first run-time name");
+        DataTypes.Currency memory c = meta.currency(live[CURRENCY_COUNT]);
+        assertEq(address(c.ssammKey.hooks), genesisssAMMHooks[0], "on the first hook pair mined at setUp");
+        this.invariant_locations();
+    }
+
+    /// @dev A genesis past the cap is left out, and nothing moves
+    function test_genesis_stopsAtTheCap() public {
+        handler.genesis(100_000e6);
+        assertEq(handler.genesisCount(), GENESIS_CAP, "the second currency was created");
+        uint256 aU0 = meta.aU();
+
+        handler.genesis(100_000e6);
+
+        assertEq(handler.genesisCount(), GENESIS_CAP, "no third");
+        assertEq(handler.landed(MoneyFlowHandler.genesis.selector), GENESIS_CAP, "and no call landed");
+        assertEq(meta.aU(), aU0, "the float is untouched");
+        assertEq(handler.handlerReverts(), 0, "nothing reverted");
+        this.invariant_locations();
+        this.invariant_nav();
     }
 }
