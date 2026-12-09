@@ -304,9 +304,10 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         rentDebtOf[holder] = Math.mulDiv(shares[holder], index, 1e18);
     }
 
-    /// @notice Returns the rent holder could claim now, USDC 6 dp; zero before the hook is bound
+    /// @notice Returns the rent holder could claim now, USDC 6 dp; zero before the hook is bound, and zero for
+    /// address(0), whose locked shares never earn
     function claimableRent(address holder) external view returns (uint256) {
-        if (core == address(0)) return 0;
+        if (core == address(0) || holder == address(0)) return 0;
         return (rentPendingOf[holder] + _earnedSince(holder, _rentIndex())) / USDC_TO_WAD;
     }
 

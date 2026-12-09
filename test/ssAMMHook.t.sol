@@ -7,6 +7,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {FT} from "src/tokens/FT.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
+import {USDC_TO_WAD} from "src/MetaVifi.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
@@ -798,6 +800,24 @@ contract ssAMMHookTest is ForkFixture {
         // credited, never the pool's whole totalShares.
         vm.expectRevert(ssAMMHook.InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, minted + 1)));
+    }
+
+    /// @dev The locked shares on `address(0)` are never re-based against the rent accumulator, so once the
+    /// index is high enough their share of it reads as claimable rent. Nobody can claim for `address(0)`, so
+    /// the view answers zero for it, and a real holder of the same pool still reads its rent.
+    function test_claimableRent_isZeroForTheLockedRow() public {
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        uint256 minted = _add(hook, lp, address(0), a0, a1);
+        assertEq(hook.shares(address(0)), SSAMM_MINIMUM_LIQUIDITY, "the lock sits on the zero address");
+
+        // At this index the 1,000 locked shares would read 1e6 USDC (6 dp): 1,000 * 1e33 / 1e18 / 1e12.
+        uint256 index = 1e33;
+        vm.mockCall(hook.core(), abi.encodeCall(IRent.rentIndex, (bytes32(0))), abi.encode(index));
+
+        assertEq(hook.claimableRent(address(0)), 0, "the locked row has no claimable rent");
+        assertEq(
+            hook.claimableRent(lp), Math.mulDiv(minted, index, 1e18) / USDC_TO_WAD, "a real holder still reads its rent"
+        );
     }
 
     /// @dev The fixture's own pool can never reach this refusal: its fiat leg is 6 dp, so
