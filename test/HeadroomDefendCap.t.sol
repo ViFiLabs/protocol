@@ -41,7 +41,8 @@ contract HeadroomDefendCapTest is LambdaFixture {
     uint256 internal constant BELOW_PAR_MIN_RATE = 1_050e18;
     uint256 internal constant ABOVE_PAR_MAX_RATE = 950e18;
 
-    /// @dev Raw USDC units a depth round trip at par may drift. A run measured the drift first
+    /// @dev Raw USDC units a depth round trip at par may drift. A run with no tolerance measured a drift of 1 in
+    /// the hub
     uint256 internal constant ROUND_TRIP_ROUNDING = 2;
 
     address internal allocator;
@@ -218,7 +219,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
     }
 
     /// @notice Above one the call spends headroom, so it is no route to build any
-    function test_defendCap_addDepthAbovParSpendsHeadroom() public {
+    function test_defendCap_addDepthAboveParSpendsHeadroom() public {
         (Books memory before, Books memory afterDepth, uint256 lam) = _depthAt(STRENGTHENED_RATE);
 
         assertGt(lam, 1e18, "the funding rate is above one");
