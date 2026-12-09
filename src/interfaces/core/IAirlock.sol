@@ -22,8 +22,10 @@ interface IAirlock {
     function pullFromHub(bytes32 id, uint256 amount) external;
 
     /// @notice Moves d of id's hub into its headroom
-    /// @dev The Allocator may move up to the defend cap in each defend window, and the Curator any amount.
-    /// Reverts above the hub balance, or while id is terminated. The Guardian pause does not stop it
+    /// @dev The Allocator may move up to the defend cap in each defend window, and the Curator any amount. The cap
+    /// is a share of the currency's escrow and hub read at the call, so a push to the hub raises it, and it limits
+    /// this door only: other calls can also raise headroom. Reverts above the hub balance, or while id is
+    /// terminated. The Guardian pause does not stop it
     /// @param id The currency
     /// @param d The dollars to move, in USDC 6 dp
     function deployHubToHeadroom(bytes32 id, uint256 d) external;
@@ -38,7 +40,7 @@ interface IAirlock {
     function convertExcessHeadroom(bytes32 id) external returns (uint256 e);
 
     /// @notice Returns the most the Allocator may move into a currency's headroom per defend window
-    /// @return The cap, as a share of the currency's escrow, in bps, at most 2,500
+    /// @return The cap, as a share of the currency's escrow and hub, in bps, at most 2,500
     function defendCapBps() external view returns (uint256);
 
     /// @notice Returns the length of the defend window
