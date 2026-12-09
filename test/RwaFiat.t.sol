@@ -10,9 +10,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 interface IERC20Decimals {
     function decimals() external view returns (uint8);
@@ -202,7 +202,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
 
     /// @dev A negative rebase of the PoolManager's balance leaves custody under the ledger. The Issuer's exit of
     /// the whole book needs the missing fiat, and the PoolManager's transfer reverts. The exit still pays the FT
-    /// leg and holds the fiat leg it cannot cover, and the claim reverts until custody is whole again.
+    /// leg and holds the fiat leg it cannot cover, and the claim reverts by name until custody is whole again.
     function test_removeLiquidity_holdsTheFiatLegWhenARebaseLeavesTheCustodyShort() public {
         bytes32 id = _admit();
         _requestIssuerExit(id);
@@ -218,7 +218,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
         assertGt(held0 + held1, 0, "which is held for the Issuer");
 
         vm.prank(issuer);
-        vm.expectPartialRevert(CustomRevert.WrappedError.selector);
+        vm.expectRevert(Errors.ssAMM__EscrowRefused.selector);
         keeper.claimEscrow(id);
 
         fiat.mint(Addresses.POOL_MANAGER, custody - fiat.balanceOf(Addresses.POOL_MANAGER));
