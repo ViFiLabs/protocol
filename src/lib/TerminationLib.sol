@@ -500,7 +500,7 @@ library TerminationLib {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
                 bytes32 id = currencyIds[i];
                 uint256 capacity = AirlockLib.liquidCapacity(currencies, poolManager, id);
-                // The same split MetaVifi.realizationShare reports.
+                // The same split ViFiLens.realizationShare reports.
                 uint256 want = pass == 0 ? Math.mulDiv(need, capacity, total) : remaining;
                 if (want > capacity) want = capacity;
                 if (want > remaining) want = remaining;
@@ -569,7 +569,7 @@ library TerminationLib {
         return ctx.aU > ctx.aResU ? ctx.aU - ctx.aResU : 0;
     }
 
-    /// @dev MetaVifi.liquidCapacityTotal: the liquid capacity summed over the registry, USDC 6 dp
+    /// @dev ViFiLens.liquidCapacityTotal: the liquid capacity summed over the registry, USDC 6 dp
     function _liquidCapacityTotal(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,

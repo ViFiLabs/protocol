@@ -39,4 +39,8 @@ interface IRegistry {
     /// @param index The position in the registry
     /// @return The currency id
     function currencyIds(uint256 index) external view returns (bytes32);
+
+    /// @notice Returns how many currencies the registry holds
+    /// @return The entry count
+    function currencyCount() external view returns (uint256);
 }

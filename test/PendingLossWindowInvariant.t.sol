@@ -13,6 +13,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {AYC_ROUNDING_DUST, MetaVifi, PULL_ROUNDINGS_PER_CURRENCY, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -47,6 +48,7 @@ contract PendingLossHandler is Test {
     uint256 internal constant EQUITY_MARGIN = 1e6;
 
     MetaVifi internal meta;
+    ViFiLens internal lens;
     VifiUSDC internal vault;
     VifiKeeper internal keeper;
     ERC4626Adapter internal adapter;
@@ -109,6 +111,7 @@ contract PendingLossHandler is Test {
         bytes32[] memory _ids
     ) {
         meta = _meta;
+        lens = new ViFiLens(_meta);
         vault = _vault;
         keeper = _keeper;
         adapter = _adapter;
@@ -207,12 +210,12 @@ contract PendingLossHandler is Test {
     function impair(uint256 kind, uint256 seed) public {
         if (liveCount() == 0 || silent) return;
         uint256 claim = _vaultClaim();
-        uint256 lo = claim + meta.liquidCapacityTotal();
+        uint256 lo = claim + lens.liquidCapacityTotal();
         uint256 ceiling = _ceiling();
         uint256 hi = ceiling - ceiling * ROOM_BPS / 10_000;
         uint256 target;
         kind = kind % 5;
-        if (kind == 0) target = claim + bound(seed, 1, meta.liquidCapacityTotal() + 1) / 2;
+        if (kind == 0) target = claim + bound(seed, 1, lens.liquidCapacityTotal() + 1) / 2;
         else if (kind == 3) target = ceiling + ceiling * PAST_BPS / 10_000;
         else if (kind == 4) target = lo + SMALL_REMAINDER;
         else if (hi > lo + 1) target = lo + (hi - lo) * (1 + seed % 9) / 10;
@@ -321,7 +324,7 @@ contract PendingLossHandler is Test {
             stamped == 0
                 || block.timestamp < stamped + meta.admissionParams(address(adapter)).freezeWindow - WRITE_DOWN_LEAD
         ) return;
-        uint256 lo = _vaultClaim() + meta.liquidCapacityTotal();
+        uint256 lo = _vaultClaim() + lens.liquidCapacityTotal();
         uint256 hi = _ceiling() - _ceiling() * ROOM_BPS / 10_000;
         if (hi <= lo + 1) return;
         uint256 target = lo + (hi - lo) * (1 + seed % 9) / 10;

@@ -9,7 +9,9 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
+import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
@@ -121,6 +123,71 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
         return Math.mulDiv(c.sU, 1e18, sR);
+    }
+
+    /// @inheritdoc IViFiLens
+    function liquidCapacity(bytes32 id) external view returns (uint256) {
+        return _liquidCapacity(i_metaVifi.currency(id));
+    }
+
+    /// @inheritdoc IViFiLens
+    function liquidCapacityTotal() external view returns (uint256 total) {
+        uint256 n = i_metaVifi.currencyCount();
+        for (uint256 i = 0; i < n; i++) {
+            total += _liquidCapacity(i_metaVifi.currency(i_metaVifi.currencyIds(i)));
+        }
+    }
+
+    /// @inheritdoc IViFiLens
+    /// @dev Mirrors the core's realization split: the loss past the vault claim over the live currencies'
+    /// total capacity. TerminationLib computes the same split inline; change the two together.
+    function realizationShare(bytes32 id) external view returns (uint256) {
+        DataTypes.Currency memory target = i_metaVifi.currency(id); // reverts for an unregistered id
+        uint256 n = i_metaVifi.currencyCount();
+        uint256 booked = i_metaVifi.aU() + i_metaVifi.tU();
+        uint256 vaultClaim = i_metaVifi.aU();
+        uint256 capacityTotal;
+        for (uint256 i = 0; i < n; i++) {
+            DataTypes.Currency memory c = i_metaVifi.currency(i_metaVifi.currencyIds(i));
+            booked += c.sU + c.hU + c.qU + c.bU;
+            if (c.terminated) continue;
+            vaultClaim += c.hU + c.qU + _cU(c);
+            capacityTotal += _liquidCapacity(c);
+        }
+        (uint256 aycValue,,) = i_metaVifi.aycStatus();
+        uint256 backing = i_metaVifi.usdc().balanceOf(address(i_metaVifi)) + aycValue;
+        uint256 residual = booked > backing ? booked - backing : 0;
+        if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
+
+        uint256 need = residual - vaultClaim;
+        if (capacityTotal == 0) revert MetaVifi.NoLiquidCapacity(need);
+        return Math.mulDiv(need, _liquidCapacity(target), capacityTotal);
+    }
+
+    /// @dev liquidCapacity over a registry entry, USDC 6 dp
+    function _liquidCapacity(DataTypes.Currency memory c) private view returns (uint256) {
+        if (c.terminated) return 0;
+        (uint256 xR, uint256 yF) = _reserves(c);
+        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+        return AirlockLib.capacityOf(c.zR, c.zF, rate, _depthAfterExit(c, xR, yF, rate), xR, yF);
+    }
+
+    /// @dev What removeDepth may still take, WAD: the pool's redemption leg less what one exit of all
+    /// circulating fiat would buy from it
+    function _depthAfterExit(DataTypes.Currency memory c, uint256 xR, uint256 yF, uint256 rate)
+        private
+        view
+        returns (uint256)
+    {
+        uint256 sF = c.ft.totalSupply();
+        uint256 deltaMaxR = ExitMath.optimalR(sF - yF - c.zF, xR, yF, rate);
+        return xR > deltaMaxR ? xR - deltaMaxR : 0;
+    }
+
+    /// @dev The core's vpAMM position, redemption tokens then fiat, WAD. The position is the core's, so the
+    /// read names it rather than this lens
+    function _reserves(DataTypes.Currency memory c) private view returns (uint256 xR, uint256 yF) {
+        return CoreLib.reservesOf(i_metaVifi.poolManager(), c.vpammKey, c.ftIsCurrency0, address(i_metaVifi));
     }
 
     /// @inheritdoc IViFiLens

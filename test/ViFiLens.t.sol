@@ -16,7 +16,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
-/// @notice Differential suite for the read lens: every getter is asserted
+/// @notice Differential suite for the read lens: every getter that restates a core figure is asserted
 /// against the core's own answer for the same quantity, over a real genesis
 /// on the rented stack. A wrong decode cannot agree by construction.
 /// @dev The lens reads the core's public ABI, so the "decode" under test is
@@ -284,6 +284,35 @@ contract ViFiLensTest is ForkFixture {
         new ViFiLens(MetaVifi(address(0)));
     }
 
+    /// @dev The capacity reads moved off the core. Their deep differential lives where a forced realization is
+    /// driven (`Realization`, `Termination`, `Depth`); here the suite pins the wiring they rest on.
+    function test_liquidCapacity_isZeroOnAClosedCurrencyAndTheSumFollows() public {
+        assertGt(lens.liquidCapacity(ccy), 0, "not vacuous: a live entry has capacity");
+        _closeTheCurrency();
+        assertEq(lens.liquidCapacity(ccy), 0, "the closed entry has none");
+        assertEq(lens.liquidCapacityTotal(), 0, "and the registry sum agrees");
+    }
+
+    /// @dev The total is a loop, not a stored figure: with one entry it is that entry's own read.
+    function test_liquidCapacityTotal_isTheSumOfTheRegistry() public view {
+        assertEq(lens.liquidCapacityTotal(), lens.liquidCapacity(ccy), "one entry, one term");
+    }
+
+    function test_relocatedGetters_revertThroughTheCoreOnAnUnknownCurrency() public {
+        bytes32 unknown = keccak256("UNKNOWN.v1");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        lens.liquidCapacity(unknown);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        lens.realizationShare(unknown);
+    }
+
+    /// @dev A backed registry asks for nothing: the read refuses with the driver's own error instead of
+    /// answering a zero share, so a caller can tell "no loss" from "no demand on this entry".
+    function test_realizationShare_refusesWhileTheVaultClaimCoversTheLoss() public {
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        lens.realizationShare(ccy);
+    }
+
     function test_getters_gas() public {
         lens.float();
         vm.snapshotGasLastCall("ViFiLens.float");
@@ -311,6 +340,10 @@ contract ViFiLensTest is ForkFixture {
         vm.snapshotGasLastCall("ViFiLens.isPausedGlobal");
         lens.isPaused(ccy);
         vm.snapshotGasLastCall("ViFiLens.isPaused");
+        lens.liquidCapacity(ccy);
+        vm.snapshotGasLastCall("ViFiLens.liquidCapacity");
+        lens.liquidCapacityTotal();
+        vm.snapshotGasLastCall("ViFiLens.liquidCapacityTotal");
         vm.snapshotValue("ViFiLens bytecode size", address(lens).code.length);
     }
 }

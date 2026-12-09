@@ -63,19 +63,6 @@ interface IDepth {
     /// @return The amount, WAD
     function residualDepth(bytes32 id) external view returns (uint256);
 
-    /// @notice Returns the dollars a single uncapped removal can raise from id now
-    /// @dev Zero for a terminated currency. Reads the vpAMM position, which a swap moves. Forced loss
-    /// realization can remove this amount, multiplied by 1e12 rather than recomputed in WAD, at the same
-    /// state. removeDepth is also bounded by the NAV cap and the cooldown, so it may take less
-    /// @param id The currency
-    /// @return The amount, in USDC 6 dp, rounded down
-    function liquidCapacity(bytes32 id) external view returns (uint256);
-
-    /// @notice Returns liquidCapacity summed over every live currency
-    /// @dev Equals the sum of the per-currency values exactly. Loops over the whole registry
-    /// @return total The amount, in USDC 6 dp
-    function liquidCapacityTotal() external view returns (uint256 total);
-
     /// @notice Returns the value of the core's vpAMM position in id
     /// @dev Reads the position from the PoolManager rather than token balances, so a transfer to the core
     /// cannot inflate it. Values it at the live pool price, which a swap moves
