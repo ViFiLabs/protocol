@@ -14,6 +14,13 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {Position} from "v4-core/src/libraries/Position.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 
 /// @dev The number of currencies the fixture admits
 uint256 constant CURRENCY_COUNT = 2;
@@ -44,6 +51,8 @@ struct GenesisKit {
 /// @dev The hook pairs of the currencies a campaign creates at run time are mined here, against the real core, so
 /// no hook search runs inside a handler call
 abstract contract MoneyFlowFixture is ForkFixture {
+    using PoolIdLibrary for PoolKey;
+
     uint256 internal constant GENESIS_FLOAT = 400_000e6; // the first vault deposit, USDC 6 dp
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant HUB = 25_000e6; // each currency's hub after genesis
@@ -140,5 +149,39 @@ abstract contract MoneyFlowFixture is ForkFixture {
         kit.issuerKey = keyOf[issuer];
         kit.ssammHooks = genesisssAMMHooks;
         kit.varqHooks = genesisVARQHooks;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The fiat partition                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The fiat a currency's books count as circulating, WAD: the fiat supply less the core's vpAMM position and
+    /// its parked book. The exit value the vault's nav() subtracts is priced on this figure
+    function _circulatingFt(bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = meta.currency(id);
+        return c.ft.totalSupply() - _positionFt(c.vpammKey, c.ftIsCurrency0) - c.zF;
+    }
+
+    /// @dev The fiat in the core's full-range vpAMM position at the live price, WAD, rounded down as the core reads it
+    function _positionFt(PoolKey memory key, bool ftIsCurrency0) internal view returns (uint256) {
+        (int24 lower, int24 upper) = (TickMath.minUsableTick(key.tickSpacing), TickMath.maxUsableTick(key.tickSpacing));
+        (uint160 sqrtPriceX96, uint128 liquidity) = _positionState(key.toId(), lower, upper);
+        (uint256 amount0, uint256 amount1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liquidity
+        );
+        return ftIsCurrency0 ? amount0 : amount1;
+    }
+
+    /// @dev The vpAMM's live price and the liquidity of the position the core holds at salt zero
+    function _positionState(PoolId pid, int24 lower, int24 upper)
+        internal
+        view
+        returns (uint160 sqrtPriceX96, uint128 liquidity)
+    {
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        (sqrtPriceX96,,,) = StateLibrary.getSlot0(pm, pid);
+        liquidity = StateLibrary.getPositionLiquidity(
+            pm, pid, Position.calculatePositionKey(address(meta), lower, upper, bytes32(0))
+        );
     }
 }

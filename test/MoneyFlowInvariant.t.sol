@@ -225,6 +225,25 @@ contract MoneyFlowHandler is Test {
         return ids[which % ids.length];
     }
 
+    /// @dev The fiat tokens of a currency that the holders outside the core and its vpAMM position hold, WAD: the
+    /// router, the vault holders, the Guarantors, the Issuer, and the ssAMM hook, through its ERC-6909 claim in the
+    /// PoolManager and the tokens sent to it directly. Every holder an action can pay fiat to is named here
+    /// @dev The hook's claim also holds any fiat leg an exit could not pay because the token refused it. That fiat is
+    /// still circulating, held for its owner until a claim pays it, so it is counted once, through the claim, and is
+    /// not subtracted
+    function census(bytes32 id) external view returns (uint256 total) {
+        DataTypes.Currency memory c = i_core.currency(id);
+        address hook = address(c.ssammKey.hooks);
+        total = c.ft.balanceOf(address(i_router)) + c.ft.balanceOf(c.issuer) + c.ft.balanceOf(hook)
+            + IPoolManager(Addresses.POOL_MANAGER).balanceOf(hook, uint256(uint160(address(c.ft))));
+        for (uint256 k = 0; k < ACTOR_COUNT; k++) {
+            total += c.ft.balanceOf(actors[k]);
+        }
+        for (uint256 k = 0; k < GUARANTOR_COUNT; k++) {
+            total += c.ft.balanceOf(guarantors[k]);
+        }
+    }
+
     function _actor(uint256 which) internal view returns (address) {
         return actors[which % ACTOR_COUNT];
     }
@@ -1242,8 +1261,9 @@ contract MoneyFlowHandler is Test {
 }
 
 /// @notice The money flows of the core in any order, currencies created at run time included: custody of the booked
-/// dollars, solvency of every currency's escrow, and the place of every redemption token and parked fiat token,
-/// after every call
+/// dollars, solvency of every currency's escrow, the place of every redemption token and parked fiat token, and the
+/// split of the booked dollars into the vault's, the Guarantors', the fiat holders' and the purse's claims, after
+/// every call
 /// forge-config: default.invariant.fail-on-revert = true
 /// forge-config: pr.invariant.fail-on-revert = true
 /// forge-config: ci.invariant.fail-on-revert = true
@@ -1256,6 +1276,12 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     uint256 internal constant ZF_OFFSET = 19;
     uint256 internal constant XR_OFFSET = 29;
     uint256 internal constant QU_OFFSET = 22;
+    /// @dev The most the books may count as circulating fiat above what the census finds, WAD. The vpAMM rounds every
+    /// swap and liquidity change in its own favour, so the PoolManager holds a few wei of fiat above the position the
+    /// core reads, and the books count those wei as circulating. A million wei, a trillionth of one fiat token, leaves
+    /// that rounding a wide margin, and a misbooking any larger fails the check
+    uint256 internal constant PARTITION_DUST = 1e6;
+    uint256 internal constant FIAT_UNIT = 1e18; // one whole fiat token, 18 dp
 
     MoneyFlowHandler internal handler;
     bytes4[] internal actions;
@@ -1322,6 +1348,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
         emit log_named_uint("currencies created", handler.genesisCount());
+        bytes32[] memory live = handler.idList();
+        for (uint256 i = 0; i < live.length; i++) {
+            emit log_named_uint("circulating fiat the books count above the census, wei", _censusGap(live[i]));
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1390,6 +1420,47 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertEq(c.ft.balanceOf(address(meta)), c.zF, "Z_F is not what the core holds");
         }
         assertEq(handler.sweepBreaches(), 0, "a sweep booked other than the fiat it took, or less than was sent");
+    }
+
+    /// @dev The booked dollars split into four claims that add up to them: the vault's spot value navL, the
+    /// Guarantors' fee books, every live currency's circulating fiat valued at the protocol rate plus the vpAMM price,
+    /// and the purse. The sum rearranges the ledgers, so it holds by construction up to the floor of navL and the floor
+    /// of each currency's headroom, under one raw USDC unit each. It stays as a cheap check of the valuation
+    /// @dev The circulating fiat the books count, the fiat supply less the core's vpAMM position and parked book, is
+    /// the figure the exit value prices. The census checks it against the holders: it is never below the fiat they
+    /// hold, and above it by the vpAMM's rounding at most. A parked book or a position the ledgers misstate, or fiat
+    /// at a holder no action pays, breaks it
+    function invariant_partition() public view {
+        bytes32[] memory live = handler.idList();
+        for (uint256 i = 0; i < live.length; i++) {
+            uint256 counted = _circulatingFt(live[i]);
+            uint256 held = handler.census(live[i]);
+            assertGe(counted, held, "the books count less circulating fiat than the holders hold");
+            assertLe(counted - held, PARTITION_DUST, "the books count circulating fiat no holder holds");
+        }
+        assertApproxEqAbs(
+            _claimsWad(live),
+            BackingBound.mU(meta, live) * USDC_TO_WAD,
+            (live.length + 1) * USDC_TO_WAD,
+            "the four claims do not add up to the booked dollars"
+        );
+    }
+
+    /// @dev navL, the Guarantors' fee books, the circulating fiat at the protocol rate plus the vpAMM price, and the
+    /// purse, WAD of USDC
+    function _claimsWad(bytes32[] memory live) internal view returns (uint256 total) {
+        total = (meta.navL() + meta.tU()) * USDC_TO_WAD;
+        for (uint256 i = 0; i < live.length; i++) {
+            total += meta.currency(live[i]).bU * USDC_TO_WAD
+            + Math.mulDiv(_circulatingFt(live[i]), 1e18, lens.dMark(live[i]));
+        }
+    }
+
+    /// @dev How far the books' circulating fiat stands above the census, WAD, zero when it is below
+    function _censusGap(bytes32 id) internal view returns (uint256) {
+        uint256 counted = _circulatingFt(id);
+        uint256 held = handler.census(id);
+        return counted > held ? counted - held : 0;
     }
 
     /// @dev Across every call, the vault's price falls by no more than the fees its holders bore, the venue loss the
@@ -1865,7 +1936,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_noHandlerCallReverts();
     }
 
-    /// @dev The opening script creates a currency through the keeper. It is live, and every later action draws it
+    /// @dev The opening script creates a currency through the keeper. It is live, every later action draws it, and the
+    /// census sees its holders: the Issuer's seed sits in its ssAMM hook's claim
     function test_prelude_createsACurrency() public view {
         assertEq(handler.landed(MoneyFlowHandler.genesis.selector), 1, "the genesis landed");
         assertEq(handler.genesisCount(), 1, "one currency was created");
@@ -1875,7 +1947,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(live[CURRENCY_COUNT], keccak256(bytes(genesisName(0))), "under the first run-time name");
         DataTypes.Currency memory c = meta.currency(live[CURRENCY_COUNT]);
         assertEq(address(c.ssammKey.hooks), genesisssAMMHooks[0], "on the first hook pair mined at setUp");
-        this.invariant_locations();
+        assertGt(handler.census(live[CURRENCY_COUNT]), 0, "the Issuer's seed is in the census");
+        this.invariant_partition();
     }
 
     /// @dev A genesis past the cap is left out, and nothing moves
@@ -1890,7 +1963,52 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(handler.landed(MoneyFlowHandler.genesis.selector), GENESIS_CAP, "and no call landed");
         assertEq(meta.aU(), aU0, "the float is untouched");
         assertEq(handler.handlerReverts(), 0, "nothing reverted");
-        this.invariant_locations();
+        this.invariant_partition();
         this.invariant_nav();
+    }
+
+    /// @dev A parked fiat book one token below what the core holds: the books then count that token as circulating,
+    /// and no holder holds it
+    function test_mutant_partition_aParkedBookOneTokenShort() public {
+        this.invariant_partition();
+
+        DataTypes.Currency memory c = meta.currency(ids[0]);
+        _write(_currencySlot(ids[0], ZF_OFFSET), c.zF - FIAT_UNIT);
+
+        uint256 gap = _circulatingFt(ids[0]) - handler.census(ids[0]);
+        assertGt(gap, PARTITION_DUST, "the books count a token more than the holders hold");
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "the books count circulating fiat no holder holds: ",
+                    vm.toString(gap),
+                    " > ",
+                    vm.toString(PARTITION_DUST)
+                )
+            )
+        );
+        this.invariant_partition();
+    }
+
+    /// @dev A fiat leg a Guarantor's exit cannot pay, because the token refuses the transfer, stays in the census: the
+    /// hook holds it in its claim for the Guarantor, so the census and the books do not move
+    function test_partition_aHeldFiatLegStaysInTheCensus() public {
+        address guarantor = makeAddr("moneyFlowGuarantorA");
+        DataTypes.Currency memory c = meta.currency(ids[0]);
+        ssAMMHook hook = ssAMMHook(address(c.ssammKey.hooks));
+        handler.guarantorRequest(100, 0);
+        assertGt(hook.pendingShares(guarantor), 0, "the Guarantor asked to leave");
+        vm.mockCallRevert(address(c.ft), abi.encodeWithSelector(IERC20.transfer.selector, guarantor), "");
+        uint256 counted = _circulatingFt(ids[0]);
+        uint256 held = handler.census(ids[0]);
+
+        handler.guarantorRemove(100, 0);
+
+        (uint256 held0, uint256 held1) = hook.escrowOf(guarantor);
+        assertGt(V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? held0 : held1, 0, "the fiat leg is held");
+        assertEq(handler.handlerReverts(), 0, "the exit landed");
+        assertEq(handler.census(ids[0]), held, "the census still counts the held leg");
+        assertEq(_circulatingFt(ids[0]), counted, "and so do the books");
+        this.invariant_partition();
     }
 }
