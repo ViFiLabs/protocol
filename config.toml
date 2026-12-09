@@ -188,6 +188,11 @@ pending_loss_window = 604800
 # in MetaVifi.ALLOCATOR_DEFEND_CAP_BPS is canon's 25%, ratified by G-48, so
 # config may only tighten it (D77).
 #
+# THE CAP IS A RATE LIMIT ON ONE DOOR, deployHubToHeadroom. E_U includes the hub,
+# so a pushToHub raises it. addDepth at a funding rate below 1 and an expansion
+# book headroom that the cap does not charge. What bounds the headroom that
+# lasts is the vent at rr_max (below), which anyone may call.
+#
 # THE CEILING STAYS COMPILED WHILE THIS VALUE IS CONFIG, and the asymmetry is
 # deliberate: it bounds a RUNTIME actor against a DEPLOY-TIME mistake, and those
 # are two different parties. The Allocator does not choose this number; the
