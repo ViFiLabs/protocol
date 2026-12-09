@@ -132,19 +132,33 @@ library TerminationLib {
         uint256 graceWindow,
         uint256 cosignLapse,
         uint256 pendingGraceDivisor
-    ) external view returns (bool pending) {
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
+    ) external view returns (bool) {
+        for (uint256 i = 0; i < currencyIds.length; i++) {
             bytes32 id = currencyIds[i];
             if (currencies[id].terminated) continue;
-            uint256 cosignedAt = cosignedAtOf[id];
-            if (cosignedAt != 0 && block.timestamp - cosignedAt < cosignLapse) return true;
-            if (_theta(CoreLib.currency(currencies, id), genesisDOf[id]) < thetaMinOf[id]) return true;
+            // Scoped to its own block so the cosign read holds no stack slot during the checks below.
+            {
+                uint256 cosignedAt = cosignedAtOf[id];
+                if (cosignedAt != 0 && block.timestamp - cosignedAt < cosignLapse) return true;
+            }
+            if (_thetaBelowFloor(currencies, genesisDOf, thetaMinOf, id)) return true;
             if (
                 ThetaClockLib.breachTime(clocks[id], block.timestamp, pausedUntilOf[id], globalPausedUntil)
                         * pendingGraceDivisor >= graceWindow
             ) return true;
         }
+        return false;
+    }
+
+    /// @dev Whether id reads below its theta floor. A helper of terminationPending, so the loop there does not
+    /// carry the registry across the theta read
+    function _thetaBelowFloor(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        mapping(bytes32 => uint256) storage genesisDOf,
+        mapping(bytes32 => uint256) storage thetaMinOf,
+        bytes32 id
+    ) private view returns (bool) {
+        return _theta(CoreLib.currency(currencies, id), genesisDOf[id]) < thetaMinOf[id];
     }
 
     /// @dev Records id's genesis D from the pool as it stands, once: the call returns at once when a genesis D
