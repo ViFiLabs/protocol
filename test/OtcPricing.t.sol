@@ -470,12 +470,6 @@ contract OtcPricingTest is OtcDeskFixture {
         meta.setOtcPrices(bytes32("none"), 0, 0);
     }
 
-    /// @dev The deprecated setter is closed by name
-    function test_setter_oldSelectorIsClosed() public {
-        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("Core__DeprecatedSelector()"))));
-        meta.setOtcPremiumLimit(id, 1e18);
-    }
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The reverse mark (V_B)                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

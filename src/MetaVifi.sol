@@ -38,7 +38,6 @@ import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {MintLib} from "src/lib/MintLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
-import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
@@ -52,7 +51,6 @@ import {IAdmin} from "src/interfaces/core/IAdmin.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IThetaSync} from "src/interfaces/core/IThetaSync.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
-import {IDeprecated} from "src/interfaces/core/IDeprecated.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -573,23 +571,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ICircuitBreaker
     function pause(bool isGlobal, bytes32 ccy, uint256 duration) external onlyGovernance {
-        if (duration > i_pauseMax) revert PauseDurationExceedsMax(duration, i_pauseMax);
-
-        uint256 until = block.timestamp + duration;
-        if (isGlobal) {
-            if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
-        } else {
-            _currency(ccy); // existence check only; the pause lives in pausedUntilOf
-        }
-        // The previous window is settled before this one replaces it, so a Guardian that
-        // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
-        // new window then starts here. An early release (`duration == 0`) starts nothing,
-        // because `until` is now and there is no time left in it to toll. A global window settles
-        // every clock, and the clock counts time that both scopes cover once.
-        TerminationLib.repause(thetaClockOf, currencyIds, pausedUntilOf, ccy, until);
+        uint256 until = TerminationLib.pause(
+            currencies, thetaClockOf, currencyIds, pausedUntilOf, i_pauseMax, isGlobal, ccy, duration
+        );
         if (isGlobal) pausedUntil = until;
-
-        emit ICircuitBreaker.PauseSet(isGlobal, ccy, until);
     }
 
     /// @inheritdoc ITerminator
@@ -623,11 +608,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (keeper != address(0)) revert KeeperAlreadySet();
         if (keeper_ == address(0)) revert ZeroKeeper();
         keeper = keeper_;
-    }
-
-    /// @inheritdoc IDeprecated
-    function setAdapter(address) external pure {
-        revert Errors.AYC__DeprecatedSelector();
     }
 
     /// @inheritdoc IAYCRegistry
@@ -717,25 +697,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc ICustodian
+    /// @dev The payout runs in WaterfallLib.drawFloat, which returns the new float and reservation
     function drawFloat(uint256 amount) external nonReentrant onlyVault returns (uint256 delivered) {
-        uint256 max = maxDraw();
-        (uint256 residual,) = _impairmentResidual();
-        uint256 tolerated = amount > max && residual <= AYC_ROUNDING_DUST && amount <= aU ? amount - max : 0;
-        if (amount > max && tolerated == 0) revert DrawExceedsMax(amount, max);
-
-        aU -= amount;
-        // The vault can draw its reservation, including one unit of tolerated residue. A draw
-        // can exceed the reservation, so release only what that reservation holds.
-        uint256 release = amount < aResU ? amount : aResU;
-        if (release != 0) aResU -= release;
-        uint256 friction = _makeDeliverable(amount - tolerated);
-        uint256 free = _freeFloat();
-        uint256 absorbed = friction < free ? friction : free;
-        aU -= absorbed;
-
-        delivered = amount - tolerated - (friction - absorbed);
-        emit ICustodian.FloatDrawn(amount, absorbed, delivered, release);
-        usdc.safeTransfer(msg.sender, delivered);
+        (delivered, aU, aResU) = WaterfallLib.drawFloat(currencies, currencyIds, ayc, aycMarked, _coreContext(), amount);
     }
 
     /// @inheritdoc ICustodian
@@ -750,22 +714,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IManagerFees
+    /// @dev The purse and its friction book run in WaterfallLib.collectManagerFee, which returns the new float
+    /// and purse
     function collectManagerFee(address to, uint256 amount) external nonReentrant onlyGovernance {
-        if (to == address(0)) revert ZeroRecipient();
-        if (amount > tU) revert FeeExceedsPurse(amount, tU);
-        // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable venue
-        // reads at its mark, so the gas floor holds before the read that decides.
-        uint256 reserved = aResU;
-        if (reserved != 0) {
-            AycLib.requireResidualGas(ayc);
-            uint256 drawable = maxDraw();
-            if (drawable < reserved) revert Errors.Core__ManagerFeeWaitsForReservation(drawable, reserved);
-        }
-        tU -= amount;
-        uint256 friction = _makeDeliverable(amount);
-        _bookFriction(friction);
-        usdc.safeTransfer(to, amount);
-        emit IManagerFees.ManagerFeeCollected(to, amount, friction);
+        (aU, tU,) = WaterfallLib.collectManagerFee(currencies, currencyIds, ayc, aycMarked, _coreContext(), to, amount);
     }
 
     /// @inheritdoc ICustodian
@@ -905,11 +857,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         OtcLib.setPrices(otcOf, currencies, poolManager, ccy, pFwd, pRev);
     }
 
-    /// @inheritdoc IDeprecated
-    function setOtcPremiumLimit(bytes32, uint256) external pure {
-        revert Errors.Core__DeprecatedSelector();
-    }
-
     /// @inheritdoc IOTCDesk
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
         OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
@@ -925,11 +872,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return OtcLib.snapshotOf(ccy);
     }
 
-    /// @inheritdoc IDeprecated
-    function deployIdle(uint256) external pure {
-        revert Errors.AYC__DeprecatedSelector();
-    }
-
     /// @inheritdoc IAYCRegistry
     function deployIdle(address venue, uint256 amount) external nonReentrant onlyGovernance {
         // The free float bears deposit rounding and the first-use buffer for a new valuation source.
@@ -942,25 +884,26 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         external
         onlyFactory
     {
-        // The inverse of _currency(id): re-registering would orphan the first entry's pools and list
-        // id twice in currencyIds, which navL() would then double-count.
-        if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
-        // The theta floor is kept outside the Currency struct, which every swap copies and none needs
-        // it for. It must sit inside the configured bounds.
-        if (thetaMin < i_thetaMinFloor || thetaMin > i_thetaMinCeiling) {
-            revert ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
-        }
-        thetaMinOf[id] = thetaMin;
         // The genesis draw is bounded by custody (maxDraw(), which refuses while an unbooked loss
         // stands) and by cash reserved for fulfilled redemptions (deployableFloat()); the lower
         // applies. Open: whether to derive one ceiling from the other.
         uint256 custody = maxDraw();
         uint256 queued = deployableFloat();
-        uint256 floatBefore = aU;
         aU = AirlockLib.registerCurrency(
-            currencies, currencyIds, poolManager, id, c, g, address(usdc), aU, custody < queued ? custody : queued
+            currencies,
+            currencyIds,
+            thetaMinOf,
+            poolManager,
+            id,
+            c,
+            g,
+            address(usdc),
+            thetaMin,
+            i_thetaMinFloor,
+            i_thetaMinCeiling,
+            aU,
+            custody < queued ? custody : queued
         );
-        emit IRegistry.CurrencyRegistered(id, address(c.ft), address(c.rt), thetaMin, floatBefore - aU);
     }
 
     /// @inheritdoc IRealizer
@@ -1351,18 +1294,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc ITerminator
     function terminationPending() external view returns (bool pending) {
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
-            bytes32 id = currencyIds[i];
-            if (currencies[id].terminated) continue;
-            uint256 cosignedAt = cosignedAtOf[id];
-            if (cosignedAt != 0 && block.timestamp - cosignedAt < COSIGN_LAPSE) return true;
-            if (theta(id) < thetaMinOf[id]) return true;
-            if (
-                ThetaClockLib.breachTime(thetaClockOf[id], block.timestamp, pausedUntilOf[id], pausedUntil)
-                        * PENDING_GRACE_DIVISOR >= i_graceWindow
-            ) return true;
-        }
+        return TerminationLib.terminationPending(
+            currencies,
+            currencyIds,
+            cosignedAtOf,
+            thetaMinOf,
+            thetaClockOf,
+            pausedUntilOf,
+            genesisDOf,
+            pausedUntil,
+            i_graceWindow,
+            COSIGN_LAPSE,
+            PENDING_GRACE_DIVISOR
+        );
     }
 
     /// @inheritdoc IAYCRegistry

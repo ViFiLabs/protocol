@@ -2,14 +2,18 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+import {ICustodian} from "src/interfaces/core/ICustodian.sol";
+import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
 /// @notice The yield mark and impairment waterfall, and the NAV sum, kept out of MetaVifi's bytecode
@@ -18,6 +22,8 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 /// uint256 and cannot be a reference, so markYield takes it by value and returns the new figure: a caller
 /// that drops that return still compiles, and stops moving the float
 library WaterfallLib {
+    using SafeERC20 for IERC20;
+
     /// @dev markYield's per-venue figures, grouped in memory so the branch helpers take one pointer and stay
     /// under the stack limit
     struct MarkContext {
@@ -286,6 +292,92 @@ library WaterfallLib {
         shortfall = need;
     }
 
+    /// @dev The body of MetaVifi.drawFloat: pays a vault draw, withholding venue rounding from the payout instead
+    /// of booking it, so the vault bears the friction. Returns the new float and reservation, since neither is a
+    /// storage pointer a delegatecall can write
+    function drawFloat(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        uint256 amount
+    ) external returns (uint256 delivered, uint256 newAU, uint256 newResU) {
+        (uint256 residual,) = _impairmentResidual(
+            currencies, currencyIds, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, ctx.usdc, ayc, aycMarked
+        );
+        uint256 max = residual >= ctx.aU ? 0 : ctx.aU - residual;
+        uint256 tolerated = amount > max && residual <= AYC_ROUNDING_DUST && amount <= ctx.aU ? amount - max : 0;
+        if (amount > max && tolerated == 0) revert MetaVifi.DrawExceedsMax(amount, max);
+
+        newAU = ctx.aU - amount;
+        // The vault can draw its reservation, including one unit of tolerated residue. A draw can exceed
+        // the reservation, so release only what that reservation holds.
+        newResU = amount < ctx.aResU ? ctx.aResU - amount : 0;
+        uint256 friction = _deliverable(ctx.usdc, ayc, aycMarked, amount - tolerated);
+        uint256 free = newAU > newResU ? newAU - newResU : 0;
+        uint256 absorbed = friction < free ? friction : free;
+        newAU -= absorbed;
+
+        delivered = amount - tolerated - (friction - absorbed);
+        emit ICustodian.FloatDrawn(amount, absorbed, delivered, ctx.aResU - newResU);
+        ctx.usdc.safeTransfer(msg.sender, delivered);
+    }
+
+    /// @dev The body of MetaVifi.collectManagerFee: pays booked manager fees, with the purse ranking behind the
+    /// reservation. Returns the new float and purse, since neither is a storage pointer a delegatecall can write
+    function collectManagerFee(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx,
+        address to,
+        uint256 amount
+    ) external returns (uint256 newAU, uint256 newTU, uint256 friction) {
+        if (to == address(0)) revert MetaVifi.ZeroRecipient();
+        if (amount > ctx.tU) revert MetaVifi.FeeExceedsPurse(amount, ctx.tU);
+        // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable
+        // venue reads at its mark, so the gas floor holds before the read that decides.
+        if (ctx.aResU != 0) {
+            AycLib.requireResidualGas(ayc);
+            (uint256 residual,) = _impairmentResidual(
+                currencies, currencyIds, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, ctx.usdc, ayc, aycMarked
+            );
+            uint256 drawable = residual >= ctx.aU ? 0 : ctx.aU - residual;
+            if (drawable < ctx.aResU) revert Errors.Core__ManagerFeeWaitsForReservation(drawable, ctx.aResU);
+        }
+        newAU = ctx.aU;
+        newTU = ctx.tU - amount;
+
+        friction = _deliverable(ctx.usdc, ayc, aycMarked, amount);
+        if (friction != 0) {
+            uint256 free = newAU > ctx.aResU ? newAU - ctx.aResU : 0;
+            uint256 fromFloat = friction < free ? friction : free;
+            newAU -= fromFloat;
+            uint256 rest = friction - fromFloat;
+            if (rest != 0) {
+                (uint256 unmet,) = _vaultClaim(currencies, currencyIds, rest, 0);
+                if (unmet != 0) revert MetaVifi.FrictionExceedsFloat(friction, free);
+            }
+        }
+
+        ctx.usdc.safeTransfer(to, amount);
+        emit IManagerFees.ManagerFeeCollected(to, amount, friction);
+    }
+
+    /// @dev Tops idle USDC up to amount from the listed AYC venues, pulling only the shortfall; a no-op when
+    /// idle already covers it. Returns the venues' rounding
+    function _deliverable(
+        IERC20 usdc,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        uint256 amount
+    ) private returns (uint256 friction) {
+        if (usdc.balanceOf(address(this)) >= amount) return 0;
+        return AycLib.fund(ayc, aycMarked, usdc, amount);
+    }
+
     /// @dev Books a payout's venue friction that the float could not cover against each live currency's hub,
     /// vault fee share and headroom, in the order a loss takes them. Returns what none of them could absorb
     function absorbFriction(
@@ -359,6 +451,19 @@ library WaterfallLib {
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage aycMarked
     ) external view returns (uint256 residual, uint256 vaultClaim) {
+        return _impairmentResidual(currencies, currencyIds, aU, tU, usdc, registry, aycMarked);
+    }
+
+    /// @dev impairmentResidual's body, so drawFloat reads the same figures without a second entry point
+    function _impairmentResidual(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        uint256 tU,
+        IERC20 usdc,
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage aycMarked
+    ) private view returns (uint256 residual, uint256 vaultClaim) {
         // The same total as markYield's, or the two would disagree on whether a loss exists. tU counts
         // toward what must be backed, but no stage absorbs it.
         return _residualAgainst(

@@ -1142,12 +1142,4 @@ contract AycTest is AycFixture {
         assertGt(meta.aycMarked(address(adapter)), 0, "the bound venue carries its own mark");
         assertEq(meta.aycMarked(makeAddr("anotherVenue")), 0, "and an unadmitted one carries none");
     }
-
-    function test_deprecatedSelectors_refuseImplicitVenueSelection() public {
-        vm.expectRevert(Errors.AYC__DeprecatedSelector.selector);
-        meta.setAdapter(address(adapter));
-        vm.expectRevert(Errors.AYC__DeprecatedSelector.selector);
-        meta.deployIdle(0);
-        assertEq(meta.adapterCount(), 1);
-    }
 }
