@@ -80,7 +80,7 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant GENESIS_NAV_TOLERANCE = 1;
     /// @dev The Issuer's seed permits for run-time geneses take nonces from here, clear of the fixture's
     uint256 internal constant GENESIS_NONCE_BASE = 1 << 128;
-    uint256 internal constant PERMIT_LIFETIME = 1 hours;
+    uint256 internal constant PERMIT_LIFETIME = 1 hours; // a seed permit is signed in the call that redeems it
 
     /// @dev The vault's price and the fee books before a call, and each currency's headroom
     struct Snap {
@@ -1428,8 +1428,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// of each currency's headroom, under one raw USDC unit each. It stays as a cheap check of the valuation
     /// @dev The circulating fiat the books count, the fiat supply less the core's vpAMM position and parked book, is
     /// the figure the exit value prices. The census checks it against the holders: it is never below the fiat they
-    /// hold, and above it by the vpAMM's rounding at most. A parked book or a position the ledgers misstate, or fiat
-    /// at a holder no action pays, breaks it
+    /// hold, and above it by the vpAMM's rounding at most. A parked book its ledger misstates, a position worth other
+    /// than the fiat the pool holds for it, or fiat at a holder no action pays, breaks it
     function invariant_partition() public view {
         bytes32[] memory live = handler.idList();
         for (uint256 i = 0; i < live.length; i++) {
