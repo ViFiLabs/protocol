@@ -27,6 +27,7 @@ contract FreezableFiat is ERC20 {
     address public reentryTarget;
     bytes public reentryData;
     bool public reentrySucceeded;
+    uint256 public transferGas;
 
     constructor() ERC20("Freezable Fiat", "fFIAT") {}
 
@@ -54,6 +55,11 @@ contract FreezableFiat is ERC20 {
         bombSize = bombSize_;
     }
 
+    /// @dev Every transfer from a holder burns this much gas and then pays, so a caller that forwards less fails
+    function setTransferGas(uint256 transferGas_) external {
+        transferGas = transferGas_;
+    }
+
     function transfer(address to, uint256 value) public override returns (bool) {
         if (_refused(msg.sender, to) && refusal == Refusal.ReturnFalse) return false;
         return super.transfer(to, value);
@@ -79,6 +85,10 @@ contract FreezableFiat is ERC20 {
             if (ok) reentrySucceeded = true;
         }
         if (from != address(0) && _refused(from, to)) _refuse();
+        if (from != address(0) && transferGas != 0) {
+            uint256 start = gasleft();
+            while (start - gasleft() < transferGas) {}
+        }
         super._update(from, to, value);
     }
 

@@ -36,6 +36,11 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
     uint256 internal constant FEE_ALPHA_BPS = 5_000;
     uint256 internal constant JOIN = 1_000e18;
     uint256 internal constant ROUTE_IN = 1_000e6;
+    /// @dev Gas a heavy rwaFiat transfer uses: more than an exit forwards, less than a claim is given
+    uint256 internal constant HEAVY_TRANSFER_GAS = ATTEMPT_GAS + 200_000;
+    /// @dev The gas a test gives a claim, enough for a heavy transfer
+    uint256 internal constant CLAIM_GAS = 3_000_000;
+
     /// @dev Half an FT leg that, joined twice, carries a reserve past int128 (which v4 cannot pay) and stays inside
     /// uint128. One deposit leg cannot pass int128 itself. The 2^100 margin keeps the payout leg above int128
     /// after the locked row's share is taken off.
@@ -923,6 +928,11 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         assertEq(fiatHeld, expFiat, "and the fiat total is the same leg");
         assertEq(_claims(address(_ft())), _ftReserve(), "the FT claim equals its reserve");
         assertEq(_claims(address(fiat)), _fiatReserve() + expFiat, "the fiat claim is the reserve plus the held leg");
+        assertEq(
+            fiat.balanceOf(Addresses.POOL_MANAGER),
+            _fiatReserve() + expFiat,
+            "the PoolManager's fiat backs the held leg"
+        );
 
         (ok, ret) = _claimEscrow(bob);
         assertFalse(ok, "a second claim while the fiat is frozen reverts");
@@ -938,6 +948,9 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         assertEq(_ft().balanceOf(bob), expFt, "bob's FT is unchanged");
         assertEq(fiat.balanceOf(bob), expFiat, "bob holds the fiat leg");
         assertEq(_claims(address(fiat)), _fiatReserve(), "the pool holds claims for its reserve alone");
+        assertEq(
+            fiat.balanceOf(Addresses.POOL_MANAGER), _fiatReserve(), "and the PoolManager's fiat is the reserve alone"
+        );
         (ftHeld, fiatHeld) = _escrowTotals();
         assertEq(ftHeld + fiatHeld, 0, "nothing is held");
         (ok, ret) = _claimEscrow(bob);
@@ -965,6 +978,9 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         assertEq(fiatHeld, 0, "the fiat leg is gone from the escrow");
         assertEq(_claims(address(_ft())), _ftReserve() + expFt, "the FT claim is the reserve plus the held leg");
         assertEq(_claims(address(fiat)), _fiatReserve(), "the fiat claim equals its reserve");
+        assertEq(
+            fiat.balanceOf(Addresses.POOL_MANAGER), _fiatReserve(), "and the PoolManager's fiat is the reserve alone"
+        );
 
         vm.clearMockedCalls();
         (ok, ret) = _claimEscrow(bob);
@@ -1002,6 +1018,32 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         assertEq(hook.pendingShares(bob), minted, "the shares stay pending with their owner");
         (uint256 ftHeld, uint256 fiatHeld) = _escrowOf(bob);
         assertEq(ftHeld + fiatHeld, 0, "nothing was held in place of the leg");
+    }
+
+    /// @dev A transfer that needs more gas than an exit forwards is held by the exit and paid by the claim, which
+    /// forwards all the gas it is given
+    function test_claimEscrow_transferNeedingMoreThanTheExitGas_isHeldByTheExitAndPaid() public {
+        uint256 shares = _pendingExit(bob, JOIN);
+        (uint256 expFt, uint256 expFiat) = _slice(shares);
+        fiat.setTransferGas(HEAVY_TRANSFER_GAS);
+
+        (uint256 ftOut, uint256 fiatOut) = _remove(bob);
+
+        assertEq(ftOut, expFt, "the exit paid the FT leg");
+        assertEq(fiatOut, 0, "and could not pay the heavy fiat leg inside its gas");
+        (, uint256 fiatHeld) = _escrowOf(bob);
+        assertEq(fiatHeld, expFiat, "so it holds the leg");
+
+        vm.prank(bob);
+        (bool ok, bytes memory ret) =
+            address(keeper).call{gas: CLAIM_GAS}(abi.encodeWithSignature("claimEscrow(bytes32)", id));
+
+        assertTrue(ok, "the claim pays it");
+        (, fiatOut) = abi.decode(ret, (uint256, uint256));
+        assertEq(fiatOut, expFiat, "the whole leg");
+        assertEq(fiat.balanceOf(bob), expFiat, "bob holds it");
+        (uint256 ftHeld, uint256 fiatHeldAfter) = _escrowTotals();
+        assertEq(ftHeld + fiatHeldAfter, 0, "nothing is held");
     }
 
     /// @dev A token that calls back from inside the claim transfer reaches nothing, and the claim pays
