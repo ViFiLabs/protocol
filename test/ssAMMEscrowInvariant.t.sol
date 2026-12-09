@@ -49,6 +49,9 @@ contract EscrowHandler is Test {
     uint256 public exitsHeld;
     uint256 public claimsPaid;
     uint256 public claimsRefused;
+    uint256 public claimsPartial;
+    /// @dev Actors whose FT payout the FT refuses, the way a custody shortfall would
+    bool[3] internal ftRefused;
 
     constructor(MetaVifi meta, VifiKeeper keeper_, FreezableFiat fiat_, bytes32 id_, address[3] memory actors_) {
         keeper = keeper_;
@@ -76,6 +79,12 @@ contract EscrowHandler is Test {
 
     function setRefusal(uint256 seed) public {
         fiat.setRefusal(FreezableFiat.Refusal(seed % 4));
+    }
+
+    function toggleFtRefusal(uint256 actorSeed) public {
+        uint256 i = actorSeed % actors.length;
+        ftRefused[i] = !ftRefused[i];
+        _syncFtRefusals();
     }
 
     function join(uint256 actorSeed, uint256 amountSeed) public {
@@ -137,6 +146,7 @@ contract EscrowHandler is Test {
         uint256 unlockAt = hook.unlockAt(who);
         if (pending == 0 || unlockAt > startTs + MAX_SPAN) return;
         if (block.timestamp < unlockAt) vm.warp(unlockAt);
+        _syncFtRefusals();
 
         (uint256 r0, uint256 r1) = hook.reserves();
         uint256 supply = hook.totalShares() + hook.totalPending();
@@ -160,40 +170,44 @@ contract EscrowHandler is Test {
         }
     }
 
-    /// @dev Claims one owner's escrow. The claim must pay exactly when the token allows it, and fail with
-    /// everything as it was when it does not
+    /// @dev Claims one owner's escrow. The claim pays each held leg whose token accepts it and keeps the others held,
+    /// and it reverts with everything as it was only when no held leg could be paid
     function claim(uint256 actorSeed) public {
         address who = _actor(actorSeed);
         (uint256 heldFt, uint256 heldFiat) = _held(who);
         if (heldFt + heldFiat == 0) return;
-        bool shouldPay = !fiat.frozen() && !fiat.blocked(who);
+        _syncFtRefusals();
+        bool fiatPayable = !fiat.frozen() && !fiat.blocked(who);
         // A refusing token that burns gas or returns a huge reason is covered by its own tests.
-        if (!shouldPay && fiat.refusal() != FreezableFiat.Refusal.Revert) return;
+        if (!fiatPayable && fiat.refusal() != FreezableFiat.Refusal.Revert) return;
+        uint256 expectFt = ftRefused[actorSeed % actors.length] ? 0 : heldFt;
+        uint256 expectFiat = fiatPayable ? heldFiat : 0;
         (uint256 totalFt, uint256 totalFiat) = _totals();
-        uint256 fiatBefore = fiat.balanceOf(who);
+        (uint256 ftBefore, uint256 fiatBefore) = (ft.balanceOf(who), fiat.balanceOf(who));
 
         vm.prank(who);
         (bool ok,) = address(keeper).call{gas: CLAIM_GAS}(abi.encodeCall(VifiKeeper.claimEscrow, (id)));
 
-        if (ok != shouldPay) unexpected++;
+        if (ok != (expectFt + expectFiat != 0)) unexpected++;
         (uint256 nowFt, uint256 nowFiat) = _held(who);
         (uint256 nowTotalFt, uint256 nowTotalFiat) = _totals();
-        if (ok) {
-            claimsPaid++;
-            if (nowFt + nowFiat != 0) mismatches++;
-            if (fiat.balanceOf(who) - fiatBefore != heldFiat) mismatches++;
-            if (nowTotalFt != totalFt - heldFt || nowTotalFiat != totalFiat - heldFiat) mismatches++;
-        } else {
+        if (!ok) {
             claimsRefused++;
-            if (nowFt != heldFt || nowFiat != heldFiat) mismatches++;
-            if (nowTotalFt != totalFt || nowTotalFiat != totalFiat) mismatches++;
-            if (fiat.balanceOf(who) != fiatBefore) mismatches++;
+            expectFt = 0;
+            expectFiat = 0;
+        } else if (nowFt + nowFiat != 0) {
+            claimsPartial++;
+        } else {
+            claimsPaid++;
         }
+        if (nowFt != heldFt - expectFt || nowFiat != heldFiat - expectFiat) mismatches++;
+        if (nowTotalFt != totalFt - expectFt || nowTotalFiat != totalFiat - expectFiat) mismatches++;
+        if (ft.balanceOf(who) - ftBefore != expectFt || fiat.balanceOf(who) - fiatBefore != expectFiat) mismatches++;
     }
 
     /// @dev One step of a sequence the fuzzer draws as a single number
     function step(uint256 seed) external {
-        uint256 op = seed % 8;
+        uint256 op = seed % 9;
         uint256 rest = seed >> 8;
         if (op == 0) toggleFreeze();
         else if (op == 1) toggleBlock(rest);
@@ -202,7 +216,8 @@ contract EscrowHandler is Test {
         else if (op == 4) swap(rest);
         else if (op == 5) request(rest, rest >> 8);
         else if (op == 6) release(rest);
-        else claim(rest);
+        else if (op == 7) claim(rest);
+        else toggleFtRefusal(rest);
     }
 
     function actorAt(uint256 i) external view returns (address) {
@@ -211,6 +226,19 @@ contract EscrowHandler is Test {
 
     function _actor(uint256 seed) internal view returns (address) {
         return actors[seed % actors.length];
+    }
+
+    /// @dev Makes the FT's mocked refusals match the flags: forge keeps a mock across calls, so the set is rebuilt
+    /// from the flags each time they matter
+    function _syncFtRefusals() internal {
+        vm.clearMockedCalls();
+        for (uint256 i = 0; i < actors.length; i++) {
+            if (ftRefused[i]) {
+                vm.mockCallRevert(
+                    address(ft), abi.encodeWithSelector(IERC20.transfer.selector, actors[i]), "ft refused"
+                );
+            }
+        }
     }
 
     function _totals() internal view returns (uint256 totalFt, uint256 totalFiat) {
@@ -236,7 +264,7 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
         // Every ledger the invariants read belongs to the pool, so the sender and the target are pinned.
         targetContract(address(handler));
         targetSender(address(0xBEEF));
-        bytes4[] memory selectors = new bytes4[](8);
+        bytes4[] memory selectors = new bytes4[](9);
         selectors[0] = EscrowHandler.toggleFreeze.selector;
         selectors[1] = EscrowHandler.toggleBlock.selector;
         selectors[2] = EscrowHandler.setRefusal.selector;
@@ -245,6 +273,7 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
         selectors[5] = EscrowHandler.request.selector;
         selectors[6] = EscrowHandler.release.selector;
         selectors[7] = EscrowHandler.claim.selector;
+        selectors[8] = EscrowHandler.toggleFtRefusal.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
@@ -291,6 +320,17 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
         handler.claim(1);
         handler.toggleBlock(1);
         handler.claim(1);
+        // Dave's exit holds both legs, one claim pays the FT leg alone, the next pays the fiat leg
+        handler.join(2, 700e18);
+        handler.request(2, 10_000);
+        handler.toggleFreeze();
+        handler.toggleFtRefusal(2);
+        handler.release(2);
+        handler.claim(2);
+        handler.toggleFtRefusal(2);
+        handler.claim(2);
+        handler.toggleFreeze();
+        handler.claim(2);
 
         assertGt(handler.joins(), 0, "joins ran");
         assertGt(handler.swaps(), 0, "swaps ran");
@@ -298,6 +338,7 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
         assertGt(handler.exitsHeld(), 0, "an exit held a leg back");
         assertGt(handler.claimsRefused(), 0, "a claim was refused");
         assertGt(handler.claimsPaid(), 0, "a claim paid");
+        assertGt(handler.claimsPartial(), 0, "a claim paid one leg and kept the other");
         assertEq(handler.unexpected(), 0, "no call reverted");
         assertEq(handler.mismatches(), 0, "every leg added up");
         _assertConserved();
@@ -317,15 +358,17 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
 
         // Lift every refusal and let each owner claim: the held legs must all come out, to the wei.
         fiat.setFrozen(false);
+        vm.clearMockedCalls();
         for (uint256 i = 0; i < 3; i++) {
             address who = handler.actorAt(i);
             fiat.setBlocked(who, false);
-            (, uint256 heldFiat) = _escrowOf(who);
-            uint256 before = fiat.balanceOf(who);
-            if (heldFiat != 0) {
+            (uint256 heldFt, uint256 heldFiat) = _escrowOf(who);
+            (uint256 ftBefore, uint256 fiatBefore) = (_ft().balanceOf(who), fiat.balanceOf(who));
+            if (heldFt + heldFiat != 0) {
                 (bool ok,) = _claimEscrow(who);
                 assertTrue(ok, "a claim pays once nothing refuses");
-                assertEq(fiat.balanceOf(who) - before, heldFiat, "exactly the held leg");
+                assertEq(_ft().balanceOf(who) - ftBefore, heldFt, "exactly the held FT leg");
+                assertEq(fiat.balanceOf(who) - fiatBefore, heldFiat, "exactly the held fiat leg");
             }
         }
         (uint256 totalFt, uint256 totalFiat) = _escrowTotals();
