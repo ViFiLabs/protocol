@@ -71,13 +71,16 @@ interface IGuarantor {
     /// it while the protocol or id is paused. The payout lowers the pool's invariant, and so theta, by the share
     /// it takes. A withdrawal that takes theta below its floor is allowed: the
     /// breach clock starts, and a deposit that lifts theta back above the floor inside the grace window stops
-    /// the close from falling due
+    /// the close from falling due. A leg whose token refuses the transfer, a frozen rwaFiat for instance, does not
+    /// revert the exit: the shares are burned, the other leg is paid, and the refused leg is held for owner
+    /// outside the reserves until VifiKeeper.claimEscrow pays it. The floors apply to owner's whole slice, paid
+    /// or held
     /// @param id The currency whose ssAMM the shares are in
     /// @param owner The Guarantor being paid
     /// @param minFt The least FT the payout may carry, WAD
     /// @param minFiat The least rwaFiat the payout may carry, in the token's own decimals
-    /// @return ftOut The FT paid, WAD
-    /// @return fiatOut The rwaFiat paid, in the token's own decimals
+    /// @return ftOut The FT paid now, WAD; zero if it was held back
+    /// @return fiatOut The rwaFiat paid now, in the token's own decimals; zero if it was held back
     function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
         external
         returns (uint256 ftOut, uint256 fiatOut);
@@ -85,11 +88,12 @@ interface IGuarantor {
     /// @notice Pays owner their pro-rata share of both reserves of a terminated currency's ssAMM, for all their
     /// shares, active and pending, with no cooldown
     /// @dev Reverts on a live currency, where it would bypass the cooldown. The core has no pause gate on it:
-    /// VifiKeeper refuses it while the protocol or id is paused
+    /// VifiKeeper refuses it while the protocol or id is paused. A leg whose token refuses the transfer is held
+    /// for owner as in removeLiquidity, and the claim still burns every share
     /// @param id The terminated currency
     /// @param owner The Guarantor being paid
-    /// @return ftOut The FT paid, WAD
-    /// @return fiatOut The rwaFiat paid, in the token's own decimals
+    /// @return ftOut The FT paid now, WAD; zero if it was held back
+    /// @return fiatOut The rwaFiat paid now, in the token's own decimals; zero if it was held back
     function claimBook(bytes32 id, address owner) external returns (uint256 ftOut, uint256 fiatOut);
 
     /// @notice Sweeps id's ssAMM of the value no Guarantor share owns: the FT goes to the core's parked FT book

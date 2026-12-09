@@ -100,6 +100,9 @@ library Errors {
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
     error ssAMM__ZeroCore();
+    error ssAMM__NotKeeper();
+    error ssAMM__NothingEscrowed();
+    error ssAMM__EscrowRefused();
 
     error vpAMM__ProtocolFeeSet(uint24 protocolFee);
 

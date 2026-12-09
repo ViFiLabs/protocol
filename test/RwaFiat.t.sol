@@ -10,9 +10,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 interface IERC20Decimals {
     function decimals() external view returns (uint8);
@@ -200,17 +200,31 @@ contract RwaFiatAdversarialTest is ForkFixture {
         assertEq(fiat.balanceOf(Addresses.POOL_MANAGER), _fiatReserve(id), "and custody matches it");
     }
 
-    /// @dev A negative rebase of the PoolManager's balance leaves custody under the ledger. The
-    /// Issuer's exit of the whole book needs the missing fiat, and the PoolManager's transfer reverts.
-    function test_removeLiquidity_revertsWhenARebaseLeavesTheCustodyShort() public {
+    /// @dev A negative rebase of the PoolManager's balance leaves custody under the ledger. The Issuer's exit of
+    /// the whole book needs the missing fiat, and the PoolManager's transfer reverts. The exit still pays the FT
+    /// leg and holds the fiat leg it cannot cover, and the claim reverts by name until custody is whole again.
+    function test_removeLiquidity_holdsTheFiatLegWhenARebaseLeavesTheCustodyShort() public {
         bytes32 id = _admit();
         _requestIssuerExit(id);
+        uint256 custody = fiat.balanceOf(Addresses.POOL_MANAGER);
         fiat.shrink(Addresses.POOL_MANAGER, 1_000);
         assertLt(fiat.balanceOf(Addresses.POOL_MANAGER), _fiatReserve(id), "custody is under the ledger");
 
         vm.prank(issuer);
-        vm.expectPartialRevert(CustomRevert.WrappedError.selector);
-        keeper.removeLiquidity(id, 0, 0);
+        (uint256 ftOut, uint256 fiatOut) = keeper.removeLiquidity(id, 0, 0);
+        assertGt(ftOut, 0, "the exit paid the FT leg");
+        assertEq(fiatOut, 0, "and held the fiat leg");
+        (uint256 held0, uint256 held1) = _ssamm(id).escrowOf(issuer);
+        assertGt(held0 + held1, 0, "which is held for the Issuer");
+
+        vm.prank(issuer);
+        vm.expectRevert(Errors.ssAMM__EscrowRefused.selector);
+        keeper.claimEscrow(id);
+
+        fiat.mint(Addresses.POOL_MANAGER, custody - fiat.balanceOf(Addresses.POOL_MANAGER));
+        vm.prank(issuer);
+        (, uint256 claimed) = keeper.claimEscrow(id);
+        assertEq(claimed, held0 + held1, "once custody is whole the claim pays the held leg");
     }
 
     /// @dev The control: with no rebase the same exit pays the whole fiat leg.

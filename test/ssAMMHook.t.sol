@@ -242,6 +242,11 @@ contract ssAMMHookTest is ForkFixture {
     uint256 internal constant FT_LEG = 1_000e18;
     uint256 internal constant FIAT_LEG = 1_000e6;
 
+    // Half an FT leg that, deposited twice, carries the reserve past int128 (which v4 cannot pay) and stays inside
+    // uint128. One deposit leg cannot pass int128 itself. The 2^100 margin keeps the payout leg above int128 after
+    // the locked row's share is taken off.
+    uint256 internal constant OVERSIZE_HALF_FT_LEG = 2 ** 126 + 2 ** 100;
+
     // D at balanced reserves is exactly the sum of the two legs in WAD, for every A
     // (ssAMMMath.d's one closed form). Written as a literal rather than as
     // `2 * FT_LEG` so the expected share count is a number this test computed, not one
@@ -979,6 +984,29 @@ contract ssAMMHookTest is ForkFixture {
 
         vm.expectRevert(ssAMMHook.InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.claimBook, (issuer)));
+    }
+
+    /// @dev A payout leg past int128 cannot be paid through v4. Both exit doors refuse it by name before they
+    /// touch a share or a reserve, instead of holding a leg that no later claim could pay.
+    function test_payoutDoors_refuseALegPastInt128WithTheBookIntact() public {
+        ft.mint(lp, 2 * OVERSIZE_HALF_FT_LEG);
+        fundCNGN(lp, 2 * OVERSIZE_HALF_FT_LEG / 1e12);
+        uint256 minted = _deposit(lp, OVERSIZE_HALF_FT_LEG, OVERSIZE_HALF_FT_LEG / 1e12);
+        minted += _deposit(lp, OVERSIZE_HALF_FT_LEG, OVERSIZE_HALF_FT_LEG / 1e12);
+        (uint256 r0, uint256 r1) = hook.reserves();
+
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        _viaCore(hook, abi.encodeCall(hook.claimBook, (lp)));
+
+        _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, minted)));
+        vm.warp(hook.unlockAt(lp));
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        _viaCore(hook, abi.encodeCall(hook.removeLiquidity, (_removeParams(lp))));
+
+        (uint256 a0, uint256 a1) = hook.reserves();
+        assertEq(a0, r0, "reserve0 untouched");
+        assertEq(a1, r1, "reserve1 untouched");
+        assertEq(hook.pendingShares(lp), minted, "the shares stay pending with their owner");
     }
 
     /// @dev `claimBook` takes active and pending together, with no `tau` (D117): the core admits it

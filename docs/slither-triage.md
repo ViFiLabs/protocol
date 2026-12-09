@@ -35,7 +35,7 @@ Slither analysed 142 contracts with 101 detectors and gave 121 results. Each res
 | `reentrancy-no-eth` | 9 in `VifiUSDC`: `withdraw`, `redeem`, `fulfillEpoch` (2), `clearDust`, `fund`, `_settleDeposit` (2), `_headEpoch` | Accepted: every public entry that reaches them is `nonReentrant` (`ReentrancyGuardTransient`): `deposit`, `mint`, `redeem`, `withdraw`, `fulfillEpoch`, `fund`, `clearDust` and `setFees` |
 | `reentrancy-no-eth` | 1 in `MetaVifi.registerCurrency` | Tracked: it is `onlyFactory` and has no `nonReentrant`. The review of the direct doors decides (issue #56) |
 | `incorrect-equality` | 5: `BaseAYCAdapter.withdrawExact` (`usdcOut == 0`), `BaseAYCAdapter.valuationInUSDC` (`gross == 0`, `principal == 0`), `SusdsAdapter._grossValueUSD` (`bal == 0`), `ERC4626Adapter._grossValueUSD` (`shares == 0`), `MetaVifi._settlePause` (`startedAt == 0`) | Accepted: each tests for "nothing here" with zero. None depends on an exact balance that a donation could hit |
-| `uninitialized-local` | 5: `ssAMMHook.claimBook` (`params`), `ViFiFactory.createCurrency` (`c`), `ssAMMHook._moveLegs` (`d0`, `d1`), `VifiUSDC._accrueTimeFees` (`mgmtOwed`) | Accepted: Solidity starts a local at zero, and the code relies on that. The structs are filled field by field, and `d0`, `d1` and `mgmtOwed` stay zero when nothing moves |
+| `uninitialized-local` | 5: `ssAMMHook.claimBook` (`params`), `ViFiFactory.createCurrency` (`c`), `ssAMMHook._pullLegs` (`d0`, `d1`), `VifiUSDC._accrueTimeFees` (`mgmtOwed`) | Accepted: Solidity starts a local at zero, and the code relies on that. The structs are filled field by field, and `d0`, `d1` and `mgmtOwed` stay zero when nothing moves |
 | `divide-before-multiply` | 1: `ssAMMHook.settleRent` | Accepted: the payout floors to 6 decimals and the remainder stays with the holder, as the code comment says |
 | `unused-return` | 12 tuple reads that drop components: `canCall` (4), `vaultLiquidity` (3), `getSlot0` (2), `proofRequests`, `Math.mul512`, the `removeDepth` read in `MetaVifi._raise` | Accepted: each reads only the components it needs |
 | `unused-return` | 5 `poolManager.initialize` calls in `ViFiFactory` | Accepted: the call returns the tick, which nothing uses |
@@ -53,7 +53,7 @@ Slither analysed 142 contracts with 101 detectors and gave 121 results. Each res
 | `events-maths` | 2: `putFloat`, `reserveFloat` | Accepted: the only caller is the vault, and the same transaction emits the vault's `Deposit` (its `assets` is the `putFloat` amount) and `EpochFunded` (its `assets` is what `reserveFloat` reserved). An event on the core would repeat them |
 | `events-maths` | 1: `requestRemoveLiquidity` | Fixed (issue #238): `CooldownInitiated` in `IGuarantor`, emitted from `GuarantorLib.requestRemoveLiquidity` |
 | `reentrancy-events` | 3 in `VifiUSDC`: `_settleDeposit`, `_deliver`, `_fund` | Accepted: reached only through `nonReentrant` entries |
-| `reentrancy-events` | 2: `VARQHook._beforeSwap`, `ssAMMHook._moveLegs` | Tracked: issue #56 |
+| `reentrancy-events` | 2: `VARQHook._beforeSwap`, `ssAMMHook._pullLegs` | Tracked: issue #56 |
 | `reentrancy-benign` | 2 in `VifiUSDC`: `_fund`, `_prepareDeposit` | Accepted: reached only through `nonReentrant` entries |
 | `shadowing-local` | 1: `y` in `ssAMMMath.d` shadows the function `y` | Tracked: issue #309 (the compiler warning at `ssAMMMath.sol:28`) |
 | `shadowing-local` | 3: `oR`, `eU`, `cU` in `IViFiLens` | Fixed (issue #322): the returns are now `rate`, `amount` and `purse`. The selectors do not change |

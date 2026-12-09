@@ -52,7 +52,7 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 |---|---|---|
 | Swaps between USDC and that currency's vFiat (`expansion`, `contraction`) | stopped | stopped |
 | The ssAMM swap between that currency's vFiat and its rwaFiat | stopped | stopped |
-| Guarantor doors of that currency (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `sweepssAMM`) | stopped | stopped |
+| Guarantor doors of that currency (`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity`, `claimBook`, `claimEscrow`, `sweepssAMM`) | stopped | stopped |
 | Rent claims (`claimRent`), termination enforcement (`enforceTermination`) and holder claims after a termination (`claimFiat`) for that currency | stopped | stopped |
 | The same doors in every other currency (COP, TTD, ARS) | stopped | runs |
 | vifiUSDC deposits, `mint`, `requestRedeem`, `rollOpenEpoch`, `fulfillEpoch`, `fund`, `clearDust`, `setOperator`, redeem and withdraw, and the role setters `setFees` (Owner) and `setEpochTiming` (Curator) | **stopped** | runs |
