@@ -41,7 +41,7 @@ contract CallbackCaller is CoreCaller {
     address internal wrongToken;
     bool internal reenter;
 
-    constructor(address poolManager_, address core_) CoreCaller(poolManager_, core_) {}
+    constructor(address poolManager_, address metaVifi_) CoreCaller(poolManager_, metaVifi_) {}
 
     function setShortBy(uint256 amount) external {
         shortBy = amount;
@@ -56,12 +56,12 @@ contract CallbackCaller is CoreCaller {
     }
 
     function varqCallback(bytes32 id, address token, uint256 amountOwed, bytes calldata data) external override {
-        require(msg.sender == address(core), "CallbackCaller: not the core");
+        require(msg.sender == address(metaVifi), "CallbackCaller: not the core");
         if (reenter) {
-            core.expansion(id, -int256(amountOwed), address(this), data);
+            metaVifi.expansion(id, -int256(amountOwed), address(this), data);
             return;
         }
-        IERC20(wrongToken == address(0) ? token : wrongToken).transfer(address(core), amountOwed - shortBy);
+        IERC20(wrongToken == address(0) ? token : wrongToken).transfer(address(metaVifi), amountOwed - shortBy);
     }
 }
 
@@ -70,14 +70,14 @@ contract CallbackCaller is CoreCaller {
 contract KeeperCaller is CoreCaller {
     VifiKeeper internal keeper;
 
-    constructor(address poolManager_, address core_, VifiKeeper keeper_) CoreCaller(poolManager_, core_) {
+    constructor(address poolManager_, address metaVifi_, VifiKeeper keeper_) CoreCaller(poolManager_, metaVifi_) {
         keeper = keeper_;
     }
 
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
-        require(msg.sender == address(core), "KeeperCaller: not the core");
+        require(msg.sender == address(metaVifi), "KeeperCaller: not the core");
         keeper.realizeForLoss();
-        IERC20(token).transfer(address(core), amountOwed);
+        IERC20(token).transfer(address(metaVifi), amountOwed);
     }
 }
 
@@ -87,12 +87,12 @@ contract KeeperCaller is CoreCaller {
 contract DepositPayer is CoreCaller {
     IERC4626 internal strat;
 
-    constructor(address poolManager_, address core_, IERC4626 strat_) CoreCaller(poolManager_, core_) {
+    constructor(address poolManager_, address metaVifi_, IERC4626 strat_) CoreCaller(poolManager_, metaVifi_) {
         strat = strat_;
     }
 
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
-        require(msg.sender == address(core), "DepositPayer: not the core");
+        require(msg.sender == address(metaVifi), "DepositPayer: not the core");
         IERC20(token).approve(address(strat), amountOwed);
         strat.deposit(amountOwed, address(this));
     }
@@ -107,9 +107,9 @@ contract VARQLibHarness is IUnlockCallback {
     IPoolManager internal immutable i_poolManager;
     DataTypes.Currency internal c;
 
-    constructor(IPoolManager _poolManager, MetaVifi core, bytes32 id, PoolKey memory vpammKey) {
+    constructor(IPoolManager _poolManager, MetaVifi metaVifi, bytes32 id, PoolKey memory vpammKey) {
         i_poolManager = _poolManager;
-        c = core.currency(id);
+        c = metaVifi.currency(id);
         c.vpammKey = vpammKey;
     }
 
@@ -150,7 +150,7 @@ contract VARQTest is ForkFixture {
     /// what the NAV cap allows, so the floor binds first.
     uint256 internal constant FLOOR_NEAR_GENESIS = 0.999e18;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
     ERC4626Adapter internal adapter;
@@ -164,23 +164,23 @@ contract VARQTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        adapter = new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        metaVifi.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
         hook = _deployHookFor(SSAMM_A);
@@ -205,9 +205,9 @@ contract VARQTest is ForkFixture {
             })
         );
 
-        caller = new CallbackCaller(Addresses.POOL_MANAGER, address(core));
-        shortCaller = new CallbackCaller(Addresses.POOL_MANAGER, address(core));
-        reentrantCaller = new CallbackCaller(Addresses.POOL_MANAGER, address(core));
+        caller = new CallbackCaller(Addresses.POOL_MANAGER, address(metaVifi));
+        shortCaller = new CallbackCaller(Addresses.POOL_MANAGER, address(metaVifi));
+        reentrantCaller = new CallbackCaller(Addresses.POOL_MANAGER, address(metaVifi));
         reentrantCaller.setReenter(true);
         fundUSDC(address(caller), 1_000_000e6);
         fundUSDC(address(shortCaller), 1_000e6);
@@ -231,7 +231,7 @@ contract VARQTest is ForkFixture {
         uint256 before = _usdc(address(caller));
         uint256 ftOut = caller.expand(id, -int256(1_000e6), alice);
         assertGt(ftOut, 0, "not vacuous");
-        assertEq(IERC20(address(core.currency(id).ft)).balanceOf(alice), ftOut, "the recipient got the FT");
+        assertEq(IERC20(address(metaVifi.currency(id).ft)).balanceOf(alice), ftOut, "the recipient got the FT");
         assertEq(before - _usdc(address(caller)), 1_000e6, "the callback paid exactly the input");
     }
 
@@ -239,14 +239,14 @@ contract VARQTest is ForkFixture {
     /// with its own error rather than v4's `ManagerLocked` from the vpAMM leg.
     function test_expansion_outsideALockReverts() public {
         vm.expectRevert(MetaVifi.NotInLock.selector);
-        core.expansion(id, -int256(1_000e6), alice, "");
+        metaVifi.expansion(id, -int256(1_000e6), alice, "");
     }
 
     function test_contraction_outsideALockReverts() public {
         uint256 ftIn = _expandFor(1_000e6);
         vm.prank(address(caller));
         vm.expectRevert(MetaVifi.NotInLock.selector);
-        core.contraction(id, -int256(ftIn), alice, "");
+        metaVifi.contraction(id, -int256(ftIn), alice, "");
     }
 
     /// @dev `type(int256).min` has no negation, and reverts by name
@@ -286,8 +286,8 @@ contract VARQTest is ForkFixture {
 
     function test_rtNeverLeavesTheCoreOrThePool() public {
         caller.expand(id, -int256(1_000e6), alice);
-        DataTypes.Currency memory c = core.currency(id);
-        assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER) + c.rt.balanceOf(address(core)));
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER) + c.rt.balanceOf(address(metaVifi)));
         assertEq(c.rt.balanceOf(address(caller)), 0, "the caller never holds R");
         assertEq(c.rt.balanceOf(alice), 0, "nor does the recipient");
     }
@@ -298,7 +298,7 @@ contract VARQTest is ForkFixture {
 
     function test_contraction_shortPaymentReverts() public {
         uint256 ftIn = _expandFor(1_000e6);
-        IERC20 ft = IERC20(address(core.currency(id).ft));
+        IERC20 ft = IERC20(address(metaVifi.currency(id).ft));
         vm.prank(address(caller));
         ft.transfer(address(shortCaller), ftIn);
         shortCaller.setShortBy(1);
@@ -312,7 +312,7 @@ contract VARQTest is ForkFixture {
     /// the pre-trade `P_R`).
     function test_contraction_leftoverFtSweepsToZF() public {
         uint256 ftIn = _expandFor(1_000e6);
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 zFBefore = c.zF;
         uint256 ftSupplyBefore = c.ft.totalSupply();
         uint256 rtSupplyBefore = c.rt.totalSupply();
@@ -325,11 +325,11 @@ contract VARQTest is ForkFixture {
         uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R
         uint256 fIn = c.ft.balanceOf(Addresses.POOL_MANAGER) - poolFtBefore; // into Y_F
         uint256 available = ftIn - fIn;
-        uint256 zFAfter = core.currency(id).zF;
+        uint256 zFAfter = metaVifi.currency(id).zF;
         assertGt(optR, 0, "not vacuous: the exit exercised");
         assertEq(ftSupplyBefore - c.ft.totalSupply(), required, "the burn is the exercise leg exactly");
         assertEq(zFAfter - zFBefore, available - required, "the sweep is available - required, to the unit");
-        assertEq(c.ft.balanceOf(address(core)), zFAfter, "the core's FT is exactly Z_F");
+        assertEq(c.ft.balanceOf(address(metaVifi)), zFAfter, "the core's FT is exactly Z_F");
         assertEq(IERC20(address(c.ft)).balanceOf(alice), 0, "no FT refund to the recipient");
         assertEq(IERC20(address(c.ft)).balanceOf(address(caller)), 0, "the caller paid all of it");
         assertGt(usdcOut, 0);
@@ -350,12 +350,12 @@ contract VARQTest is ForkFixture {
         bytes32[] memory ids = new bytes32[](1);
         ids[0] = id;
         d = VenueDraw({
-            idle: _usdc(address(core)),
-            venue: aycValueOf(core),
-            marked: core.aycMarked(address(adapter)),
-            aU: core.aU(),
-            mU: BackingBound.mU(core, ids),
-            aum: BackingBound.valueAum(core)
+            idle: _usdc(address(metaVifi)),
+            venue: aycValueOf(metaVifi),
+            marked: metaVifi.aycMarked(address(adapter)),
+            aU: metaVifi.aU(),
+            mU: BackingBound.mU(metaVifi, ids),
+            aum: BackingBound.valueAum(metaVifi)
         });
     }
 
@@ -366,9 +366,9 @@ contract VARQTest is ForkFixture {
     /// @dev Deploys all idle USDC but the buffer floor and `extra`, so an exit paying more than the returned idle
     /// balance must draw the rest from the venue.
     function _deployAllBut(uint256 extra) internal returns (uint256 keep) {
-        keep = idleFloorOf(core) + extra;
-        core.deployIdle(core.adapters(0), _usdc(address(core)) - keep);
-        assertEq(_usdc(address(core)), keep, "idle is exactly what was kept");
+        keep = idleFloorOf(metaVifi) + extra;
+        metaVifi.deployIdle(metaVifi.adapters(0), _usdc(address(metaVifi)) - keep);
+        assertEq(_usdc(address(metaVifi)), keep, "idle is exactly what was kept");
     }
 
     /// @dev D110 as amended: an exit pays idle first and withdraws exactly the shortfall from the
@@ -427,7 +427,7 @@ contract VARQTest is ForkFixture {
     function test_otcReverse_drawsTheShortfallFromTheVenue() public {
         _useFeeCurrency();
         uint256 ftIn = _expandFor(OTC_DRAW_EXPANSION);
-        core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn
+        metaVifi.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn
         _armReverse();
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
@@ -476,8 +476,8 @@ contract VARQTest is ForkFixture {
         rateSource = _gateFor("NGNO");
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
         hook = _deployHookFor(SSAMM_A);
         id = _admit(
@@ -504,27 +504,27 @@ contract VARQTest is ForkFixture {
 
     /// @dev The street price, `P_R + rho`
     function _street() internal view returns (uint256) {
-        return _pR(core, id) + _rho(core, id);
+        return _pR(metaVifi, id) + _rho(metaVifi, id);
     }
 
     /// @dev Opens the forward door
     function _openForward() internal {
-        OtcRawPost.post(address(core), id, _street() / 2, 0);
+        OtcRawPost.post(address(metaVifi), id, _street() / 2, 0);
     }
 
     /// @dev The price a forward fill clears at on the block's first touch: the lower of the street and mint prices
     function _forwardClearing() internal view returns (uint256) {
-        uint256 rate = core.currency(id).rateSource.rate(id);
-        uint256 mintPrice = rate + Math.mulDiv(Math.mulDiv(_pR(core, id), 1e18, rate), _rho(core, id), 1e18);
+        uint256 rate = metaVifi.currency(id).rateSource.rate(id);
+        uint256 mintPrice = rate + Math.mulDiv(Math.mulDiv(_pR(metaVifi, id), 1e18, rate), _rho(metaVifi, id), 1e18);
         return mintPrice < _street() ? mintPrice : _street();
     }
 
     /// @dev The forward OTC cap for the current book, mirrored off `OtcLib.tryForward`.
     function _forwardCap() internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 p = _forwardClearing();
         uint256 gZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
-        uint256 floorLevel = Math.mulDiv(core.otc(id).floorZF, gZF, 1e18);
+        uint256 floorLevel = Math.mulDiv(metaVifi.otc(id).floorZF, gZF, 1e18);
         uint256 backed = c.zF > floorLevel ? c.zF - floorLevel : 0;
         uint256 slack = p / 1e6;
         backed = backed > slack ? backed - slack : 0;
@@ -536,11 +536,11 @@ contract VARQTest is ForkFixture {
     function test_otcPartialFill_sendsTheRemainderThroughExpansion() public {
         _useFeeCurrency();
         _openForward();
-        core.setOtcFloors(id, FLOOR_NEAR_GENESIS, 0);
+        metaVifi.setOtcFloors(id, FLOOR_NEAR_GENESIS, 0);
         uint256 cap = _forwardCap();
         assertGt(cap, 0, "not vacuous: OTC can fill some");
         uint256 usdcIn = cap + 1_000e6;
-        IERC20 ft = IERC20(address(core.currency(id).ft));
+        IERC20 ft = IERC20(address(metaVifi.currency(id).ft));
 
         // The composite, measured as two calls: the cap alone (the book lands at its floor), then
         // the remainder, which OTC can no longer fill and so runs through expansion.
@@ -550,7 +550,7 @@ contract VARQTest is ForkFixture {
         uint256 supplyMid = ft.totalSupply();
         assertEq(supplyMid, supplyBefore, "the cap alone was all OTC: nothing minted");
         // the desk is shut for the remainder: a dust fill after the book is at its floor would not be the remainder
-        core.setOtcPrices(id, 0, 0);
+        metaVifi.setOtcPrices(id, 0, 0);
         uint256 restFt = caller.expand(id, -int256(usdcIn - cap), alice);
         assertGt(ft.totalSupply(), supplyMid, "the remainder minted: it ran through expansion");
         vm.revertToState(snap);
@@ -567,7 +567,7 @@ contract VARQTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _moveFt(address to, uint256 amount) internal {
-        IERC20 ft = IERC20(address(core.currency(id).ft));
+        IERC20 ft = IERC20(address(metaVifi.currency(id).ft));
         vm.prank(address(caller));
         ft.transfer(to, amount);
     }
@@ -584,7 +584,7 @@ contract VARQTest is ForkFixture {
         _moveFt(address(shortCaller), ftIn);
         deal(Addresses.USDC, address(shortCaller), ftIn);
         shortCaller.setWrongToken(Addresses.USDC);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, address(core.currency(id).ft), 0, ftIn));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, address(metaVifi.currency(id).ft), 0, ftIn));
         shortCaller.contract_(id, -int256(ftIn), alice);
     }
 
@@ -598,7 +598,7 @@ contract VARQTest is ForkFixture {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 30 days);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
-        OtcRawPost.post(address(core), id, 0, _street() / 2);
+        OtcRawPost.post(address(metaVifi), id, 0, _street() / 2);
     }
 
     function _otcFill(Vm.Log[] memory logs) internal pure returns (uint256 filled, uint256 moved) {
@@ -618,28 +618,28 @@ contract VARQTest is ForkFixture {
     function test_otcReversePartialFill_sendsTheRemainderThroughContraction() public {
         _useFeeCurrency();
         uint256 ftIn = _expandFor(1_000e6);
-        assertEq(core.currency(id).hU, 0, "the Hub starts empty on this fixture");
-        core.pushToHub(id, 10e6);
+        assertEq(metaVifi.currency(id).hU, 0, "the Hub starts empty on this fixture");
+        metaVifi.pushToHub(id, 10e6);
         _armReverse();
         uint256 snap = vm.snapshotState();
 
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 zFBefore = c.zF;
         vm.recordLogs();
         uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
         (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
         assertGt(filled, 0, "not vacuous: OTC filled some");
         assertLt(filled, ftIn, "and only some: the Hub capped it");
-        uint256 zFAfter = core.currency(id).zF;
+        uint256 zFAfter = metaVifi.currency(id).zF;
         assertEq(_usdc(alice), usdcOut, "one USDC payout to the recipient");
         assertGe(zFAfter - zFBefore, filled, "Z_F took the OTC fiat");
-        uint256 unboughtWorth = Math.mulDiv(1e12, _rho(core, id) + _pR(core, id), 1e18);
+        uint256 unboughtWorth = Math.mulDiv(1e12, _rho(metaVifi, id) + _pR(metaVifi, id), 1e18);
         assertLe(zFAfter - zFBefore, filled + 1e8 + unboughtWorth, "plus only the exit's rounding sweep");
-        assertEq(c.ft.balanceOf(address(core)), zFAfter, "the core holds exactly the book it claims");
+        assertEq(c.ft.balanceOf(address(metaVifi)), zFAfter, "the core holds exactly the book it claims");
         assertEq(c.ft.balanceOf(alice), 0, "no FT refund");
 
         vm.revertToState(snap);
-        core.setOtcPrices(id, 0, 0);
+        metaVifi.setOtcPrices(id, 0, 0);
         uint256 exitOnly = caller.contract_(id, -int256(ftIn - filled), alice);
         assertEq(usdcOut, otcUsdc + exitOnly, "the payout is the OTC leg plus the exit of the rest");
     }
@@ -650,11 +650,11 @@ contract VARQTest is ForkFixture {
     function test_otcReverse_dustRemainderSweepsToZF() public {
         _useFeeCurrency();
         uint256 ftBought = _expandFor(1_000e6);
-        core.pushToHub(id, 10e6);
+        metaVifi.pushToHub(id, 10e6);
         _armReverse();
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 p = _street();
-        uint256 cap = Math.mulDiv(p, core.currency(id).hU, 1e6); // OtcLib.tryReverse's cap
+        uint256 cap = Math.mulDiv(p, metaVifi.currency(id).hU, 1e6); // OtcLib.tryReverse's cap
         uint256 dust = 3;
         uint256 ftIn = cap + dust;
         assertLt(ftIn, ftBought, "not vacuous: the caller holds the request");
@@ -670,15 +670,15 @@ contract VARQTest is ForkFixture {
         assertEq(filled, cap, "the Hub capped the OTC leg");
         assertEq(usdcOut, otcUsdc, "the payout is the OTC leg alone");
         assertEq(_usdc(alice), usdcOut, "paid to the recipient");
-        assertEq(core.currency(id).zF, zFBefore + cap + dust, "Z_F took the OTC fiat and the dust");
-        assertEq(c.ft.balanceOf(address(core)), core.currency(id).zF, "the core holds exactly the book");
+        assertEq(metaVifi.currency(id).zF, zFBefore + cap + dust, "Z_F took the OTC fiat and the dust");
+        assertEq(c.ft.balanceOf(address(metaVifi)), metaVifi.currency(id).zF, "the core holds exactly the book");
         assertEq(c.ft.totalSupply(), ftSupplyBefore, "nothing exercised: FT supply unmoved");
         assertEq(c.rt.totalSupply(), rtSupplyBefore, "nor RT supply");
         assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
     }
 
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
-        (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
+        (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(metaVifi.currency(id).vpammKey.toId());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -697,11 +697,11 @@ contract VARQTest is ForkFixture {
         vm.revertToState(snap);
         assertEq(filled, 1_000e6, "not vacuous: inside a lock OTC fills it whole");
 
-        uint256 zFBefore = core.currency(id).zF;
+        uint256 zFBefore = metaVifi.currency(id).zF;
         vm.prank(address(caller));
         vm.expectRevert(MetaVifi.NotInLock.selector);
-        core.expansion(id, -int256(1_000e6), alice, "");
-        assertEq(core.currency(id).zF, zFBefore, "no fill booked");
+        metaVifi.expansion(id, -int256(1_000e6), alice, "");
+        assertEq(metaVifi.currency(id).zF, zFBefore, "no fill booked");
     }
 
     /// @notice A dust exit (`optR == 0`) touches no pool and pays nothing, and it too runs only
@@ -711,15 +711,15 @@ contract VARQTest is ForkFixture {
         uint256 dust = 3;
         vm.prank(address(caller));
         vm.expectRevert(MetaVifi.NotInLock.selector);
-        core.contraction(id, -int256(dust), alice, "");
+        metaVifi.contraction(id, -int256(dust), alice, "");
 
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 zFBefore = c.zF;
         uint256 ftSupplyBefore = c.ft.totalSupply();
         uint160 vpammBefore = _vpammPrice();
         uint256 usdcOut = caller.contract_(id, -int256(dust), alice);
         assertEq(usdcOut, 0, "a dust exit pays nothing");
-        assertEq(core.currency(id).zF, zFBefore + dust, "the dust sweeps to Z_F");
+        assertEq(metaVifi.currency(id).zF, zFBefore + dust, "the dust sweeps to Z_F");
         assertEq(c.ft.totalSupply(), ftSupplyBefore, "nothing exercised");
         assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
     }
@@ -731,7 +731,7 @@ contract VARQTest is ForkFixture {
     function test_contraction_callbackCannotReachTheKeeper() public {
         _useFeeCurrency();
         uint256 ftBought = _expandFor(1_000e6);
-        core.pushToHub(id, 10e6);
+        metaVifi.pushToHub(id, 10e6);
         _armReverse();
         uint256 cap = Math.mulDiv(_street(), 10e6, 1e6);
         uint256 ftIn = cap / 2;
@@ -744,14 +744,14 @@ contract VARQTest is ForkFixture {
         vm.revertToState(snap);
         assertEq(filled, ftIn, "not vacuous: OTC fills it whole");
 
-        KeeperCaller k = new KeeperCaller(Addresses.POOL_MANAGER, address(core), keeper);
+        KeeperCaller k = new KeeperCaller(Addresses.POOL_MANAGER, address(metaVifi), keeper);
         _moveFt(address(k), ftIn);
         vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
         k.contract_(id, -int256(ftIn), alice);
     }
 
     function test_expansion_callbackCannotReachTheKeeper() public {
-        KeeperCaller k = new KeeperCaller(Addresses.POOL_MANAGER, address(core), keeper);
+        KeeperCaller k = new KeeperCaller(Addresses.POOL_MANAGER, address(metaVifi), keeper);
         fundUSDC(address(k), 1_000e6);
         vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
         k.expand(id, -int256(1_000e6), alice);
@@ -764,13 +764,13 @@ contract VARQTest is ForkFixture {
     /// @dev The vpAMM's `(X_R, Y_F)`, read off the core's full-range position independently of
     /// `MetaVifi`.
     function _reserves() internal view returns (uint256 xR, uint256 yF) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
         int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(core), lower, upper, bytes32(0));
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(metaVifi), lower, upper, bytes32(0));
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
@@ -780,7 +780,7 @@ contract VARQTest is ForkFixture {
     /// @dev The harness swaps a hookless copy of the vpAMM, opened at the same price with the same
     /// liquidity as the core's position, so its reserves are the ones `_reserves` reads.
     function _harness() internal returns (VARQLibHarness h) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(c.vpammKey.toId());
         uint128 liquidity = pm.getLiquidity(c.vpammKey.toId());
@@ -792,7 +792,7 @@ contract VARQTest is ForkFixture {
         deal(address(c.ft), address(lp_), 100_000_000e18);
         lp_.addLiquidity(bare, liquidity);
 
-        h = new VARQLibHarness(pm, core, id, bare);
+        h = new VARQLibHarness(pm, metaVifi, id, bare);
         deal(address(c.rt), address(h), 1_000e18);
         deal(address(c.ft), address(h), 1_000_000e18);
     }
@@ -801,7 +801,7 @@ contract VARQTest is ForkFixture {
     /// Q96 rounding; and the leg's balances net out on the payer.
     function test_varqLib_swapRForFPaysTheConstantProductOutput() public {
         VARQLibHarness h = _harness();
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         (uint256 xR, uint256 yF) = _reserves();
         uint256 rIn = 10e18;
         uint256 rBefore = c.rt.balanceOf(address(h));
@@ -816,7 +816,7 @@ contract VARQTest is ForkFixture {
 
     function test_varqLib_swapFForRExactOutDeliversExactlyROut() public {
         VARQLibHarness h = _harness();
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         (uint256 xR, uint256 yF) = _reserves();
         uint256 rOut = 10e18;
         uint256 rBefore = c.rt.balanceOf(address(h));
@@ -848,7 +848,7 @@ contract VARQTest is ForkFixture {
 /// `putFloat` shares the swap's transient reentrancy guard, so a callback that deposits into
 /// vifiUSDC reverts instead of buying FT with dollars booked to `aU`.
 contract VARQFloatReentryTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     IERC4626 internal strategy;
     bytes32 internal id;
@@ -856,12 +856,13 @@ contract VARQFloatReentryTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         address rs = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        strategy = IERC4626(address(new VifiUSDC(address(core), Addresses.USDC, core.governance(), 7 days, 14 days)));
-        core.setVault(address(strategy));
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        metaVifi = _deployGovernedCore(RR_MAX);
+        strategy =
+            IERC4626(address(new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 7 days, 14 days)));
+        metaVifi.setVault(address(strategy));
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
         fundUSDC(lp, 200_000e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(strategy), 200_000e6);
@@ -891,7 +892,7 @@ contract VARQFloatReentryTest is ForkFixture {
     }
 
     function test_expansion_callbackCannotPayThroughTheFloat() public {
-        DepositPayer payer = new DepositPayer(Addresses.POOL_MANAGER, address(core), strategy);
+        DepositPayer payer = new DepositPayer(Addresses.POOL_MANAGER, address(metaVifi), strategy);
         fundUSDC(address(payer), 1_000e6);
         vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
         payer.expand(id, -int256(1_000e6), address(payer));
@@ -901,8 +902,8 @@ contract VARQFloatReentryTest is ForkFixture {
     function test_floatDeposit_stillWorksOutsideASwap() public {
         fundUSDC(address(this), 1_000e6);
         IERC20(Addresses.USDC).approve(address(strategy), 1_000e6);
-        uint256 aUBefore = core.aU();
+        uint256 aUBefore = metaVifi.aU();
         strategy.deposit(1_000e6, address(this));
-        assertEq(core.aU(), aUBefore + 1_000e6, "the float booked it");
+        assertEq(metaVifi.aU(), aUBefore + 1_000e6, "the float booked it");
     }
 }

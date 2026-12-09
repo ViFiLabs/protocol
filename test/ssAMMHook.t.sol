@@ -189,7 +189,7 @@ contract UnlockCallbackAttacker is IUnlockCallback {
 }
 
 /// @dev The adversary on the binding boundary: a core that reports whoever deployed it as its
-/// factory, which is exactly what an attacker naming their own `core_` would hand the hook.
+/// factory, which is exactly what an attacker naming their own `metaVifi_` would hand the hook.
 contract FakeCore {
     address public immutable factory;
 
@@ -726,10 +726,10 @@ contract ssAMMHookTest is ForkFixture {
         vm.prank(stranger);
         vm.expectRevert(ssAMMHook.NotInitializer.selector);
         fresh.bindCurrency(address(fake), bytes32(0));
-        assertEq(fresh.core(), address(0), "the stranger bound nothing");
+        assertEq(fresh.metaVifi(), address(0), "the stranger bound nothing");
 
         fresh.bindCurrency(address(rentStub), bytes32(0));
-        assertEq(fresh.core(), address(rentStub), "the initializer binds");
+        assertEq(fresh.metaVifi(), address(rentStub), "the initializer binds");
 
         vm.expectRevert(ssAMMHook.AlreadyBound.selector);
         fresh.bindCurrency(address(rentStub), bytes32(0));
@@ -742,12 +742,12 @@ contract ssAMMHookTest is ForkFixture {
         (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
         IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, _parityPriceX96(ftFirst));
 
-        vm.expectRevert(Errors.ssAMM__ZeroCore.selector);
+        vm.expectRevert(Errors.ssAMM__ZeroMetaVifi.selector);
         fresh.bindCurrency(address(0), bytes32(0));
-        assertEq(fresh.core(), address(0), "nothing was bound");
+        assertEq(fresh.metaVifi(), address(0), "nothing was bound");
 
         fresh.bindCurrency(address(rentStub), bytes32(0));
-        assertEq(fresh.core(), address(rentStub), "the initializer still binds");
+        assertEq(fresh.metaVifi(), address(rentStub), "the initializer still binds");
     }
 
     /// @dev A mined hook whose pool nobody has opened has no initializer, so nobody can bind it.
@@ -757,14 +757,14 @@ contract ssAMMHookTest is ForkFixture {
         unopened.bindCurrency(address(rentStub), bytes32(0));
     }
 
-    /// @dev A hook no core has bound has a zero `core`, and no caller is the zero address, so it
+    /// @dev A hook no core has bound has a zero `metaVifi`, and no caller is the zero address, so it
     /// refuses every share change before it could skip a rent checkpoint it has nobody to ask for.
     function test_addLiquidity_revertsOnAnUnboundHook() public {
         ssAMMHook unbound = _deployHookFor(SSAMM_A);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         vm.prank(lp);
-        vm.expectRevert(ssAMMHook.NotCore.selector);
+        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
         unbound.addLiquidity(_addParams(a0, a1, lp));
     }
 
@@ -812,7 +812,7 @@ contract ssAMMHookTest is ForkFixture {
 
         // At this index the 1,000 locked shares would read 1e6 USDC (6 dp): 1,000 * 1e33 / 1e18 / 1e12.
         uint256 index = 1e33;
-        vm.mockCall(hook.core(), abi.encodeCall(IRent.rentIndex, (bytes32(0))), abi.encode(index));
+        vm.mockCall(hook.metaVifi(), abi.encodeCall(IRent.rentIndex, (bytes32(0))), abi.encode(index));
 
         assertEq(hook.claimableRent(address(0)), 0, "the locked row has no claimable rent");
         assertEq(

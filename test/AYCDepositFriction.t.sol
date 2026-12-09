@@ -284,24 +284,24 @@ contract AYCDepositFrictionTest is Test {
 /// Allocator deploys elsewhere.
 contract AYCDepositFrictionCoreTest is Test {
     MockUSDC internal usdc;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     address internal donor = makeAddr("donor");
 
     function setUp() public {
         usdc = new MockUSDC();
-        core = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        metaVifi = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
     }
 
     function _list(address venue, uint256 cap) internal returns (ERC4626Adapter adapter) {
-        adapter = new ERC4626Adapter(address(core), address(usdc), venue);
-        core.listAdapter(
+        adapter = new ERC4626Adapter(address(metaVifi), address(usdc), venue);
+        metaVifi.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
     }
 
     function test_deployIdle_refusesADonatedVenueAndLeavesTheLedgerAlone() public {
-        usdc.mint(address(core), 1_000e6);
+        usdc.mint(address(metaVifi), 1_000e6);
         MockERC4626 venue = new MockERC4626(IERC20(address(usdc)), "m", "m");
         ERC4626Adapter adapter = _list(address(venue), 1_000e6);
         usdc.mint(donor, 500e6);
@@ -313,17 +313,17 @@ contract AYCDepositFrictionCoreTest is Test {
                 bytes4(keccak256("AYCAdapter__DepositFrictionExceeded(uint256,uint256)")), 100e6, 100e6
             )
         );
-        core.deployIdle(address(adapter), 100e6);
+        metaVifi.deployIdle(address(adapter), 100e6);
 
-        assertEq(usdc.balanceOf(address(core)), 1_000e6, "the float is intact");
-        assertEq(core.aycMarked(address(adapter)), 0);
+        assertEq(usdc.balanceOf(address(metaVifi)), 1_000e6, "the float is intact");
+        assertEq(metaVifi.aycMarked(address(adapter)), 0);
         assertEq(adapter.principal(), 0);
-        core.delistAdapter(address(adapter)); // no stranded principal keeps the venue listed
+        metaVifi.delistAdapter(address(adapter)); // no stranded principal keeps the venue listed
     }
 
     /// @dev A donation to one venue blocks deployments into it only: the next venue takes the deployment at par.
     function test_deployIdle_aRefusedVenueDoesNotBlockTheNextOne() public {
-        usdc.mint(address(core), 1_000e6);
+        usdc.mint(address(metaVifi), 1_000e6);
         MockERC4626 donated = new MockERC4626(IERC20(address(usdc)), "donated", "donated");
         MockERC4626 clean = new MockERC4626(IERC20(address(usdc)), "clean", "clean");
         ERC4626Adapter first = _list(address(donated), 1_000e6);
@@ -333,17 +333,17 @@ contract AYCDepositFrictionCoreTest is Test {
         usdc.transfer(address(donated), 500e6);
 
         vm.expectPartialRevert(bytes4(keccak256("AYCAdapter__DepositFrictionExceeded(uint256,uint256)")));
-        core.deployIdle(address(first), 100e6);
+        metaVifi.deployIdle(address(first), 100e6);
 
-        assertEq(core.deployIdle(address(second), 100e6), 0);
+        assertEq(metaVifi.deployIdle(address(second), 100e6), 0);
         assertEq(second.principal(), 100e6);
-        assertEq(core.aycMarked(address(second)), 100e6);
+        assertEq(metaVifi.aycMarked(address(second)), 100e6);
     }
 
     function test_deployIdle_booksTheToleratedFrictionAndRefusesTheRest() public {
-        usdc.mint(address(core), 1_000e6);
-        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(
+        usdc.mint(address(metaVifi), 1_000e6);
+        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
                 1_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
@@ -351,24 +351,24 @@ contract AYCDepositFrictionCoreTest is Test {
         );
 
         venue.setDepositLoss(2);
-        assertEq(core.deployIdle(address(venue), 100e6), 2, "friction at the tolerance is booked");
-        assertEq(core.aycMarked(address(venue)), 100e6 - 2);
+        assertEq(metaVifi.deployIdle(address(venue), 100e6), 2, "friction at the tolerance is booked");
+        assertEq(metaVifi.aycMarked(address(venue)), 100e6 - 2);
 
         venue.setDepositLoss(3);
         vm.expectRevert(
             abi.encodeWithSelector(bytes4(keccak256("AYCAdapter__DepositFrictionExceeded(uint256,uint256)")), 100e6, 3)
         );
-        core.deployIdle(address(venue), 100e6);
+        metaVifi.deployIdle(address(venue), 100e6);
         assertEq(venue.principal(), 100e6);
-        assertEq(core.aycMarked(address(venue)), 100e6 - 2);
+        assertEq(metaVifi.aycMarked(address(venue)), 100e6 - 2);
     }
 
     /// @dev The venue holds 100 USDC donated before the core's first deployment, so its principal is zero, and it
     /// credits nothing for the 100 USDC deployed. The donated balance does not hide the shortfall.
     function test_deployIdle_refusesAZeroCreditIntoADonatedEmptyPosition() public {
-        usdc.mint(address(core), 1_000e6);
-        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(
+        usdc.mint(address(metaVifi), 1_000e6);
+        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
                 1_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
@@ -382,31 +382,33 @@ contract AYCDepositFrictionCoreTest is Test {
                 bytes4(keccak256("AYCAdapter__DepositFrictionExceeded(uint256,uint256)")), 100e6, 100e6
             )
         );
-        core.deployIdle(address(venue), 100e6);
+        metaVifi.deployIdle(address(venue), 100e6);
 
-        assertEq(usdc.balanceOf(address(core)), 1_000e6, "the float is whole");
+        assertEq(usdc.balanceOf(address(metaVifi)), 1_000e6, "the float is whole");
         assertEq(venue.principal(), 0, "no principal is booked");
-        assertEq(core.aycMarked(address(venue)), 0);
+        assertEq(metaVifi.aycMarked(address(venue)), 0);
     }
 
     /// @dev A deposit that also lifts the venue's value by 500 USDC (60 USDC lost, 500 USDC donated in the same
     /// call) is credited at most the 100 USDC sent. The core books no friction, and its idle USDC plus the venue's
     /// value is conserved up to the tolerance.
     function test_deployIdle_creditsNoMoreThanTheAmountWhenADonationExceedsTheLoss() public {
-        usdc.mint(address(core), 1_000e6);
-        DonatingVenue venue = new DonatingVenue(address(core), address(usdc));
-        core.listAdapter(
+        usdc.mint(address(metaVifi), 1_000e6);
+        DonatingVenue venue = new DonatingVenue(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
                 1_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
         venue.set(60e6, 500e6);
-        uint256 wealthBefore = usdc.balanceOf(address(core)) + usdc.balanceOf(address(venue));
+        uint256 wealthBefore = usdc.balanceOf(address(metaVifi)) + usdc.balanceOf(address(venue));
 
-        assertEq(core.deployIdle(address(venue), 100e6), 0, "the credit is capped at the amount sent");
+        assertEq(metaVifi.deployIdle(address(venue), 100e6), 0, "the credit is capped at the amount sent");
 
-        assertEq(core.aycMarked(address(venue)), 100e6);
-        assertGe(usdc.balanceOf(address(core)) + usdc.balanceOf(address(venue)) + 2, wealthBefore, "wealth conserved");
+        assertEq(metaVifi.aycMarked(address(venue)), 100e6);
+        assertGe(
+            usdc.balanceOf(address(metaVifi)) + usdc.balanceOf(address(venue)) + 2, wealthBefore, "wealth conserved"
+        );
     }
 }

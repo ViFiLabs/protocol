@@ -24,7 +24,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 contract ProposeCurrencyAdmission is ScriptUtils {
     struct Context {
         VifiKeeper keeper;
-        MetaVifi core;
+        MetaVifi metaVifi;
         VifiGovernance governance;
         OracleGate gate;
         address curator;
@@ -71,13 +71,13 @@ contract ProposeCurrencyAdmission is ScriptUtils {
     function _context(address keeper, string memory path) internal view returns (Context memory c) {
         _requireCode(keeper, "keeper");
         c.keeper = VifiKeeper(keeper);
-        c.core = c.keeper.metaVifi();
-        c.governance = VifiGovernance(c.core.governance());
+        c.metaVifi = c.keeper.metaVifi();
+        c.governance = VifiGovernance(c.metaVifi.governance());
         c.curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
         c.toml = _currencyConfig(path);
         c.oracle = Deploy.resolveZkOracle(c.toml);
         (, c.request) = Deploy.resolveProofRequest(c.toml);
-        c.params = Deploy.resolveAdmissionCurrency(c.toml, block.chainid, c.core, address(0), address(0));
+        c.params = Deploy.resolveAdmissionCurrency(c.toml, block.chainid, c.metaVifi, address(0), address(0));
         c.gate = OracleGate(c.params.rateSource);
         _requireCode(c.gate.zk(), "oracle zk");
         _requireCode(c.params.rwaFiat, "rwa");
@@ -93,12 +93,12 @@ contract ProposeCurrencyAdmission is ScriptUtils {
             Deploy.resolveCommitmentLock(c.toml),
             ssammSalt,
             varqSalt,
-            c.core
+            c.metaVifi
         );
         require(c.gate.rate(c.oracle.currencyId) == 0, "currency already registered on the gate");
         // The gate `registerCurrency` applies is `deployableFloat()`, which is never above `maxDraw()`.
         require(
-            c.core.deployableFloat() >= c.params.provision - GenesisMath.issuerUsdc(c.params.provision),
+            c.metaVifi.deployableFloat() >= c.params.provision - GenesisMath.issuerUsdc(c.params.provision),
             "float short of the vault leg: run fund-float"
         );
     }

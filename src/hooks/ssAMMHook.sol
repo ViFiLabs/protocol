@@ -74,7 +74,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     error NotInitializer();
     /// @notice A function only the core may call was called by someone else. An unbound hook refuses every
     /// caller, since its core is still zero
-    error NotCore();
+    error NotMetaVifi();
     /// @notice The hook was asked to run a PoolManager callback; it never opens a lock of its own
     error NoUnlock();
     /// @notice removeLiquidity was called before the owner's commitment lock ran out
@@ -109,7 +109,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
 
     /// @dev The core whose bound factory may initialize this hook's pool. Fixed at deployment, so the mined
     /// address commits to it.
-    address internal immutable i_core;
+    address internal immutable i_metaVifi;
 
     /// @notice The pool's amplification, fixed at deployment
     uint256 public immutable amplification;
@@ -137,7 +137,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
 
     /// @notice The core this hook reports rent to and reads the pause from, and the currency whose pool it is.
     /// Written once by bindCurrency, during createCurrency
-    address public core;
+    address public metaVifi;
     bytes32 public currencyId;
 
     /// @notice The address that initialized this hook's pool, the only one bindCurrency admits. Written
@@ -177,9 +177,11 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @dev BaseHook first checks that this address encodes getHookPermissions, so ZeroAmplification can
     /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
     /// SSAMM_MIN_COMMITMENT_LOCK and SSAMM_MAX_COMMITMENT_LOCK at registration.
-    constructor(IPoolManager _poolManager, address _core, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
+    constructor(IPoolManager _poolManager, address _metaVifi, uint256 _a, uint256 _commitmentLock)
+        BaseHook(_poolManager)
+    {
         if (_a == 0) revert ZeroAmplification();
-        i_core = _core;
+        i_metaVifi = _metaVifi;
         amplification = _a;
         commitmentLock = _commitmentLock;
     }
@@ -195,7 +197,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         override
         returns (bytes4)
     {
-        if (sender != IBindings(i_core).factory()) revert NotFactory();
+        if (sender != IBindings(i_metaVifi).factory()) revert NotFactory();
         uint256 scale0 = wadScale(key.currency0);
         uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
@@ -273,16 +275,16 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
 
     /// @notice Binds this hook to its core and currency. Called once, by the factory, inside createCurrency
     /// @dev Only the address that initialized the pool may bind, and only once. The check uses the
-    /// recorded initializer, not core_, which the caller supplies. There is no re-binding: a re-pointed
-    /// hook could send its rent accounting to a core that knows nothing of its shares. A zero core_ is
+    /// recorded initializer, not metaVifi_, which the caller supplies. There is no re-binding: a re-pointed
+    /// hook could send its rent accounting to a core that knows nothing of its shares. A zero metaVifi_ is
     /// refused, since the hook would read as unbound and could be bound again
-    /// @param core_ The MetaVifi this pool's currency lives in
+    /// @param metaVifi_ The MetaVifi this pool's currency lives in
     /// @param id The currency id, keccak256(bytes(currencyName))
-    function bindCurrency(address core_, bytes32 id) external {
-        if (core != address(0)) revert AlreadyBound();
+    function bindCurrency(address metaVifi_, bytes32 id) external {
+        if (metaVifi != address(0)) revert AlreadyBound();
         if (msg.sender != initializer) revert NotInitializer();
-        if (core_ == address(0)) revert Errors.ssAMM__ZeroCore();
-        core = core_;
+        if (metaVifi_ == address(0)) revert Errors.ssAMM__ZeroMetaVifi();
+        metaVifi = metaVifi_;
         currencyId = id;
     }
 
@@ -292,7 +294,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @param holder The Guarantor being paid
     /// @return owed The dollars the core owes the holder, USDC 6 dp
     function settleRent(address holder) external returns (uint256 owed) {
-        if (msg.sender != core) revert NotCore();
+        if (msg.sender != metaVifi) revert NotMetaVifi();
 
         uint256 index = _rentIndex();
         uint256 owedWad = rentPendingOf[holder] + _earnedSince(holder, index);
@@ -307,13 +309,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @notice Returns the rent holder could claim now, USDC 6 dp; zero before the hook is bound, and zero for
     /// address(0), whose locked shares never earn
     function claimableRent(address holder) external view returns (uint256) {
-        if (core == address(0) || holder == address(0)) return 0;
+        if (metaVifi == address(0) || holder == address(0)) return 0;
         return (rentPendingOf[holder] + _earnedSince(holder, _rentIndex())) / USDC_TO_WAD;
     }
 
     /// @dev The core's rent accumulator for this currency.
     function _rentIndex() internal view returns (uint256) {
-        return IRent(core).rentIndex(currencyId);
+        return IRent(metaVifi).rentIndex(currencyId);
     }
 
     /// @dev What holder's current shares have earned at index since their debt was last re-based. Clamped
@@ -335,15 +337,15 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
 
     /// @dev The gate on every liquidity function. The core admits these only from its bound VifiKeeper,
     /// which names its own caller as the owner, except at genesis, where it names the Issuer.
-    function _onlyCore() internal view {
-        if (msg.sender != core) revert NotCore();
+    function _onlyMetaVifi() internal view {
+        if (msg.sender != metaVifi) revert NotMetaVifi();
     }
 
     /// @dev Refuses a swap while the protocol or this pool's currency is paused, the protocol first, as the core
     /// does. Exclusive at the deadline: the pause deadline is the first live second. Two view calls to the core,
     /// which writes nothing and calls nothing back.
     function _whenNotPaused() internal view {
-        ICircuitBreaker breaker = ICircuitBreaker(core);
+        ICircuitBreaker breaker = ICircuitBreaker(metaVifi);
         uint256 until = breaker.pausedUntil();
         if (block.timestamp < until) revert Errors.ssAMM__ProtocolPaused(until);
         bytes32 id = currencyId;
@@ -360,7 +362,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @dev Runs the base body unchanged behind the gate, deadline and slippage check included. The core
     /// pays, approving this hook for the exact legs first. The owner is checked before either leg is pulled.
     function addLiquidity(AddLiquidityParams calldata params) public payable override returns (BalanceDelta delta) {
-        _onlyCore();
+        _onlyMetaVifi();
         _shareRecipient(params.userInputSalt);
         return super.addLiquidity(params);
     }
@@ -374,7 +376,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @param sharesOut Active shares to move to pending, at most the owner's balance
     /// @return unlocksAt When the owner's pending shares become withdrawable
     function requestRemoveLiquidity(address owner, uint256 sharesOut) external returns (uint256 unlocksAt) {
-        _onlyCore();
+        _onlyMetaVifi();
         if (sharesOut == 0 || sharesOut > shares[owner]) revert InsufficientShares();
 
         uint256 index = _checkpointRent(owner);
@@ -402,7 +404,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         ensure(params.deadline)
         returns (BalanceDelta delta)
     {
-        _onlyCore();
+        _onlyMetaVifi();
         address owner = _shareRecipient(params.userInputSalt);
         uint256 sharesOut = pendingShares[owner];
         if (sharesOut == 0) revert InsufficientShares();
@@ -466,7 +468,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @return amount0 The currency0 leg paid to the owner, rounded down; zero if the token refused it
     /// @return amount1 The currency1 leg paid to the owner, rounded down; zero if the token refused it
     function claimBook(address owner) external returns (uint256 amount0, uint256 amount1) {
-        _onlyCore();
+        _onlyMetaVifi();
         uint256 active = shares[owner];
         uint256 pending = pendingShares[owner];
         if (active + pending == 0) revert InsufficientShares();
@@ -491,7 +493,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @dev Keeper only, which names its own caller as owner. The ledger clears before the transfers and takes
     /// back only the legs the token refused.
     function claimEscrow(address owner) external returns (uint256 amount0, uint256 amount1) {
-        if (msg.sender != IBindings(core).keeper()) revert Errors.ssAMM__NotKeeper();
+        if (msg.sender != IBindings(metaVifi).keeper()) revert Errors.ssAMM__NotKeeper();
         uint256 held0 = escrow0Of[owner];
         uint256 held1 = escrow1Of[owner];
         if (held0 == 0 && held1 == 0) revert Errors.ssAMM__NothingEscrowed();
@@ -529,7 +531,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @return amount0 The currency0 leg paid, claims and tokens together
     /// @return amount1 The currency1 leg paid
     function sweep(address to0, address to1) external returns (uint256 amount0, uint256 amount1) {
-        _onlyCore();
+        _onlyMetaVifi();
         if (totalPending == 0 && totalShares == SSAMM_MINIMUM_LIQUIDITY) {
             reserve0 = 0;
             reserve1 = 0;
@@ -721,7 +723,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         // solve cannot settle reverts here.
         ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
         // The core's theta reads this pool's invariant, so the core re-measures it after every swap.
-        IThetaSync(core).syncTheta(currencyId);
+        IThetaSync(metaVifi).syncTheta(currencyId);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }

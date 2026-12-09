@@ -19,7 +19,7 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 
 /// @notice Local synchronous venue whose value is its USDC balance.
 contract LossyAYCAdapter is BaseAYCAdapter {
-    constructor(address core, address asset) BaseAYCAdapter(core, asset) {}
+    constructor(address _metaVifi, address asset) BaseAYCAdapter(_metaVifi, asset) {}
 
     function lose(uint256 amount) external {
         i_usdc.transfer(address(0xdead), amount);
@@ -66,7 +66,7 @@ contract AycLossPoolUnlocker {
 /// @notice Local vault/core/adapter test of a loss followed by an already-funded claim.
 contract VifiUSDCAycLossTest is Test {
     MockUSDC internal usdc;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     VifiUSDC internal vault;
     LossyAYCAdapter internal venue;
     VifiKeeper internal keeper;
@@ -88,7 +88,7 @@ contract VifiUSDCAycLossTest is Test {
         );
         AycLossPoolUnlocker pool = new AycLossPoolUnlocker();
         // No currency is registered, so the keeper only opens the mark callback.
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             address(usdc),
             address(pool),
             1.5e18,
@@ -106,24 +106,24 @@ contract VifiUSDCAycLossTest is Test {
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
 
         // Factory and Permit2 are unused by markYield and realizeForLoss.
         keeper = new VifiKeeper(
             address(governance),
             IPoolManager(address(pool)),
-            core,
+            metaVifi,
             ViFiFactory(address(0)),
             ISignatureTransfer(address(0))
         );
         governance.bindKeeper(address(keeper));
-        core.setKeeper(address(keeper));
-        vault = new VifiUSDC(address(core), address(usdc), address(governance), 1 days, 2 days);
-        core.setVault(address(vault));
+        metaVifi.setKeeper(address(keeper));
+        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), 1 days, 2 days);
+        metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
 
-        venue = new LossyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(
+        venue = new LossyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(40e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
@@ -134,15 +134,15 @@ contract VifiUSDCAycLossTest is Test {
     }
 
     function test_emptyingALossyVenueErasesTheLossAndFreezesTheVault() public {
-        LossyAYCAdapter healthy = new LossyAYCAdapter(address(core), address(usdc));
+        LossyAYCAdapter healthy = new LossyAYCAdapter(address(metaVifi), address(usdc));
         vm.prank(lp);
         vault.deposit(100e6, lp);
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(healthy),
             DataTypes.AdmissionParams(5e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        core.deployIdle(address(venue), 40e6);
-        core.deployIdle(address(healthy), 5e6);
+        metaVifi.deployIdle(address(venue), 40e6);
+        metaVifi.deployIdle(address(healthy), 5e6);
 
         vm.prank(lp);
         vault.requestRedeem(95e18, lp, lp);
@@ -154,16 +154,16 @@ contract VifiUSDCAycLossTest is Test {
         vm.prank(lp);
         assertEq(vault.redeem(95e18, lp, lp), 95e6);
         assertEq(venue.principal(), 0);
-        assertEq(core.aycMarked(address(venue)), 3e6, "the empty venue keeps its unbooked loss");
+        assertEq(metaVifi.aycMarked(address(venue)), 3e6, "the empty venue keeps its unbooked loss");
         uint256 remainingShares = vault.balanceOf(lp);
         vm.prank(lp);
         vault.requestRedeem(remainingShares, lp, lp);
 
         keeper.markYield();
-        assertEq(core.aU(), 2e6, "the next mark charges the loss to the float");
-        assertEq(core.aycMarked(address(venue)), 0, "the settled venue can be delisted");
-        assertEq(core.aycMarked(address(healthy)), 2e6);
-        (,, bool lossMarked) = core.vaultLiquidity();
+        assertEq(metaVifi.aU(), 2e6, "the next mark charges the loss to the float");
+        assertEq(metaVifi.aycMarked(address(venue)), 0, "the settled venue can be delisted");
+        assertEq(metaVifi.aycMarked(address(healthy)), 2e6);
+        (,, bool lossMarked) = metaVifi.vaultLiquidity();
         assertTrue(lossMarked, "the vault can price again");
 
         vm.prank(lp);
@@ -174,15 +174,15 @@ contract VifiUSDCAycLossTest is Test {
     }
 
     function test_markThenPayEndsWithTheSameLossBooks() public {
-        LossyAYCAdapter healthy = new LossyAYCAdapter(address(core), address(usdc));
+        LossyAYCAdapter healthy = new LossyAYCAdapter(address(metaVifi), address(usdc));
         vm.prank(lp);
         vault.deposit(100e6, lp);
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(healthy),
             DataTypes.AdmissionParams(5e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        core.deployIdle(address(venue), 40e6);
-        core.deployIdle(address(healthy), 5e6);
+        metaVifi.deployIdle(address(venue), 40e6);
+        metaVifi.deployIdle(address(healthy), 5e6);
 
         vm.prank(lp);
         vault.requestRedeem(95e18, lp, lp);
@@ -192,14 +192,14 @@ contract VifiUSDCAycLossTest is Test {
         venue.lose(3e6);
 
         keeper.markYield();
-        assertEq(core.aU(), 97e6);
-        assertEq(core.aycMarked(address(venue)), 37e6);
+        assertEq(metaVifi.aU(), 97e6);
+        assertEq(metaVifi.aycMarked(address(venue)), 37e6);
         vm.prank(lp);
         assertEq(vault.redeem(95e18, lp, lp), 95e6);
-        assertEq(core.aU(), 2e6);
-        assertEq(core.aycMarked(address(venue)), 0);
-        assertEq(core.aycMarked(address(healthy)), 2e6);
-        (,, bool lossMarked) = core.vaultLiquidity();
+        assertEq(metaVifi.aU(), 2e6);
+        assertEq(metaVifi.aycMarked(address(venue)), 0);
+        assertEq(metaVifi.aycMarked(address(healthy)), 2e6);
+        (,, bool lossMarked) = metaVifi.vaultLiquidity();
         assertTrue(lossMarked);
     }
 
@@ -207,7 +207,7 @@ contract VifiUSDCAycLossTest is Test {
         vault.setFees(25, 25, 0, 0);
         vm.prank(lp);
         vault.deposit(100e6, lp);
-        core.deployIdle(address(venue), 40e6);
+        metaVifi.deployIdle(address(venue), 40e6);
 
         uint256 shares = vault.balanceOf(lp);
         vm.prank(lp);
@@ -215,15 +215,15 @@ contract VifiUSDCAycLossTest is Test {
         (, uint64 eligible,,,,) = vault.epochAt(1);
         vm.warp(eligible);
         vault.fulfillEpoch();
-        assertEq(core.aU(), core.aResU(), "the float is fully reserved");
+        assertEq(metaVifi.aU(), metaVifi.aResU(), "the float is fully reserved");
 
         venue.lose(1);
-        (uint256 reserved, uint256 backing, bool lossMarked) = core.vaultLiquidity();
+        (uint256 reserved, uint256 backing, bool lossMarked) = metaVifi.vaultLiquidity();
         assertEq(backing, reserved, "one unit does not block priced claims");
         assertTrue(lossMarked, "one unit does not block share pricing");
 
         venue.lose(1);
-        (reserved, backing, lossMarked) = core.vaultLiquidity();
+        (reserved, backing, lossMarked) = metaVifi.vaultLiquidity();
         assertLt(backing, reserved, "two units reduce claim backing");
         assertFalse(lossMarked, "two units require a mark");
     }
@@ -232,7 +232,7 @@ contract VifiUSDCAycLossTest is Test {
         vault.setFees(25, 25, 0, 0);
         vm.prank(lp);
         vault.deposit(100e6, lp);
-        core.deployIdle(address(venue), 40e6);
+        metaVifi.deployIdle(address(venue), 40e6);
 
         uint256 shares = vault.balanceOf(lp);
         vm.prank(lp);
@@ -251,7 +251,7 @@ contract VifiUSDCAycLossTest is Test {
     function test_oneUnitFinalClaimClosesAsAnExplicitDustWriteOff() public {
         vm.prank(lp);
         vault.deposit(100e6, lp);
-        core.deployIdle(address(venue), 40e6);
+        metaVifi.deployIdle(address(venue), 40e6);
 
         uint256 shares = vault.balanceOf(lp);
         vm.prank(lp);
@@ -262,8 +262,8 @@ contract VifiUSDCAycLossTest is Test {
 
         vm.prank(lp);
         vault.redeem(shares - 1e12, lp, lp);
-        assertEq(core.aResU(), 1);
-        assertEq(core.aU(), 1);
+        assertEq(metaVifi.aResU(), 1);
+        assertEq(metaVifi.aU(), 1);
         assertEq(venue.valuationInUSDC(), 1);
 
         venue.lose(1);
@@ -273,7 +273,7 @@ contract VifiUSDCAycLossTest is Test {
         assertEq(vault.redeem(1e12, lp, lp), 1);
         assertEq(usdc.balanceOf(lp), balanceBefore, "the one-unit claim paid no cash");
         assertEq(vault.claimableRedeemRequest(1, lp), 0);
-        assertEq(core.aResU(), 0);
-        assertEq(core.aU(), 0);
+        assertEq(metaVifi.aResU(), 0);
+        assertEq(metaVifi.aU(), 0);
     }
 }

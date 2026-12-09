@@ -183,7 +183,7 @@ contract AYCDelistBlockedVenueDelayedTest is AYCDelistBlockedVenueTest {
     address internal curator = makeAddr("curator");
     uint256 internal delayedOperations;
 
-    function _deployCore() internal override returns (MetaVifi core) {
+    function _deployCore() internal override returns (MetaVifi metaVifi) {
         governance = new VifiGovernance(
             VifiGovernance.Appointment({
                 admin: address(this),
@@ -195,7 +195,7 @@ contract AYCDelistBlockedVenueDelayedTest is AYCDelistBlockedVenueTest {
             VifiGovernance.Delays({curator: CURATOR_DELAY, grant: CURATOR_DELAY}),
             1 days
         );
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
             RR_MAX,
@@ -206,7 +206,7 @@ contract AYCDelistBlockedVenueDelayedTest is AYCDelistBlockedVenueTest {
             _terminationParams(),
             _rampParams()
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
     }
 
     function _list(address venue, DataTypes.AdmissionParams memory params) internal override {

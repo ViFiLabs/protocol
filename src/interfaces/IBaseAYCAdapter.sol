@@ -91,8 +91,8 @@ interface IBaseAYCAdapter {
     function withdrawableNow() external view returns (uint256 amount);
 
     /// @notice Returns the core, the only address that may move the position
-    /// @return core The core
-    function metaVifi() external view returns (address core);
+    /// @return metaVifi_ The core
+    function metaVifi() external view returns (address metaVifi_);
 
     /// @notice Returns the token the adapter takes and pays out
     /// @return token The USDC token

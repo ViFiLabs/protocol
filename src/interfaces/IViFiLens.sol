@@ -35,8 +35,8 @@ interface IViFiLens {
     function floatBufferFloor() external view returns (uint256 assets);
 
     /// @notice Returns the core this lens reads
-    /// @return core_ The core
-    function core() external view returns (MetaVifi core_);
+    /// @return metaVifi_ The core
+    function metaVifi() external view returns (MetaVifi metaVifi_);
 
     /// @notice Returns the lens version
     /// @return version_ A semver string, such as "1.0.0"

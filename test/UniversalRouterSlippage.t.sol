@@ -66,7 +66,7 @@ contract UniversalRouterSlippageTest is ForkFixture {
         uint128 amountOutMinimum;
     }
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     bytes32 internal id;
     address internal alice = makeAddr("alice");
     TestSwapper internal attacker;
@@ -74,25 +74,25 @@ contract UniversalRouterSlippageTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         address rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        core.listAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        metaVifi.listAdapter(
+            address(new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        VARQHook varqHook = _deployVARQHookFor(core);
+        VARQHook varqHook = _deployVARQHookFor(metaVifi);
         id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
@@ -114,7 +114,7 @@ contract UniversalRouterSlippageTest is ForkFixture {
             })
         );
 
-        attacker = new TestSwapper(Addresses.POOL_MANAGER, address(core));
+        attacker = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
         fundUSDC(alice, 1_000_000e6);
         _approveThroughPermit2(Addresses.USDC);
         _approveThroughPermit2(Addresses.CNGN);
@@ -126,10 +126,10 @@ contract UniversalRouterSlippageTest is ForkFixture {
     function test_buy_oracleRateMinimumLetsAFrontRunTakeThePremiumAndAQuoteMinimumStopsIt() public {
         (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _forward();
         uint256 quoted = _quote(cIn, path, VICTIM_USDC);
-        uint256 oracleMin = VICTIM_USDC * _oR(core, id) / 1e18 * (BPS - SLIPPAGE_BPS) / BPS;
+        uint256 oracleMin = VICTIM_USDC * _oR(metaVifi, id) / 1e18 * (BPS - SLIPPAGE_BPS) / BPS;
         uint256 quoteMin = quoted * (BPS - SLIPPAGE_BPS) / BPS;
         // The street price in FT per USD sits above the oracle rate, by the premium the genesis book carries
-        assertGt(_dMark(core, id), _oR(core, id), "the street price is above the oracle rate");
+        assertGt(_dMark(metaVifi, id), _oR(metaVifi, id), "the street price is above the oracle rate");
         assertLt(oracleMin, quoteMin, "the oracle-rate minimum is below the quote minimum");
 
         uint256 snapshot = vm.snapshotState();
@@ -177,7 +177,7 @@ contract UniversalRouterSlippageTest is ForkFixture {
         vm.roll(block.number + 1);
         (cIn, path, cOut) = _reverse();
         uint256 quoted = _quote(cIn, path, cngnIn);
-        uint256 oracleMin = cngnIn * 1e18 / _oR(core, id) * (BPS - SLIPPAGE_BPS) / BPS;
+        uint256 oracleMin = cngnIn * 1e18 / _oR(metaVifi, id) * (BPS - SLIPPAGE_BPS) / BPS;
         uint256 quoteMin = quoted * (BPS - SLIPPAGE_BPS) / BPS;
         // The oracle-rate minimum asks for more than an honest sell pays: the street price in FT per USD sits
         // above the oracle rate by more than the trader's limit
@@ -227,7 +227,7 @@ contract UniversalRouterSlippageTest is ForkFixture {
 
     /// @dev USDC to cNGN: the VARQ pool to FT, then the ssAMM to cNGN
     function _forward() internal view returns (V4Currency cIn, PathKey[] memory path, V4Currency cOut) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(address(c.ft), c.varqKey);
         path[1] = _hop(Addresses.CNGN, c.ssammKey);
@@ -236,7 +236,7 @@ contract UniversalRouterSlippageTest is ForkFixture {
 
     /// @dev cNGN to USDC: the ssAMM to FT, then the VARQ pool to USDC
     function _reverse() internal view returns (V4Currency cIn, PathKey[] memory path, V4Currency cOut) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(address(c.ft), c.ssammKey);
         path[1] = _hop(Addresses.USDC, c.varqKey);

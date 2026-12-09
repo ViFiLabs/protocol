@@ -49,7 +49,7 @@ abstract contract VARQExactIOBase is ForkFixture {
     uint256 internal constant MAX_OVERCHARGE_NO_FEE = 2;
     uint256 internal constant MAX_OVERCHARGE = 3;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     CallbackCaller internal caller;
     TestSwapper internal swapper;
     address internal rateSource;
@@ -60,29 +60,29 @@ abstract contract VARQExactIOBase is ForkFixture {
     function setUp() public virtual override {
         super.setUp();
         rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        core.listAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        metaVifi.listAdapter(
+            address(new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
         id = _admit(_params("NGN", 0));
         idFee = _admit(_params("TKN", FEE));
 
-        caller = new CallbackCaller(Addresses.POOL_MANAGER, address(core));
-        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(core));
+        caller = new CallbackCaller(Addresses.POOL_MANAGER, address(metaVifi));
+        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
         fundUSDC(address(caller), 2_000_000e6);
         fundUSDC(address(swapper), 2_000_000e6);
     }
@@ -122,7 +122,7 @@ abstract contract VARQExactIOBase is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _ft(bytes32 cid) internal view returns (IERC20) {
-        return IERC20(address(core.currency(cid).ft));
+        return IERC20(address(metaVifi.currency(cid).ft));
     }
 
     function _usdc(address who) internal view returns (uint256) {
@@ -135,7 +135,7 @@ abstract contract VARQExactIOBase is ForkFixture {
 
     /// @dev The core holds exactly the FT its parked book claims: every rounding surplus is booked.
     function _assertBooks(bytes32 cid) internal view {
-        assertEq(_ft(cid).balanceOf(address(core)), core.currency(cid).zF, "the core's FT is exactly Z_F");
+        assertEq(_ft(cid).balanceOf(address(metaVifi)), metaVifi.currency(cid).zF, "the core's FT is exactly Z_F");
     }
 
     /// @dev Exact-in expansion output for `usdcIn` from the current state, state restored.
@@ -152,7 +152,7 @@ abstract contract VARQExactIOBase is ForkFixture {
 
     /// @dev `_setFr` on the rate source `source`, which must be `cid`'s own.
     function _setFrOn(bytes32 cid, address source, uint256 pct) internal {
-        uint256 rate = Math.mulDiv(_pR(core, cid), pct, 100);
+        uint256 rate = Math.mulDiv(_pR(metaVifi, cid), pct, 100);
         vm.mockCall(source, abi.encodeWithSelector(IRateSource.rate.selector, cid), abi.encode(rate));
     }
 
@@ -187,7 +187,7 @@ abstract contract VARQExactIOBase is ForkFixture {
         assertEq(ftOut, want, "exact output");
         assertGe(_exactInFt(cid, usdcIn), want, "the input clears the target exact-in");
         over = usdcIn - _leastUsdcIn(cid, want, usdcIn);
-        uint256 cap = core.currency(cid).gamma == 0 ? MAX_OVERCHARGE_NO_FEE : MAX_OVERCHARGE;
+        uint256 cap = metaVifi.currency(cid).gamma == 0 ? MAX_OVERCHARGE_NO_FEE : MAX_OVERCHARGE;
         assertLe(over, cap, "the overcharge over the least input is bounded");
     }
 
@@ -195,10 +195,10 @@ abstract contract VARQExactIOBase is ForkFixture {
     /// payout is exact, `S_U` falls by the ceiling gross, and the fee it books is the rest, which is
     /// exactly `ceil(gross*gamma)`, the fee exact-in books on the same gross.
     function _assertContractionFee(bytes32 cid, uint256 usdcWant) internal {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         uint256 aliceBefore = _usdc(alice);
         (, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
-        DataTypes.Currency memory a = core.currency(cid);
+        DataTypes.Currency memory a = metaVifi.currency(cid);
         uint256 gross = c.sU - a.sU;
         uint256 booked = (a.qU + a.bU) - (c.qU + c.bU);
         uint256 ceilFee = Math.mulDiv(gross, c.gamma, 1e18, Math.Rounding.Ceil);
@@ -212,7 +212,7 @@ abstract contract VARQExactIOBase is ForkFixture {
 
     /// @dev `C_U = S_U - S_R`, 6 dp, as `CoreLib.headroom` reads it.
     function _cU(bytes32 cid) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         return c.sU - c.rt.totalSupply() / USDC_TO_WAD;
     }
 
@@ -241,12 +241,12 @@ contract VARQExactIOTest is VARQExactIOBase {
             uint256 want = 1_000_000e18;
             uint256 aliceBefore = _ft(cid).balanceOf(alice);
             uint256 usdcBefore = _usdc(address(caller));
-            uint256 zFBefore = core.currency(cid).zF;
+            uint256 zFBefore = metaVifi.currency(cid).zF;
             (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
             assertEq(ftOut, want, "reports the target");
             assertEq(_ft(cid).balanceOf(alice) - aliceBefore, want, "delivers exactly the target");
             assertEq(usdcBefore - _usdc(address(caller)), usdcIn, "collects exactly what it reports");
-            assertGe(core.currency(cid).zF, zFBefore, "the surplus, if any, went to Z_F");
+            assertGe(metaVifi.currency(cid).zF, zFBefore, "the surplus, if any, went to Z_F");
             _assertBooks(cid);
         }
     }
@@ -286,7 +286,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         bytes32 idTwentyBps = _admit(_params("CROSS", 0.002e18));
         for (uint256 i = 0; i < 4; i++) {
             bytes32 cid = i % 2 == 0 ? id : idTwentyBps;
-            DataTypes.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = metaVifi.currency(cid);
             uint256 pct = i < 2 ? 80 : 150;
             _setFr(cid, pct);
             uint256 crossing = c.rt.totalSupply() / USDC_TO_WAD;
@@ -317,7 +317,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             bytes32 cid = _pick(i == 1);
             _stock(cid, 10_000e6);
             uint256 usdcWant = 1_000e6;
-            DataTypes.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = metaVifi.currency(cid);
             uint256 gross = VARQMath.grossUp(usdcWant, c.gamma);
             uint256 rtBefore = c.rt.totalSupply();
             uint256 ftBefore = _ft(cid).balanceOf(address(caller));
@@ -325,7 +325,7 @@ contract VARQExactIOTest is VARQExactIOBase {
 
             (uint256 ftIn, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
 
-            DataTypes.Currency memory a = core.currency(cid);
+            DataTypes.Currency memory a = metaVifi.currency(cid);
             assertEq(usdcOut, usdcWant, "reports the target");
             assertEq(_usdc(alice) - aliceBefore, usdcWant, "pays exactly the target");
             assertEq(ftBefore - _ft(cid).balanceOf(address(caller)), ftIn, "collects exactly what it reports");
@@ -414,7 +414,7 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     /// @dev The street price, `P_R + rho`
     function _street(bytes32 cid) internal view returns (uint256) {
-        return _pR(core, cid) + _rho(core, cid);
+        return _pR(metaVifi, cid) + _rho(metaVifi, cid);
     }
 
     /// @dev Opens the forward door in the next block, so the caller's own earlier purchase is not a move inside
@@ -422,7 +422,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function _openForward(bytes32 cid) internal {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 2);
-        OtcRawPost.post(address(core), cid, _street(cid) / 2, 0);
+        OtcRawPost.post(address(metaVifi), cid, _street(cid) / 2, 0);
     }
 
     /// @dev Opens the reverse door a block and a month later, with the rate kept fresh, so the reverse mark has
@@ -431,19 +431,19 @@ contract VARQExactIOTest is VARQExactIOBase {
         vm.roll(block.number + 1);
         vm.warp(vm.getBlockTimestamp() + 30 days);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
-        OtcRawPost.post(address(core), cid, 0, _street(cid) / 2);
+        OtcRawPost.post(address(metaVifi), cid, 0, _street(cid) / 2);
     }
 
     /// @dev The fees both buckets have booked, USDC 6 dp
     function _fees(bytes32 cid) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         return c.qU + c.bU;
     }
 
     /// @notice A target the parked book covers fills OTC alone: nothing is minted, the vpAMM is not
     /// touched, the recipient gets exactly the target and the fill's surplus returns to `Z_F`.
     function test_otcForward_exactOutFillsWholeWithoutMinting() public {
-        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
+        metaVifi.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
         uint256 supplyBefore = _ft(idFee).totalSupply();
         vm.recordLogs();
@@ -459,7 +459,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice A target past the OTC cap fills the cap and sends the rest of the OUTPUT through the
     /// VARQ leg; the output is still exact and the input is the cap plus the VARQ leg's least gross.
     function test_otcForward_exactOutPartialFillSendsTheRestThroughVARQ() public {
-        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
+        metaVifi.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
@@ -482,19 +482,19 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// plus the fee the fill booked.
     function test_otcReverse_exactOutFillsWholeFromTheHub() public {
         _stock(idFee, 5_000e6);
-        core.pushToHub(idFee, 20_000e6);
+        metaVifi.pushToHub(idFee, 20_000e6);
         _armReverse(idFee);
-        uint256 rtBefore = core.currency(idFee).rt.totalSupply();
-        uint256 idleBefore = _usdc(address(core));
-        uint256 hUBefore = core.currency(idFee).hU;
+        uint256 rtBefore = metaVifi.currency(idFee).rt.totalSupply();
+        uint256 idleBefore = _usdc(address(metaVifi));
+        uint256 hUBefore = metaVifi.currency(idFee).hU;
         uint256 feesBefore = _fees(idFee);
         (uint256 ftIn, uint256 usdcOut) = caller.contractIO(idFee, int256(1_000e6), alice);
         assertEq(usdcOut, 1_000e6, "exact output");
         assertEq(_usdc(alice), 1_000e6);
-        assertEq(core.currency(idFee).rt.totalSupply(), rtBefore, "no exercise");
-        assertEq(idleBefore - _usdc(address(core)), 1_000e6, "idle falls by exactly the payout");
+        assertEq(metaVifi.currency(idFee).rt.totalSupply(), rtBefore, "no exercise");
+        assertEq(idleBefore - _usdc(address(metaVifi)), 1_000e6, "idle falls by exactly the payout");
         assertEq(
-            hUBefore - core.currency(idFee).hU,
+            hUBefore - metaVifi.currency(idFee).hU,
             1_000e6 + _fees(idFee) - feesBefore,
             "the Hub paid the payout and the fee"
         );
@@ -505,16 +505,16 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice A USDC target past the Hub's cap fills the cap OTC and exits the rest of the OUTPUT.
     function test_otcReverse_exactOutPartialFillExitsTheRest() public {
         _stock(idFee, 5_000e6);
-        core.pushToHub(idFee, 10e6);
+        metaVifi.pushToHub(idFee, 10e6);
         _armReverse(idFee);
-        uint256 rtBefore = core.currency(idFee).rt.totalSupply();
+        uint256 rtBefore = metaVifi.currency(idFee).rt.totalSupply();
         vm.recordLogs();
         (, uint256 usdcOut) = caller.contractIO(idFee, int256(500e6), alice);
         (uint256 filled,) = _otcFill(vm.getRecordedLogs());
         assertEq(usdcOut, 500e6, "exact output");
         assertEq(_usdc(alice), 500e6);
         assertGt(filled, 0, "OTC filled some");
-        assertLt(core.currency(idFee).rt.totalSupply(), rtBefore, "the rest was exercised");
+        assertLt(metaVifi.currency(idFee).rt.totalSupply(), rtBefore, "the rest was exercised");
         _assertBooks(idFee);
     }
 
@@ -523,14 +523,14 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// blocks it: it fills OTC in both modes and moves `Z_F` back up, still under the floor.
     function test_otc_zFUnderItsFloorBlocksOnlyTheForward() public {
         _stock(idFee, 5_000e6);
-        core.pushToHub(idFee, 20_000e6);
+        metaVifi.pushToHub(idFee, 20_000e6);
         _openForward(idFee);
         swapper.expand(idFee, -int256(1_000e6), address(swapper)); // an OTC sell-down out of `Z_F`
-        core.setOtcFloors(idFee, 1e18, 0); // the whole genesis book, which the sell-down went under
+        metaVifi.setOtcFloors(idFee, 1e18, 0); // the whole genesis book, which the sell-down went under
         uint256 floorLevel = _floorZFLevel(idFee);
-        assertLt(core.currency(idFee).zF, floorLevel, "not vacuous: Z_F is under its floor");
+        assertLt(metaVifi.currency(idFee).zF, floorLevel, "not vacuous: Z_F is under its floor");
 
-        assertGt(core.otc(idFee).pFwd, 0, "not vacuous: the forward door is open");
+        assertGt(metaVifi.otc(idFee).pFwd, 0, "not vacuous: the forward door is open");
         _assertVARQExpansion(idFee, -int256(1_000e6));
         _assertVARQExpansion(idFee, int256(100_000e18));
 
@@ -538,16 +538,16 @@ contract VARQExactIOTest is VARQExactIOBase {
         vm.prank(address(caller));
         ft.transfer(address(swapper), 2_000_000e18);
         _armReverse(idFee);
-        assertGt(core.otc(idFee).pRev, 0, "not vacuous: the reverse door is open");
+        assertGt(metaVifi.otc(idFee).pRev, 0, "not vacuous: the reverse door is open");
         int256[2] memory amounts = [-int256(1_000e18), int256(10e6)];
         for (uint256 j = 0; j < 2; j++) {
-            uint256 zFBefore = core.currency(idFee).zF;
+            uint256 zFBefore = metaVifi.currency(idFee).zF;
             assertLt(zFBefore, floorLevel, "not vacuous: still under the floor");
             vm.recordLogs();
             swapper.contract_(idFee, amounts[j], alice);
             (uint256 filled,) = _otcFill(vm.getRecordedLogs());
             assertGt(filled, 0, "the buy-back fills OTC under the floor");
-            assertEq(core.currency(idFee).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
+            assertEq(metaVifi.currency(idFee).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
             _assertBooks(idFee);
         }
     }
@@ -557,19 +557,19 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// modes at the highest `floorZR` the setter admits.
     function test_otc_positiveZRFloorDisablesNeitherDirection() public {
         _stock(idFee, 5_000e6);
-        core.pushToHub(idFee, 20_000e6);
-        core.setOtcFloors(idFee, 0, 1e18);
-        assertEq(core.otc(idFee).floorZR, 1e18, "not vacuous: the R dial is at its cap");
+        metaVifi.pushToHub(idFee, 20_000e6);
+        metaVifi.setOtcFloors(idFee, 0, 1e18);
+        assertEq(metaVifi.otc(idFee).floorZR, 1e18, "not vacuous: the R dial is at its cap");
 
         _openForward(idFee);
         int256[2] memory fwd = [-int256(1_000e6), int256(100_000e18)];
         for (uint256 j = 0; j < 2; j++) {
-            uint256 zRBefore = core.currency(idFee).zR;
+            uint256 zRBefore = metaVifi.currency(idFee).zR;
             vm.recordLogs();
             swapper.expand(idFee, fwd[j], address(swapper));
             (uint256 filled,) = _otcFill(vm.getRecordedLogs());
             assertGt(filled, 0, "the forward fills OTC");
-            assertEq(core.currency(idFee).zR, zRBefore, "and does not move Z_R");
+            assertEq(metaVifi.currency(idFee).zR, zRBefore, "and does not move Z_R");
             _assertBooks(idFee);
         }
 
@@ -579,12 +579,12 @@ contract VARQExactIOTest is VARQExactIOBase {
         _armReverse(idFee);
         int256[2] memory rev = [-int256(1_000e18), int256(10e6)];
         for (uint256 j = 0; j < 2; j++) {
-            uint256 zRBefore = core.currency(idFee).zR;
+            uint256 zRBefore = metaVifi.currency(idFee).zR;
             vm.recordLogs();
             swapper.contract_(idFee, rev[j], alice);
             (uint256 filled,) = _otcFill(vm.getRecordedLogs());
             assertGt(filled, 0, "the reverse fills OTC");
-            assertEq(core.currency(idFee).zR, zRBefore, "and does not move Z_R");
+            assertEq(metaVifi.currency(idFee).zR, zRBefore, "and does not move Z_R");
             _assertBooks(idFee);
         }
     }
@@ -596,7 +596,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_otcForward_clipsExactlyAtTheZFFloor() public {
         bytes32 cid = idFee;
         _openForward(cid);
-        core.setOtcFloors(cid, FLOOR_NEAR_GENESIS, 0);
+        metaVifi.setOtcFloors(cid, FLOOR_NEAR_GENESIS, 0);
         uint256 floorLevel = _floorZFLevel(cid);
         assertGt(floorLevel, 0, "not vacuous: the floor retains a real level");
         uint256 cap = _forwardCap(cid);
@@ -604,7 +604,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         int256[2] memory amounts = [-int256(cap + 1_000e6), int256(60_000_000e18)];
         for (uint256 j = 0; j < 2; j++) {
             uint256 snap = vm.snapshotState();
-            uint256 zFBefore = core.currency(cid).zF;
+            uint256 zFBefore = metaVifi.currency(cid).zF;
             vm.recordLogs();
             caller.expandIO(cid, amounts[j], alice);
             (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
@@ -614,7 +614,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             assertGe(zFAfterFill, floorLevel, "the floor held");
             // the held-back unit, the cap's floor and the fee's ceiling each leave at most one raw unit
             assertLe(zFAfterFill - floorLevel, 3 * slack, "and the book was sold down to it");
-            assertGe(core.currency(cid).zF, floorLevel, "and holds after the whole swap");
+            assertGe(metaVifi.currency(cid).zF, floorLevel, "and holds after the whole swap");
             _assertBooks(cid);
             vm.revertToState(snap);
 
@@ -629,9 +629,9 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     /// @dev The `Z_F` floor level, `floorZF x genesis Z_F`.
     function _floorZFLevel(bytes32 cid) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
-        return Math.mulDiv(core.otc(cid).floorZF, genesisZF, 1e18);
+        return Math.mulDiv(metaVifi.otc(cid).floorZF, genesisZF, 1e18);
     }
 
     /// @dev The forward cap, mirrored from the current book: `(zF - floor - slack)` in USD at `p`,
@@ -639,17 +639,17 @@ contract VARQExactIOTest is VARQExactIOBase {
     function _forwardCap(bytes32 cid) internal view returns (uint256) {
         uint256 p = _fmr(cid);
         uint256 held = _floorZFLevel(cid) + p / 1e6;
-        uint256 zF = core.currency(cid).zF;
+        uint256 zF = metaVifi.currency(cid).zF;
         uint256 backed = zF > held ? zF - held : 0;
-        return Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - core.currency(cid).gamma) / USDC_TO_WAD;
+        return Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - metaVifi.currency(cid).gamma) / USDC_TO_WAD;
     }
 
     /// @dev The price a forward fill clears at on the block's first touch: the lower of the street and mint prices
     function _fmr(bytes32 cid) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         uint256 rate = c.rateSource.rate(cid);
-        uint256 funding = Math.mulDiv(_pR(core, cid), 1e18, rate);
-        uint256 mintPrice = rate + Math.mulDiv(funding, _rho(core, cid), 1e18);
+        uint256 funding = Math.mulDiv(_pR(metaVifi, cid), 1e18, rate);
+        uint256 mintPrice = rate + Math.mulDiv(funding, _rho(metaVifi, cid), 1e18);
         uint256 street = _street(cid);
         return mintPrice < street ? mintPrice : street;
     }
@@ -675,19 +675,19 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_expansion_emitsOnEveryEntryAndMode() public {
         for (uint256 i = 0; i < 2; i++) {
             bytes32 cid = _pick(i == 1);
-            address hook = address(core.currency(cid).varqKey.hooks);
+            address hook = address(metaVifi.currency(cid).varqKey.hooks);
             int256[2] memory amounts = [-int256(1_000e6), int256(100_000e18)];
             for (uint256 j = 0; j < 2; j++) {
                 uint256 snap = vm.snapshotState();
                 (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, amounts[j], alice);
                 vm.revertToState(snap);
 
-                vm.expectEmit(address(core));
+                vm.expectEmit(address(metaVifi));
                 emit IVARQ.Expansion(cid, alice, usdcIn, ftOut);
                 caller.expandIO(cid, amounts[j], alice);
                 vm.revertToState(snap);
 
-                vm.expectEmit(address(core));
+                vm.expectEmit(address(metaVifi));
                 emit IVARQ.Expansion(cid, hook, usdcIn, ftOut);
                 swapper.expand(cid, amounts[j], address(swapper));
                 vm.revertToState(snap);
@@ -700,7 +700,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_contraction_emitsOnEveryEntryAndMode() public {
         for (uint256 i = 0; i < 2; i++) {
             bytes32 cid = _pick(i == 1);
-            address hook = address(core.currency(cid).varqKey.hooks);
+            address hook = address(metaVifi.currency(cid).varqKey.hooks);
             _stock(cid, 5_000e6);
             IERC20 ft = _ft(cid);
             vm.prank(address(caller));
@@ -711,12 +711,12 @@ contract VARQExactIOTest is VARQExactIOBase {
                 (uint256 ftIn, uint256 usdcOut) = caller.contractIO(cid, amounts[j], alice);
                 vm.revertToState(snap);
 
-                vm.expectEmit(address(core));
+                vm.expectEmit(address(metaVifi));
                 emit IVARQ.Contraction(cid, address(caller), ftIn, usdcOut);
                 caller.contractIO(cid, amounts[j], alice);
                 vm.revertToState(snap);
 
-                vm.expectEmit(address(core));
+                vm.expectEmit(address(metaVifi));
                 emit IVARQ.Contraction(cid, hook, ftIn, usdcOut);
                 swapper.contract_(cid, amounts[j], alice);
                 vm.revertToState(snap);
@@ -727,7 +727,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice An OTC fill is not an expansion: a partial fill's `Expansion` carries only the VARQ
     /// leg, and `OtcFilled` carries the rest.
     function test_expansion_eventExcludesTheOtcShare() public {
-        core.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
+        metaVifi.setOtcFloors(idFee, FLOOR_F25, 0); // before the door is posted: the setter holds a posted door to the cap
         _openForward(idFee);
         uint256 want = 60_000_000e18;
         uint256 snap = vm.snapshotState();
@@ -737,7 +737,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         vm.revertToState(snap);
         assertGt(filled, 0, "not vacuous: OTC filled part");
 
-        vm.expectEmit(address(core));
+        vm.expectEmit(address(metaVifi));
         emit IVARQ.Expansion(idFee, alice, usdcIn - filled, want - otcFt);
         caller.expandIO(idFee, int256(want), alice);
     }
@@ -758,7 +758,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         }
 
         _stock(idFee, 5_000e6);
-        core.pushToHub(idFee, 20_000e6);
+        metaVifi.pushToHub(idFee, 20_000e6);
         _armReverse(idFee);
         bytes32 contractionTopic = IVARQ.Contraction.selector;
         vm.recordLogs();
@@ -775,14 +775,14 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// revert `NotInLock` outside one, before the sizing or the OTC branch runs.
     function test_exactOut_outsideALockReverts() public {
         _stock(id, 10_000e6);
-        uint256 zFBefore = core.currency(id).zF;
+        uint256 zFBefore = metaVifi.currency(id).zF;
         vm.startPrank(address(caller));
         vm.expectRevert(MetaVifi.NotInLock.selector);
-        core.expansion(id, int256(1_000_000e18), alice, "");
+        metaVifi.expansion(id, int256(1_000_000e18), alice, "");
         vm.expectRevert(MetaVifi.NotInLock.selector);
-        core.contraction(id, int256(1_000e6), alice, "");
+        metaVifi.contraction(id, int256(1_000e6), alice, "");
         vm.stopPrank();
-        assertEq(core.currency(id).zF, zFBefore, "nothing booked");
+        assertEq(metaVifi.currency(id).zF, zFBefore, "nothing booked");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -796,7 +796,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_pool_exactOutBothDirectionsMatchTheCore() public {
         for (uint256 i = 0; i < 2; i++) {
             bytes32 cid = _pick(i == 1);
-            DataTypes.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = metaVifi.currency(cid);
             address hook = address(c.varqKey.hooks);
 
             uint256 snap = vm.snapshotState();
@@ -839,7 +839,7 @@ contract VARQExactIOTest is VARQExactIOBase {
             ViFiFactory.CurrencyParams memory p = _params(string.concat("P", vm.toString(i)), FEE);
             p.provision = 1_000e6;
             bytes32 cid = _admit(p);
-            DataTypes.Currency memory c = core.currency(cid);
+            DataTypes.Currency memory c = metaVifi.currency(cid);
             if (!c.ftIsCurrency0 && rtFirst == bytes32(0)) rtFirst = cid;
             if (V4Currency.unwrap(c.varqKey.currency0) == address(c.ft) && ftBeforeUsdc == bytes32(0)) {
                 ftBeforeUsdc = cid;
@@ -893,7 +893,7 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @dev Expects the next swap's `HookSwap` from cid's VARQ hook, with the USDC and FT amounts signed
     /// as `IHookEvents` defines them and placed by the pool's currency order.
     function _expectHookSwap(bytes32 cid, int128 usdcAmount, int128 ftAmount) internal {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         bool usdcIs0 = V4Currency.unwrap(c.varqKey.currency0) == Addresses.USDC;
         vm.expectEmit(address(c.varqKey.hooks));
         emit IHookEvents.HookSwap(
@@ -919,7 +919,7 @@ contract VARQExactIOTest is VARQExactIOBase {
         uint256[3] memory targets = [uint256(1e6), 1_000e6, 12_000e6];
         for (uint256 i = 0; i < targets.length; i++) {
             (uint256 xR, uint256 yF) = _reserves(id);
-            uint256 pR = _pR(core, id);
+            uint256 pR = _pR(metaVifi, id);
             uint256 x = targets[i] * USDC_TO_WAD; // gamma = 0: Delta^opt_R = U*
             uint256 want = _ffiExit(x, xR, yF, pR);
             (uint256 ftIn,) = caller.contractIO(id, int256(targets[i]), alice);
@@ -928,13 +928,13 @@ contract VARQExactIOTest is VARQExactIOBase {
     }
 
     function _reserves(bytes32 cid) internal view returns (uint256 xR, uint256 yF) {
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
         int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(core), lower, upper, bytes32(0));
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(metaVifi), lower, upper, bytes32(0));
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
@@ -1033,7 +1033,7 @@ contract VARQExactOutStressTest is VARQExactIOBase {
     ) public {
         (bytes32 cid, address source,) = _market(which, fee);
         _setFrOn(cid, source, bound(pct, 40, 95)); // FR > 1, so lambda > 1 and I2 can bind
-        DataTypes.Currency memory c = core.currency(cid);
+        DataTypes.Currency memory c = metaVifi.currency(cid);
         uint256 rate = IRateSource(source).rate(cid);
         uint256 lam = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()), 1e18, rate);
         uint256 nC = Math.mulDiv(_cU(cid), 1e18, lam - 1e18); // u_c in raw units, floored

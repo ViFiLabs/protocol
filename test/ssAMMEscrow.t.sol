@@ -48,7 +48,7 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
     /// @dev The most gas an exit forwards to a refused transfer; mirrors ssAMMHook.PAYOUT_ATTEMPT_GAS
     uint256 internal constant ATTEMPT_GAS = 500_000;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     FreezableFiat internal fiat;
     ssAMMHook internal hook;
@@ -65,17 +65,17 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
     function setUp() public virtual override {
         super.setUp();
         rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
-        router = new TestSwapper(Addresses.POOL_MANAGER, address(core));
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
         deployCodeTo("test/utils/FreezableFiat.sol:FreezableFiat", _fiatAddress());
@@ -86,7 +86,7 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
         // A one-day commitment lock keeps every warp inside the fixture oracle's freshness window.
         hookTau = 1 days;
         id = _admit(_params(_deployHookFor(SSAMM_A)));
-        hook = ssAMMHook(address(core.currency(id).ssammKey.hooks));
+        hook = ssAMMHook(address(metaVifi.currency(id).ssammKey.hooks));
     }
 
     function _params(ssAMMHook h) internal returns (ViFiFactory.CurrencyParams memory) {
@@ -115,12 +115,12 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _ftIs0() internal view returns (bool) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
     }
 
     function _ft() internal view returns (IERC20) {
-        return IERC20(address(core.currency(id).ft));
+        return IERC20(address(metaVifi.currency(id).ft));
     }
 
     function _ftReserve() internal view returns (uint256) {
@@ -161,7 +161,7 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
 
     /// @dev A balanced deposit through the keeper: ftAmount FT and the same value of the token
     function _join(address who, uint256 ftAmount) internal returns (uint256 shares) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 fiatAmount = ftAmount / 1e12;
         deal(address(c.ft), who, ftAmount);
         fiat.mint(who, fiatAmount);
@@ -201,9 +201,9 @@ abstract contract ssAMMEscrowFixture is ForkFixture {
     }
 
     function _terminate() internal {
-        core.cosignTermination(id);
+        metaVifi.cosignTermination(id);
         keeper.declareTermination(id);
-        assertTrue(core.currency(id).terminated, "the currency closed");
+        assertTrue(metaVifi.currency(id).terminated, "the currency closed");
     }
 
     /// @dev USDC to fiat through the VARQ pool and then the ssAMM: the fee accrues rent and the ssAMM hop moves its
@@ -548,7 +548,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         _remove(bob);
         fiat.setFrozen(false);
 
-        address[3] memory callers = [address(core), Addresses.POOL_MANAGER, bob];
+        address[3] memory callers = [address(metaVifi), Addresses.POOL_MANAGER, bob];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             (bool ok, bytes memory ret) = address(hook).call(abi.encodeWithSignature("claimEscrow(address)", bob));
@@ -565,7 +565,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         fiat.setFrozen(true);
         _remove(bob);
         fiat.setFrozen(false);
-        core.pause(false, id, 1 days);
+        metaVifi.pause(false, id, 1 days);
         bytes memory refused = abi.encodeWithSelector(
             bytes4(keccak256("ssAMM__CurrencyPaused(bytes32,uint256)")), id, block.timestamp + 1 days
         );
@@ -738,7 +738,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         (bool ok,) = _claimEscrow(bob);
         assertTrue(ok, "the claim pays");
         assertEq(hook.claimableRent(bob), earned, "the claim did not move the rent");
-        assertEq(core.claimRent(id, bob), earned, "which pays once, through the core");
+        assertEq(metaVifi.claimRent(id, bob), earned, "which pays once, through the core");
         assertEq(hook.claimableRent(bob), 0, "and not again");
         assertEq(fiat.balanceOf(bob), expFiat, "the claim paid the leg left behind, once");
         assertEq(hook.shares(bob) + hook.pendingShares(bob), 0, "no share is left to claim a slice again");
@@ -773,7 +773,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
             abi.encodeWithSignature("unlock(bytes)", bytes(""))
         ];
         address[5] memory targets =
-            [address(keeper), address(keeper), address(hook), address(core), Addresses.POOL_MANAGER];
+            [address(keeper), address(keeper), address(hook), address(metaVifi), Addresses.POOL_MANAGER];
         for (uint256 i = 0; i < attempts.length; i++) {
             uint256 snapshot = vm.snapshotState();
             uint256 shares = _pendingExit(bob, JOIN);
@@ -1057,7 +1057,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
             abi.encodeWithSignature("unlock(bytes)", bytes(""))
         ];
         address[6] memory targets =
-            [address(keeper), address(keeper), address(hook), address(core), address(hook), Addresses.POOL_MANAGER];
+            [address(keeper), address(keeper), address(hook), address(metaVifi), address(hook), Addresses.POOL_MANAGER];
         for (uint256 i = 0; i < attempts.length; i++) {
             uint256 snapshot = vm.snapshotState();
             uint256 shares = _pendingExit(bob, JOIN);

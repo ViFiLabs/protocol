@@ -17,9 +17,9 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// never be listed again, and the run prints a warning for it. `recoverRetiredVenue` can redeem the shares later, and
 /// pays only once the adapter's value reads above zero again. Batch shapes match `ProposeListAdapter`.
 contract ProposeDelistAdapter is ScriptUtils {
-    function run(address core, address adapter) external {
-        _requireCode(core, "core");
-        MetaVifi meta = MetaVifi(core);
+    function run(address metaVifi, address adapter) external {
+        _requireCode(metaVifi, "core");
+        MetaVifi meta = MetaVifi(metaVifi);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
 
@@ -62,7 +62,7 @@ contract ProposeDelistAdapter is ScriptUtils {
         }
         console.log("safe:           %s", curator);
         console.log("chain:          %s", block.chainid);
-        console.log("MetaVifi:       %s", core);
+        console.log("MetaVifi:       %s", metaVifi);
         console.log("venue:          %s", adapter);
         console.log("delay seconds:  %s", delay);
         console.log("batch:          %s", path);

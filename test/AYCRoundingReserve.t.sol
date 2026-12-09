@@ -11,45 +11,45 @@ import {AycMarkOrderHarness, FractionalQuoteAYCAdapter} from "test/AYCMarkOrder.
 /// the next mark.
 contract AYCRoundingReserveTest is Test {
     MockUSDC internal asset;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
     FractionalQuoteAYCAdapter internal first;
     FractionalQuoteAYCAdapter internal second;
 
     function setUp() public {
         asset = new MockUSDC();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
-        first = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.splitEscrow(30e6, 20e6);
-        core.list(address(first), 40e6);
-        core.list(address(second), 30e6);
-        core.deploy(address(first), 40e6);
-        core.deploy(address(second), 30e6);
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        first = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        second = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.splitEscrow(30e6, 20e6);
+        metaVifi.list(address(first), 40e6);
+        metaVifi.list(address(second), 30e6);
+        metaVifi.deploy(address(first), 40e6);
+        metaVifi.deploy(address(second), 30e6);
     }
 
     function test_realLossInsideTheReserveThenNoiseExceedsTheDust() public {
-        assertEq(core.roundingReserve(), 1);
-        assertEq(core.residual(), 0);
+        assertEq(metaVifi.roundingReserve(), 1);
+        assertEq(metaVifi.residual(), 0);
 
         vm.prank(address(first));
         asset.transfer(address(0xdead), 1);
-        assertEq(core.residual(), 0, "the reserve absorbs the real loss without a ledger write");
+        assertEq(metaVifi.residual(), 0, "the reserve absorbs the real loss without a ledger write");
 
         // Two sub-unit rate changes each floor a quote down by one raw unit.
         first.setRate(1e18 - 1);
         second.setRate(1e18 - 1);
-        assertEq(core.residual(), 2, "independent rounding now exceeds the one-unit dust before a mark");
+        assertEq(metaVifi.residual(), 2, "independent rounding now exceeds the one-unit dust before a mark");
 
-        core.mark();
-        assertEq(core.residual(), 0, "one mark settles it");
+        metaVifi.mark();
+        assertEq(metaVifi.residual(), 0, "one mark settles it");
     }
 
     function test_withoutTheRealLossNoiseStaysInsideTheDust() public {
         second.setRate(1e18 - 1);
-        assertEq(core.residual(), 0);
+        assertEq(metaVifi.residual(), 0);
 
         first.setRate(1e18 - 1);
-        assertEq(core.residual(), 1);
+        assertEq(metaVifi.residual(), 1);
     }
 }

@@ -36,7 +36,7 @@ contract AYCWriteDownDoorsTest is AYCSilentStampBase {
         uint256 shares = vault.deposit(DEPOSIT, lp);
         vault.requestRedeem(shares / 2, lp, lp);
         vm.stopPrank();
-        core.deployIdle(address(venue), IN_VENUE);
+        metaVifi.deployIdle(address(venue), IN_VENUE);
         (, eligible,,,,) = vault.epochAt(1);
 
         uint256 stamp = eligible - _freezeWindow() + WRITE_DOWN_LEAD / 2;
@@ -67,7 +67,7 @@ contract AYCWriteDownDoorsTest is AYCSilentStampBase {
 
         vm.warp(opensAt);
         _writeDown(w);
-        assertEq(core.aycMarked(address(venue)), w, "the write-down landed at the first second");
+        assertEq(metaVifi.aycMarked(address(venue)), w, "the write-down landed at the first second");
 
         vm.warp(eligible);
         bytes memory frozen = abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, w);
@@ -166,7 +166,7 @@ contract AYCWriteDownAtTheFloorTest is AYCWriteDownDoorsTest {
         vm.warp(opensAt);
         vm.prank(curator);
         governance.execute(address(keeper), data);
-        assertEq(core.aycMarked(address(venue)), w, "the scheduled write-down landed when it was admitted");
+        assertEq(metaVifi.aycMarked(address(venue)), w, "the scheduled write-down landed when it was admitted");
 
         vm.warp(eligible);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, w));

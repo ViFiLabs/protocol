@@ -11,13 +11,13 @@ import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
 
 contract VifiUSDCAuditHandler is Test {
     VifiUSDC internal immutable i_vault;
-    MockMetaVifi internal immutable i_core;
+    MockMetaVifi internal immutable i_metaVifi;
     MockUSDC internal immutable i_usdc;
     address internal immutable i_owner;
 
-    constructor(VifiUSDC _vault, MockMetaVifi _core, MockUSDC _usdc, address _owner) {
+    constructor(VifiUSDC _vault, MockMetaVifi _metaVifi, MockUSDC _usdc, address _owner) {
         i_vault = _vault;
-        i_core = _core;
+        i_metaVifi = _metaVifi;
         i_usdc = _usdc;
         i_owner = _owner;
         i_usdc.approve(address(i_vault), type(uint256).max);
@@ -31,12 +31,12 @@ contract VifiUSDCAuditHandler is Test {
         i_vault.setFees(entry, exitFee, 0, 0);
 
         i_usdc.mint(address(this), deposit);
-        uint256 feesBefore = i_core.purse();
+        uint256 feesBefore = i_metaVifi.purse();
         uint256 preview = i_vault.previewDeposit(deposit);
         uint256 shares = i_vault.deposit(deposit, address(this));
         assertEq(shares, preview);
         uint256 entryCharged = Math.ceilDiv(deposit * entry, 10_000);
-        assertEq(i_core.purse() - feesBefore, entryCharged);
+        assertEq(i_metaVifi.purse() - feesBefore, entryCharged);
 
         _assertControllerRejected(shares, useVaultController ? address(i_vault) : address(0));
         uint64 epoch = i_vault.openEpochIndex();
@@ -50,7 +50,7 @@ contract VifiUSDCAuditHandler is Test {
         uint256 exitCharged = Math.ceilDiv(gross * exitFee, 10_000);
         assertEq(obligation, gross - exitCharged);
         assertEq(paid, obligation);
-        assertEq(i_core.purse() - feesBefore, entryCharged + exitCharged);
+        assertEq(i_metaVifi.purse() - feesBefore, entryCharged + exitCharged);
 
         if (obligation == 0) i_vault.clearDust(address(this));
         else assertEq(i_vault.redeem(shares, address(this), address(this)), obligation);
@@ -59,15 +59,15 @@ contract VifiUSDCAuditHandler is Test {
     function enablePerformanceFee(uint256 gain, uint16 fee) external {
         gain = bound(gain, 1, 10e6);
         fee = uint16(bound(fee, 1, 2_000));
-        i_core.setUnmarkedGain(gain);
-        uint256 feesBefore = i_core.purse();
+        i_metaVifi.setUnmarkedGain(gain);
+        uint256 feesBefore = i_metaVifi.purse();
         vm.prank(i_owner);
         i_vault.setFees(0, 0, 0, fee);
-        assertEq(i_core.unmarkedGain(), 0);
-        assertEq(i_core.purse(), feesBefore);
+        assertEq(i_metaVifi.unmarkedGain(), 0);
+        assertEq(i_metaVifi.purse(), feesBefore);
         vm.prank(i_owner);
         i_vault.setFees(0, 0, 0, 0);
-        assertEq(i_core.purse(), feesBefore);
+        assertEq(i_metaVifi.purse(), feesBefore);
     }
 
     function _assertControllerRejected(uint256 shares, address controller) internal {

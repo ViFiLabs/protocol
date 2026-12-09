@@ -55,7 +55,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         uint256 expected = _expectedShares(ftAmount, fiatAmount);
         _fund(bob, ftAmount, fiatAmount);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, expected.toInt256(), ftAmount, fiatAmount);
         vm.prank(bob);
         uint256 shares = keeper.addLiquidity(id, ftAmount, fiatAmount, 1);
@@ -70,7 +70,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         uint256 expected = _expectedShares(2 * JOIN, (2 * JOIN) / 1e12);
         _fund(bob, 2 * JOIN, (2 * JOIN) / 1e12);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, expected.toInt256(), 2 * JOIN, (2 * JOIN) / 1e12);
         vm.prank(bob);
         uint256 second = keeper.addLiquidity(id, 2 * JOIN, (2 * JOIN) / 1e12, 1);
@@ -96,7 +96,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         );
         vm.revertToState(snap);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(ghs, issuer, seedShares.toInt256(), wF, rwaAmount);
         assertEq(_admit(p), ghs, "the same currency is admitted the second time");
     }
@@ -122,7 +122,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         uint256 asked = shares / 2;
 
         vm.recordLogs();
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.CooldownInitiated(id, bob, asked, block.timestamp + SSAMM_TAU);
         vm.prank(bob);
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, asked);
@@ -142,7 +142,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         keeper.requestRemoveLiquidity(id, shares / 4);
         vm.warp(block.timestamp + 1 days);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.CooldownInitiated(id, bob, shares / 2, block.timestamp + SSAMM_TAU);
         vm.prank(bob);
         keeper.requestRemoveLiquidity(id, shares / 2);
@@ -153,7 +153,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
     /// @dev The Issuer's genesis shares log the same event when the Issuer starts an exit.
     function test_requestRemoveLiquidity_logsTheIssuersGenesisShares() public {
         uint256 held = _ssamm(id).shares(issuer);
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.CooldownInitiated(id, issuer, held, block.timestamp + SSAMM_TAU);
         vm.prank(issuer);
         keeper.requestRemoveLiquidity(id, held);
@@ -181,7 +181,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         vm.warp(unlockAt);
         (uint256 expFt, uint256 expFiat) = _proRata(shares);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, -shares.toInt256(), expFt, expFiat);
         vm.prank(bob);
         (uint256 ftOut, uint256 fiatOut) = keeper.removeLiquidity(id, 0, 0);
@@ -201,7 +201,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         vm.warp(unlockAt);
         (uint256 expFt, uint256 expFiat) = _proRata(pending);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, -pending.toInt256(), expFt, expFiat);
         vm.prank(bob);
         keeper.removeLiquidity(id, 0, 0);
@@ -234,7 +234,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         _terminate(id);
         (uint256 expFt, uint256 expFiat) = _proRata(shares);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, -shares.toInt256(), expFt, expFiat);
         vm.prank(bob);
         (uint256 ftOut, uint256 fiatOut) = keeper.claimBook(id);
@@ -249,7 +249,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         _terminate(id);
         (uint256 expFt, uint256 expFiat) = _proRata(shares);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, -shares.toInt256(), expFt, expFiat);
         vm.prank(bob);
         keeper.claimBook(id);
@@ -263,7 +263,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         _terminate(id);
         (uint256 expFt, uint256 expFiat) = _proRata(shares);
 
-        vm.expectEmit(true, true, false, true, address(core));
+        vm.expectEmit(true, true, false, true, address(metaVifi));
         emit IGuarantor.LiquidityModified(id, bob, -shares.toInt256(), expFt, expFiat);
         vm.prank(bob);
         keeper.claimBook(id);
@@ -403,7 +403,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _ftIs0(bytes32 ccy) internal view returns (bool) {
-        DataTypes.Currency memory c = core.currency(ccy);
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
     }
 
@@ -415,7 +415,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
 
     /// @dev Both legs to owner, approved to the keeper.
     function _fund(address who, uint256 ftAmount, uint256 fiatAmount) internal {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         deal(address(c.ft), who, ftAmount);
         fundCNGN(who, fiatAmount);
         vm.startPrank(who);
@@ -453,7 +453,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
 
     function _count(Vm.Log[] memory logs, bytes32 topic0) internal view returns (uint256 n) {
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(core) && logs[i].topics[0] == topic0) n++;
+            if (logs[i].emitter == address(metaVifi) && logs[i].topics[0] == topic0) n++;
         }
     }
 
@@ -461,7 +461,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
     function _one(Vm.Log[] memory logs, bytes32 topic0) internal view returns (Vm.Log memory found) {
         assertEq(_count(logs, topic0), 1, "exactly one such event from the core");
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(core) && logs[i].topics[0] == topic0) found = logs[i];
+            if (logs[i].emitter == address(metaVifi) && logs[i].topics[0] == topic0) found = logs[i];
         }
     }
 
@@ -474,7 +474,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
     /// @dev The shares and time of the last cooldown event the core logged.
     function _lastCooldown(Vm.Log[] memory logs) internal view returns (uint256 shares, uint256 unlockAt) {
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(core) && logs[i].topics[0] == COOLDOWN_INITIATED) {
+            if (logs[i].emitter == address(metaVifi) && logs[i].topics[0] == COOLDOWN_INITIATED) {
                 (shares, unlockAt) = abi.decode(logs[i].data, (uint256, uint256));
             }
         }
@@ -493,8 +493,8 @@ contract GuarantorLibEventsFtFirstTest is GuarantorLibEventsTest {
         for (uint256 i = 0; i < ORDER_TRIES; i++) {
             fundUSDC(lp, GENESIS_FLOAT);
             vm.startPrank(lp);
-            IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-            core.putFloat(GENESIS_FLOAT);
+            IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+            metaVifi.putFloat(GENESIS_FLOAT);
             vm.stopPrank();
             bytes32 candidate = _admit(_params(string.concat("FZ", vm.toString(i)), _deployHookFor(SSAMM_A)));
             if (_ftIs0(candidate)) {

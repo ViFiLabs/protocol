@@ -56,9 +56,9 @@ abstract contract PayoutFrictionBase is AycFixture {
     bytes32 internal b;
     bool internal appointed;
 
-    function _deployCore() internal override returns (MetaVifiHarness core) {
+    function _deployCore() internal override returns (MetaVifiHarness metaVifi) {
         governance = _deployGovernance(address(this));
-        core = new FrictionHarness(
+        metaVifi = new FrictionHarness(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
             RR_MAX,
@@ -68,7 +68,7 @@ abstract contract PayoutFrictionBase is AycFixture {
             DEFEND_CAP_BPS,
             _terminationParams()
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
     }
 
     function setUp() public virtual override {

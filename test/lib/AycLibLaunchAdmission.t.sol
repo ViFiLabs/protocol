@@ -31,10 +31,11 @@ contract AycLibLaunchAdmissionTest is Test {
         returns (uint256 count, bytes4 refusal, uint256 needed)
     {
         AdapterAssetMock asset = new AdapterAssetMock();
-        AycLibHarness core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        AycLibHarness metaVifi =
+            new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
         for (uint256 i = 0; i < readCaps.length; i++) {
-            GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
-            try core.listAdapter(
+            GasScriptedVenue v = new GasScriptedVenue(address(metaVifi), address(asset));
+            try metaVifi.listAdapter(
                 address(v),
                 DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, readCaps[i], writeCaps[i])
             ) {

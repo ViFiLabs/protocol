@@ -22,26 +22,26 @@ contract AycLibSweepGasTest is Test {
     uint256 internal constant HOLD_DEN = 63;
 
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     FaultyAYCAdapter internal first;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 200e6);
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 200e6);
     }
 
     /// @dev Lists the venue with a write cap, deploys into it and leaves 30e6 above its ceiling in it, so that a
     /// delisting has something to sweep
     function _stage(uint256 writeGas) internal {
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(first),
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, writeGas)
         );
-        core.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(first), CAP);
         asset.mint(address(first), 50e6);
-        core.fund(220e6);
+        metaVifi.fund(220e6);
         assertEq(asset.balanceOf(address(first)), 30e6, "the venue holds 30e6 above its ceiling");
     }
 
@@ -50,7 +50,7 @@ contract AycLibSweepGasTest is Test {
     }
 
     function _delistWith(uint256 gas) internal returns (bool ok, bytes memory data) {
-        (ok, data) = address(core).call{gas: gas}(abi.encodeCall(core.delistAdapter, (address(first))));
+        (ok, data) = address(metaVifi).call{gas: gas}(abi.encodeCall(metaVifi.delistAdapter, (address(first))));
     }
 
     /// @dev The lowest gas, between a `lo` that reverts and a `hi` that delists, at which a delisting goes through
@@ -87,10 +87,10 @@ contract AycLibSweepGasTest is Test {
         assertEq(required, floor, "which names the floor");
         assertEq(available, floor - 1, "and that it held one unit of gas less");
 
-        uint256 idleBefore = asset.balanceOf(address(core));
+        uint256 idleBefore = asset.balanceOf(address(metaVifi));
         (ok,) = _delistWith(lowest);
         assertTrue(ok, "the lowest gas delists");
-        assertEq(asset.balanceOf(address(core)) - idleBefore, 30e6, "and sweeps");
+        assertEq(asset.balanceOf(address(metaVifi)) - idleBefore, 30e6, "and sweeps");
         console.log("write cap / floor / lowest gas that delists:", writeGas, floor, lowest);
         console.log("gas the sweep held at its entry:", first.sweepGasAtEntry());
         assertGe(first.sweepGasAtEntry(), writeGas - SWEEP_ENTRY_SLACK, "the sweep holds about the cap");
@@ -131,9 +131,9 @@ contract AycLibSweepGasTest is Test {
         uint256 lowest = _lowestGasThatDelists(700_000, 1_000_000);
         assertEq(lowest, cheapest, "the floor sets the lowest gas");
 
-        uint256 idleBefore = asset.balanceOf(address(core));
+        uint256 idleBefore = asset.balanceOf(address(metaVifi));
         (bool ok,) = _delistWith(lowest);
         assertTrue(ok);
-        assertEq(asset.balanceOf(address(core)) - idleBefore, 30e6, "and the sweep paid");
+        assertEq(asset.balanceOf(address(metaVifi)) - idleBefore, 30e6, "and the sweep paid");
     }
 }

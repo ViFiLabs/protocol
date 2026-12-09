@@ -17,9 +17,9 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// changes nothing stops the run before any batch is written. Pass `AYC_KEEP_EXPOSURE_CAP` as `newCap` to leave
 /// the exposure cap, and zero as a gas cap to leave it. Batch shapes match `ProposeListAdapter`.
 contract ProposeStepAdapterCap is ScriptUtils {
-    function run(address core, address adapter, uint256 newCap, uint256 readGas, uint256 writeGas) external {
-        _requireCode(core, "core");
-        MetaVifi meta = MetaVifi(core);
+    function run(address metaVifi, address adapter, uint256 newCap, uint256 readGas, uint256 writeGas) external {
+        _requireCode(metaVifi, "core");
+        MetaVifi meta = MetaVifi(metaVifi);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
 
@@ -57,7 +57,7 @@ contract ProposeStepAdapterCap is ScriptUtils {
         }
         console.log("safe:           %s", curator);
         console.log("chain:          %s", block.chainid);
-        console.log("MetaVifi:       %s", core);
+        console.log("MetaVifi:       %s", metaVifi);
         console.log("venue:          %s", adapter);
         console.log("new cap:        %s", newCap == AYC_KEEP_EXPOSURE_CAP ? "kept" : vm.toString(newCap));
         console.log("read gas:       %s", readGas == AYC_KEEP_GAS_CAP ? "kept" : vm.toString(readGas));

@@ -64,11 +64,11 @@ contract StepAdapterCapTest is ForkFixture {
         );
     }
 
-    function _core(uint32 curatorDelay, DataTypes.RampParams memory ramp) internal returns (MetaVifi core) {
+    function _core(uint32 curatorDelay, DataTypes.RampParams memory ramp) internal returns (MetaVifi metaVifi) {
         governance = _governance(curatorDelay);
-        core = _deploy(governance, ramp);
+        metaVifi = _deploy(governance, ramp);
         vm.prank(admin);
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

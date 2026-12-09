@@ -49,7 +49,7 @@ contract VARQHook is BaseHook, IVARQCallback {
     using SafeCast for uint256;
 
     /// @notice varqCallback was called by an address other than the core
-    error NotCore();
+    error NotMetaVifi();
     /// @notice bind or a pool initialization came from an address other than the core's bound factory
     error NotFactory();
     /// @notice bind was called a second time
@@ -98,7 +98,7 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// @dev Core only, reached from this hook's own beforeSwap. Pays the core out of the PoolManager; the
     /// returned swap delta charges that to the swapper.
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
-        if (msg.sender != address(i_metaVifi)) revert NotCore();
+        if (msg.sender != address(i_metaVifi)) revert NotMetaVifi();
         poolManager.take(V4Currency.wrap(token), address(i_metaVifi), amountOwed);
     }
 

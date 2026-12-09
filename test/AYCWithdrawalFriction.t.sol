@@ -98,16 +98,16 @@ contract AYCWithdrawalFrictionTest is Test {
 
 contract AYCWithdrawalFrictionFundingTest is Test {
     MockUSDC internal usdc;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     MockERC4626 internal venue;
     SeededERC4626Adapter internal adapter;
     address internal donor = makeAddr("donor");
 
     function setUp() public {
         usdc = new MockUSDC();
-        core = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        metaVifi = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
         venue = new MockERC4626(IERC20(address(usdc)), "coarse", "coarse");
-        adapter = new SeededERC4626Adapter(address(core), address(usdc), address(venue));
+        adapter = new SeededERC4626Adapter(address(metaVifi), address(usdc), address(venue));
         usdc.mint(donor, 1_000e6 + 1);
         vm.startPrank(donor);
         usdc.approve(address(venue), type(uint256).max);
@@ -117,33 +117,33 @@ contract AYCWithdrawalFrictionFundingTest is Test {
 
         usdc.mint(address(this), 10_000e6);
         usdc.approve(address(adapter), type(uint256).max);
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(
                 10_000e6, 10_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
         adapter.seedPosition(10_000e6);
-        core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), 10_000e6));
+        metaVifi.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), 10_000e6));
     }
 
     function test_fundEmptiesCoarseVenueWithoutFrictionOrDonorProfit() public {
         uint256 live = adapter.valuationInUSDC();
         uint256 donorBefore = venue.previewRedeem(venue.balanceOf(donor));
-        uint256 markedBefore = core.aycMarked(address(adapter));
-        assertEq(usdc.balanceOf(address(core)), 0);
+        uint256 markedBefore = metaVifi.aycMarked(address(adapter));
+        assertEq(usdc.balanceOf(address(metaVifi)), 0);
 
-        assertEq(core.fund(1), 0);
+        assertEq(metaVifi.fund(1), 0);
 
-        assertEq(usdc.balanceOf(address(core)), live);
+        assertEq(usdc.balanceOf(address(metaVifi)), live);
         assertEq(adapter.principal(), 0);
         assertEq(adapter.valuationInUSDC(), 0);
         assertEq(venue.balanceOf(address(adapter)), 0);
         uint256 donorAfter = venue.previewRedeem(venue.balanceOf(donor));
         assertLe(donorAfter, donorBefore + 1);
         assertLt(donorAfter, 1_000e6 + 1);
-        assertEq(core.aycMarked(address(adapter)), 0);
-        assertEq(core.pendingGain(), live > markedBefore ? live - markedBefore : 0);
+        assertEq(metaVifi.aycMarked(address(adapter)), 0);
+        assertEq(metaVifi.pendingGain(), live > markedBefore ? live - markedBefore : 0);
     }
 
     /// @dev Value above the gain ceiling is never counted, so a part pull above it spends that surplus.
@@ -153,14 +153,14 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         usdc.mint(address(venue), 15_000e6);
         uint256 live = adapter.valuationInUSDC();
         uint256 surplus = venue.previewRedeem(venue.balanceOf(address(adapter))) - live;
-        uint256 markedBefore = core.aycMarked(address(adapter));
+        uint256 markedBefore = metaVifi.aycMarked(address(adapter));
         uint256 donorBefore = venue.previewRedeem(venue.balanceOf(donor));
 
         assertEq(live, 20_000e6);
-        assertLe(core.fund(1), 2);
+        assertLe(metaVifi.fund(1), 2);
 
         assertApproxEqAbs(adapter.valuationInUSDC(), live, 2);
-        assertApproxEqAbs(core.aycMarked(address(adapter)), markedBefore, 2);
+        assertApproxEqAbs(metaVifi.aycMarked(address(adapter)), markedBefore, 2);
         uint256 donorAfter = venue.previewRedeem(venue.balanceOf(donor));
         assertGt(donorAfter, donorBefore);
         assertLe(donorAfter - donorBefore, surplus);
@@ -172,38 +172,38 @@ contract AYCWithdrawalFrictionFundingTest is Test {
             address(venue), abi.encodeWithSelector(IERC4626.maxWithdraw.selector, address(adapter)), abi.encode(1)
         );
 
-        assertEq(core.fund(1), 0);
-        assertEq(usdc.balanceOf(address(core)), live);
+        assertEq(metaVifi.fund(1), 0);
+        assertEq(usdc.balanceOf(address(metaVifi)), live);
         assertEq(adapter.principal(), 0);
     }
 
     function test_fullPullKeepsAnUnmarkedLossForTheNextMark() public {
-        uint256 marked = core.aycMarked(address(adapter));
+        uint256 marked = metaVifi.aycMarked(address(adapter));
         vm.prank(address(venue));
         usdc.transfer(address(0xdead), 100e6);
         uint256 live = adapter.valuationInUSDC();
         assertLt(live, marked);
 
-        assertEq(core.fund(1), 0);
+        assertEq(metaVifi.fund(1), 0);
 
         assertEq(adapter.principal(), 0);
-        assertEq(core.aycMarked(address(adapter)), marked - live);
-        assertEq(core.aycValue(), 0);
-        assertEq(core.pendingGain(), 0);
+        assertEq(metaVifi.aycMarked(address(adapter)), marked - live);
+        assertEq(metaVifi.aycValue(), 0);
+        assertEq(metaVifi.pendingGain(), 0);
     }
 
     function test_fullPullCarriesUnmarkedGainWithoutChargingFriction() public {
-        uint256 marked = core.aycMarked(address(adapter));
+        uint256 marked = metaVifi.aycMarked(address(adapter));
         usdc.mint(address(venue), 10e6);
         uint256 live = adapter.valuationInUSDC();
         assertGt(live, marked);
 
-        assertEq(core.fund(1), 0);
+        assertEq(metaVifi.fund(1), 0);
 
         assertEq(adapter.principal(), 0);
-        assertEq(core.aycMarked(address(adapter)), 0);
-        assertEq(core.pendingGain(), live - marked);
-        assertEq(usdc.balanceOf(address(core)), live);
+        assertEq(metaVifi.aycMarked(address(adapter)), 0);
+        assertEq(metaVifi.pendingGain(), live - marked);
+        assertEq(usdc.balanceOf(address(metaVifi)), live);
     }
 
     function test_fundSkipsCoarseVenueWhenFullPullIsRefused() public {
@@ -211,23 +211,23 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         bytes memory fullReason = abi.encodeWithSignature("Error(string)", "full refused");
         vm.mockCallRevert(
             address(venue),
-            abi.encodeWithSelector(IERC4626.withdraw.selector, live, address(core), address(adapter)),
+            abi.encodeWithSelector(IERC4626.withdraw.selector, live, address(metaVifi), address(adapter)),
             fullReason
         );
         MockERC4626 secondVenue = new MockERC4626(IERC20(address(usdc)), "second", "second");
-        ERC4626Adapter second = new ERC4626Adapter(address(core), address(usdc), address(secondVenue));
-        usdc.mint(address(core), 100e6);
-        core.listAdapter(
+        ERC4626Adapter second = new ERC4626Adapter(address(metaVifi), address(usdc), address(secondVenue));
+        usdc.mint(address(metaVifi), 100e6);
+        metaVifi.listAdapter(
             address(second),
             DataTypes.AdmissionParams(100e6, 0, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        core.deployIdle(address(second), 100e6);
+        metaVifi.deployIdle(address(second), 100e6);
 
-        assertEq(core.fund(1e6), 0);
+        assertEq(metaVifi.fund(1e6), 0);
         assertEq(adapter.principal(), 10_000e6);
         assertEq(adapter.valuationInUSDC(), live);
         assertEq(second.principal(), 99e6);
-        assertEq(usdc.balanceOf(address(core)), 1e6);
+        assertEq(usdc.balanceOf(address(metaVifi)), 1e6);
     }
 
     function test_fundReportsTheFullPullFailureWhenNoVenueCanPay() public {
@@ -235,27 +235,27 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         bytes memory fullReason = abi.encodeWithSignature("Error(string)", "full refused");
         vm.mockCallRevert(
             address(venue),
-            abi.encodeWithSelector(IERC4626.withdraw.selector, live, address(core), address(adapter)),
+            abi.encodeWithSelector(IERC4626.withdraw.selector, live, address(metaVifi), address(adapter)),
             fullReason
         );
 
         vm.expectRevert(
             abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(fullReason)))
         );
-        core.fund(1);
+        metaVifi.fund(1);
         assertEq(adapter.principal(), 10_000e6);
     }
 
     function test_fundDoesNotRetryAnOrdinaryPartialPullFailure() public {
         bytes memory reason = abi.encodeWithSignature("Error(string)", "ordinary refusal");
         vm.mockCallRevert(
-            address(adapter), abi.encodeWithSelector(adapter.withdrawExact.selector, 1, address(core)), reason
+            address(adapter), abi.encodeWithSelector(adapter.withdrawExact.selector, 1, address(metaVifi)), reason
         );
 
         vm.expectRevert(
             abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(reason)))
         );
-        core.fund(1);
+        metaVifi.fund(1);
     }
 }
 
@@ -273,18 +273,18 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
     uint256 internal constant FRICTION_BOUND = 2;
 
     MockUSDC internal usdc;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     address internal donor = makeAddr("donor");
 
     function setUp() public {
         usdc = new MockUSDC();
-        core = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        metaVifi = new AycLibHarness(IERC20(address(usdc)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
     }
 
     /// @dev The donor holds the seed shares and donates, then the core lists the venue and holds a position seeded
     /// straight into it.
     function _fund(IERC4626 venue, uint256 donation, uint256 deposit) internal returns (SeededERC4626Adapter adapter) {
-        adapter = new SeededERC4626Adapter(address(core), address(usdc), address(venue));
+        adapter = new SeededERC4626Adapter(address(metaVifi), address(usdc), address(venue));
         usdc.mint(donor, 1 + donation);
         vm.startPrank(donor);
         usdc.approve(address(venue), type(uint256).max);
@@ -294,14 +294,14 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
 
         usdc.mint(address(this), deposit);
         usdc.approve(address(adapter), type(uint256).max);
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(
                 deposit, 10_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
         adapter.seedPosition(deposit);
-        core.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), deposit));
+        metaVifi.setMarked(address(adapter), Math.min(adapter.valuationInUSDC(), deposit));
     }
 
     /// @dev Whatever the venue's share price, one claim costs the float at most two raw units, and the
@@ -319,9 +319,9 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
         uint256 valueBefore = adapter.valuationInUSDC();
         amount = bound(amount, 1, valueBefore);
 
-        uint256 friction = core.fund(amount);
+        uint256 friction = metaVifi.fund(amount);
 
-        uint256 idle = usdc.balanceOf(address(core));
+        uint256 idle = usdc.balanceOf(address(metaVifi));
         assertLe(friction, FRICTION_BOUND);
         assertGe(idle, amount);
         assertGe(idle + adapter.valuationInUSDC() + FRICTION_BOUND, valueBefore);
@@ -336,10 +336,10 @@ contract AYCWithdrawalFrictionFuzzTest is Test {
         uint256 valueBefore = adapter.valuationInUSDC();
         amount = bound(amount, 1, valueBefore / 2);
 
-        uint256 friction = core.fund(amount);
+        uint256 friction = metaVifi.fund(amount);
 
         assertLe(friction, FRICTION_BOUND);
-        assertEq(usdc.balanceOf(address(core)), amount);
+        assertEq(usdc.balanceOf(address(metaVifi)), amount);
         assertGt(adapter.principal(), 0);
         assertApproxEqAbs(adapter.valuationInUSDC(), valueBefore - amount, FRICTION_BOUND);
     }

@@ -300,13 +300,13 @@ contract MockMetaVifi {
 
 /// @notice The venue `MockMetaVifi` lists: the valuation the vault reads for each listed venue.
 contract MockAycVenue {
-    MockMetaVifi internal immutable i_core;
+    MockMetaVifi internal immutable i_metaVifi;
 
-    constructor(MockMetaVifi _core) {
-        i_core = _core;
+    constructor(MockMetaVifi _metaVifi) {
+        i_metaVifi = _metaVifi;
     }
 
     function valuationInUSDC() external view returns (uint256) {
-        return i_core.venueValue();
+        return i_metaVifi.venueValue();
     }
 }

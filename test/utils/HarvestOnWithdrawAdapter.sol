@@ -11,7 +11,7 @@ contract HarvestOnWithdrawAdapter is BaseAYCAdapter {
     /// @dev The USDC the venue recognises inside its next withdrawal, in raw units
     uint256 public hiddenGain;
 
-    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
+    constructor(address _metaVifi, address _usdc) BaseAYCAdapter(_metaVifi, _usdc) {}
 
     function setHiddenGain(uint256 value) external {
         hiddenGain = value;

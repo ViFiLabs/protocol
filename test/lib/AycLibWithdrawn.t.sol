@@ -18,7 +18,7 @@ import {HarvestOnWithdrawAdapter} from "test/utils/HarvestOnWithdrawAdapter.sol"
 /// @dev The shared harness: a core with a USDC mock, and the readers of the events a payout emits.
 abstract contract WithdrawnBase is Test {
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     uint256 internal constant CAP = 100e6;
 
     struct Withdrawal {
@@ -29,11 +29,11 @@ abstract contract WithdrawnBase is Test {
 
     function _newCore() internal {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
     }
 
     function _list(address venue, uint256 cap) internal {
-        core.listAdapter(
+        metaVifi.listAdapter(
             venue,
             DataTypes.AdmissionParams(cap, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
@@ -42,7 +42,7 @@ abstract contract WithdrawnBase is Test {
     /// @dev Runs fund and returns every AdapterWithdrawn the core emitted, in emission order.
     function _fund(uint256 amount) internal returns (Withdrawal[] memory out) {
         vm.recordLogs();
-        core.fund(amount);
+        metaVifi.fund(amount);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 count;
         for (uint256 i = 0; i < logs.length; i++) {
@@ -58,12 +58,12 @@ abstract contract WithdrawnBase is Test {
     }
 
     function _isWithdrawn(Vm.Log memory log) internal view returns (bool) {
-        return log.emitter == address(core) && log.topics[0] == IAYCRegistry.AdapterWithdrawn.selector;
+        return log.emitter == address(metaVifi) && log.topics[0] == IAYCRegistry.AdapterWithdrawn.selector;
     }
 
     function _expectWithdrawn(address adapter, uint256 paid, uint256 consumed) internal {
         // Only the adapter is indexed, so the two amounts are checked as data.
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterWithdrawn(adapter, paid, consumed);
     }
 }
@@ -78,14 +78,14 @@ contract AycLibWithdrawnTest is WithdrawnBase {
 
     function setUp() public {
         _newCore();
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 2 * CAP);
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 2 * CAP);
         _list(address(first), CAP);
         _list(address(second), CAP);
-        core.deployIdle(address(first), CAP);
-        core.deployIdle(address(second), CAP);
-        assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
+        metaVifi.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(second), CAP);
+        assertEq(asset.balanceOf(address(metaVifi)), 0, "nothing idle");
     }
 
     // ==== One venue ==== //
@@ -96,7 +96,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
 
         assertEq(w.length, 1, "one venue paid, one event");
         assertEq(w[0].adapter, address(first));
-        assertEq(asset.balanceOf(address(core)), 40e6);
+        assertEq(asset.balanceOf(address(metaVifi)), 40e6);
     }
 
     /// @dev The event carries what withdrawExact returned, so friction shows as consumed above paid.
@@ -111,7 +111,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
     }
 
     function test_fund_emitsNothingWhenIdleAlreadyCoversTheAmount() public {
-        asset.mint(address(core), 50e6);
+        asset.mint(address(metaVifi), 50e6);
         Withdrawal[] memory w = _fund(50e6);
         assertEq(w.length, 0, "no venue asked");
     }
@@ -129,7 +129,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
         assertEq(w.length, 2);
         assertEq(w[0].adapter, address(first), "the first venue in the list is paid first");
         assertEq(w[1].adapter, address(second));
-        assertEq(asset.balanceOf(address(core)), CAP);
+        assertEq(asset.balanceOf(address(metaVifi)), CAP);
     }
 
     /// @dev The first venue reports zero and can pay 60, so the first ask for 100 is refused and the second
@@ -137,7 +137,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
     /// the events follow the order of payment, not the order of the list.
     function test_fund_emitsForTheRetryAfterTheLaterVenuePaid() public {
         second.lose(CAP / 2);
-        core.setMarked(address(second), CAP / 2);
+        metaVifi.setMarked(address(second), CAP / 2);
         first.setLiquidityCap(60e6);
         first.setLiquidityReport(0);
 
@@ -162,7 +162,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
         Withdrawal[] memory w = _fund(40e6);
 
         assertEq(w.length, 1, "the refused part pull left no event");
-        assertEq(asset.balanceOf(address(core)), CAP, "the whole position came to the core");
+        assertEq(asset.balanceOf(address(metaVifi)), CAP, "the whole position came to the core");
         assertEq(first.principal(), 0);
     }
 
@@ -172,7 +172,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
         first.setUnreadable(true);
 
         vm.recordLogs();
-        core.fund(40e6);
+        metaVifi.fund(40e6);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         uint256 unreadable;
@@ -247,7 +247,7 @@ contract AycLibWithdrawnTest is WithdrawnBase {
         for (uint256 i = 0; i < w.length; i++) {
             paidSum += w[i].paid;
         }
-        assertEq(paidSum, asset.balanceOf(address(core)), "emitted payments sum to what the core received");
+        assertEq(paidSum, asset.balanceOf(address(metaVifi)), "emitted payments sum to what the core received");
         assertEq(paidSum, shortfall, "and to the shortfall");
         assertEq(w.length, shortfall <= firstLiquid ? 1 : 2, "one event per venue that paid");
         assertEq(w[0].adapter, address(first), "payment order");
@@ -280,11 +280,11 @@ contract AycLibWithdrawnStatesTest is WithdrawnBase {
 
     function setUp() public {
         _newCore();
-        venue = new HarvestOnWithdrawAdapter(address(core), address(asset));
-        asset.mint(address(core), CAP);
+        venue = new HarvestOnWithdrawAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), CAP);
         _list(address(venue), CAP);
-        core.deployIdle(address(venue), CAP);
-        assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
+        metaVifi.deployIdle(address(venue), CAP);
+        assertEq(asset.balanceOf(address(metaVifi)), 0, "nothing idle");
     }
 
     /// @dev The venue recognises a gain inside the withdrawal, so the value it reports consumed falls below what it
@@ -297,7 +297,7 @@ contract AycLibWithdrawnStatesTest is WithdrawnBase {
         Withdrawal[] memory w = _fund(PULL);
 
         assertEq(w.length, 1);
-        assertEq(asset.balanceOf(address(core)), PULL);
+        assertEq(asset.balanceOf(address(metaVifi)), PULL);
     }
 
     /// @dev A gain at least as large as the pull leaves the venue's valuation no lower than before, so it reports
@@ -309,7 +309,7 @@ contract AycLibWithdrawnStatesTest is WithdrawnBase {
         Withdrawal[] memory w = _fund(SMALL_PULL);
 
         assertEq(w.length, 1, "a withdrawal that consumed nothing is still announced");
-        assertEq(asset.balanceOf(address(core)), SMALL_PULL);
+        assertEq(asset.balanceOf(address(metaVifi)), SMALL_PULL);
     }
 
     /// @dev A gain equal to the pull is the boundary: valuation after equals valuation before.
@@ -324,13 +324,13 @@ contract AycLibWithdrawnStatesTest is WithdrawnBase {
 
     /// @dev A venue the Curator stepped to a zero cap is still listed, and a payout still draws from it.
     function test_fund_emitsForAVenueSteppedToAZeroCap() public {
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
-        assertEq(core.admissionParams(address(venue)).exposureCap, 0);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        assertEq(metaVifi.admissionParams(address(venue)).exposureCap, 0);
 
         _expectWithdrawn(address(venue), PULL, PULL);
         Withdrawal[] memory w = _fund(PULL);
 
         assertEq(w.length, 1, "a zero-cap venue is announced like any other");
-        assertEq(asset.balanceOf(address(core)), PULL);
+        assertEq(asset.balanceOf(address(metaVifi)), PULL);
     }
 }

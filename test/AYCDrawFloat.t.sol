@@ -16,7 +16,7 @@ import {PoolUnlocker} from "test/utils/PoolUnlocker.sol";
 /// contract is the vault.
 contract AYCDrawFloatTest is Test {
     MockUSDC internal usdc;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     LossyAYCAdapter internal venue;
 
     function setUp() public {
@@ -34,7 +34,7 @@ contract AYCDrawFloatTest is Test {
             1 days
         );
         PoolUnlocker pool = new PoolUnlocker();
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             address(usdc),
             address(pool),
             1.5e18,
@@ -52,47 +52,47 @@ contract AYCDrawFloatTest is Test {
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );
-        governance.bindMetaVifi(address(core));
-        core.setVault(address(this));
-        venue = new LossyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(
+        governance.bindMetaVifi(address(metaVifi));
+        metaVifi.setVault(address(this));
+        venue = new LossyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(10e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         usdc.mint(address(this), 10e6);
-        IERC20(address(usdc)).approve(address(core), type(uint256).max);
-        core.putFloat(10e6);
+        IERC20(address(usdc)).approve(address(metaVifi), type(uint256).max);
+        metaVifi.putFloat(10e6);
         // The core keeps one percent of its NAV idle, so the venue takes the float less that floor.
-        core.deployIdle(address(venue), 10e6 - 10e6 / BUFFER_FLOOR_DIVISOR);
+        metaVifi.deployIdle(address(venue), 10e6 - 10e6 / BUFFER_FLOOR_DIVISOR);
     }
 
     /// @dev A residual of two raw units is above the one-unit dust, so the whole float cannot be drawn.
     function test_drawFloat_twoUnitResidualRefusesTheWholeFloat() public {
         venue.lose(2);
-        assertEq(core.maxDraw(), 10e6 - 2);
+        assertEq(metaVifi.maxDraw(), 10e6 - 2);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 10e6, 10e6 - 2));
-        core.drawFloat(10e6);
+        metaVifi.drawFloat(10e6);
     }
 
     /// @dev A residual of one raw unit is inside the dust, so the whole float may be drawn and the vault
     /// receives one unit less.
     function test_drawFloat_oneUnitResidualPaysOneLess() public {
         venue.lose(1);
-        vm.expectEmit(address(core));
+        vm.expectEmit(address(metaVifi));
         emit ICustodian.FloatDrawn(10e6, 0, 10e6 - 1, 0);
-        uint256 delivered = core.drawFloat(10e6);
+        uint256 delivered = metaVifi.drawFloat(10e6);
         assertEq(delivered, 10e6 - 1);
-        assertEq(core.aU(), 0);
+        assertEq(metaVifi.aU(), 0);
         assertEq(usdc.balanceOf(address(this)), 10e6 - 1);
     }
 
     /// @dev A draw below the float uses no tolerance and is paid in full.
     function test_drawFloat_oneUnitResidualSmallDrawPaysFull() public {
         venue.lose(1);
-        vm.expectEmit(address(core));
+        vm.expectEmit(address(metaVifi));
         emit ICustodian.FloatDrawn(5e6, 0, 5e6, 0);
-        uint256 delivered = core.drawFloat(5e6);
+        uint256 delivered = metaVifi.drawFloat(5e6);
         assertEq(delivered, 5e6);
-        assertEq(core.aU(), 5e6);
+        assertEq(metaVifi.aU(), 5e6);
     }
 }

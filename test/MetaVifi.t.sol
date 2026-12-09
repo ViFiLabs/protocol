@@ -18,8 +18,8 @@ contract MetaVifiTest is ForkFixture {
     function setUp() public override {}
 
     function test_bytecodeSize_belowEip170() public {
-        MetaVifi core = _deployGovernedCore(RR_MAX);
-        uint256 size = address(core).code.length;
+        MetaVifi metaVifi = _deployGovernedCore(RR_MAX);
+        uint256 size = address(metaVifi).code.length;
         assertLt(size, 24_576, "MetaVifi runtime exceeds the size budget");
     }
 
@@ -37,9 +37,9 @@ contract MetaVifiTest is ForkFixture {
     }
 
     function test_bytecodeSize_snapshots() public {
-        MetaVifi core = _deployGovernedCore(RR_MAX);
+        MetaVifi metaVifi = _deployGovernedCore(RR_MAX);
         MetaVifiHarness harness = _deployGovernedHarness(RR_MAX);
-        vm.snapshotValue("MetaVifi bytecode size", address(core).code.length);
+        vm.snapshotValue("MetaVifi bytecode size", address(metaVifi).code.length);
         vm.snapshotValue("MetaVifiHarness bytecode size", address(harness).code.length);
         vm.snapshotValue("AycLib bytecode size", address(AycLib).code.length);
     }
