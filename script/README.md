@@ -426,7 +426,7 @@ par, and withdrawals keep working. At the shipped 2,000 bps that is a rate of 1.
 moves it). Watch the premium against the bound. Before it passes, run `deploy-susds-adapter` with a new
 `[ayc].susds_max_premium_bps` from a release tag, list the new adapter, and let the Curator close the old
 one (`propose-step-adapter-cap` to a cap of 0, then `propose-delist-adapter` once it is empty). The core lists
-at most five venues.
+at most four venues.
 
 `propose-list-adapter` checks the deployed `ADAPTER`, simulates `listAdapter` as the configured
 `[governance].curator`, and writes its Safe batch; it sends no transaction, like
