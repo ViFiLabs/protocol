@@ -1,0 +1,19 @@
+// A pull debits only its own currency's hub. Own file: the core with no setup, the claim holds over any storage.
+
+using MetaVifiHarness as _MetaVifi;
+
+// MV-VT-75: a pull lowers its own currency's hub by the amount and leaves another currency's hub as it was.
+// NOTE: The registry view reverts on an unknown id, so both ids read here are registered.
+rule vtMvAPullDebitsOnlyItsOwnCurrencysHub(env e, bytes32 a, bytes32 b, uint256 amount) {
+    require(a != b, "SCOPE: a pull on one registered id, read on the other");
+
+    DataTypes.Currency ownBefore = _MetaVifi.currency(e, a);
+    DataTypes.Currency otherBefore = _MetaVifi.currency(e, b);
+
+    _MetaVifi.pullFromHub(e, a, amount);
+
+    DataTypes.Currency ownAfter = _MetaVifi.currency(e, a);
+    DataTypes.Currency otherAfter = _MetaVifi.currency(e, b);
+    assert(to_mathint(ownAfter.hU) == ownBefore.hU - amount, "the pull lowers its own currency's hub by the amount");
+    assert(otherAfter.hU == otherBefore.hU, "the pull leaves the other currency's hub as it was");
+}
