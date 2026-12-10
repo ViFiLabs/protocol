@@ -120,9 +120,10 @@ Source: `script/interactions/ApproveIssuer.s.sol`, `script/helpers/Deploy.sol`, 
 
 | Message | Cause | Fix |
 |---|---|---|
-| `script broadcaster is not issuer` | The signing key is not the `issuer` in the currency file. | Sign with the Issuer account (`ISSUER_ACCOUNT`). |
+| `script broadcaster is not issuer` | The signing key is not the `issuer` of the chain's table in the currency file. | Sign with the Issuer account (`ISSUER_ACCOUNT`). |
 | `issuer balance` | The Issuer holds less than the exact USDC stake or the exact seed. The message does not say which leg. | Read both balances with `cast call <token> "balanceOf(address)(uint256)" <Issuer>`. The deploy key transfers the missing amount (the funding step in `script/README.md`). |
-| `issuer` | The currency file's `issuer` is the zero address. | Set `issuer` in the currency file. |
+| `issuer` | The `issuer` of the chain's table is the zero address. | Set `issuer` in `[currency.<chainId>]`. |
+| `issuer: not set for this chain` | The chain's table has no `issuer`. A top-level `issuer` under `[currency]` is not read. | Add `issuer` to `[currency.<chainId>]`. |
 | `rwa` | The `rwa` of the chain's table has no code. | Record the mock address of step 0 in `[currency.<chainId>]`. |
 | `currency: no table for this chain` | The currency file has no `[currency.<chainId>]`. | Add the table. |
 | `currency config` | The currency file does not exist. | Pass an existing `CURRENCY`. |
@@ -141,7 +142,7 @@ Source: `script/interactions/SignIssuerPermit.s.sol`, `script/helpers/Deploy.sol
 | `ssamm hook has no code`, `varq hook has no code` | A hook address has no code. | Deploy the hooks first. |
 | `ssamm hook bits`, `varq hook bits` | The address does not carry the hook's permission bits. | Pass the address `deploy-currency-hooks` printed. |
 | `ssamm hook address`, `varq hook address` | The CREATE2 address recomputed from the salt differs from the one passed. | Pass the matching address and salt, `SSAMM_SALT` and `VARQ_SALT`. Do not sign for an address you cannot recompute. |
-| `script broadcaster is not issuer` | The signing key is not the file's `issuer`. | Sign with the Issuer account. A Safe Issuer runs with `ISSUER_PASSWORD` unset. |
+| `script broadcaster is not issuer` | The signing key is not the `issuer` of the chain's table in the file. | Sign with the Issuer account. A Safe Issuer runs with `ISSUER_PASSWORD` unset. |
 
 ## `deploy-currency-hooks`
 
