@@ -176,9 +176,10 @@ currency's stake and seed the same way, and read the balances back before step 5
 must cover a stake when it approves for that currency, and the stakes of all four add up to 63,500 USDC.
 
 - The Issuer must be an account other than the deploy key, as on mainnet, where the Issuer funds its own legs.
-- Every `config/*.config.toml` still names the deploy account as `issuer`. That is a placeholder. Until each file names
-  the Issuer account, the recipient above does not exist and `approve-issuer` is refused for any other key
-  (`script broadcaster is not issuer`). Set `issuer` in each currency file before the release tag.
+- Every `config/*.config.toml` still names the deploy account as `issuer` in its `[currency.84532]` table. That is a
+  placeholder. Until each file names the Issuer account, the recipient above does not exist and `approve-issuer` is
+  refused for any other key (`script broadcaster is not issuer`). Set `issuer` in each currency file's
+  `[currency.84532]` table before the release tag.
 - The deploy key pays the gas of the transfers. The Issuer account needs its own Base Sepolia ETH for the two
   approvals in step 5.
 
@@ -561,7 +562,7 @@ make approve-issuer-simulate CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC> ISSUER
 make approve-issuer          CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC> ISSUER_ACCOUNT=<issuer>
 ```
 
-Signed by the file's `issuer`; anyone else is refused. It approves Uniswap's canonical Permit2
+Signed by the file's `issuer` for the chain (`[currency.<chainId>]`); anyone else is refused. It approves Uniswap's canonical Permit2
 (`0x000000000022D473030F116dDEE9F6B43aC78BA3`) for two exact amounts: the USDC stake
 (`GenesisMath.issuerUsdc`, 10% of the provision) and the rwaFiat seed at `genesis_rate`
 (`Deploy.seedAmountAtGenesis`). Both are exact because the admission batch registers the gate and
@@ -946,9 +947,9 @@ which is why their hashes are recorded there.
 | `config.toml` | `[ayc.ramp]` `initial_bps`, `step_bps`, `ceiling_bps`, `window` | step 1 | the cap ramp as shares of AUM, and the seconds between two raises of one venue; all four are required, a missing key parses to 0 and the genesis reverts `AYC__RampOutOfRange` |
 | `config.toml` | `max_age`, `freeze_window`, `max_gain_rate_bps` in `[ayc.listing.<chainId>.<venue>]` | step 3 | one venue's own age and freeze window, in seconds, and gain rate, in bps a year, in place of the shared `[ayc]` values; the shipped row is sUSDS's |
 | `config.toml` | `[ayc].susds_max_premium_bps` | step 3, `deploy-susds-adapter` | how far above par sUSDS may be priced before the sUSDS adapter refuses a deposit, bps |
-| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain; `theta_min` is its first theta floor, a WAD fraction of the genesis invariant |
+| `config/<currency>.config.toml` | `[currency]` `currency_name`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain; `theta_min` is its first theta floor, a WAD fraction of the genesis invariant |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
-| `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |
+| `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium`, `issuer` | steps 5, 6 | fiat leg, `I_R` and the Issuer on that chain; any non-zero address, an account or a Safe |
 | `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |
 | `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK`, `PERMIT_DEADLINE` | recipes | addresses from the genesis and hook records, and per-run values |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `CHECK_RPC_URL_<chainId>`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |

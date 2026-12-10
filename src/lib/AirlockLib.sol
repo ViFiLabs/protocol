@@ -374,8 +374,8 @@ library AirlockLib {
         return CoreLib.residualDepth(currencies, poolManager, id);
     }
 
-    /// @dev The body of MetaVifi.liquidCapacity: what the parked books can exercise plus what removeDepth
-    /// can still pull from the pool and exercise, in USDC 6 dp, rounded down. Zero once terminated
+    /// @dev What the parked books can exercise plus what removeDepth can still pull from the pool and
+    /// exercise, in USDC 6 dp, rounded down. Zero once terminated
     function liquidCapacity(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         IPoolManager poolManager,

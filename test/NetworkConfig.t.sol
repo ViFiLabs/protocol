@@ -163,7 +163,8 @@ contract NetworkConfigTest is Test {
         assertEq(p.rwaFiat, 0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2, "rwa is the MockFiat");
     }
 
-    /// @dev Each chain has its own premium in `[currency.<chainId>]`.
+    /// @dev Each chain has its own premium in `[currency.<chainId>]`. The shipped file names the same Issuer on
+    /// both chains; the per-chain read is pinned below.
     function test_resolveCurrency_rateKeysArePerChain() public view {
         ViFiFactory.CurrencyParams memory base = wrapper.resolveCurrency(currencyToml, Addresses.BASE);
         ViFiFactory.CurrencyParams memory sepolia = wrapper.resolveCurrency(currencyToml, Addresses.BASE_SEPOLIA);
@@ -213,10 +214,20 @@ contract NetworkConfigTest is Test {
         pure
         returns (string memory)
     {
+        return _currencyToml("", vpammFee, tickSpacing, _chainTable(Addresses.BASE_SEPOLIA, address(1)));
+    }
+
+    /// @dev The minimal currency file with `topLevel` lines under `[currency]` and `chainTables` last.
+    function _currencyToml(
+        string memory topLevel,
+        string memory vpammFee,
+        string memory tickSpacing,
+        string memory chainTables
+    ) internal pure returns (string memory) {
         return string.concat(
             "[currency]\n",
             "currency_name = \"TST\"\n",
-            "issuer = \"0x0000000000000000000000000000000000000001\"\n",
+            topLevel,
             "theta_min = \"100000000000000000\"\n",
             "[currency.genesis]\n",
             "provision = \"100000000000\"\n",
@@ -234,7 +245,20 @@ contract NetworkConfigTest is Test {
             "tick_spacing = ",
             tickSpacing,
             "\n",
-            "[currency.84532]\n",
+            chainTables
+        );
+    }
+
+    /// @dev A `[currency.<chainId>]` table that names `issuer_`.
+    function _chainTable(uint256 chainId, address issuer_) internal pure returns (string memory) {
+        return string.concat(_chainTableWithoutIssuer(chainId), "issuer = \"", vm.toString(issuer_), "\"\n");
+    }
+
+    function _chainTableWithoutIssuer(uint256 chainId) internal pure returns (string memory) {
+        return string.concat(
+            "[currency.",
+            vm.toString(chainId),
+            "]\n",
             "rwa = \"0x0000000000000000000000000000000000000002\"\n",
             "premium = \"0\"\n"
         );
@@ -325,6 +349,87 @@ contract NetworkConfigTest is Test {
 
     function _sepolia(string memory path) internal view returns (ViFiFactory.CurrencyParams memory) {
         return wrapper.resolveCurrency(vm.readFile(path), Addresses.BASE_SEPOLIA);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The Issuer, per chain                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Two chain tables with two different Issuers: each chain reads its own.
+    function test_resolveCurrency_issuerIsReadFromTheChainTable() public view {
+        address mainnetIssuer = address(0xA11CE);
+        address sepoliaIssuer = address(0xB0B);
+        string memory toml = _currencyToml(
+            "",
+            "0",
+            "60",
+            string.concat(
+                _chainTable(Addresses.BASE, mainnetIssuer), _chainTable(Addresses.BASE_SEPOLIA, sepoliaIssuer)
+            )
+        );
+        assertEq(wrapper.resolveCurrency(toml, Addresses.BASE).issuer, mainnetIssuer, "Base mainnet");
+        assertEq(wrapper.resolveCurrency(toml, Addresses.BASE_SEPOLIA).issuer, sepoliaIssuer, "Base Sepolia");
+    }
+
+    /// @dev A plain account is accepted on Base mainnet: nothing requires the Issuer to be a contract.
+    function test_resolveCurrency_anAccountIssuerIsAcceptedOnBaseMainnet() public view {
+        address account = address(0xE0A);
+        assertEq(account.code.length, 0, "an account has no code");
+        string memory toml = _currencyToml("", "0", "60", _chainTable(Addresses.BASE, account));
+        assertEq(wrapper.resolveCurrency(toml, Addresses.BASE).issuer, account, "the account is the Issuer");
+    }
+
+    /// @dev A contract Issuer, a Safe in practice, is accepted as well.
+    function test_resolveCurrency_aContractIssuerIsAccepted() public view {
+        string memory toml = _currencyToml("", "0", "60", _chainTable(Addresses.BASE, address(wrapper)));
+        assertEq(wrapper.resolveCurrency(toml, Addresses.BASE).issuer, address(wrapper), "the contract is the Issuer");
+    }
+
+    /// @dev The chain's table has no `issuer`: refused by name, whether or not another chain's table has one.
+    function test_resolveCurrency_refusesAChainTableWithNoIssuer() public {
+        string memory toml = _currencyToml(
+            "",
+            "0",
+            "60",
+            string.concat(
+                _chainTable(Addresses.BASE, address(0xA11CE)), _chainTableWithoutIssuer(Addresses.BASE_SEPOLIA)
+            )
+        );
+        vm.expectRevert(bytes("issuer: not set for this chain"));
+        wrapper.resolveCurrency(toml, Addresses.BASE_SEPOLIA);
+        assertEq(wrapper.resolveCurrency(toml, Addresses.BASE).issuer, address(0xA11CE), "the other chain still reads");
+    }
+
+    /// @dev The old layout, one `issuer` under `[currency]`, no longer names an Issuer for any chain.
+    function test_resolveCurrency_aTopLevelIssuerIsNotRead() public {
+        string memory toml = _currencyToml(
+            string.concat("issuer = \"", vm.toString(address(0xA11CE)), "\"\n"),
+            "0",
+            "60",
+            _chainTableWithoutIssuer(Addresses.BASE_SEPOLIA)
+        );
+        vm.expectRevert(bytes("issuer: not set for this chain"));
+        wrapper.resolveCurrency(toml, Addresses.BASE_SEPOLIA);
+    }
+
+    function test_resolveCurrency_refusesAZeroIssuer() public {
+        string memory toml = _currencyToml("", "0", "60", _chainTable(Addresses.BASE_SEPOLIA, address(0)));
+        vm.expectRevert(bytes("issuer"));
+        wrapper.resolveCurrency(toml, Addresses.BASE_SEPOLIA);
+    }
+
+    /// @dev Every shipped currency file names its Issuer in each chain table and keeps none under `[currency]`.
+    function test_shippedCurrencyFiles_nameTheIssuerPerChain() public view {
+        string[4] memory paths =
+            ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
+        for (uint256 i = 0; i < paths.length; i++) {
+            string memory toml = vm.readFile(paths[i]);
+            assertFalse(vm.keyExistsToml(toml, ".currency.issuer"), string.concat(paths[i], ": no top-level issuer"));
+            assertTrue(vm.keyExistsToml(toml, ".currency.84532.issuer"), string.concat(paths[i], ": Base Sepolia"));
+            assertTrue(wrapper.resolveCurrency(toml, Addresses.BASE_SEPOLIA).issuer != address(0), paths[i]);
+        }
+        assertTrue(vm.keyExistsToml(currencyToml, ".currency.8453.issuer"), "NGN names its Base mainnet Issuer");
+        assertTrue(wrapper.resolveCurrency(currencyToml, Addresses.BASE).issuer != address(0), "NGN, Base mainnet");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -11,6 +11,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
@@ -269,6 +270,11 @@ abstract contract ForkFixture is Test {
     /// contract. The rung every suite that used to call `new MetaVifi(...)` now stands on.
     function _deployGovernedCore(uint256 rrMax) internal returns (MetaVifi metaVifi) {
         return _deployGovernedCore(rrMax, PAUSE_MAX);
+    }
+
+    /// @notice A read lens over the core under test. The capacity and realization getters live here now.
+    function _deployLens(MetaVifi metaVifi) internal returns (ViFiLens) {
+        return new ViFiLens(metaVifi);
     }
 
     function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi metaVifi) {

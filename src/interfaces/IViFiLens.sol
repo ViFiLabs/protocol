@@ -106,6 +106,32 @@ interface IViFiLens {
     /// @return ratio The ratio, WAD
     function rr(bytes32 id) external view returns (uint256 ratio);
 
+    /// @notice Returns the dollars a single uncapped removal can raise from id now
+    /// @dev Zero for a terminated currency. Reads the vpAMM position, which a swap moves. Forced loss
+    /// realization can remove this amount, multiplied by 1e12 rather than recomputed in WAD, at the same
+    /// state. removeDepth is also bounded by the NAV cap and the cooldown, so it may take less
+    /// @param id The currency id
+    /// @return capacity The amount, in USDC 6 dp, rounded down
+    function liquidCapacity(bytes32 id) external view returns (uint256 capacity);
+
+    /// @notice Returns liquidCapacity summed over every live currency
+    /// @dev Equals the sum of the per-currency values exactly. Loops over the whole registry, and each
+    /// currency's position read is its own PoolManager call, so the cost grows with the registry
+    /// @return total The amount, in USDC 6 dp
+    function liquidCapacityTotal() external view returns (uint256 total);
+
+    /// @notice Returns the amount realizeForLoss would pull out of id at the current state
+    /// @dev The loss past the vault claim split over the registry's liquid capacity, id's part of it, in
+    /// USDC 6 dp. Reads the vpAMM position, which a swap moves; not a settlement or termination quote.
+    /// Loops over the whole registry, so the cost grows with it. When the registry cannot cover the loss
+    /// every share reads above its own capacity, and the driver stops at the loss
+    /// @dev Reverts with Core__ForcedRealizationNotRequired while the vault claim still covers the loss,
+    /// with Core__NoLiquidCapacity when no live currency has depth left, and with Core__UnknownCurrency
+    /// for an unregistered id
+    /// @param id The currency id
+    /// @return share The amount, in USDC 6 dp
+    function realizationShare(bytes32 id) external view returns (uint256 share);
+
     /// @notice Returns the funding rate a mint of id would apply now: redemption tokens issued per dollar
     /// @dev Below 1e18 a mint issues fewer redemption tokens per dollar and refills the purse; above it, more,
     /// paid from the purse. Staleness leaves the rate against the last accepted reference rate unchanged.

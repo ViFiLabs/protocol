@@ -6,6 +6,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
@@ -192,6 +193,7 @@ contract RealizationTest is ForkFixture {
     uint256 internal constant CAPACITY_SLACK_WEI = 4;
 
     MetaVifiHarness internal meta;
+    ViFiLens internal lens;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     TestSwapper internal router;
@@ -214,6 +216,8 @@ contract RealizationTest is ForkFixture {
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        // last, so the fixture deploys every other contract at the address it did before the lens existed
+        lens = _deployLens(meta);
     }
 
     /*  fixture -- `Termination.t.sol`'s, see the file header  */
@@ -367,7 +371,7 @@ contract RealizationTest is ForkFixture {
         vm.prank(_appointCurator());
         keeper.declareTermination(dead);
         bytes32[] memory ids = _ids(dead, liveA, liveB);
-        _impairTo(_vaultClaim(ids) + meta.liquidCapacityTotal() + SHORTFALL, ids);
+        _impairTo(_vaultClaim(ids) + lens.liquidCapacityTotal() + SHORTFALL, ids);
     }
 
     /*  the gauge  */
@@ -384,7 +388,7 @@ contract RealizationTest is ForkFixture {
     function test_publicRemoveDepth_refusesAMaximalGaugeAboveTheNavCap() public {
         bytes32 id = _funded();
         vm.expectPartialRevert(Errors.Core__DepthNavExceeded.selector);
-        keeper.removeDepth(id, meta.liquidCapacity(id) * 1e12);
+        keeper.removeDepth(id, lens.liquidCapacity(id) * 1e12);
     }
 
     function test_liquidCapacity_isCanonsEffectiveGaugeToTheUnit() public {
@@ -398,7 +402,7 @@ contract RealizationTest is ForkFixture {
         );
         assertApproxEqAbs(_rho(meta, id) * 20, rate, 1e3, "its third: genesis prices the vpAMM at rho = P_R/20");
 
-        assertEq(meta.liquidCapacity(id), GAUGE, "9,970 + 37,000/0.95, floored to 6 dp");
+        assertEq(lens.liquidCapacity(id), GAUGE, "9,970 + 37,000/0.95, floored to 6 dp");
 
         // The pool leg the gauge admitted, WAD: everything above the parked book it started from.
         uint256 rStar = GAUGE * 1e12 - c.zR;
@@ -428,7 +432,7 @@ contract RealizationTest is ForkFixture {
     /// revert `Core__ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
     function test_liquidCapacity_isWhatAMaximalForcedRemovalRaises() public {
         bytes32 id = _funded();
-        uint256 gauge = meta.liquidCapacity(id);
+        uint256 gauge = lens.liquidCapacity(id);
         assertGt(gauge, 0, "not vacuous: there is capacity to raise");
         uint256 hubBefore = meta.currency(id).hU;
 
@@ -457,7 +461,7 @@ contract RealizationTest is ForkFixture {
     function test_forcedRemoveDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
         bytes32 id = _fiatLimitedCurrency();
         DataTypes.Currency memory before = meta.currency(id);
-        uint256 gauge = meta.liquidCapacity(id);
+        uint256 gauge = lens.liquidCapacity(id);
         uint256 parkedLimit = Math.mulDiv(before.zF, 1e18, _pR(meta, id));
         uint256 pooledBefore = before.rt.balanceOf(Addresses.POOL_MANAGER);
         assertGt(gauge * USDC_TO_WAD_T, parkedLimit, "the quote needs the pool's fiat");
@@ -498,7 +502,7 @@ contract RealizationTest is ForkFixture {
         ids[0] = id;
         DataTypes.Currency memory c = meta.currency(id);
         uint256 parkedUsd = Math.mulDiv(c.zF, 1e18, _pR(meta, id)) / USDC_TO_WAD_T;
-        uint256 need = (parkedUsd + meta.liquidCapacity(id)) / 2;
+        uint256 need = (parkedUsd + lens.liquidCapacity(id)) / 2;
         assertGt(need, parkedUsd, "the raise needs fiat from the pool");
         assertLt(need * USDC_TO_WAD_T, c.zR, "the old split would revert before booking the loss");
         assertGt(need * USDC_TO_WAD_T, meta.nav() * 10 / 10_000, "forced realization exceeds the depth cap");
@@ -532,7 +536,7 @@ contract RealizationTest is ForkFixture {
     function test_liquidCapacity_stopsWhereTheOldCapacityWouldHaveOverdrawn() public {
         bytes32 id = _funded();
         uint256 oldWad = meta.residualDepth(id) + meta.currency(id).zR;
-        assertGt(oldWad / 1e12, meta.liquidCapacity(id), "not vacuous: the two figures really differ here");
+        assertGt(oldWad / 1e12, lens.liquidCapacity(id), "not vacuous: the two figures really differ here");
 
         vm.expectPartialRevert(Errors.Core__ParkedFiatShortfall.selector);
         keeper.removeDepth(id, oldWad);
@@ -549,9 +553,9 @@ contract RealizationTest is ForkFixture {
     /// cannot raise a cent -- and stage 3a would then demand it and revert.
     function test_liquidCapacity_readsZeroWhileTheRemovalBoundStillReportsDepth() public {
         bytes32 id = _funded();
-        meta.exposed_forcedRemoveDepth(id, meta.liquidCapacity(id) * 1e12);
+        meta.exposed_forcedRemoveDepth(id, lens.liquidCapacity(id) * 1e12);
 
-        assertEq(meta.liquidCapacity(id), 0, "the VFE can raise nothing more");
+        assertEq(lens.liquidCapacity(id), 0, "the VFE can raise nothing more");
         assertGt(meta.residualDepth(id), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
         assertGt(_supersededGauge(id), 2_400e6, "which is exactly what the superseded form would still have offered");
     }
@@ -573,7 +577,7 @@ contract RealizationTest is ForkFixture {
         assertTrue(c.terminated, "the fixture really closed it");
         assertGe(c.sU, 10_000e6, "not vacuous: 10,000 dollars of user claim is standing there");
         assertEq(c.zR, 0, "behind no parked R: the touch cancelled it");
-        assertEq(meta.liquidCapacity(dead), 0, "and none of it is capacity");
+        assertEq(lens.liquidCapacity(dead), 0, "and none of it is capacity");
     }
 
     /// @dev The denominator canon's `:429` apportions across, and the two properties the driver needs
@@ -591,15 +595,15 @@ contract RealizationTest is ForkFixture {
     /// the shipped form is the summed-floors one is the argument above, not a measurement.
     function test_liquidCapacityTotal_sumsTheLiveSetAlone() public {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
-        uint256 a = meta.liquidCapacity(liveA);
-        uint256 b = meta.liquidCapacity(liveB);
+        uint256 a = lens.liquidCapacity(liveA);
+        uint256 b = lens.liquidCapacity(liveB);
 
         assertGt(a, 0, "not vacuous: the first live VFE carries real capacity");
         assertGt(b, 0, "and so does the second");
         assertTrue(a != b, "and they are distinguishable, so a total cannot agree by symmetry");
         assertGt(meta.currency(dead).sU, 0, "not vacuous: the closed entry has an escrow a wrong sum would pick up");
 
-        assertEq(meta.liquidCapacityTotal(), a + b, "the live set, summed as floored per-VFE figures");
+        assertEq(lens.liquidCapacityTotal(), a + b, "the live set, summed as floored per-VFE figures");
     }
 
     /// @dev `Contraction.t.sol`'s and `Termination.t.sol`'s `_contraction`: moves the holder's
@@ -665,7 +669,7 @@ contract RealizationTest is ForkFixture {
         // The contract prices the pull at the position's own ratio, so its figure equals the spot-priced
         // one only to within one 6 dp unit; an exact match would be luck of the floor.
         assertApproxEqAbs(
-            meta.liquidCapacity(id), (zStar + arm) / 1e12, 1, string.concat(at, ": and the min took the budget one")
+            lens.liquidCapacity(id), (zStar + arm) / 1e12, 1, string.concat(at, ": and the min took the budget one")
         );
         emit log_named_uint(string.concat("gap S^res_R - budget arm, wei @ ", at), gap);
     }
@@ -698,7 +702,7 @@ contract RealizationTest is ForkFixture {
             (zStar + arm) / 1e12,
             string.concat(at, ": so both arms floor to the same gauge and neither ordering is a behaviour")
         );
-        assertEq(meta.liquidCapacity(id), (zStar + sRes) / 1e12, string.concat(at, ": which is what it reports"));
+        assertEq(lens.liquidCapacity(id), (zStar + sRes) / 1e12, string.concat(at, ": which is what it reports"));
         emit log_named_uint(string.concat("|gap| S^res_R - budget arm, wei @ ", at), gap);
     }
 
@@ -841,13 +845,13 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(
             Math.mulDiv(cb.zF, 1e18, _pR(meta, b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R"
         );
-        assertEq(meta.liquidCapacity(a), GAUGE, "so NGN's gauge is the header's 9,970 + 37,000/0.95");
-        assertEq(meta.liquidCapacity(b), GAUGE_B, "and GHS's is 3,988 + the same 37,000/0.95");
-        assertEq(meta.liquidCapacityTotal(), GAUGE + GAUGE_B, "and the denominator is their sum");
+        assertEq(lens.liquidCapacity(a), GAUGE, "so NGN's gauge is the header's 9,970 + 37,000/0.95");
+        assertEq(lens.liquidCapacity(b), GAUGE_B, "and GHS's is 3,988 + the same 37,000/0.95");
+        assertEq(lens.liquidCapacityTotal(), GAUGE + GAUGE_B, "and the denominator is their sum");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertEq(meta.realizationShare(a), SHARE_A, "10,000 * 48,917.368421 / 91,852.736842");
-        assertEq(meta.realizationShare(b), SHARE_B, "and 10,000 * 42,935.368421 / 91,852.736842");
+        assertEq(lens.realizationShare(a), SHARE_A, "10,000 * 48,917.368421 / 91,852.736842");
+        assertEq(lens.realizationShare(b), SHARE_B, "and 10,000 * 42,935.368421 / 91,852.736842");
 
         uint256 sA = _sR(a);
         uint256 sB = _sR(b);
@@ -907,7 +911,7 @@ contract RealizationTest is ForkFixture {
     /// the post-claim remainder as `residual`, which is the field's easiest wrong reading.
     function test_realizeForLoss_stopsAtTheResidualAndSparesTheRest() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        uint256 totalBefore = meta.liquidCapacityTotal();
+        uint256 totalBefore = lens.liquidCapacityTotal();
         uint256 claim = _vaultClaim(ids);
         _impairTo(claim + UNMET, ids);
         uint256 mBefore = BackingBound.mU(meta, ids);
@@ -933,10 +937,10 @@ contract RealizationTest is ForkFixture {
             purseAfter, purseBefore, 4, "and the purse is untouched, bar P8's own favour-the-protocol dust"
         );
         assertApproxEqAbs(
-            meta.liquidCapacityTotal(), totalBefore - realized, 4, "so the capacity spent is the capacity needed"
+            lens.liquidCapacityTotal(), totalBefore - realized, 4, "so the capacity spent is the capacity needed"
         );
-        assertGt(meta.liquidCapacity(a), 38_000e6, "NGN is still a deep venue");
-        assertGt(meta.liquidCapacity(b), 38_000e6, "and so is GHS");
+        assertGt(lens.liquidCapacity(a), 38_000e6, "NGN is still a deep venue");
+        assertGt(lens.liquidCapacity(b), 38_000e6, "and so is GHS");
     }
 
     /// @dev THE STAGE IS THE ONE THAT SPARES VENUES, SO A VFE WITH NOTHING LEFT MUST BE ASKED FOR
@@ -954,15 +958,15 @@ contract RealizationTest is ForkFixture {
     /// the per-VFE cap, which lets the sweep reach into a book that cannot fund an exercise.
     function test_realizeForLoss_leavesAVfeAtItsFloorUntouched() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        meta.exposed_forcedRemoveDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(b, lens.liquidCapacity(b) * USDC_TO_WAD_T);
 
-        assertEq(meta.liquidCapacity(b), 0, "GHS can raise nothing more");
+        assertEq(lens.liquidCapacity(b), 0, "GHS can raise nothing more");
         assertGt(meta.residualDepth(b), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
-        assertGt(meta.liquidCapacity(a), 0, "not vacuous: NGN can still carry the whole need");
+        assertGt(lens.liquidCapacity(a), 0, "not vacuous: NGN can still carry the whole need");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertEq(meta.realizationShare(b), 0, "so stage 3a asks the spent venue for nothing");
-        assertEq(meta.realizationShare(a), UNMET, "and the live one for all of it");
+        assertEq(lens.realizationShare(b), 0, "so stage 3a asks the spent venue for nothing");
+        assertEq(lens.realizationShare(a), UNMET, "and the live one for all of it");
 
         uint256 sB = _sR(b);
         uint256 zB = meta.currency(b).zR;
@@ -1043,7 +1047,7 @@ contract RealizationTest is ForkFixture {
         assertEq(_idle() + meta.aycMarked(address(adapter)), mBefore, "fixture: the identity holds going in");
 
         uint256 claim = _vaultClaim(ids);
-        uint256 shortfall = meta.liquidCapacityTotal() / 2;
+        uint256 shortfall = lens.liquidCapacityTotal() / 2;
         uint256 residual = claim + shortfall;
         _impairTo(residual, ids);
         keeper.markYield();
@@ -1088,7 +1092,7 @@ contract RealizationTest is ForkFixture {
         uint256 healthyMark = meta.aycMarked(address(healthy));
         uint256 impairedMark = meta.aycMarked(address(adapter));
         uint256 mBefore = BackingBound.mU(meta, ids);
-        uint256 residual = _vaultClaim(ids) + meta.liquidCapacityTotal() / 2;
+        uint256 residual = _vaultClaim(ids) + lens.liquidCapacityTotal() / 2;
         _repriceVenue(mBefore - _idle() - healthyMark - residual);
 
         keeper.markYield();
@@ -1128,7 +1132,7 @@ contract RealizationTest is ForkFixture {
     /// `unrealized` while the rent and the holders' claims still stand behind it.
     function test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        uint256 total = meta.liquidCapacityTotal();
+        uint256 total = lens.liquidCapacityTotal();
         assertGt(total, 0, "not vacuous: there is capacity to exhaust");
         _impairTo(_vaultClaim(ids) + total + SHORTFALL, ids);
 
@@ -1139,13 +1143,13 @@ contract RealizationTest is ForkFixture {
         // demanded is therefore "all of it", and the exact form of that claim is that no
         // capacity is left behind. The draws themselves cannot be exact here: draining a VFE
         // flat necessarily reaches its pool, and v4 floors that removal by a wei.
-        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "NGN is asked past its capacity");
-        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so is GHS");
+        assertGt(lens.realizationShare(a), lens.liquidCapacity(a), "NGN is asked past its capacity");
+        assertGt(lens.realizationShare(b), lens.liquidCapacity(b), "and so is GHS");
 
         (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
 
-        assertEq(meta.liquidCapacity(a), 0, "NGN was drained flat: the driver demanded the whole cap");
-        assertEq(meta.liquidCapacity(b), 0, "and so was GHS");
+        assertEq(lens.liquidCapacity(a), 0, "NGN was drained flat: the driver demanded the whole cap");
+        assertEq(lens.liquidCapacity(b), 0, "and so was GHS");
         assertLe(realized, total, "and never more than the registry could raise");
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
         assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "what they could not raise took the rent whole");
@@ -1201,17 +1205,17 @@ contract RealizationTest is ForkFixture {
     /// a functioning venue, and hands the demand to the rent and then the holders' claims.
     function test_realizeForLoss_skipsTheSweepWhenTheWholeLiveRegistryIsAtItsFloor() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        meta.exposed_forcedRemoveDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
-        meta.exposed_forcedRemoveDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(a, lens.liquidCapacity(a) * USDC_TO_WAD_T);
+        meta.exposed_forcedRemoveDepth(b, lens.liquidCapacity(b) * USDC_TO_WAD_T);
 
-        assertEq(meta.liquidCapacityTotal(), 0, "the registry can raise nothing");
+        assertEq(lens.liquidCapacityTotal(), 0, "the registry can raise nothing");
         assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on NGN");
         assertGt(meta.residualDepth(b), 0, "and on GHS");
 
         _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
 
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__NoLiquidCapacity.selector, SHORTFALL));
-        meta.realizationShare(a);
+        lens.realizationShare(a);
 
         (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
         assertEq(realized, 0, "there was nothing to raise");
@@ -1251,9 +1255,10 @@ contract RealizationTest is ForkFixture {
         (bytes32 a, bytes32 b, bytes32 c, bytes32[] memory ids) = _threeLive();
         _impairTo(_vaultClaim(ids) + UNMET_3, ids);
 
-        uint256 shareA = meta.realizationShare(a);
-        uint256 shareB = meta.realizationShare(b);
-        uint256 shareC = meta.realizationShare(c);
+        uint256 shareA = lens.realizationShare(a);
+        vm.snapshotGasLastCall("ViFiLens.realizationShare");
+        uint256 shareB = lens.realizationShare(b);
+        uint256 shareC = lens.realizationShare(c);
         assertGt(shareB, 0, "not vacuous: every share is a real draw");
         assertTrue(shareA != shareB && shareB != shareC, "and the three are distinguishable");
 
@@ -1293,7 +1298,7 @@ contract RealizationTest is ForkFixture {
         assertGe(before.sU, 10_000e6, "not vacuous: the closed entry still holds a 10,000-dollar user claim");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertEq(meta.realizationShare(dead), 0, "and stage 3a asks it for none of it");
+        assertEq(lens.realizationShare(dead), 0, "and stage 3a asks it for none of it");
 
         uint256 sDead = _sR(dead);
         (uint256 realized,) = keeper.realizeForLoss();
@@ -1366,12 +1371,12 @@ contract RealizationTest is ForkFixture {
         ids[0] = b;
         ids[1] = a;
 
-        assertEq(meta.liquidCapacity(a), GAUGE, "the gauges are the registration order's business either way");
-        assertEq(meta.liquidCapacity(b), GAUGE_B, "for both entries");
+        assertEq(lens.liquidCapacity(a), GAUGE, "the gauges are the registration order's business either way");
+        assertEq(lens.liquidCapacity(b), GAUGE_B, "for both entries");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertEq(meta.realizationShare(b), SHARE_B, "GHS registered FIRST still takes its proportional share");
-        assertEq(meta.realizationShare(a), SHARE_A, "and NGN registered second takes the larger one");
+        assertEq(lens.realizationShare(b), SHARE_B, "GHS registered FIRST still takes its proportional share");
+        assertEq(lens.realizationShare(a), SHARE_A, "and NGN registered second takes the larger one");
 
         uint256 sA = _sR(a);
         uint256 sB = _sR(b);
@@ -1403,23 +1408,23 @@ contract RealizationTest is ForkFixture {
     /// by capping the share at the VFE's own capacity, at the same two.
     function test_realizationShare_exceedsCapacityOnlyWhenTheRegistryIsShort() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        uint256 total = meta.liquidCapacityTotal();
+        uint256 total = lens.liquidCapacityTotal();
 
         // Short: the residual past the Vault claim is the whole registry's capacity and more.
         _impairTo(_vaultClaim(ids) + total + SHORTFALL, ids);
-        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "NGN must dip past its reserve");
-        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so must GHS");
+        assertGt(lens.realizationShare(a), lens.liquidCapacity(a), "NGN must dip past its reserve");
+        assertGt(lens.realizationShare(b), lens.liquidCapacity(b), "and so must GHS");
 
         // Covered: the same registry against a residual it can carry between them.
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertLt(meta.realizationShare(a), meta.liquidCapacity(a), "under a residual it covers, NGN need not");
-        assertLt(meta.realizationShare(b), meta.liquidCapacity(b), "nor GHS");
+        assertLt(lens.realizationShare(a), lens.liquidCapacity(a), "under a residual it covers, NGN need not");
+        assertLt(lens.realizationShare(b), lens.liquidCapacity(b), "nor GHS");
     }
 
     function test_liquidCapacity_revertsForAnUnknownCurrency() public {
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
-        meta.liquidCapacity(id);
+        lens.liquidCapacity(id);
     }
 
     /*  executable capacity  */
@@ -1471,7 +1476,7 @@ contract RealizationTest is ForkFixture {
 
     /// @dev The most a forced removal accepts now, searched within a dollar either side of the capacity.
     function _maxRemovableNearCapacity(bytes32 id) internal returns (uint256) {
-        uint256 cap = meta.liquidCapacity(id);
+        uint256 cap = lens.liquidCapacity(id);
         return _maxRemovable(id, (cap - 1) * USDC_TO_WAD_T, (cap + 2) * USDC_TO_WAD_T);
     }
 
@@ -1547,7 +1552,7 @@ contract RealizationTest is ForkFixture {
         uint256 ftStart = bound(ftSeed, 1e18, ftBalance / 2);
         _contraction(id, user, _contractionIntoWindow(id, user, ftStart, ftBalance, justAbove), user);
 
-        uint256 cap = meta.liquidCapacity(id);
+        uint256 cap = lens.liquidCapacity(id);
         assertGt(cap, 0, "not vacuous: there is capacity to raise");
         uint256 maxRemovable = _maxRemovableNearCapacity(id);
         assertGe(maxRemovable, cap * USDC_TO_WAD_T, "a removal of the capacity is accepted");
@@ -1579,7 +1584,7 @@ contract RealizationTest is ForkFixture {
         uint256 spotRequest = (_spotPricedCapacity(id) / USDC_TO_WAD_T) * USDC_TO_WAD_T;
         assertTrue(_forcedRemovalReverts(id, spotRequest), "the spot-priced capacity cannot be removed here");
 
-        uint256 cap = meta.liquidCapacity(id);
+        uint256 cap = lens.liquidCapacity(id);
         assertGe(_maxRemovableNearCapacity(id), cap * USDC_TO_WAD_T, "the capacity is within what a removal takes");
         (, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, cap * USDC_TO_WAD_T);
         assertApproxEqAbs(usdcToHub, cap, 1, "and a removal of exactly the capacity raises it to the unit");
@@ -1598,7 +1603,7 @@ contract RealizationTest is ForkFixture {
 
         bytes32[] memory ids = new bytes32[](1);
         ids[0] = id;
-        uint256 total = meta.liquidCapacityTotal();
+        uint256 total = lens.liquidCapacityTotal();
         _impairTo(_vaultClaim(ids) + total + 1e6, ids);
 
         uint256 snap = vm.snapshotState();

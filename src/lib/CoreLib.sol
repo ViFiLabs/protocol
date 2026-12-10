@@ -226,14 +226,23 @@ library CoreLib {
         view
         returns (uint256 xR, uint256 yF)
     {
+        return reservesOf(poolManager, c.vpammKey, c.ftIsCurrency0, address(this));
+    }
+
+    /// @dev reserves for an explicit position owner, so a reader outside the core can mark the core's position.
+    /// The position is full range and salt 0 in every caller
+    function reservesOf(IPoolManager poolManager, PoolKey memory key, bool ftIsCurrency0, address owner)
+        internal
+        view
+        returns (uint256 xR, uint256 yF)
+    {
         PositionLocals memory f;
-        (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
-        uint128 liq = poolManager.getPositionLiquidity(
-            f.pid, Position.calculatePositionKey(address(this), f.lower, f.upper, bytes32(0))
-        );
+        (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, key);
+        uint128 liq =
+            poolManager.getPositionLiquidity(f.pid, Position.calculatePositionKey(owner, f.lower, f.upper, bytes32(0)));
         (uint256 amt0, uint256 amt1) =
             LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, liq);
-        (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+        (xR, yF) = ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
     }
 
     /// @dev Returns the vpAMM's virtual reserves, redemption tokens then fiat, WAD: the curve a v4 swap prices

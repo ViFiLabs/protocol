@@ -8,6 +8,7 @@ import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -54,6 +55,7 @@ abstract contract ForcedTerminationFixture is ForkFixture {
     }
 
     MetaVifi internal meta;
+    ViFiLens internal lens;
     VifiUSDC internal vault;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
@@ -84,6 +86,8 @@ abstract contract ForcedTerminationFixture is ForkFixture {
         IERC20(Addresses.USDC).approve(address(vault), PROVISION + PAD);
         vault.deposit(PROVISION + PAD, lp);
         vm.stopPrank();
+        // last, so the fixture deploys every other contract at the address it did before the lens existed
+        lens = _deployLens(meta);
     }
 
     function _idle() internal view returns (uint256) {
@@ -155,13 +159,13 @@ abstract contract ForcedTerminationFixture is ForkFixture {
 
     // Measures the liquid capacity and the vault claim before and after an expansion, then undoes it
     function _probe(uint256 usdcIn) internal returns (Probe memory p) {
-        p.capacity0 = meta.liquidCapacityTotal();
+        p.capacity0 = lens.liquidCapacityTotal();
         p.claim0 = _vaultClaim();
 
         uint256 snap = vm.snapshotState();
         fundUSDC(address(router), usdcIn);
         router.expansion(id, usdcIn, address(this));
-        p.capacity1 = meta.liquidCapacityTotal();
+        p.capacity1 = lens.liquidCapacityTotal();
         p.claim1 = _vaultClaim();
         vm.revertToState(snap);
     }
@@ -245,7 +249,7 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
 
         fundUSDC(address(router), EXPAND_IN);
         router.expansion(id, EXPAND_IN, address(this));
-        uint256 capacity = meta.liquidCapacityTotal();
+        uint256 capacity = lens.liquidCapacityTotal();
         (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
 
         assertFalse(meta.currency(id).terminated, "nothing closes");
@@ -585,7 +589,7 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         uint256 unwound = _unbooked();
         assertLt(unwound, held, "the contraction fee placed some of it");
         assertFalse(_lossMarked(), "unwound: the rest is still pending");
-        assertEq(meta.liquidCapacityTotal(), 0, "the raise spent the capacity, so nothing more is raised");
+        assertEq(lens.liquidCapacityTotal(), 0, "the raise spent the capacity, so nothing more is raised");
         assertTrue(_refusedBy(depositor, 1_000e6), "unwound: still refused");
 
         // Fee income from other trades places the rest, at the vault's share of the fee
@@ -648,7 +652,7 @@ contract ForcedTerminationTwoCurrenciesTest is ForcedTerminationFixture {
     // A loss past one currency's equity and the float, but inside both currencies' equity, closes neither
     function test_markYield_aLossPastOneEquityButInsideBothClosesNothing() public {
         // Past what the pools can raise, so that a close would follow if the equity did not cover it
-        uint256 loss = _vaultClaimAll() + meta.liquidCapacityTotal() + 1_000e6;
+        uint256 loss = _vaultClaimAll() + lens.liquidCapacityTotal() + 1_000e6;
         assertGt(loss, meta.aU() + (meta.nav() / USDC_TO_WAD - meta.aU()) / 2, "past one currency's equity");
         assertLt(loss, _lossCeiling(), "inside both");
         _impair(loss);

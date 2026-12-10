@@ -9,6 +9,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
@@ -412,6 +413,7 @@ contract TerminationTest is ForkFixture {
     uint256 internal constant CLAIM_DUST = 3;
 
     MetaVifiHarness internal meta;
+    ViFiLens internal lens;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     TestSwapper internal router;
@@ -434,6 +436,8 @@ contract TerminationTest is ForkFixture {
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        // last, so the fixture deploys every other contract at the address it did before the lens existed
+        lens = _deployLens(meta);
     }
 
     /*  fixture  */
@@ -670,7 +674,7 @@ contract TerminationTest is ForkFixture {
     /// an impairment, and asking the contract for it is what stops this suite's door and that
     /// suite's gauge drifting apart.
     function _capacity(bytes32 id) internal view returns (uint256) {
-        return meta.liquidCapacity(id);
+        return lens.liquidCapacity(id);
     }
 
     /// @dev The SAME gauge over the whole live registry, which is what the pro-rata predicate
@@ -679,7 +683,7 @@ contract TerminationTest is ForkFixture {
     /// has live siblings. That is why the multi-currency fixtures below size their impairment off
     /// this and the one-currency ones off `_capacity`.
     function _capacityTotal() internal view returns (uint256) {
-        return meta.liquidCapacityTotal();
+        return lens.liquidCapacityTotal();
     }
 
     /// @dev The superseded capacity, `ceil((S^res_R + Z_R)/1e12)`, kept for the ONE test that pins
@@ -847,7 +851,7 @@ contract TerminationTest is ForkFixture {
         // The mark used to refuse here and name both numbers; it escalates instead, so the
         // boundary is read off the views the door itself reads, one line down. The impairment is
         // restated afterwards because the escalation books it.
-        assertEq(meta.realizationShare(id), capacity, "alone in the registry, the share IS the whole demand");
+        assertEq(lens.realizationShare(id), capacity, "alone in the registry, the share IS the whole demand");
         // THE REFUSAL IS A SKIP NOW, AND THE BOUNDARY IS ASSERTED THROUGH THE VIEWS THE DOOR READS.
         // `LiquidCapacityCovers` had one thrower, the old external door, and an internal door that
         // must never revert inside a registry sweep cannot carry it. What the error said --
@@ -3990,7 +3994,7 @@ contract TerminationTest is ForkFixture {
 
         assertEq(meta.navLP(id), 0, "navLP: the position collapsed to the float");
         assertEq(meta.residualDepth(id), 0, "residualDepth: no pool depth is left to remove");
-        assertEq(meta.liquidCapacity(id), 0, "liquidCapacity: a closed venue raises nothing");
+        assertEq(lens.liquidCapacity(id), 0, "liquidCapacity: a closed venue raises nothing");
         assertGt(meta.theta(id), 0, "theta still reads the G-book against its genesis value");
         assertEq(meta.navL(), meta.aU(), "navL answers, the closed entry contributing nothing");
     }
@@ -4208,7 +4212,7 @@ contract TerminationTest is ForkFixture {
             "unmet is this VFE's own S_R less the one unit the venue returns"
         );
         assertGe(capacity, unmet, "and its capacity covers that, because x(W_F) has collapsed to nothing");
-        assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
+        assertEq(lens.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
 
         keeper.realizeForLoss();
         assertFalse(meta.currency(drained).terminated, "the raise spared a VFE whose own gauge covers it");
@@ -4234,7 +4238,7 @@ contract TerminationTest is ForkFixture {
         uint256 unmet = _mU(drained) - _valueAum() - _vaultClaim(drained);
         assertEq(unmet, meta.currency(drained).rt.totalSupply() / 1e12, "unmet is bounded by this VFE's own S_R");
         assertEq(capacity + 1, unmet, "and the gauge is one raw unit short of it");
-        assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
+        assertEq(lens.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
         DataTypes.Currency memory c = meta.currency(drained);
         assertEq(
             _mU(drained) - _valueAum(),
@@ -4283,8 +4287,8 @@ contract TerminationTest is ForkFixture {
 
         assertEq(_capacity(drained), 0, "NGN is at its floor, so the split apportions it nothing");
         assertGt(meta.residualDepth(drained), 0, "not vacuous: the old form still reports depth on it");
-        assertEq(meta.realizationShare(drained), 0, "and its share really is zero, not merely small");
-        assertGt(meta.realizationShare(funded), _capacity(funded), "while GHS is asked past its own gauge");
+        assertEq(lens.realizationShare(drained), 0, "and its share really is zero, not merely small");
+        assertGt(lens.realizationShare(funded), _capacity(funded), "while GHS is asked past its own gauge");
         assertGt(_capacityTotal(), 0, "and a denominator exists, which is what makes the split meaningful");
 
         // AND THE RAISE CLOSES BOTH, WHICH IS A BEHAVIOUR CHANGE D93 CARRIES RATHER THAN A BUG.
@@ -4702,7 +4706,7 @@ contract TerminationTest is ForkFixture {
         assertGt(residual, claim, "not vacuous: the door is still open on the live entries too");
 
         uint256 share = Math.mulDiv(residual - claim, _capacity(liveA), _capacityTotal());
-        assertEq(share, meta.realizationShare(liveA), "the helper's booked total forms the contract's own share");
+        assertEq(share, lens.realizationShare(liveA), "the helper's booked total forms the contract's own share");
 
         // The live sibling's own door: the door apportions the residual `M_U - value(AUM)` the
         // helper computes, which is what pins the two definitions of `booked` to each other. With
