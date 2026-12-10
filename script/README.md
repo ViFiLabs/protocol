@@ -138,7 +138,7 @@ Step 0 is the only place that mints, and it mints to the deploy key (`Deploy.sep
 
 - `prepare-sepolia-mocks` mints 1,643,500 USDC: the float's 580,000 (step 4), the four Issuers' stakes of
   63,500 (10% of the four provisions, 635,000) and 1,000,000 for the PoolManager, the USDC that a
-  swap-first USDC buy in the smoke test takes out of it.
+  swap-first USDC buy takes out of it (the [smoke test](interactions/SMOKE.md) settles first and needs none).
 - `prepare-sepolia-fiat` mints the Issuer's seed for that currency, sized at the largest premium genesis
   accepts, so it covers any premium the file may carry. It reads only `[currency.rwaFiat].decimals`,
   `[currency.genesis]` `provision` and `buffer`, and `[zk_oracle].genesis_rate`, so it also runs from the
@@ -159,7 +159,7 @@ operator to run by hand: no recipe wraps them, and nothing here broadcasts for y
 | LP account | mock USDC | `580000000000` (580,000) | `FLOAT_AMOUNT` in step 4 |
 | Issuer | mock USDC | the stake, `GenesisMath.issuerUsdc`: NGN `10000000000`, COP `18500000000`, TTD `25000000000`, ARS `10000000000` | step 5, one stake per currency |
 | Issuer | the currency's mock fiat | the seed, the last column of the table above: NGN `13954500000000`, COP `64219050000000`, TTD `207500000000000000000000`, ARS `16000000000000000000000000` | step 5 |
-| PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` | mock USDC | `1000000000000` (1,000,000) | the smoke test below, before its first swap-first USDC buy |
+| PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` | mock USDC | `1000000000000` (1,000,000) | the [smoke test](interactions/SMOKE.md), for a swap-first USDC buy |
 
 ```
 cast send <MockUSDC> "transfer(address,uint256)" <LP account address> 580000000000 \
@@ -872,35 +872,12 @@ on a fork. `test/RwaFiat.t.sol` runs these checks for cNGN and is the template. 
 
 ## Post-deployment smoke test
 
-There is no ViFi router. A trade is a two-hop v4 path in one unlock, and any v4 router can walk
-it: USDC to fiat is the VARQ pool (`MetaVifi.currency(id).varqKey`, USDC to FT) then the ssAMM
-(`ssammKey`, FT to rwaFiat); fiat to USDC is the reverse. After a currency's book is seeded, send
-one small trade each way through the chain's stock Universal Router and record the result in
-`deployments/<chainId>.md`'s round-trip table. It proves the VARQ pool, the vpAMM and the ssAMM
-are wired for that currency, end to end.
-
-- Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
-- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
-  Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
-  trading transaction: a quote read from a pool that someone moved earlier in the block approves its
-  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate
-  plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
-  rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
-- `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
-  TAKE_ALL]`. The swap-first order `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]` is not safe for a USDC buy
-  or for a direct vFiat sale: settle first for both (see the integrator notes below).
-  `test/UniversalRouter.t.sol` has the exact encoding, including the four-field `ExactInputParams` the
-  deployed router decodes.
-
-Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
-`amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
-output is exact and the input is rounded up, at most a few raw units over the least (D120). A USDC buy
-settles `amountInMaximum` first, then takes back the unused USDC (see the integrator notes below).
+After a currency's book is seeded, send one small trade each way through the chain's stock Universal Router and record the round trip. The steps, the expected result of each, and the router and quoter addresses are in [`script/interactions/SMOKE.md`](interactions/SMOKE.md).
 
 ## Integrator notes
 
 - Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
-  oracle rate. See the smoke test above.
+  oracle rate. See the [smoke test](interactions/SMOKE.md).
 - Settle first for a direct vFiat to USDC swap and for a USDC buy. `VARQHook` takes the swap's input
   out of the PoolManager inside `beforeSwap`, before a swap-first router settles it.
   - For vFiat the PoolManager holds only the vpAMM's `Y_F` plus the ssAMM's vFiat, so a swap-first
