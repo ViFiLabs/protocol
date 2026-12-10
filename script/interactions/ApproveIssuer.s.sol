@@ -5,8 +5,6 @@ import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {MockFiat} from "src/mocks/MockFiat.sol";
-import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
@@ -23,9 +21,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// `genesis_rate`.
 /// @dev NEEDS NO HOOKS, so it can run any time before admission; the permit cannot, since it signs
 /// the hook addresses.
-/// @dev MINTS ONLY ON A MOCK CHAIN. On a chain `Deploy.mockMintChain` allow-lists (Base Sepolia,
-/// whose USDC and rwaFiat legs are open-mint mocks) a short balance is topped up; anywhere else a
-/// short balance is refused, since a real Issuer funds its own legs.
+/// @dev MINTS NOTHING, ON ANY CHAIN. A short balance of either token is refused, Base Sepolia
+/// included, because an Issuer funds its own legs. On the testnet the deploy key transfers the stake
+/// and the seed to the Issuer first, from its step 0 mint.
 /// @dev `usdc` follows `deploy-vifi`'s rule: required where the network maps none (Base Sepolia),
 /// refused where it does.
 /// @dev A CONTRACT ISSUER (A SAFE) GETS A BATCH, NOT A TRANSACTION. The script sends nothing and
@@ -66,8 +64,6 @@ contract ApproveIssuer is ScriptUtils {
         }
         _requireSigner(p.issuer, "issuer");
         vm.startBroadcast(p.issuer);
-        if (stake.balance < stake.amount) MockUSDC(usdc).mint(p.issuer, stake.amount - stake.balance);
-        if (seed.balance < seed.amount) MockFiat(p.rwaFiat).mint(p.issuer, seed.amount - seed.balance);
         IERC20(usdc).approve(Addresses.PERMIT2, stake.amount);
         IERC20(p.rwaFiat).approve(Addresses.PERMIT2, seed.amount);
         vm.stopBroadcast();
@@ -77,31 +73,16 @@ contract ApproveIssuer is ScriptUtils {
         console.log("  rwa exactly:    %s", seed.amount);
     }
 
-    /// @dev One leg's token, exact amount and the Issuer's balance. A short balance is refused
-    /// off a mock chain.
+    /// @dev One leg's token, exact amount and the Issuer's balance. A short balance is refused.
     function _leg(address token, uint256 amount, address issuer) internal view returns (Leg memory leg) {
-        leg = Leg({token: token, amount: amount, balance: IERC20(token).balanceOf(issuer)});
-        require(leg.balance >= amount || Deploy.mockMintChain(block.chainid), "issuer balance");
+        leg = Leg({token: token, amount: amount, balance: Deploy.checkIssuerBalance(token, issuer, amount)});
     }
 
-    /// @dev The Safe Issuer's batch: the mock top-ups when short, then the two exact Permit2
-    /// approvals.
+    /// @dev The Safe Issuer's batch: the two exact Permit2 approvals.
     function _writeSafeApproval(ViFiFactory.CurrencyParams memory p, Leg memory stake, Leg memory seed) internal {
-        uint256 n = 2;
-        if (stake.balance < stake.amount) ++n;
-        if (seed.balance < seed.amount) ++n;
-        SafeBatch.Call[] memory calls = new SafeBatch.Call[](n);
-        uint256 i;
-        if (stake.balance < stake.amount) {
-            calls[i++] =
-                SafeBatch.Call(stake.token, 0, abi.encodeCall(MockUSDC.mint, (p.issuer, stake.amount - stake.balance)));
-        }
-        if (seed.balance < seed.amount) {
-            calls[i++] =
-                SafeBatch.Call(seed.token, 0, abi.encodeCall(MockFiat.mint, (p.issuer, seed.amount - seed.balance)));
-        }
-        calls[i++] = SafeBatch.Call(stake.token, 0, abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, stake.amount)));
-        calls[i] = SafeBatch.Call(seed.token, 0, abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, seed.amount)));
+        SafeBatch.Call[] memory calls = new SafeBatch.Call[](2);
+        calls[0] = SafeBatch.Call(stake.token, 0, abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, stake.amount)));
+        calls[1] = SafeBatch.Call(seed.token, 0, abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, seed.amount)));
         string memory path = _writeSafeBatch(
             p.issuer,
             string.concat(vm.toLowercase(p.currencyName), "-approve-permit2.issuer"),

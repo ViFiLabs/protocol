@@ -627,13 +627,13 @@ library Deploy {
         return Math.ceilDiv(seedWad, 10 ** (18 - decimals));
     }
 
-    /// @notice Whether `approve-issuer` may top a short Issuer up with `mint`: only on a chain whose
-    /// rwaFiat legs are known to be open-mint `MockFiat`s.
-    /// @dev AN ALLOW-LIST, NOT "NO USDC MAPPED". `networkConfig` returns an empty struct for any
-    /// unlisted chain, and a real Issuer there may hold mint rights on its own token, so inferring
-    /// "mock" from an absent mapping would mint real supply.
-    function mockMintChain(uint256 chainId) internal pure returns (bool) {
-        return chainId == Addresses.BASE_SEPOLIA;
+    /// @notice Refuses an Issuer whose `token` balance is short of one genesis leg, and returns the balance.
+    /// @dev ONE RULE ON EVERY CHAIN. `approve-issuer` mints nothing, Base Sepolia included: the Issuer
+    /// already holds its USDC stake and rwaFiat seed, and on the testnet the deploy key transfers them
+    /// from its step 0 mint.
+    function checkIssuerBalance(address token, address issuer, uint256 amount) internal view returns (uint256 balance) {
+        balance = IERC20(token).balanceOf(issuer);
+        require(balance >= amount, "issuer balance");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

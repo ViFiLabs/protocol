@@ -554,15 +554,17 @@ Signed by the file's `issuer`; anyone else is refused. It approves Uniswap's can
 (`0x000000000022D473030F116dDEE9F6B43aC78BA3`) for two exact amounts: the USDC stake
 (`GenesisMath.issuerUsdc`, 10% of the provision) and the rwaFiat seed at `genesis_rate`
 (`Deploy.seedAmountAtGenesis`). Both are exact because the admission batch registers the gate and
-creates the currency in one transaction. On a chain whose network config maps no USDC (the testnet
-mocks) a short balance of either token is minted first, and `USDC=` names the mock; anywhere else
-a short balance is refused and `USDC=` is refused. It needs no hooks, so it can run any time before
-admission.
+creates the currency in one transaction. It mints nothing, on any chain: a balance of either token
+below its amount is refused (`issuer balance`) before anything is sent or written, Base Sepolia
+included. On Base Sepolia the Issuer holds both from the transfers after step 0 ("Fund the LP account
+and the Issuer by transfer"). `USDC=` names the mock on a chain whose network config maps no USDC, and
+is refused where one is mapped. It needs no hooks, so it can run any time before admission.
 
 **A Safe Issuer** runs the same command with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The
-script sends nothing. It writes the same calls (the mock top-ups when short, then the two exact
-approvals) to `output/safe/<chainId>/<currency>-approve-permit2.issuer.json`. The Safe's owners
-import that batch in the Transaction Builder and execute it before the proposal runs.
+script sends nothing. It writes the two exact approvals to
+`output/safe/<chainId>/<currency>-approve-permit2.issuer.json`, after the same balance check on the
+Safe's own balances. The Safe's owners import that batch in the Transaction Builder and execute it
+before the proposal runs.
 
 **One USDC allowance serves every currency of an Issuer.** `approve` sets the allowance, it does
 not add to it, so approving a second currency before the first is admitted lowers the first's

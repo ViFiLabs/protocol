@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
+import {MockFiat} from "src/mocks/MockFiat.sol";
+import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
+import {ApproveIssuer} from "script/interactions/ApproveIssuer.s.sol";
+
+/// @dev Foundry cannot call `internal` library functions directly, so the balance check is reached through
+/// this thin wrapper.
+contract IssuerBalanceWrapper {
+    function check(address token, address issuer, uint256 amount) external view returns (uint256) {
+        return Deploy.checkIssuerBalance(token, issuer, amount);
+    }
+}
+
+/// @notice `approve-issuer` mints nothing: a short Issuer balance is refused on every chain, for an Issuer
+/// that signs and for an Issuer that is a Safe. No fork, no RPC.
+/// @dev The script runs through its `run` entry on a currency file that is NGN's with the Issuer, the
+/// rwaFiat and the currency name swapped for this test's own, so the Issuer is the test's address and the
+/// Safe batch lands under a name no real run uses.
+contract ApproveIssuerTest is Test {
+    /// @dev The NGN file's Base Sepolia `rwa`, replaced by this test's fiat mock.
+    string internal constant NGN_SEPOLIA_RWA = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2";
+    string internal constant NGN_ISSUER = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a";
+    uint256 internal constant UNLISTED_CHAIN = 31_337;
+
+    /// @dev The NGN provision's Issuer stake: 10% of 100,000 USDC.
+    uint256 internal constant STAKE = 10_000e6;
+
+    ApproveIssuer internal approve;
+    IssuerBalanceWrapper internal wrapper;
+    MockUSDC internal usdc;
+    MockFiat internal fiat;
+    address internal deployer = makeAddr("deploy key");
+    address internal issuer = makeAddr("issuer");
+    uint256 internal seed;
+
+    function setUp() public {
+        vm.chainId(Addresses.BASE_SEPOLIA);
+        approve = new ApproveIssuer();
+        wrapper = new IssuerBalanceWrapper();
+        usdc = new MockUSDC();
+        fiat = new MockFiat("cNGN", "cNGN", 6);
+        seed = Deploy.seedAmountAtGenesis(_config("APPROVETEST0", Addresses.BASE_SEPOLIA), Addresses.BASE_SEPOLIA);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      The balance check                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_checkIssuerBalance_returnsTheBalanceWhenItCoversTheLeg() public {
+        usdc.mint(issuer, STAKE);
+        assertEq(wrapper.check(address(usdc), issuer, STAKE), STAKE, "exact balance");
+        assertEq(wrapper.check(address(usdc), issuer, STAKE - 1), STAKE, "more than enough");
+        assertEq(wrapper.check(address(usdc), issuer, 0), STAKE, "a zero leg");
+    }
+
+    function test_checkIssuerBalance_refusesOneRawUnitShort() public {
+        usdc.mint(issuer, STAKE - 1);
+        vm.expectRevert(bytes("issuer balance"));
+        wrapper.check(address(usdc), issuer, STAKE);
+    }
+
+    function testFuzz_checkIssuerBalance_refusesExactlyWhenShort(uint256 balance, uint256 amount) public {
+        balance = bound(balance, 0, type(uint128).max);
+        usdc.mint(issuer, balance);
+        if (balance < amount) {
+            vm.expectRevert(bytes("issuer balance"));
+            wrapper.check(address(usdc), issuer, amount);
+        } else {
+            assertEq(wrapper.check(address(usdc), issuer, amount), balance, "the balance read");
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     An Issuer that signs                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Base Sepolia mocks both legs and the script used to mint the shortfall there.
+    function test_run_eoaIssuerWithNoUsdcIsRefusedOnBaseSepolia() public {
+        _fundIssuer(0, seed);
+        string memory path = _writeConfig("APPROVETEST1", issuer, Addresses.BASE_SEPOLIA);
+        vm.prank(issuer);
+        vm.expectRevert(bytes("issuer balance"));
+        approve.run(path, address(usdc));
+        assertEq(usdc.balanceOf(issuer), 0, "no USDC minted");
+        assertEq(IERC20(address(usdc)).allowance(issuer, Addresses.PERMIT2), 0, "nothing approved");
+    }
+
+    function test_run_eoaIssuerOneRawUnitShortOfTheSeedIsRefusedOnBaseSepolia() public {
+        _fundIssuer(STAKE, seed - 1);
+        string memory path = _writeConfig("APPROVETEST2", issuer, Addresses.BASE_SEPOLIA);
+        vm.prank(issuer);
+        vm.expectRevert(bytes("issuer balance"));
+        approve.run(path, address(usdc));
+        assertEq(fiat.balanceOf(issuer), seed - 1, "no fiat minted");
+        assertEq(fiat.totalSupply(), seed - 1, "supply unchanged");
+    }
+
+    function test_run_eoaIssuerIsRefusedOnAnUnlistedChainToo() public {
+        vm.chainId(UNLISTED_CHAIN);
+        _fundIssuer(STAKE - 1, seed);
+        string memory path = _writeConfig("APPROVETEST3", issuer, UNLISTED_CHAIN);
+        vm.prank(issuer);
+        vm.expectRevert(bytes("issuer balance"));
+        approve.run(path, address(usdc));
+    }
+
+    /// @dev A funded Issuer clears the balance check, so the run stops at the next one, the signer. A caller that
+    /// is not the Issuer cannot reach the approvals, which the test harness cannot drive: forge refuses a broadcast
+    /// under the prank that would make the test contract the Issuer.
+    function test_run_eoaIssuerFundedByTransferPassesTheBalanceCheck() public {
+        _fundIssuer(STAKE, seed);
+        string memory path = _writeConfig("APPROVETEST4", issuer, Addresses.BASE_SEPOLIA);
+        vm.expectRevert(bytes("script broadcaster is not issuer"));
+        approve.run(path, address(usdc));
+        assertEq(usdc.totalSupply(), STAKE, "no USDC minted");
+        assertEq(fiat.totalSupply(), seed, "no fiat minted");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      An Issuer that is a Safe              */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_run_safeIssuerWithNoFiatIsRefusedOnBaseSepoliaAndWritesNoBatch() public {
+        address safe = _safeIssuer();
+        _fundIssuerAt(safe, STAKE, 0);
+        string memory path = _writeConfig("APPROVETEST5", safe, Addresses.BASE_SEPOLIA);
+        vm.expectRevert(bytes("issuer balance"));
+        approve.run(path, address(usdc));
+        assertFalse(vm.exists(_batchPath("approvetest5", Addresses.BASE_SEPOLIA)), "no batch written");
+    }
+
+    function test_run_safeIssuerOneRawUnitShortOfTheStakeIsRefused() public {
+        address safe = _safeIssuer();
+        _fundIssuerAt(safe, STAKE - 1, seed);
+        string memory path = _writeConfig("APPROVETEST6", safe, Addresses.BASE_SEPOLIA);
+        vm.expectRevert(bytes("issuer balance"));
+        approve.run(path, address(usdc));
+        assertFalse(vm.exists(_batchPath("approvetest6", Addresses.BASE_SEPOLIA)), "no batch written");
+    }
+
+    /// @dev A funded Safe gets exactly two calls, the two Permit2 approvals, and no mint.
+    function test_run_safeIssuerFundedByTransferGetsTheTwoApprovalsAndNoMint() public {
+        address safe = _safeIssuer();
+        _fundIssuerAt(safe, STAKE, seed);
+        string memory path = _writeConfig("APPROVETEST7", safe, Addresses.BASE_SEPOLIA);
+        approve.run(path, address(usdc));
+
+        string memory json = vm.readFile(_batchPath("approvetest7", Addresses.BASE_SEPOLIA));
+        assertTrue(vm.keyExistsJson(json, ".transactions[1]"), "a second call");
+        assertFalse(vm.keyExistsJson(json, ".transactions[2]"), "and no third");
+        assertEq(vm.parseJsonAddress(json, ".transactions[0].to"), address(usdc), "first call is the USDC");
+        assertEq(vm.parseJsonAddress(json, ".transactions[1].to"), address(fiat), "second call is the fiat");
+        assertEq(
+            vm.parseJsonBytes(json, ".transactions[0].data"),
+            abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, STAKE)),
+            "USDC approval of the stake"
+        );
+        assertEq(
+            vm.parseJsonBytes(json, ".transactions[1].data"),
+            abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, seed)),
+            "fiat approval of the seed"
+        );
+        assertEq(usdc.totalSupply(), STAKE, "no USDC minted");
+        assertEq(fiat.totalSupply(), seed, "no fiat minted");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Helpers                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The runbook's funding: the deploy key holds the step 0 mint and transfers each leg to the Issuer.
+    function _fundIssuer(uint256 stake, uint256 fiatSeed) internal {
+        _fundIssuerAt(issuer, stake, fiatSeed);
+    }
+
+    function _fundIssuerAt(address to, uint256 stake, uint256 fiatSeed) internal {
+        usdc.mint(deployer, stake);
+        fiat.mint(deployer, fiatSeed);
+        vm.startPrank(deployer);
+        assertTrue(IERC20(address(usdc)).transfer(to, stake), "USDC transfer");
+        assertTrue(IERC20(address(fiat)).transfer(to, fiatSeed), "fiat transfer");
+        vm.stopPrank();
+    }
+
+    /// @dev A contract at an address of its own, so the script takes its Safe path.
+    function _safeIssuer() internal returns (address safe) {
+        safe = makeAddr("issuer safe");
+        vm.etch(safe, address(wrapper).code);
+    }
+
+    /// @dev NGN's file for `chainId` with this test's Issuer, fiat and currency name, written under `output/`
+    /// and returned by path. One file per `name`, so parallel tests never share one.
+    function _writeConfig(string memory name, address issuer_, uint256 chainId) internal returns (string memory path) {
+        vm.createDir("output", true);
+        path = string.concat("output/test-approve-issuer-", name, ".toml");
+        vm.writeFile(path, _config(name, issuer_, chainId));
+    }
+
+    function _config(string memory name, uint256 chainId) internal view returns (string memory) {
+        return _config(name, issuer, chainId);
+    }
+
+    function _config(string memory name, address issuer_, uint256 chainId) internal view returns (string memory text) {
+        text = vm.readFile("config/ngn.config.toml");
+        text = vm.replace(text, NGN_SEPOLIA_RWA, vm.toString(address(fiat)));
+        text = vm.replace(text, NGN_ISSUER, vm.toString(issuer_));
+        text = vm.replace(text, "currency_name = \"NGN\"", string.concat("currency_name = \"", name, "\""));
+        if (chainId != Addresses.BASE_SEPOLIA) {
+            text = vm.replace(text, "[currency.84532]", string.concat("[currency.", vm.toString(chainId), "]"));
+        }
+    }
+
+    function _batchPath(string memory lowerName, uint256 chainId) internal pure returns (string memory) {
+        return string.concat("output/safe/", vm.toString(chainId), "/", lowerName, "-approve-permit2.issuer.json");
+    }
+}
