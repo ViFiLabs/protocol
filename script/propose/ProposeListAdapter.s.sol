@@ -18,11 +18,11 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// Curator receives one direct batch. A delayed Curator receives schedule and execute batches
 /// for the same Safe, exactly like `ProposeCurrencyAdmission`.
 contract ProposeListAdapter is ScriptUtils {
-    function run(address core, address adapter) external {
-        _requireCode(core, "core");
+    function run(address metaVifi, address adapter) external {
+        _requireCode(metaVifi, "core");
         _requireCode(adapter, "adapter");
-        require(IBaseAYCAdapter(adapter).metaVifi() == core, "adapter core");
-        MetaVifi meta = MetaVifi(core);
+        require(IBaseAYCAdapter(adapter).metaVifi() == metaVifi, "adapter core");
+        MetaVifi meta = MetaVifi(metaVifi);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
         // The venue's config rows, with the exposure cap held to the core's ramp bound after the first listing.
@@ -66,7 +66,7 @@ contract ProposeListAdapter is ScriptUtils {
         }
         console.log("safe:           %s", curator);
         console.log("chain:          %s", block.chainid);
-        console.log("MetaVifi:       %s", core);
+        console.log("MetaVifi:       %s", metaVifi);
         console.log("venue:          %s", adapter);
         console.log("exposureCap:    %s", params.exposureCap);
         console.log("maxGainBps:     %s", params.maxGainBps);

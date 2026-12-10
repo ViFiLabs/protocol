@@ -26,16 +26,16 @@ contract AycLibRampTest is Test {
     uint256 internal constant DONATION = 8_000e6; // 20% of DEPLOYED, the gain ceiling
 
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal venue;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        (core, first) = _freshCore();
-        venue = new FaultyAYCAdapter(address(core), address(asset));
+        (metaVifi, first) = _freshCore();
+        venue = new FaultyAYCAdapter(address(metaVifi), address(asset));
         // The first listing in the core's life spends the exemption.
-        _list(core, first, type(uint256).max);
+        _list(metaVifi, first, type(uint256).max);
     }
 
     function _ramp() internal pure returns (DataTypes.RampParams memory) {
@@ -56,13 +56,13 @@ contract AycLibRampTest is Test {
     }
 
     function _cap(FaultyAYCAdapter adapter) internal view returns (uint256) {
-        return core.admissionParams(address(adapter)).exposureCap;
+        return metaVifi.admissionParams(address(adapter)).exposureCap;
     }
 
     /// @dev Lists `venue` at the initial bound and deploys into it, so it holds value and a watermark.
     function _deployed() internal {
-        _list(core, venue, INITIAL);
-        core.deployIdle(address(venue), DEPLOYED);
+        _list(metaVifi, venue, INITIAL);
+        metaVifi.deployIdle(address(venue), DEPLOYED);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -75,11 +75,11 @@ contract AycLibRampTest is Test {
 
     function test_listAdapter_refusesACapAboveTheInitialBound() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapAboveInitial.selector, venue, INITIAL + 1, INITIAL));
-        _list(core, venue, INITIAL + 1);
+        _list(metaVifi, venue, INITIAL + 1);
 
-        _list(core, venue, INITIAL);
+        _list(metaVifi, venue, INITIAL);
         assertEq(_cap(venue), INITIAL);
-        assertEq(core.capRaisedAt(address(venue)), vm.getBlockTimestamp(), "a listing starts the raise clock");
+        assertEq(metaVifi.capRaisedAt(address(venue)), vm.getBlockTimestamp(), "a listing starts the raise clock");
     }
 
     function test_listAdapter_zeroCapListingSpendsTheExemption() public {
@@ -92,10 +92,10 @@ contract AycLibRampTest is Test {
     }
 
     function test_listAdapter_relistingDoesNotRestoreTheExemption() public {
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapAboveInitial.selector, first, INITIAL + 1, INITIAL));
-        _list(core, first, INITIAL + 1);
+        _list(metaVifi, first, INITIAL + 1);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -104,67 +104,67 @@ contract AycLibRampTest is Test {
 
     function test_stepAdapterCap_refusesAnUnlistedVenue() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, venue));
-        core.stepAdapterCap(address(venue), 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     function test_stepAdapterCap_raiseWaitsAFullWindow() public {
         uint256 listedAt = vm.getBlockTimestamp();
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
 
         vm.warp(listedAt + WINDOW - 1);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooSoon.selector, venue, listedAt + WINDOW));
-        core.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         vm.warp(listedAt + WINDOW);
-        core.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(_cap(venue), STEP);
-        assertEq(core.capRaisedAt(address(venue)), listedAt + WINDOW, "a raise restarts the clock");
+        assertEq(metaVifi.capRaisedAt(address(venue)), listedAt + WINDOW, "a raise restarts the clock");
     }
 
     function test_stepAdapterCap_raiseIsBoundedByTheStep() public {
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooLarge.selector, venue, STEP + 1, STEP));
-        core.stepAdapterCap(address(venue), STEP + 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), STEP + 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
-        core.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(_cap(venue), STEP);
     }
 
     /// @dev Seven full steps take a venue from the initial bound to the ceiling, and no further.
     function test_stepAdapterCap_raiseIsBoundedByTheCeiling() public {
-        _list(core, venue, INITIAL);
+        _list(metaVifi, venue, INITIAL);
         for (uint256 i = 0; i < 7; i++) {
             vm.warp(vm.getBlockTimestamp() + WINDOW);
-            core.stepAdapterCap(address(venue), _cap(venue) + STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+            metaVifi.stepAdapterCap(address(venue), _cap(venue) + STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         }
         assertEq(_cap(venue), CEILING);
 
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapAboveCeiling.selector, venue, CEILING + 1, CEILING));
-        core.stepAdapterCap(address(venue), CEILING + 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), CEILING + 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     /// @dev A cap typed at 18 decimals is about 1e12 times AUM, so the ceiling refuses it rather than
     /// letting it unbound the venue.
     function test_stepAdapterCap_refusesACapAt18Decimals() public {
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapAboveCeiling.selector, venue, 50_000e18, CEILING));
-        core.stepAdapterCap(address(venue), 50_000e18, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 50_000e18, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     function test_stepAdapterCap_boundsReadAumWhenTheStepRuns() public {
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooLarge.selector, venue, 51_000e6, STEP));
-        core.stepAdapterCap(address(venue), 51_000e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 51_000e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         // 2% more AUM moves the step bound by 5% of that.
-        asset.mint(address(core), 20_000e6);
-        core.stepAdapterCap(address(venue), 51_000e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        asset.mint(address(metaVifi), 20_000e6);
+        metaVifi.stepAdapterCap(address(venue), 51_000e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(_cap(venue), 51_000e6);
     }
 
@@ -173,49 +173,49 @@ contract AycLibRampTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_stepAdapterCap_cutAlwaysPassesAndKeepsTheClock() public {
-        _list(core, venue, INITIAL);
+        _list(metaVifi, venue, INITIAL);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         uint256 raisedAt = vm.getBlockTimestamp();
-        core.stepAdapterCap(address(venue), INITIAL + STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), INITIAL + STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
-        core.stepAdapterCap(address(venue), 10e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 10e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(_cap(venue), 10e6);
-        assertEq(core.capRaisedAt(address(venue)), raisedAt, "a cut does not restart the clock");
+        assertEq(metaVifi.capRaisedAt(address(venue)), raisedAt, "a cut does not restart the clock");
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooSoon.selector, venue, raisedAt + WINDOW));
-        core.stepAdapterCap(address(venue), 20e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 20e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     /// @dev The cap bounds the next deployment only. A position above it is the normal mature state,
     /// so a cut below the live value moves no asset and no ledger.
     function test_stepAdapterCap_cutBelowTheLiveValueMovesNothing() public {
         _deployed();
-        uint256 marked = core.aycMarked(address(venue));
+        uint256 marked = metaVifi.aycMarked(address(venue));
         uint256 principal = venue.principal();
         uint256 held = asset.balanceOf(address(venue));
-        uint256 idle = asset.balanceOf(address(core));
+        uint256 idle = asset.balanceOf(address(metaVifi));
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterCapStepped(address(venue), 10e6);
-        core.stepAdapterCap(address(venue), 10e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 10e6, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
-        assertEq(core.aycMarked(address(venue)), marked, "aycMarked");
+        assertEq(metaVifi.aycMarked(address(venue)), marked, "aycMarked");
         assertEq(venue.principal(), principal, "principal");
         assertEq(asset.balanceOf(address(venue)), held, "venue assets");
-        assertEq(asset.balanceOf(address(core)), idle, "idle");
-        assertEq(core.aycValue(), DEPLOYED, "value");
+        assertEq(asset.balanceOf(address(metaVifi)), idle, "idle");
+        assertEq(metaVifi.aycValue(), DEPLOYED, "value");
     }
 
     function test_stepAdapterCap_cutToZeroBlocksDeploysAndKeepsTheVenueListed() public {
         _deployed();
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__ExposureCapExceeded.selector, venue, venue.principal(), 1, 0)
         );
-        core.deployIdle(address(venue), 1);
-        assertEq(core.adapterCount(), 2);
-        assertEq(core.adapters(1), address(venue));
+        metaVifi.deployIdle(address(venue), 1);
+        assertEq(metaVifi.adapterCount(), 2);
+        assertEq(metaVifi.adapters(1), address(venue));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -228,55 +228,55 @@ contract AycLibRampTest is Test {
     function test_readState_zeroCapVenueBooksNoGainFromADonation() public {
         _deployed();
         asset.mint(address(venue), DONATION);
-        assertEq(core.aycValue(), DEPLOYED + DONATION, "an open venue counts the donation");
+        assertEq(metaVifi.aycValue(), DEPLOYED + DONATION, "an open venue counts the donation");
 
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
-        assertEq(core.aycValue(), DEPLOYED, "a zero-cap venue counts its watermark");
-        (, uint256[] memory values, bool[] memory readable) = core.snapshot();
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        assertEq(metaVifi.aycValue(), DEPLOYED, "a zero-cap venue counts its watermark");
+        (, uint256[] memory values, bool[] memory readable) = metaVifi.snapshot();
         assertEq(values[1], DEPLOYED, "the mark reads the watermark");
         assertTrue(readable[1], "the venue is still trusted, so its losses still mark");
     }
 
     function test_readState_zeroCapVenueStillShowsALoss() public {
         _deployed();
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         venue.lose(10_000e6);
-        assertEq(core.aycValue(), DEPLOYED - 10_000e6);
+        assertEq(metaVifi.aycValue(), DEPLOYED - 10_000e6);
     }
 
     /// @dev Reopening would book every gain the venue reported while closed, which is what a
     /// donation made before a scheduled raise waits for. So a step to zero is final.
     function test_stepAdapterCap_stepToZeroIsFinal() public {
         _deployed();
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         asset.mint(address(venue), DONATION);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueClosed.selector, venue));
-        core.stepAdapterCap(address(venue), 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
-        assertEq(core.aycValue(), DEPLOYED, "the donation is never booked");
+        metaVifi.stepAdapterCap(address(venue), 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        assertEq(metaVifi.aycValue(), DEPLOYED, "the donation is never booked");
     }
 
     /// @dev A venue listed at zero is open: a zero step on it closes nothing, so it can still ramp.
     function test_stepAdapterCap_zeroStepOnAVenueListedAtZeroDoesNotClose() public {
-        _list(core, venue, 0);
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        _list(metaVifi, venue, 0);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        core.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(_cap(venue), STEP);
     }
 
     /// @dev A closed venue returns only as a fresh listing, after it has emptied.
     function test_listAdapter_relistingAClosedVenueOpensItAgain() public {
         _deployed();
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
-        core.fund(asset.balanceOf(address(core)) + DEPLOYED);
-        core.delistAdapter(address(venue));
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.fund(asset.balanceOf(address(metaVifi)) + DEPLOYED);
+        metaVifi.delistAdapter(address(venue));
 
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        core.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         assertEq(_cap(venue), STEP);
     }
 
@@ -284,17 +284,17 @@ contract AycLibRampTest is Test {
     /// gain the books never took. Once empty, the venue can leave the set.
     function test_fund_paysOutAZeroCapVenueInFull() public {
         _deployed();
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         asset.mint(address(venue), DONATION);
-        uint256 idle = asset.balanceOf(address(core));
+        uint256 idle = asset.balanceOf(address(metaVifi));
 
-        core.fund(idle + DEPLOYED + DONATION);
+        metaVifi.fund(idle + DEPLOYED + DONATION);
 
-        assertEq(asset.balanceOf(address(core)), idle + DEPLOYED + DONATION, "idle");
+        assertEq(asset.balanceOf(address(metaVifi)), idle + DEPLOYED + DONATION, "idle");
         assertEq(asset.balanceOf(address(venue)), 0, "venue");
-        assertEq(core.aycMarked(address(venue)), 0, "watermark");
-        core.delistAdapter(address(venue));
-        assertEq(core.adapterCount(), 1);
+        assertEq(metaVifi.aycMarked(address(venue)), 0, "watermark");
+        metaVifi.delistAdapter(address(venue));
+        assertEq(metaVifi.adapterCount(), 1);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -307,7 +307,7 @@ contract AycLibRampTest is Test {
     function test_fuzz_stepAdapterCap_noSequenceOutrunsTheRamp(uint256[12] calldata caps, uint256[12] calldata gaps)
         public
     {
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
         uint256 cap;
         uint256 raisedAt = vm.getBlockTimestamp();
         bool closed;
@@ -317,7 +317,7 @@ contract AycLibRampTest is Test {
             bool allowed = newCap <= cap
                 || (!closed && vm.getBlockTimestamp() >= raisedAt + WINDOW && newCap <= CEILING && newCap - cap <= STEP);
 
-            try core.stepAdapterCap(address(venue), newCap, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP) {
+            try metaVifi.stepAdapterCap(address(venue), newCap, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP) {
                 assertTrue(allowed, "a step the ramp forbids passed");
                 if (newCap > cap) raisedAt = vm.getBlockTimestamp();
                 if (newCap == 0 && cap != 0) closed = true;
@@ -338,47 +338,47 @@ contract AycLibRampTest is Test {
     uint256 internal constant RAISED_WRITE = 900_000;
 
     function _gasOnly(FaultyAYCAdapter adapter, uint256 readGas, uint256 writeGas) internal {
-        core.stepAdapterCap(address(adapter), AYC_KEEP_EXPOSURE_CAP, readGas, writeGas);
+        metaVifi.stepAdapterCap(address(adapter), AYC_KEEP_EXPOSURE_CAP, readGas, writeGas);
     }
 
     /// @dev A gas raise inside the ramp window passes, leaves the raise clock and the exposure cap as they are, and
     /// emits only the gas event, while an exposure raise at the same moment is too soon
     function test_stepAdapterCap_aGasRaiseInsideTheWindowLeavesTheRampAlone() public {
         _deployed();
-        uint256 raisedAt = core.capRaisedAt(address(venue));
+        uint256 raisedAt = metaVifi.capRaisedAt(address(venue));
         vm.warp(raisedAt + 1 days);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooSoon.selector, venue, raisedAt + WINDOW));
-        core.stepAdapterCap(address(venue), INITIAL + STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), INITIAL + STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 
         vm.recordLogs();
         _gasOnly(venue, RAISED_READ, RAISED_WRITE);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, 1, "one event");
         assertEq(logs[0].topics[0], IAYCRegistry.AdapterGasCapsRaised.selector, "the gas event");
-        assertEq(core.capRaisedAt(address(venue)), raisedAt, "the raise clock is untouched");
+        assertEq(metaVifi.capRaisedAt(address(venue)), raisedAt, "the raise clock is untouched");
         assertEq(_cap(venue), INITIAL, "the exposure cap is untouched");
-        assertEq(core.admissionParams(address(venue)).readGas, RAISED_READ);
-        assertEq(core.admissionParams(address(venue)).writeGas, RAISED_WRITE);
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, RAISED_READ);
+        assertEq(metaVifi.admissionParams(address(venue)).writeGas, RAISED_WRITE);
     }
 
     /// @dev A venue closed by a step to zero still takes a gas raise, and stays closed
     function test_stepAdapterCap_aGasRaiseWorksOnAClosedVenue() public {
         _deployed();
-        core.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         _gasOnly(venue, RAISED_READ, AYC_KEEP_GAS_CAP);
-        assertEq(core.admissionParams(address(venue)).readGas, RAISED_READ);
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, RAISED_READ);
         assertEq(_cap(venue), 0);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueClosed.selector, venue));
-        core.stepAdapterCap(address(venue), 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 1, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
     }
 
     /// @dev A venue listed at zero takes a gas raise with no wait, and its cap stays zero
     function test_stepAdapterCap_aGasRaiseWorksOnAZeroCapVenue() public {
-        _list(core, venue, 0);
+        _list(metaVifi, venue, 0);
         _gasOnly(venue, AYC_KEEP_GAS_CAP, RAISED_WRITE);
-        assertEq(core.admissionParams(address(venue)).writeGas, RAISED_WRITE);
-        assertEq(core.admissionParams(address(venue)).readGas, TEST_READ_GAS, "the other cap is kept");
+        assertEq(metaVifi.admissionParams(address(venue)).writeGas, RAISED_WRITE);
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, TEST_READ_GAS, "the other cap is kept");
         assertEq(_cap(venue), 0);
     }
 
@@ -386,7 +386,7 @@ contract AycLibRampTest is Test {
     function test_stepAdapterCap_theKeepValueLeavesTheLargestCap() public {
         _gasOnly(first, RAISED_READ, RAISED_WRITE);
         assertEq(_cap(first), type(uint256).max);
-        assertEq(core.admissionParams(address(first)).readGas, RAISED_READ);
+        assertEq(metaVifi.admissionParams(address(first)).readGas, RAISED_READ);
     }
 
     /// @dev A call that moves both applies both, in one step that starts the raise clock, and emits both events
@@ -394,35 +394,35 @@ contract AycLibRampTest is Test {
         _deployed();
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         vm.recordLogs();
-        core.stepAdapterCap(address(venue), INITIAL + STEP, RAISED_READ, RAISED_WRITE);
+        metaVifi.stepAdapterCap(address(venue), INITIAL + STEP, RAISED_READ, RAISED_WRITE);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, 2, "both events");
         assertEq(logs[0].topics[0], IAYCRegistry.AdapterCapStepped.selector);
         assertEq(logs[1].topics[0], IAYCRegistry.AdapterGasCapsRaised.selector);
         assertEq(_cap(venue), INITIAL + STEP);
-        assertEq(core.capRaisedAt(address(venue)), vm.getBlockTimestamp());
-        assertEq(core.admissionParams(address(venue)).readGas, RAISED_READ);
-        assertEq(core.admissionParams(address(venue)).writeGas, RAISED_WRITE);
+        assertEq(metaVifi.capRaisedAt(address(venue)), vm.getBlockTimestamp());
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, RAISED_READ);
+        assertEq(metaVifi.admissionParams(address(venue)).writeGas, RAISED_WRITE);
     }
 
     /// @dev A combined call whose exposure part the ramp refuses moves nothing, the gas caps included
     function test_stepAdapterCap_aCombinedCallIsAtomic() public {
         _deployed();
-        uint256 raisedAt = core.capRaisedAt(address(venue));
+        uint256 raisedAt = metaVifi.capRaisedAt(address(venue));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__CapStepTooSoon.selector, venue, raisedAt + WINDOW));
-        core.stepAdapterCap(address(venue), INITIAL + STEP, RAISED_READ, RAISED_WRITE);
-        assertEq(core.admissionParams(address(venue)).readGas, TEST_READ_GAS);
-        assertEq(core.admissionParams(address(venue)).writeGas, TEST_WRITE_GAS);
+        metaVifi.stepAdapterCap(address(venue), INITIAL + STEP, RAISED_READ, RAISED_WRITE);
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, TEST_READ_GAS);
+        assertEq(metaVifi.admissionParams(address(venue)).writeGas, TEST_WRITE_GAS);
     }
 
     /// @dev A cut carries a gas raise, and emits both events
     function test_stepAdapterCap_aCutCarriesAGasRaise() public {
         _deployed();
         vm.recordLogs();
-        core.stepAdapterCap(address(venue), 10e6, RAISED_READ, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 10e6, RAISED_READ, AYC_KEEP_GAS_CAP);
         assertEq(vm.getRecordedLogs().length, 2);
         assertEq(_cap(venue), 10e6);
-        assertEq(core.admissionParams(address(venue)).readGas, RAISED_READ);
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, RAISED_READ);
     }
 
     /// @dev A call that changes nothing reverts: both gas args left, or both equal to the caps, with the exposure kept
@@ -440,10 +440,10 @@ contract AycLibRampTest is Test {
     function test_stepAdapterCap_oneGasCapMayStayWhileTheOtherRises() public {
         _deployed();
         _gasOnly(venue, RAISED_READ, AYC_KEEP_GAS_CAP);
-        assertEq(core.admissionParams(address(venue)).writeGas, TEST_WRITE_GAS);
+        assertEq(metaVifi.admissionParams(address(venue)).writeGas, TEST_WRITE_GAS);
         _gasOnly(venue, RAISED_READ, RAISED_WRITE);
-        assertEq(core.admissionParams(address(venue)).readGas, RAISED_READ);
-        assertEq(core.admissionParams(address(venue)).writeGas, RAISED_WRITE);
+        assertEq(metaVifi.admissionParams(address(venue)).readGas, RAISED_READ);
+        assertEq(metaVifi.admissionParams(address(venue)).writeGas, RAISED_WRITE);
     }
 
     /// @dev A lower gas cap reverts even when the exposure part is a cut
@@ -455,6 +455,6 @@ contract AycLibRampTest is Test {
                 Errors.AYC__GasCapLowered.selector, venue, RAISED_READ, RAISED_WRITE, RAISED_READ - 1, RAISED_WRITE
             )
         );
-        core.stepAdapterCap(address(venue), 0, RAISED_READ - 1, AYC_KEEP_GAS_CAP);
+        metaVifi.stepAdapterCap(address(venue), 0, RAISED_READ - 1, AYC_KEEP_GAS_CAP);
     }
 }

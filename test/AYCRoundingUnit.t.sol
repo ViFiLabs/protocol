@@ -22,7 +22,7 @@ import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 
 /// @dev Reads the adapter's own deposit and withdrawal tolerances, which are internal to it.
 contract WithdrawToleranceProbe is FaultyAYCAdapter {
-    constructor(address _core, address _usdc) FaultyAYCAdapter(_core, _usdc) {}
+    constructor(address _metaVifi, address _usdc) FaultyAYCAdapter(_metaVifi, _usdc) {}
 
     function tolerance() external pure returns (uint256) {
         return WITHDRAW_FRICTION_MAX;
@@ -35,12 +35,12 @@ contract WithdrawToleranceProbe is FaultyAYCAdapter {
 
 contract AYCRoundingUnitTest is Test {
     AdapterAssetMock internal asset;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
-        asset.mint(address(core), 100e6);
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        asset.mint(address(metaVifi), 100e6);
     }
 
     /// @dev The adapters read their admission row from the core, and this test stands in for it.
@@ -77,38 +77,38 @@ contract AYCRoundingUnitTest is Test {
     }
 
     function test_listAdapter_acceptsTheUnit() public {
-        FractionalQuoteAYCAdapter venue = new FractionalQuoteAYCAdapter(address(core), address(asset));
+        FractionalQuoteAYCAdapter venue = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
         assertEq(venue.valuationRoundingBound(), AYC_ROUNDING_UNIT);
-        core.list(address(venue), 10e6);
-        assertEq(core.admissionParams(address(venue)).exposureCap, 10e6);
+        metaVifi.list(address(venue), 10e6);
+        assertEq(metaVifi.admissionParams(address(venue)).exposureCap, 10e6);
     }
 
     function test_listAdapter_refusesOneUnitAboveTheBound() public {
-        OverRoundedAYCAdapter venue = new OverRoundedAYCAdapter(address(core), address(asset));
+        OverRoundedAYCAdapter venue = new OverRoundedAYCAdapter(address(metaVifi), address(asset));
         assertEq(venue.valuationRoundingBound(), AYC_ROUNDING_UNIT + 1);
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__RoundingBoundTooHigh.selector, address(venue), AYC_ROUNDING_UNIT + 1)
         );
-        core.list(address(venue), 10e6);
+        metaVifi.list(address(venue), 10e6);
     }
 
     /// @dev A listing admits two venues at the suite caps, so the reserve stops at two units less the dust
     function test_deployIdle_reserveForTwoVenuesIsTwoUnitsLessTheDust() public {
         FractionalQuoteAYCAdapter[2] memory venues;
         for (uint256 i = 0; i < venues.length; i++) {
-            venues[i] = new FractionalQuoteAYCAdapter(address(core), address(asset));
-            core.list(address(venues[i]), 20e6);
+            venues[i] = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+            metaVifi.list(address(venues[i]), 20e6);
         }
-        uint256 floatBefore = core.aU();
+        uint256 floatBefore = metaVifi.aU();
 
-        core.deploy(address(venues[0]), 10e6);
-        assertEq(core.roundingReserve(), 0, "one venue stays inside the dust");
-        core.deploy(address(venues[1]), 10e6);
+        metaVifi.deploy(address(venues[0]), 10e6);
+        assertEq(metaVifi.roundingReserve(), 0, "one venue stays inside the dust");
+        metaVifi.deploy(address(venues[1]), 10e6);
 
         uint256 expected = 2 * AYC_ROUNDING_UNIT - AYC_ROUNDING_DUST;
-        assertEq(core.roundingReserve(), expected, "two venues");
-        assertEq(core.roundingReserve(), 1, "two one-unit venues reserve one unit");
-        assertEq(floatBefore - core.aU(), expected, "the float pays the reserve once");
+        assertEq(metaVifi.roundingReserve(), expected, "two venues");
+        assertEq(metaVifi.roundingReserve(), 1, "two one-unit venues reserve one unit");
+        assertEq(floatBefore - metaVifi.aU(), expected, "the float pays the reserve once");
     }
 
     function test_withdrawExact_consumptionAtTheToleranceIsAllowed() public {

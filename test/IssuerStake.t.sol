@@ -12,7 +12,7 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The Issuer pays the 10% genesis USDC leg and the float pays the other 90% (vificore section 7.1: `U_vifi = (1 - iota) * Delta^gen_U`, `U_issuer = iota * Delta^gen_U`).
 contract IssuerStakeTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
 
     uint256 internal constant FLOAT = 1_000_000e6;
@@ -24,16 +24,16 @@ contract IssuerStakeTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), FLOAT);
-        core.putFloat(FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), FLOAT);
+        metaVifi.putFloat(FLOAT);
         vm.stopPrank();
     }
 
@@ -71,31 +71,31 @@ contract IssuerStakeTest is ForkFixture {
     function test_genesis_splitsTheProvisionBetweenTheFloatAndTheIssuer() public {
         uint256 uIssuer = GenesisMath.issuerUsdc(PROVISION);
         assertEq(uIssuer, 10_000e6, "U_issuer is a tenth of the provision");
-        uint256 aUBefore = core.aU();
-        uint256 navBefore = core.navL();
+        uint256 aUBefore = metaVifi.aU();
+        uint256 navBefore = metaVifi.navL();
         uint256 issuerBefore = _usdc(issuer);
-        uint256 coreBefore = _usdc(address(core));
+        uint256 coreBefore = _usdc(address(metaVifi));
 
         bytes32 id = _admit(_params(PROVISION, PREMIUM, BUFFER));
 
-        assertEq(aUBefore - core.aU(), PROVISION - uIssuer, "the float pays U_vifi, 90,000");
+        assertEq(aUBefore - metaVifi.aU(), PROVISION - uIssuer, "the float pays U_vifi, 90,000");
         assertEq(issuerBefore - _usdc(issuer), uIssuer, "the Issuer pays U_issuer, 10,000");
-        assertEq(_usdc(address(core)) - coreBefore, uIssuer, "and exactly that lands on the core");
-        assertEq(core.currency(id).sU, PROVISION, "S_U is the whole provision");
-        assertApproxEqAbs(core.navL(), navBefore, 1, "the vault's navL() does not fall across genesis");
+        assertEq(_usdc(address(metaVifi)) - coreBefore, uIssuer, "and exactly that lands on the core");
+        assertEq(metaVifi.currency(id).sU, PROVISION, "S_U is the whole provision");
+        assertApproxEqAbs(metaVifi.navL(), navBefore, 1, "the vault's navL() does not fall across genesis");
     }
 
     /// @dev The ceiling is `A_U >= U_vifi`: a provision larger than the deployable float is
     /// admitted when the float's own leg fits.
     function test_registerCurrency_admitsAProvisionLargerThanTheDeployableFloat() public {
         uint256 provision = 1_050_000e6;
-        uint256 ceiling = core.deployableFloat();
+        uint256 ceiling = metaVifi.deployableFloat();
         assertGt(provision, ceiling, "the whole provision does not fit the deployable float");
         assertLe(provision - GenesisMath.issuerUsdc(provision), ceiling, "the float leg does");
 
         bytes32 id = _admit(_params(provision, PREMIUM, BUFFER));
 
-        assertEq(core.currency(id).sU, provision, "admitted at the full provision");
+        assertEq(metaVifi.currency(id).sU, provision, "admitted at the full provision");
     }
 
     /// @dev The birth check's comparator, with `navL()` mocked to answer the keeper's two reads in
@@ -106,7 +106,7 @@ contract IssuerStakeTest is ForkFixture {
         bytes[] memory reads = new bytes[](2);
         reads[0] = abi.encode(uint256(1_000e6));
         reads[1] = abi.encode(uint256(1_000e6 - 2));
-        vm.mockCalls(address(core), abi.encodeCall(MetaVifi.navL, ()), reads);
+        vm.mockCalls(address(metaVifi), abi.encodeCall(MetaVifi.navL, ()), reads);
 
         vm.expectRevert(abi.encodeWithSelector(VifiKeeper.GenesisDilutesVault.selector, 1_000e6, 1_000e6 - 2));
         keeper.createCurrency(p, permit);
@@ -119,7 +119,7 @@ contract IssuerStakeTest is ForkFixture {
         bytes[] memory reads = new bytes[](2);
         reads[0] = abi.encode(uint256(1_000e6));
         reads[1] = abi.encode(uint256(1_000e6 - 1));
-        vm.mockCalls(address(core), abi.encodeCall(MetaVifi.navL, ()), reads);
+        vm.mockCalls(address(metaVifi), abi.encodeCall(MetaVifi.navL, ()), reads);
 
         keeper.createCurrency(p, permit);
     }
@@ -129,7 +129,9 @@ contract IssuerStakeTest is ForkFixture {
     function test_createCurrency_revertsWhenTheStakeDoesNotArrive() public {
         ViFiFactory.CurrencyParams memory p = _params(PROVISION, PREMIUM, BUFFER);
         VifiKeeper.IssuerPermit memory permit = _seedPermit(p, type(uint256).max, type(uint256).max);
-        vm.mockCall(Addresses.USDC, abi.encodeCall(IERC20.balanceOf, (address(core))), abi.encode(_usdc(address(core))));
+        vm.mockCall(
+            Addresses.USDC, abi.encodeCall(IERC20.balanceOf, (address(metaVifi))), abi.encode(_usdc(address(metaVifi)))
+        );
 
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.IssuerStakeShort.selector, GenesisMath.issuerUsdc(PROVISION), 0)
@@ -173,11 +175,11 @@ contract IssuerStakeTest is ForkFixture {
         // Past a buffer of about 0.75 the premium ceiling falls under `O_R + I_R` (`Infeasible`).
         buffer = bound(buffer, 0, 0.5e18);
         premium = bound(premium, NGN_GENESIS_RATE / 100, NGN_GENESIS_RATE / 10);
-        uint256 navBefore = core.navL();
+        uint256 navBefore = metaVifi.navL();
 
         _admit(_params(provision, premium, buffer));
 
-        assertGe(core.navL() + 1, navBefore, "navL() does not fall across genesis");
-        assertLe(core.navL(), navBefore + 2, "and rises by no more than the floors the float keeps");
+        assertGe(metaVifi.navL() + 1, navBefore, "navL() does not fall across genesis");
+        assertLe(metaVifi.navL(), navBefore + 2, "and rises by no more than the floors the float keeps");
     }
 }

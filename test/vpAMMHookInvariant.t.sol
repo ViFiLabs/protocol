@@ -69,29 +69,29 @@ contract vpAMMHookInvariantTest is ForkFixture {
     uint256 internal constant PREMIUM = 66650670505745287797;
     uint256 internal constant SSAMM_A = 1_000;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     vpAMMOutsiderHandler internal handler;
     uint256 internal navAtGenesis;
 
     function setUp() public override {
         super.setUp();
         address rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        core.listAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        metaVifi.listAdapter(
+            address(new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
         bytes32 id = _admit(
@@ -115,13 +115,13 @@ contract vpAMMHookInvariantTest is ForkFixture {
             })
         );
 
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         OutsiderSwapper outsider = new OutsiderSwapper(IPoolManager(Addresses.POOL_MANAGER));
         // Both legs in depth, so a refusal is the door's and never an unfunded call.
         deal(address(c.ft), address(outsider), 1_000_000e18);
         deal(address(c.rt), address(outsider), 1_000_000e18);
         handler = new vpAMMOutsiderHandler(outsider, c.vpammKey);
-        navAtGenesis = core.navL();
+        navAtGenesis = metaVifi.navL();
 
         // One fixed sender: a random one per call is an uncached archive read each time on
         // the fork. See ssAMMInvariantTest.setUp.
@@ -141,6 +141,6 @@ contract vpAMMHookInvariantTest is ForkFixture {
 
     /// @notice And `navL()` reads what it read at genesis, whatever the outsider tried.
     function invariant_outsidersNeverMoveNavL() public view {
-        assertEq(core.navL(), navAtGenesis, "an outsider moved navL()");
+        assertEq(metaVifi.navL(), navAtGenesis, "an outsider moved navL()");
     }
 }

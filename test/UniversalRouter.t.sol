@@ -91,7 +91,7 @@ contract UniversalRouterTest is ForkFixture {
         uint256 coreCngn;
     }
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     VARQHook internal varqHook;
     bytes32 internal id;
@@ -100,25 +100,25 @@ contract UniversalRouterTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         address rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        core.listAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        metaVifi.listAdapter(
+            address(new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        varqHook = _deployVARQHookFor(core);
+        varqHook = _deployVARQHookFor(metaVifi);
         id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
@@ -236,24 +236,24 @@ contract UniversalRouterTest is ForkFixture {
         // The buy is sized so the exit below pays more than the buffer floor, which stays idle.
         (V4Currency cInBuy, PathKey[] memory pathBuy, V4Currency cOutBuy) = _forward();
         uint256 cngnIn = _trade(cInBuy, pathBuy, cOutBuy, VENUE_DRAW_IN, 0, false);
-        uint256 floor_ = idleFloorOf(core);
-        core.deployIdle(core.adapters(0), deployableIdleOf(core));
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), floor_, "not vacuous: only the floor is idle");
-        uint256 venueBefore = aycValueOf(core);
+        uint256 floor_ = idleFloorOf(metaVifi);
+        metaVifi.deployIdle(metaVifi.adapters(0), deployableIdleOf(metaVifi));
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(metaVifi)), floor_, "not vacuous: only the floor is idle");
+        uint256 venueBefore = aycValueOf(metaVifi);
 
         (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _reverse();
         uint256 quotedIn = _quote(cIn, path, cngnIn / 2);
         uint256 usdcOut = _trade(cIn, path, cOut, cngnIn / 2, 0, false);
         assertGt(usdcOut, floor_, "not vacuous: the exit pays more than the idle USDC");
         assertEq(usdcOut, quotedIn, "exact-in: quote == execution");
-        assertLt(aycValueOf(core), venueBefore, "and the venue paid it");
+        assertLt(aycValueOf(metaVifi), venueBefore, "and the venue paid it");
 
-        venueBefore = aycValueOf(core);
+        venueBefore = aycValueOf(metaVifi);
         (path, cIn, cOut) = _reverseOut();
         uint256 quotedOut = _quoteOut(cOut, path, USDC_OUT);
         uint256 paid = _tradeOut(cIn, path, cOut, USDC_OUT, quotedOut);
         assertEq(paid, quotedOut, "exact-out: quote == execution");
-        assertLt(aycValueOf(core), venueBefore, "and the venue paid it");
+        assertLt(aycValueOf(metaVifi), venueBefore, "and the venue paid it");
     }
 
     /// @notice One `SWAP_EXACT_OUT` from alice through the stock router, USDC to exactly `CNGN_OUT`
@@ -266,8 +266,8 @@ contract UniversalRouterTest is ForkFixture {
         address[] memory tokens = _tokens();
         address[] memory bystanders = _bystanders();
         uint256[] memory held = _balances(tokens, bystanders);
-        uint256 coreFt = IERC20(tokens[2]).balanceOf(address(core));
-        uint256 zF = core.currency(id).zF;
+        uint256 coreFt = IERC20(tokens[2]).balanceOf(address(metaVifi));
+        uint256 zF = metaVifi.currency(id).zF;
         uint256 cngnBefore = IERC20(Addresses.CNGN).balanceOf(alice);
 
         uint256 paid = _tradeOut(cIn, path, cOut, CNGN_OUT, quoted);
@@ -279,7 +279,9 @@ contract UniversalRouterTest is ForkFixture {
             assertEq(after_[i], held[i], "a bystander's balance moved");
         }
         assertEq(
-            IERC20(tokens[2]).balanceOf(address(core)) - coreFt, core.currency(id).zF - zF, "the core's FT is Z_F's"
+            IERC20(tokens[2]).balanceOf(address(metaVifi)) - coreFt,
+            metaVifi.currency(id).zF - zF,
+            "the core's FT is Z_F's"
         );
 
         // One unit less than the quote cannot buy the output: the router's `amountInMaximum` refuses.
@@ -393,8 +395,8 @@ contract UniversalRouterTest is ForkFixture {
     }
 
     function test_sizes() public {
-        DataTypes.Currency memory c = core.currency(id);
-        vm.snapshotValue("MetaVifi bytecode size", address(core).code.length);
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        vm.snapshotValue("MetaVifi bytecode size", address(metaVifi).code.length);
         vm.snapshotValue("VifiKeeper bytecode size", address(keeper).code.length);
         vm.snapshotValue("VARQHook bytecode size", address(varqHook).code.length);
         vm.snapshotValue("vpAMMHook bytecode size", address(vpammDoor).code.length);
@@ -417,7 +419,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev USDC to cNGN: the VARQ pool to FT, then the ssAMM to cNGN.
     function _forward() internal view returns (V4Currency cIn, PathKey[] memory path, V4Currency cOut) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(address(c.ft), c.varqKey);
         path[1] = _hop(Addresses.CNGN, c.ssammKey);
@@ -426,7 +428,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev cNGN to USDC: the ssAMM to FT, then the VARQ pool to USDC.
     function _reverse() internal view returns (V4Currency cIn, PathKey[] memory path, V4Currency cOut) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(address(c.ft), c.ssammKey);
         path[1] = _hop(Addresses.USDC, c.varqKey);
@@ -457,7 +459,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev USDC to exact cNGN: from the output end, the ssAMM takes FT, then the VARQ pool takes USDC.
     function _forwardOut() internal view returns (PathKey[] memory path, V4Currency cIn, V4Currency cOut) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(Addresses.USDC, c.varqKey);
         path[1] = _hop(address(c.ft), c.ssammKey);
@@ -466,7 +468,7 @@ contract UniversalRouterTest is ForkFixture {
 
     /// @dev cNGN to exact USDC: from the output end, the VARQ pool takes FT, then the ssAMM takes cNGN.
     function _reverseOut() internal view returns (PathKey[] memory path, V4Currency cIn, V4Currency cOut) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         path = new PathKey[](2);
         path[0] = _hop(Addresses.CNGN, c.ssammKey);
         path[1] = _hop(address(c.ft), c.varqKey);
@@ -662,11 +664,11 @@ contract UniversalRouterTest is ForkFixture {
         b.bystanders = _bystanders();
         b.held = _balances(b.tokens, b.bystanders);
         b.inBefore = IERC20(tIn).balanceOf(alice);
-        b.coreUsdc = IERC20(Addresses.USDC).balanceOf(address(core));
-        b.sU = core.currency(id).sU;
-        b.coreFt = IERC20(b.tokens[2]).balanceOf(address(core));
-        b.zF = core.currency(id).zF;
-        b.coreCngn = IERC20(Addresses.CNGN).balanceOf(address(core));
+        b.coreUsdc = IERC20(Addresses.USDC).balanceOf(address(metaVifi));
+        b.sU = metaVifi.currency(id).sU;
+        b.coreFt = IERC20(b.tokens[2]).balanceOf(address(metaVifi));
+        b.zF = metaVifi.currency(id).zF;
+        b.coreCngn = IERC20(Addresses.CNGN).balanceOf(address(metaVifi));
     }
 
     /// @dev `_assertTrade`'s after-the-trade half: bystanders untouched, the core's FT and USDC
@@ -678,14 +680,16 @@ contract UniversalRouterTest is ForkFixture {
         }
         // FT the core keeps is D111's exit sweep, booked to Z_F to the wei.
         assertEq(
-            IERC20(b.tokens[2]).balanceOf(address(core)) - b.coreFt,
-            core.currency(id).zF - b.zF,
+            IERC20(b.tokens[2]).balanceOf(address(metaVifi)) - b.coreFt,
+            metaVifi.currency(id).zF - b.zF,
             "the core's FT is Z_F's"
         );
-        assertEq(IERC20(Addresses.CNGN).balanceOf(address(core)), b.coreCngn, "the core holds no cNGN from the trade");
+        assertEq(
+            IERC20(Addresses.CNGN).balanceOf(address(metaVifi)), b.coreCngn, "the core holds no cNGN from the trade"
+        );
         // The core's USDC moves by exactly what its S_U book records (gamma = 0).
-        uint256 coreUsdcNow = IERC20(Addresses.USDC).balanceOf(address(core));
-        uint256 sUNow = core.currency(id).sU;
+        uint256 coreUsdcNow = IERC20(Addresses.USDC).balanceOf(address(metaVifi));
+        uint256 sUNow = metaVifi.currency(id).sU;
         if (tIn == Addresses.USDC) {
             assertEq(coreUsdcNow - b.coreUsdc, amountIn, "the core holds the input");
             assertEq(sUNow - b.sU, amountIn, "S_U records it");
@@ -697,7 +701,7 @@ contract UniversalRouterTest is ForkFixture {
 
     function _tokens() internal view returns (address[] memory t) {
         t = new address[](3);
-        (t[0], t[1], t[2]) = (Addresses.USDC, Addresses.CNGN, address(core.currency(id).ft));
+        (t[0], t[1], t[2]) = (Addresses.USDC, Addresses.CNGN, address(metaVifi.currency(id).ft));
     }
 
     /// @dev Every contract a trade passes through that must end it holding what it began with:
@@ -706,7 +710,7 @@ contract UniversalRouterTest is ForkFixture {
         b = new address[](6);
         b[0] = Addresses.UNIVERSAL_ROUTER;
         b[1] = address(varqHook);
-        b[2] = address(core.currency(id).ssammKey.hooks);
+        b[2] = address(metaVifi.currency(id).ssammKey.hooks);
         b[3] = address(keeper);
         b[4] = address(vpammDoor);
         b[5] = address(factory);

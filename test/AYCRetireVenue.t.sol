@@ -38,7 +38,7 @@ contract AYCRetireVenueTest is Test {
     bytes32 internal constant RETIRED_TOPIC = keccak256("AdapterRetired(address,uint256)");
 
     MockUSDC internal usdc;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     WipeableVault[6] internal vaults;
     ERC4626Adapter[6] internal adapters;
 
@@ -56,7 +56,7 @@ contract AYCRetireVenueTest is Test {
             VifiGovernance.Delays({curator: 0, grant: 0}),
             1 days
         );
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             address(usdc),
             address(this),
             1.5e18,
@@ -74,22 +74,22 @@ contract AYCRetireVenueTest is Test {
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );
-        governance.bindMetaVifi(address(core));
-        core.setVault(address(this));
-        core.setKeeper(address(this));
+        governance.bindMetaVifi(address(metaVifi));
+        metaVifi.setVault(address(this));
+        metaVifi.setKeeper(address(this));
 
         usdc.mint(address(this), 100e6);
-        usdc.approve(address(core), 100e6);
-        core.putFloat(100e6);
+        usdc.approve(address(metaVifi), 100e6);
+        metaVifi.putFloat(100e6);
 
         for (uint256 i = 0; i < vaults.length; i++) {
             vaults[i] = new WipeableVault(IERC20(address(usdc)));
-            adapters[i] = new ERC4626Adapter(address(core), address(usdc), address(vaults[i]));
+            adapters[i] = new ERC4626Adapter(address(metaVifi), address(usdc), address(vaults[i]));
         }
     }
 
     function _list(uint256 index) internal {
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(adapters[index]),
             DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, READ_GAS, WRITE_GAS)
         );
@@ -98,7 +98,7 @@ contract AYCRetireVenueTest is Test {
     function _fund(uint256 count) internal {
         for (uint256 i = 0; i < count; i++) {
             _list(i);
-            core.deployIdle(address(adapters[i]), VENUE_DEPOSIT);
+            metaVifi.deployIdle(address(adapters[i]), VENUE_DEPOSIT);
         }
     }
 
@@ -111,17 +111,17 @@ contract AYCRetireVenueTest is Test {
     /// @dev Closes the row and delists it, and checks what a retirement leaves behind
     function _retire(uint256 index) internal {
         ERC4626Adapter adapter = adapters[index];
-        core.stepAdapterCap(address(adapter), 0, 0, 0);
+        metaVifi.stepAdapterCap(address(adapter), 0, 0, 0);
         uint256 shares = vaults[index].balanceOf(address(adapter));
         vm.recordLogs();
-        core.delistAdapter(address(adapter));
+        metaVifi.delistAdapter(address(adapter));
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, 2, "a delisting and a retirement, with no sweep event");
         assertEq(logs[0].topics[0], IAYCRegistry.AdapterDelisted.selector);
         assertEq(logs[1].topics[0], RETIRED_TOPIC);
         assertEq(adapter.principal(), VENUE_DEPOSIT, "the basis stays in the adapter");
         assertEq(vaults[index].balanceOf(address(adapter)), shares, "and so do the shares");
-        assertEq(core.aycMarked(address(adapter)), 0);
+        assertEq(metaVifi.aycMarked(address(adapter)), 0);
     }
 
     function test_delistAdapter_fiveDeadRowsRetireAndASixthVenueLists() public {
@@ -129,43 +129,43 @@ contract AYCRetireVenueTest is Test {
         for (uint256 i = 0; i < MAX_VENUES; i++) {
             _wipe(i);
         }
-        core.markYield();
-        assertEq(core.adapterCount(), MAX_VENUES, "all five dead rows hold a place");
+        metaVifi.markYield();
+        assertEq(metaVifi.adapterCount(), MAX_VENUES, "all five dead rows hold a place");
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
         _list(MAX_VENUES);
 
         for (uint256 i = 0; i < MAX_VENUES; i++) {
             _retire(i);
         }
-        assertEq(core.adapterCount(), 0, "every place is free");
+        assertEq(metaVifi.adapterCount(), 0, "every place is free");
         _list(MAX_VENUES);
-        assertEq(core.adapterCount(), 1);
+        assertEq(metaVifi.adapterCount(), 1);
     }
 
     function test_delistAdapter_oneDeadRowAmongHealthyVenuesFreesItsPlace() public {
         _fund(MAX_VENUES);
         _wipe(MAX_VENUES - 1);
-        core.markYield();
+        metaVifi.markYield();
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
         _list(MAX_VENUES);
 
         _retire(MAX_VENUES - 1);
-        assertEq(core.adapterCount(), MAX_VENUES - 1, "the healthy rows stay");
+        assertEq(metaVifi.adapterCount(), MAX_VENUES - 1, "the healthy rows stay");
         _list(MAX_VENUES);
-        assertEq(core.adapterCount(), MAX_VENUES);
+        assertEq(metaVifi.adapterCount(), MAX_VENUES);
     }
 
     function test_delistAdapter_anOpenDeadRowIsRefusedUntilTheCuratorClosesIt() public {
         _fund(1);
         _wipe(0);
-        core.markYield();
-        uint256 watermark = core.aycMarked(address(adapters[0]));
+        metaVifi.markYield();
+        uint256 watermark = metaVifi.aycMarked(address(adapters[0]));
         vm.expectRevert(
             abi.encodeWithSelector(
                 Errors.AYC__VenueNotEmpty.selector, address(adapters[0]), VENUE_DEPOSIT, watermark, 0
             )
         );
-        core.delistAdapter(address(adapters[0]));
+        metaVifi.delistAdapter(address(adapters[0]));
         _retire(0);
     }
 
@@ -177,11 +177,11 @@ contract AYCRetireVenueTest is Test {
         bytes32 flagSlot = keccak256(abi.encode(address(adapters[0]), location));
 
         _fund(1);
-        assertEq(vm.load(address(core), flagSlot), bytes32(0), "not retired while listed");
+        assertEq(vm.load(address(metaVifi), flagSlot), bytes32(0), "not retired while listed");
         _wipe(0);
-        core.markYield();
+        metaVifi.markYield();
         _retire(0);
-        assertEq(vm.load(address(core), flagSlot), bytes32(uint256(1)), "retired");
+        assertEq(vm.load(address(metaVifi), flagSlot), bytes32(uint256(1)), "retired");
     }
 
     /// @dev The AYC registry takes no new member: the slots after it stay where they were, so that nothing appended
@@ -197,16 +197,16 @@ contract AYCRetireVenueTest is Test {
     function test_listAdapter_aRetiredAdapterIsRefusedThroughTheCore() public {
         _fund(1);
         _wipe(0);
-        core.markYield();
+        metaVifi.markYield();
         _retire(0);
 
         usdc.mint(address(vaults[0]), 50e6); // the vault recovers, to a retired adapter's shares
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(adapters[0]),
             DataTypes.AdmissionParams(VENUE_DEPOSIT, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, READ_GAS, WRITE_GAS)
         );
-        assertEq(core.adapterCount(), 0);
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     /// @dev A retired venue whose vault still pays nothing redeems nothing: its value reads zero while its principal
@@ -214,14 +214,14 @@ contract AYCRetireVenueTest is Test {
     function test_recoverRetiredVenue_aDeadVaultPaysNothing() public {
         _fund(1);
         _wipe(0);
-        core.markYield();
+        metaVifi.markYield();
         _retire(0);
-        IRetiredVenueViews doors = IRetiredVenueViews(address(core));
+        IRetiredVenueViews doors = IRetiredVenueViews(address(metaVifi));
 
         uint256 redeemed = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertEq(redeemed, 0);
-        assertEq(core.pendingGain(), 0);
+        assertEq(metaVifi.pendingGain(), 0);
         assertEq(adapters[0].principal(), VENUE_DEPOSIT, "the principal stays");
     }
 
@@ -230,20 +230,20 @@ contract AYCRetireVenueTest is Test {
     function test_recoverRetiredVenue_redeemsValueThatReturnsAsSlackAndNeverRelists() public {
         _fund(1);
         _wipe(0);
-        core.markYield();
+        metaVifi.markYield();
         _retire(0);
-        IRetiredVenueViews doors = IRetiredVenueViews(address(core));
-        uint256 idleBefore = usdc.balanceOf(address(core));
-        uint256 navBefore = core.nav();
+        IRetiredVenueViews doors = IRetiredVenueViews(address(metaVifi));
+        uint256 idleBefore = usdc.balanceOf(address(metaVifi));
+        uint256 navBefore = metaVifi.nav();
         usdc.mint(address(vaults[0]), VENUE_DEPOSIT / 2);
 
         uint256 redeemed = doors.recoverRetiredVenue(address(adapters[0]));
 
         assertGt(redeemed, 0, "the returned value came out");
-        assertEq(usdc.balanceOf(address(core)) - idleBefore, redeemed, "as idle USDC");
-        assertEq(core.pendingGain(), 0, "nothing joins the pending gain");
-        assertEq(core.nav(), navBefore, "and the NAV did not move");
-        assertEq(core.adapterCount(), 0, "the adapter is not in the registry");
+        assertEq(usdc.balanceOf(address(metaVifi)) - idleBefore, redeemed, "as idle USDC");
+        assertEq(metaVifi.pendingGain(), 0, "nothing joins the pending gain");
+        assertEq(metaVifi.nav(), navBefore, "and the NAV did not move");
+        assertEq(metaVifi.adapterCount(), 0, "the adapter is not in the registry");
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
         _list(0);
     }
@@ -251,6 +251,6 @@ contract AYCRetireVenueTest is Test {
     function test_recoverRetiredVenue_refusesAnAddressThatWasNeverRetired() public {
         _fund(1);
         vm.expectRevert(abi.encodeWithSelector(NOT_RETIRED, address(adapters[0])));
-        IRetiredVenueViews(address(core)).recoverRetiredVenue(address(adapters[0]));
+        IRetiredVenueViews(address(metaVifi)).recoverRetiredVenue(address(adapters[0]));
     }
 }

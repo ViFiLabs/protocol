@@ -48,7 +48,7 @@ contract AYCSecondVenueForkTest is ForkFixture {
     uint256 internal constant ROLES_SLOT = 0;
 
     string internal toml;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     VifiUSDC internal vault;
     ERC4626Adapter internal prime;
     SusdsAdapter internal susds;
@@ -57,26 +57,26 @@ contract AYCSecondVenueForkTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         toml = vm.readFile("config.toml");
-        core = _deployGovernedCore(RR_MAX);
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        metaVifi = _deployGovernedCore(RR_MAX);
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         // Morpho Prime lists first, on the empty core, at its shipped values
-        prime = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(
+        prime = new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        metaVifi.listAdapter(
             address(prime), Deploy.resolveAdmissionParams(toml, block.chainid, Addresses.MORPHO_PRIME_USDC)
         );
 
-        vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
-        core.setVault(address(vault));
+        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        metaVifi.setVault(address(vault));
         shares = _deposit(FLOAT);
 
         // sUSDS lists second, at its shipped values and under the real ramp: the float is the AUM it is bound by
-        susds = Deploy.susdsAdapter(core, toml, block.chainid);
-        core.listAdapter(address(susds), Deploy.resolveAdmissionParams(toml, block.chainid, Addresses.SUSDS));
-        core.deployIdle(address(prime), CAP);
-        core.deployIdle(address(susds), CAP);
+        susds = Deploy.susdsAdapter(metaVifi, toml, block.chainid);
+        metaVifi.listAdapter(address(susds), Deploy.resolveAdmissionParams(toml, block.chainid, Addresses.SUSDS));
+        metaVifi.deployIdle(address(prime), CAP);
+        metaVifi.deployIdle(address(susds), CAP);
     }
 
     function _deposit(uint256 assets) internal returns (uint256 minted) {
@@ -122,7 +122,7 @@ contract AYCSecondVenueForkTest is ForkFixture {
     }
 
     function _requireDoorsOpen() internal {
-        assertEq(aycFrozenHeldOf(core), 0, "nothing is held frozen");
+        assertEq(aycFrozenHeldOf(metaVifi), 0, "nothing is held frozen");
         // A deposit of the amount and a mint of as many share units
         fundUSDC(lp, 2 * SMALL_DEPOSIT);
         vm.startPrank(lp);
@@ -148,12 +148,12 @@ contract AYCSecondVenueForkTest is ForkFixture {
 
     /// @dev Both venues are listed in order from the config, and each holds its cap
     function test_listing_primeThenSusdsFromTheConfig() public view {
-        assertEq(core.adapterCount(), 2);
-        assertEq(core.adapters(0), address(prime), "Prime first");
-        assertEq(core.adapters(1), address(susds), "sUSDS second");
-        assertEq(core.admissionParams(address(prime)).freezeWindow, 7 days, "Prime freezes for the full window");
-        assertEq(core.admissionParams(address(susds)).freezeWindow, 4 days, "sUSDS for the shortest");
-        assertEq(core.admissionParams(address(susds)).maxAge, 30 days);
+        assertEq(metaVifi.adapterCount(), 2);
+        assertEq(metaVifi.adapters(0), address(prime), "Prime first");
+        assertEq(metaVifi.adapters(1), address(susds), "sUSDS second");
+        assertEq(metaVifi.admissionParams(address(prime)).freezeWindow, 7 days, "Prime freezes for the full window");
+        assertEq(metaVifi.admissionParams(address(susds)).freezeWindow, 4 days, "sUSDS for the shortest");
+        assertEq(metaVifi.admissionParams(address(susds)).maxAge, 30 days);
         assertEq(prime.principal(), CAP, "Prime holds its cap");
         assertEq(susds.principal(), CAP, "sUSDS holds its cap");
     }
@@ -167,7 +167,7 @@ contract AYCSecondVenueForkTest is ForkFixture {
         vault.fulfillEpoch();
 
         uint256 owed = vault.maxWithdraw(lp);
-        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(core));
+        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(metaVifi));
         uint256 primeBefore = prime.valuationInUSDC();
         uint256 susdsBefore = susds.valuationInUSDC();
         assertGt(owed, idle, "not vacuous: idle USDC alone cannot pay the claim");
@@ -184,7 +184,7 @@ contract AYCSecondVenueForkTest is ForkFixture {
         assertGe(received + AYC_WITHDRAW_FRICTION_MAX, owed, "the claim is paid to within the venue rounding");
         assertLt(prime.valuationInUSDC(), primeBefore, "Prime paid");
         assertLt(susds.valuationInUSDC(), susdsBefore, "and so did sUSDS");
-        (, address[] memory unreadable,) = core.aycStatus();
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 0, "neither venue went silent");
     }
 
@@ -196,18 +196,18 @@ contract AYCSecondVenueForkTest is ForkFixture {
     /// its mark is held frozen. Prime, which has no relay, stays trusted.
     function test_stale_theDoorsShutOneSecondPastMaxAge() public {
         uint256 relayedAt = _queueAndRead();
-        uint256 maxAge = core.admissionParams(address(susds)).maxAge;
+        uint256 maxAge = metaVifi.admissionParams(address(susds)).maxAge;
         assertEq(maxAge, 30 days);
 
         vm.warp(relayedAt + maxAge);
         _requireDoorsOpen();
 
         vm.warp(relayedAt + maxAge + 1);
-        (, address[] memory unreadable,) = core.aycStatus();
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 1, "one venue is silent");
         assertEq(unreadable[0], address(susds), "and it is sUSDS");
-        uint256 held = aycFrozenHeldOf(core);
-        assertEq(held, core.aycMarked(address(susds)), "its watermark is what is held frozen");
+        uint256 held = aycFrozenHeldOf(metaVifi);
+        assertEq(held, metaVifi.aycMarked(address(susds)), "its watermark is what is held frozen");
         assertGt(held, 0);
         _requireDoorsShut(held);
     }
@@ -217,21 +217,21 @@ contract AYCSecondVenueForkTest is ForkFixture {
     function test_stale_noRelayKeepsTheDoorsShutForTheFreezeWindow() public {
         uint256 relayedAt = _queueAndRead();
         // The stamp is the time of the first mark that sees the silence, which is the time this test warps to
-        uint256 stamp = relayedAt + core.admissionParams(address(susds)).maxAge + 1;
+        uint256 stamp = relayedAt + metaVifi.admissionParams(address(susds)).maxAge + 1;
         vm.warp(stamp);
-        uint256 held = aycFrozenHeldOf(core);
+        uint256 held = aycFrozenHeldOf(metaVifi);
 
         _mark();
-        assertEq(core.silentSince(address(susds)), stamp, "the mark stamped the silence");
-        uint256 window = core.admissionParams(address(susds)).freezeWindow;
+        assertEq(metaVifi.silentSince(address(susds)), stamp, "the mark stamped the silence");
+        uint256 window = metaVifi.admissionParams(address(susds)).freezeWindow;
         assertEq(window, 4 days);
 
         vm.warp(stamp + window - 1);
         _requireDoorsShut(held);
-        assertEq(core.silentSince(address(susds)), stamp, "the stamp stays");
+        assertEq(metaVifi.silentSince(address(susds)), stamp, "the stamp stays");
 
         vm.warp(stamp + window);
-        assertEq(core.aycMarked(address(susds)), held, "sUSDS is counted at its watermark");
+        assertEq(metaVifi.aycMarked(address(susds)), held, "sUSDS is counted at its watermark");
         _requireDoorsOpen();
     }
 
@@ -239,19 +239,22 @@ contract AYCSecondVenueForkTest is ForkFixture {
     /// stamp
     function test_stale_theNextRelayReopensTheDoors() public {
         uint256 relayedAt = _queueAndRead();
-        vm.warp(relayedAt + core.admissionParams(address(susds)).maxAge + 1);
-        uint256 held = aycFrozenHeldOf(core);
+        vm.warp(relayedAt + metaVifi.admissionParams(address(susds)).maxAge + 1);
+        uint256 held = aycFrozenHeldOf(metaVifi);
         _mark();
-        assertGt(core.silentSince(address(susds)), 0);
+        assertGt(metaVifi.silentSince(address(susds)), 0);
         _requireDoorsShut(held);
 
         _relay();
         assertEq(susds.priceUpdatedAt(), block.timestamp, "the relay is the venue's price time");
-        assertLt(block.timestamp - core.silentSince(address(susds)), core.admissionParams(address(susds)).freezeWindow);
+        assertLt(
+            block.timestamp - metaVifi.silentSince(address(susds)),
+            metaVifi.admissionParams(address(susds)).freezeWindow
+        );
         _requireDoorsOpen();
         _mark();
-        assertEq(core.silentSince(address(susds)), 0, "the next mark cleared the stamp");
-        (, address[] memory unreadable,) = core.aycStatus();
+        assertEq(metaVifi.silentSince(address(susds)), 0, "the next mark cleared the stamp");
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 0);
     }
 
@@ -269,9 +272,9 @@ contract AYCSecondVenueForkTest is ForkFixture {
         }
 
         vm.warp(relayedAt + 21 days);
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterPriceAging(address(susds), 21 days, 30 days);
         _mark();
-        assertEq(aycFrozenHeldOf(core), 0, "the venue is still trusted and the doors open");
+        assertEq(aycFrozenHeldOf(metaVifi), 0, "the venue is still trusted and the doors open");
     }
 }

@@ -7,21 +7,21 @@ import {MetaVifi} from "src/MetaVifi.sol";
 /// @dev The constructor lives here because it assigns the immutable, so the zero check runs before any derived
 /// constructor body.
 abstract contract ViFiLensStorage {
-    error ZeroCore();
+    error ZeroMetaVifi();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Storage Variables                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Every getter reads this core's public functions; the lens holds no other state.
-    MetaVifi internal immutable i_core;
+    MetaVifi internal immutable i_metaVifi;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Constructor                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(MetaVifi _core) {
-        require(address(_core) != address(0), ZeroCore());
-        i_core = _core;
+    constructor(MetaVifi _metaVifi) {
+        require(address(_metaVifi) != address(0), ZeroMetaVifi());
+        i_metaVifi = _metaVifi;
     }
 }

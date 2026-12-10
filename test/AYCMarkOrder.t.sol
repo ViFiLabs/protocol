@@ -22,7 +22,7 @@ import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 contract FractionalQuoteAYCAdapter is BaseAYCAdapter {
     uint256 public rate = 1e18;
 
-    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
+    constructor(address _metaVifi, address _usdc) BaseAYCAdapter(_metaVifi, _usdc) {}
 
     function setRate(uint256 newRate) external {
         rate = newRate;
@@ -60,7 +60,7 @@ contract FractionalQuoteAYCAdapter is BaseAYCAdapter {
 }
 
 contract OverRoundedAYCAdapter is FractionalQuoteAYCAdapter {
-    constructor(address _core, address _usdc) FractionalQuoteAYCAdapter(_core, _usdc) {}
+    constructor(address _metaVifi, address _usdc) FractionalQuoteAYCAdapter(_metaVifi, _usdc) {}
 
     function valuationRoundingBound() external pure override returns (uint256) {
         return 2;
@@ -262,20 +262,20 @@ contract AycMarkOrderHarness {
 
 contract AYCMarkOrderTest is Test {
     AdapterAssetMock internal asset;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
 
     function setUp() public virtual {
         asset = new AdapterAssetMock();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.list(address(first), 78e6);
-        core.list(address(second), 22e6);
-        core.deploy(address(first), 78e6);
-        core.deploy(address(second), 22e6);
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.list(address(first), 78e6);
+        metaVifi.list(address(second), 22e6);
+        metaVifi.deploy(address(first), 78e6);
+        metaVifi.deploy(address(second), 22e6);
         first.setCannotPay(true);
     }
 
@@ -290,77 +290,79 @@ contract AYCMarkOrderTest is Test {
         if (silentFirst) first.setUnreadable(true);
 
         uint256 snapshot = vm.snapshotState();
-        uint256 markedFirst = core.mark();
+        uint256 markedFirst = metaVifi.mark();
         // A silent first venue cannot fund a gain, so that mark books nothing and the recovery's mark books it
         if (!silentFirst) assertEq(markedFirst, gain, "a mark first books a gain inside its allowance whole");
-        core.pay(pull);
+        metaVifi.pay(pull);
         if (silentFirst) {
             first.setUnreadable(false);
-            core.mark();
+            metaVifi.mark();
         }
-        uint256 floatFirst = core.aU();
-        assertApproxEqAbs(core.escrow() + pull - 90e6 + core.pendingGain() + core.valueGap(address(second)), gain, 4);
+        uint256 floatFirst = metaVifi.aU();
+        assertApproxEqAbs(
+            metaVifi.escrow() + pull - 90e6 + metaVifi.pendingGain() + metaVifi.valueGap(address(second)), gain, 4
+        );
 
         vm.revertToState(snapshot);
-        core.pay(pull);
-        core.mark();
+        metaVifi.pay(pull);
+        metaVifi.mark();
         if (silentFirst) {
             first.setUnreadable(false);
-            core.mark();
+            metaVifi.mark();
         }
-        assertEq(core.aU(), floatFirst, "payment and mark order charge equal friction");
+        assertEq(metaVifi.aU(), floatFirst, "payment and mark order charge equal friction");
         assertApproxEqAbs(
-            core.escrow() + pull - 90e6 + core.pendingGain() + core.valueGap(address(second)),
+            metaVifi.escrow() + pull - 90e6 + metaVifi.pendingGain() + metaVifi.valueGap(address(second)),
             gain,
             4,
             "the gain is neither lost nor counted twice"
         );
-        assertLe(core.pendingGain(), 4, "only distribution rounding remains pending");
+        assertLe(metaVifi.pendingGain(), 4, "only distribution rounding remains pending");
     }
 
     function test_pendingGainSurvivesASeparateLossUntilBackingRecovers() public {
         asset.mint(address(second), 1e6);
-        core.pay(22_500_000);
+        metaVifi.pay(22_500_000);
         first.lose(1e6);
 
-        assertEq(core.mark(), 0, "the later loss uses the unbooked backing slack");
-        assertEq(core.pendingGain(), 500_000, "the paid gain remains pending");
+        assertEq(metaVifi.mark(), 0, "the later loss uses the unbooked backing slack");
+        assertEq(metaVifi.pendingGain(), 500_000, "the paid gain remains pending");
 
         asset.mint(address(first), 1e6);
-        assertEq(core.mark(), 500_000, "recovery lets the mark book the paid-out part of the original gain");
-        assertEq(core.pendingGain(), 0);
-        assertEq(core.valueGap(address(second)), 500_000, "the part the venue still holds waits on its bound");
-        assertEq(core.mark(), 0, "the same gain cannot be booked twice");
+        assertEq(metaVifi.mark(), 500_000, "recovery lets the mark book the paid-out part of the original gain");
+        assertEq(metaVifi.pendingGain(), 0);
+        assertEq(metaVifi.valueGap(address(second)), 500_000, "the part the venue still holds waits on its bound");
+        assertEq(metaVifi.mark(), 0, "the same gain cannot be booked twice");
     }
 
     function test_pendingGainWaitsWhenNoLiveCurrencyCanReceiveIt() public {
         asset.mint(address(second), 1e6);
-        core.pay(22_500_000);
-        assertEq(core.pendingGain(), 500_000);
+        metaVifi.pay(22_500_000);
+        assertEq(metaVifi.pendingGain(), 500_000);
 
-        core.closeCurrency();
-        assertEq(core.mark(), 0);
-        assertEq(core.pendingGain(), 500_000);
+        metaVifi.closeCurrency();
+        assertEq(metaVifi.mark(), 0);
+        assertEq(metaVifi.pendingGain(), 500_000);
     }
 }
 
 contract AYCMultiVenueMarkTest is Test {
     AdapterAssetMock internal asset;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.splitEscrow(30e6, 20e6);
-        core.listWithGainBps(address(first), 40e6, 2_000);
-        core.listWithGainBps(address(second), 30e6, 100);
-        core.deploy(address(first), 40e6);
-        core.deploy(address(second), 30e6);
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.splitEscrow(30e6, 20e6);
+        metaVifi.listWithGainBps(address(first), 40e6, 2_000);
+        metaVifi.listWithGainBps(address(second), 30e6, 100);
+        metaVifi.deploy(address(first), 40e6);
+        metaVifi.deploy(address(second), 30e6);
     }
 
     function test_fuzz_twoVenuesThreeCurrenciesSettleAffordableLoss(
@@ -382,20 +384,20 @@ contract AYCMultiVenueMarkTest is Test {
         first.setCannotPay(skipFirst);
 
         uint256 payment = bound(paymentSeed, 1, 25e6);
-        if (payFirst) core.pay(payment);
+        if (payFirst) metaVifi.pay(payment);
         if (silentSecond) second.setUnreadable(true);
-        core.mark();
+        metaVifi.mark();
         if (silentSecond) second.setUnreadable(false);
-        if (!payFirst) core.pay(payment);
-        core.mark();
+        if (!payFirst) metaVifi.pay(payment);
+        metaVifi.mark();
 
-        assertLe(core.residual(), 1, "a mark leaves no multi-venue rounding residue above one unit");
+        assertLe(metaVifi.residual(), 1, "a mark leaves no multi-venue rounding residue above one unit");
     }
 }
 
 contract AYCMixedAdapterMarkTest is Test {
     MockUSDC internal asset;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
     MockERC4626 internal firstVault;
     MockERC4626 internal secondVault;
     ERC4626Adapter internal first;
@@ -403,7 +405,7 @@ contract AYCMixedAdapterMarkTest is Test {
 
     function setUp() public {
         asset = new MockUSDC();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
         firstVault = new MockERC4626(IERC20(address(asset)), "First", "FIRST");
         secondVault = new MockERC4626(IERC20(address(asset)), "Second", "SECOND");
         asset.mint(address(this), 20e6 + 2);
@@ -414,14 +416,14 @@ contract AYCMixedAdapterMarkTest is Test {
         asset.transfer(address(firstVault), 1);
         asset.transfer(address(secondVault), 1);
 
-        first = new ERC4626Adapter(address(core), address(asset), address(firstVault));
-        second = new ERC4626Adapter(address(core), address(asset), address(secondVault));
-        asset.mint(address(core), 100e6);
-        core.splitEscrow(30e6, 20e6);
-        core.listWithGainBps(address(first), 40e6, 2_000);
-        core.listWithGainBps(address(second), 30e6, 100);
-        core.deploy(address(first), 40e6);
-        core.deploy(address(second), 30e6);
+        first = new ERC4626Adapter(address(metaVifi), address(asset), address(firstVault));
+        second = new ERC4626Adapter(address(metaVifi), address(asset), address(secondVault));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.splitEscrow(30e6, 20e6);
+        metaVifi.listWithGainBps(address(first), 40e6, 2_000);
+        metaVifi.listWithGainBps(address(second), 30e6, 100);
+        metaVifi.deploy(address(first), 40e6);
+        metaVifi.deploy(address(second), 30e6);
     }
 
     function test_fuzz_twoERC4626VenuesSettleAcrossThreeCurrencies(
@@ -442,7 +444,7 @@ contract AYCMixedAdapterMarkTest is Test {
         asset.transfer(address(0xdead), bound(firstLossSeed, 0, 1e6));
         vm.prank(address(secondVault));
         asset.transfer(address(0xdead), bound(secondLossSeed, 0, 1e6));
-        if (closedSecond) core.closeVenue(address(second));
+        if (closedSecond) metaVifi.closeVenue(address(second));
 
         if (skipFirst) {
             vm.mockCallRevert(
@@ -456,13 +458,13 @@ contract AYCMixedAdapterMarkTest is Test {
         }
 
         uint256 payment = bound(paymentSeed, 1, 10e6);
-        if (payFirst) core.pay(payment);
-        core.mark();
-        if (!payFirst) core.pay(payment);
+        if (payFirst) metaVifi.pay(payment);
+        metaVifi.mark();
+        if (!payFirst) metaVifi.pay(payment);
         vm.clearMockedCalls();
-        core.mark();
+        metaVifi.mark();
 
-        assertLe(core.residual(), 1, "mixed adapters leave at most one unit after marking");
+        assertLe(metaVifi.residual(), 1, "mixed adapters leave at most one unit after marking");
     }
 
     function test_fuzz_roundingOnlyPaymentsAcrossMixedVenuesLeaveAtMostOneUnit(
@@ -475,7 +477,7 @@ contract AYCMixedAdapterMarkTest is Test {
     ) public {
         asset.mint(address(firstVault), bound(firstGainSeed, 0, 1e6));
         asset.mint(address(secondVault), bound(secondGainSeed, 0, 1e6));
-        if (closedSecond) core.closeVenue(address(second));
+        if (closedSecond) metaVifi.closeVenue(address(second));
         if (skipFirst) {
             vm.mockCallRevert(
                 address(firstVault), abi.encodeWithSelector(IERC4626.withdraw.selector), "first unavailable"
@@ -487,34 +489,34 @@ contract AYCMixedAdapterMarkTest is Test {
             );
         }
 
-        core.pay(bound(paymentSeed, 1, 10e6));
-        assertLe(core.residual(), 1, "rounding alone exceeds the one-unit bound");
+        metaVifi.pay(bound(paymentSeed, 1, 10e6));
+        assertLe(metaVifi.residual(), 1, "rounding alone exceeds the one-unit bound");
     }
 }
 
 contract AYCFractionalQuoteBoundTest is Test {
     function test_admissionRejectsAnAdapterWhoseRoundingExceedsOneUnit() public {
         MockUSDC asset = new MockUSDC();
-        AycMarkOrderHarness core = new AycMarkOrderHarness(IERC20(address(asset)));
-        OverRoundedAYCAdapter venue = new OverRoundedAYCAdapter(address(core), address(asset));
+        AycMarkOrderHarness metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        OverRoundedAYCAdapter venue = new OverRoundedAYCAdapter(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__RoundingBoundTooHigh.selector, address(venue), 2));
-        core.list(address(venue), 40e6);
+        metaVifi.list(address(venue), 40e6);
     }
 
     function test_twoIndependentFractionalQuotesStayWithinOneRawUnitBeforeAMark() public {
         MockUSDC asset = new MockUSDC();
-        AycMarkOrderHarness core = new AycMarkOrderHarness(IERC20(address(asset)));
-        FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.splitEscrow(30e6, 20e6);
-        core.list(address(first), 40e6);
-        core.list(address(second), 30e6);
-        core.deploy(address(first), 40e6);
-        core.deploy(address(second), 30e6);
-        assertEq(core.residual(), 0);
-        assertEq(core.aU(), 10e6 - 1, "the float prefunds one unit of quote rounding");
-        assertEq(core.roundingReserve(), 1);
+        AycMarkOrderHarness metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.splitEscrow(30e6, 20e6);
+        metaVifi.list(address(first), 40e6);
+        metaVifi.list(address(second), 30e6);
+        metaVifi.deploy(address(first), 40e6);
+        metaVifi.deploy(address(second), 30e6);
+        assertEq(metaVifi.residual(), 0);
+        assertEq(metaVifi.aU(), 10e6 - 1, "the float prefunds one unit of quote rounding");
+        assertEq(metaVifi.roundingReserve(), 1);
 
         first.setRate(1e18 - 1);
         second.setRate(1e18 - 1);
@@ -522,74 +524,74 @@ contract AYCFractionalQuoteBoundTest is Test {
         assertEq(second.valuationInUSDC(), 30e6 - 1);
         // The exact aggregate value fell by only 70e6 / 1e18 raw units. Each
         // independently floored quote fell by one whole raw unit.
-        assertEq(core.residual(), 1);
-        core.mark();
-        assertEq(core.residual(), 0);
+        assertEq(metaVifi.residual(), 1);
+        metaVifi.mark();
+        assertEq(metaVifi.residual(), 0);
     }
 
     function test_pendingGainCannotSpendTheRoundingBuffer() public {
         MockUSDC asset = new MockUSDC();
-        AycMarkOrderHarness core = new AycMarkOrderHarness(IERC20(address(asset)));
-        FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 70e6);
-        core.list(address(first), 40e6);
-        core.list(address(second), 30e6);
-        core.deploy(address(first), 40e6);
-        core.deploy(address(second), 30e6);
-        assertEq(core.aU(), 10e6 - 1);
+        AycMarkOrderHarness metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 70e6);
+        metaVifi.list(address(first), 40e6);
+        metaVifi.list(address(second), 30e6);
+        metaVifi.deploy(address(first), 40e6);
+        metaVifi.deploy(address(second), 30e6);
+        assertEq(metaVifi.aU(), 10e6 - 1);
 
         asset.mint(address(first), 1e6);
-        core.pay(40_500_000);
-        assertEq(core.pendingGain(), 500_000);
+        metaVifi.pay(40_500_000);
+        assertEq(metaVifi.pendingGain(), 500_000);
 
         vm.prank(address(second));
         asset.transfer(address(0xdead), 1e6);
-        assertEq(core.mark(), 0);
-        assertEq(core.pendingGain(), 500_000, "the buffer cannot fund a pending gain");
+        assertEq(metaVifi.mark(), 0);
+        assertEq(metaVifi.pendingGain(), 500_000, "the buffer cannot fund a pending gain");
     }
 
     function test_replacingAnEmptyVenueReusesTheRoundingBuffer() public {
         MockUSDC asset = new MockUSDC();
-        AycMarkOrderHarness core = new AycMarkOrderHarness(IERC20(address(asset)));
-        FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        FractionalQuoteAYCAdapter replacement = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.list(address(first), 30e6);
-        core.list(address(second), 70e6);
-        core.deploy(address(first), 30e6);
-        core.deploy(address(second), 70e6);
-        assertEq(core.roundingReserve(), 1);
+        AycMarkOrderHarness metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        FractionalQuoteAYCAdapter first = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        FractionalQuoteAYCAdapter second = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        FractionalQuoteAYCAdapter replacement = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.list(address(first), 30e6);
+        metaVifi.list(address(second), 70e6);
+        metaVifi.deploy(address(first), 30e6);
+        metaVifi.deploy(address(second), 70e6);
+        assertEq(metaVifi.roundingReserve(), 1);
 
-        core.pay(30e6);
-        core.delist(address(first));
-        uint256 floatBefore = core.aU();
-        asset.mint(address(core), 30e6);
-        core.list(address(replacement), 30e6);
-        core.deploy(address(replacement), 30e6);
+        metaVifi.pay(30e6);
+        metaVifi.delist(address(first));
+        uint256 floatBefore = metaVifi.aU();
+        asset.mint(address(metaVifi), 30e6);
+        metaVifi.list(address(replacement), 30e6);
+        metaVifi.deploy(address(replacement), 30e6);
 
-        assertEq(core.roundingReserve(), 1, "the high-water buffer is reused");
-        assertEq(core.aU(), floatBefore, "replacing a venue does not charge the float again");
+        assertEq(metaVifi.roundingReserve(), 1, "the high-water buffer is reused");
+        assertEq(metaVifi.aU(), floatBefore, "replacing a venue does not charge the float again");
     }
 }
 
 contract AYCFractionalQuoteFuzzTest is Test {
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
     FractionalQuoteAYCAdapter internal first;
     FractionalQuoteAYCAdapter internal second;
 
     function setUp() public {
         MockUSDC asset = new MockUSDC();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
-        first = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        second = new FractionalQuoteAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.splitEscrow(30e6, 20e6);
-        core.list(address(first), 40e6);
-        core.list(address(second), 30e6);
-        core.deploy(address(first), 40e6);
-        core.deploy(address(second), 30e6);
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        first = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        second = new FractionalQuoteAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.splitEscrow(30e6, 20e6);
+        metaVifi.list(address(first), 40e6);
+        metaVifi.list(address(second), 30e6);
+        metaVifi.deploy(address(first), 40e6);
+        metaVifi.deploy(address(second), 30e6);
     }
 
     function test_fuzz_twoIndependentSubunitQuotesLeaveAtMostOneRawUnit(uint64 firstSeed, uint64 secondSeed) public {
@@ -599,17 +601,17 @@ contract AYCFractionalQuoteFuzzTest is Test {
         second.setRate(1e18 - secondDrop);
 
         assertLt(40e6 * firstDrop + 30e6 * secondDrop, 1e18);
-        assertLe(core.residual(), 1, "aggregate subunit quote rounding exceeded one raw unit");
+        assertLe(metaVifi.residual(), 1, "aggregate subunit quote rounding exceeded one raw unit");
     }
 }
 
 contract AYCSettlementHandler is Test {
-    AycMarkOrderHarness internal immutable i_core;
+    AycMarkOrderHarness internal immutable i_metaVifi;
     AdapterAssetMock internal immutable i_asset;
     FaultyAYCAdapter internal immutable i_second;
 
-    constructor(AycMarkOrderHarness _core, AdapterAssetMock _asset, FaultyAYCAdapter _second) {
-        i_core = _core;
+    constructor(AycMarkOrderHarness _metaVifi, AdapterAssetMock _asset, FaultyAYCAdapter _second) {
+        i_metaVifi = _metaVifi;
         i_asset = _asset;
         i_second = _second;
     }
@@ -620,8 +622,8 @@ contract AYCSettlementHandler is Test {
     }
 
     function lose(uint64 seed) external {
-        uint256 float = i_core.aU();
-        uint256 residual = i_core.residual();
+        uint256 float = i_metaVifi.aU();
+        uint256 residual = i_metaVifi.residual();
         uint256 live = i_second.valuationInUSDC();
         if (float <= residual + 1 || live <= 1) return;
         uint256 limit = (float - residual) / 2;
@@ -631,17 +633,17 @@ contract AYCSettlementHandler is Test {
     }
 
     function pay(uint64 seed) external {
-        uint256 float = i_core.aU();
-        uint256 residual = i_core.residual();
+        uint256 float = i_metaVifi.aU();
+        uint256 residual = i_metaVifi.residual();
         uint256 live = i_second.valuationInUSDC();
-        uint256 escrow = i_core.escrow();
+        uint256 escrow = i_metaVifi.escrow();
         if (float <= residual + 2 || live == 0 || escrow == 0) return;
         uint256 limit = live < escrow ? live : escrow;
-        i_core.pay(bound(seed, 1, limit));
+        i_metaVifi.pay(bound(seed, 1, limit));
     }
 
     function mark() external {
-        i_core.mark();
+        i_metaVifi.mark();
     }
 }
 
@@ -653,12 +655,12 @@ contract AYCSettlementHandler is Test {
 contract AYCSettlementInvariantTest is AYCMarkOrderTest {
     function setUp() public override {
         super.setUp();
-        targetContract(address(new AYCSettlementHandler(core, asset, second)));
+        targetContract(address(new AYCSettlementHandler(metaVifi, asset, second)));
     }
 
     function invariant_oneMarkSettlesEveryAffordableVenueLoss() public {
-        core.mark();
-        assertLe(core.residual(), 1, "an affordable venue loss stays unmarked");
+        metaVifi.mark();
+        assertLe(metaVifi.residual(), 1, "an affordable venue loss stays unmarked");
     }
 }
 
@@ -677,12 +679,12 @@ contract AYCWithdrawHarvestTest is Test {
     MockUSDC internal usdc;
     WithdrawHarvestVault internal vault;
     ERC4626Adapter internal adapter;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
 
     function setUp() public {
         vm.warp(1_700_000_000);
         usdc = new MockUSDC();
-        core = new AycMarkOrderHarness(IERC20(address(usdc)));
+        metaVifi = new AycMarkOrderHarness(IERC20(address(usdc)));
 
         address strategyReserve = makeAddr("strategyReserve");
         vault = new WithdrawHarvestVault(IERC20(address(usdc)), strategyReserve);
@@ -695,28 +697,28 @@ contract AYCWithdrawHarvestTest is Test {
         vm.prank(strategyReserve);
         IERC20(address(usdc)).approve(address(vault), MAX_YIELD);
 
-        adapter = new ERC4626Adapter(address(core), address(usdc), address(vault));
-        core.listWithGainBps(address(adapter), PRINCIPAL, 10_000);
-        usdc.mint(address(core), PRINCIPAL);
-        core.deploy(address(adapter), PRINCIPAL);
-        assertEq(core.markedOf(address(adapter)), PRINCIPAL);
-        assertEq(usdc.balanceOf(address(core)), 0, "a payout must pull the venue");
+        adapter = new ERC4626Adapter(address(metaVifi), address(usdc), address(vault));
+        metaVifi.listWithGainBps(address(adapter), PRINCIPAL, 10_000);
+        usdc.mint(address(metaVifi), PRINCIPAL);
+        metaVifi.deploy(address(adapter), PRINCIPAL);
+        assertEq(metaVifi.markedOf(address(adapter)), PRINCIPAL);
+        assertEq(usdc.balanceOf(address(metaVifi)), 0, "a payout must pull the venue");
     }
 
     /// @dev Gain credited to the escrow so far, given that pulled USDC has already left it
     function _booked(uint256 paid) internal view returns (uint256) {
-        return core.escrow() + paid - ESCROW;
+        return metaVifi.escrow() + paid - ESCROW;
     }
 
     function test_pull_theGainTheVaultHarvestsInsideTheWithdrawalReachesPendingGain() public {
         vault.queueYield(YIELD);
-        core.pay(PULL);
+        metaVifi.pay(PULL);
         assertApproxEqAbs(adapter.valuationInUSDC(), 95e6, 2, "the remaining position includes the yield");
-        assertApproxEqAbs(core.markedOf(address(adapter)), 95e6, 2, "the watermark follows net consumption");
-        assertApproxEqAbs(core.pendingGain(), 5e6, 2, "the yield recognised inside the withdrawal is carried");
-        assertApproxEqAbs(core.mark(), 5e6, 2, "and the next mark books it");
-        assertLe(core.pendingGain(), 2);
-        assertEq(core.mark(), 0, "once");
+        assertApproxEqAbs(metaVifi.markedOf(address(adapter)), 95e6, 2, "the watermark follows net consumption");
+        assertApproxEqAbs(metaVifi.pendingGain(), 5e6, 2, "the yield recognised inside the withdrawal is carried");
+        assertApproxEqAbs(metaVifi.mark(), 5e6, 2, "and the next mark books it");
+        assertLe(metaVifi.pendingGain(), 2);
+        assertEq(metaVifi.mark(), 0, "once");
         assertApproxEqAbs(_booked(PULL), 5e6, 2);
     }
 
@@ -730,20 +732,20 @@ contract AYCWithdrawHarvestTest is Test {
 
         uint256 snapshot = vm.snapshotState();
         vault.queueYield(queued);
-        core.pay(pull);
-        core.mark();
-        assertEq(core.mark(), 0, "the gain is booked once");
+        metaVifi.pay(pull);
+        metaVifi.mark();
+        assertEq(metaVifi.mark(), 0, "the gain is booked once");
         uint256 payFirst = _booked(pull);
-        uint256 floatPayFirst = core.aU();
+        uint256 floatPayFirst = metaVifi.aU();
 
         vm.revertToState(snapshot);
         vault.queueYield(queued);
         vault.harvest();
-        core.mark();
-        core.pay(pull);
-        core.mark();
-        assertEq(core.mark(), 0, "the gain is booked once");
+        metaVifi.mark();
+        metaVifi.pay(pull);
+        metaVifi.mark();
+        assertEq(metaVifi.mark(), 0, "the gain is booked once");
         assertApproxEqAbs(_booked(pull), payFirst, 4, "the order of the pull and the mark does not change the escrow");
-        assertApproxEqAbs(core.aU(), floatPayFirst, 2, "or the friction the float pays");
+        assertApproxEqAbs(metaVifi.aU(), floatPayFirst, 2, "or the friction the float pays");
     }
 }

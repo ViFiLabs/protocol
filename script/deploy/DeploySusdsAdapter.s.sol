@@ -13,14 +13,14 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// call. The adapter takes its premium bound from `[ayc].susds_max_premium_bps` in `config.toml`, and the venue
 /// has no address to pass: `Deploy.susdsAdapter` gives the adapter Base's USDC, sUSDS and PSM3.
 contract DeploySusdsAdapter is ScriptUtils {
-    function run(address core) external returns (SusdsAdapter adapter) {
-        _requireCode(core, "core");
+    function run(address metaVifi) external returns (SusdsAdapter adapter) {
+        _requireCode(metaVifi, "core");
 
         vm.startBroadcast(msg.sender);
-        adapter = Deploy.susdsAdapter(MetaVifi(core), _config(), block.chainid);
+        adapter = Deploy.susdsAdapter(MetaVifi(metaVifi), _config(), block.chainid);
         vm.stopBroadcast();
 
-        console.log("MetaVifi:       %s", core);
+        console.log("MetaVifi:       %s", metaVifi);
         console.log("SusdsAdapter:   %s", address(adapter));
         console.log("pass this adapter to propose-list-adapter (ADAPTER=) to admit it.");
     }

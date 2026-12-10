@@ -34,7 +34,7 @@ abstract contract AYCSilentStampBase is Test {
     uint256 internal constant SECOND_SILENCE_AT = 9 days;
 
     MockUSDC internal usdc;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     VifiUSDC internal vault;
     VifiKeeper internal keeper;
     VifiGovernance internal governance;
@@ -62,7 +62,7 @@ abstract contract AYCSilentStampBase is Test {
         );
         PoolUnlocker pool = new PoolUnlocker();
         // No currency is registered, so the keeper only opens the mark callback.
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             address(usdc),
             address(pool),
             1.5e18,
@@ -80,22 +80,22 @@ abstract contract AYCSilentStampBase is Test {
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
         keeper = new VifiKeeper(
             address(governance),
             IPoolManager(address(pool)),
-            core,
+            metaVifi,
             ViFiFactory(address(0)),
             ISignatureTransfer(address(0))
         );
         governance.bindKeeper(address(keeper));
-        core.setKeeper(address(keeper));
-        vault = new VifiUSDC(address(core), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
-        core.setVault(address(vault));
+        metaVifi.setKeeper(address(keeper));
+        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
+        metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
 
-        venue = new FaultyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(
+        venue = new FaultyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
                 IN_VENUE, 2_000, TEST_GAIN_RATE_BPS, MAX_PRICE_AGE, _freezeWindow(), TEST_READ_GAS, TEST_WRITE_GAS
@@ -120,16 +120,16 @@ contract AYCSilentStampTest is AYCSilentStampBase {
         (uint256 held, uint64 eligible) = _firstSilenceThenRecovery();
         _secondSilence();
 
-        (, address[] memory unreadable,) = core.aycStatus();
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 1, "the venue is silent the second time");
-        assertEq(aycFrozenHeldOf(core), 0, "the stale stamp leaves the second silence unfrozen");
+        assertEq(aycFrozenHeldOf(metaVifi), 0, "the stale stamp leaves the second silence unfrozen");
 
         vm.warp(eligible);
         vault.fulfillEpoch();
 
         (,,, uint256 price,,) = vault.epochAt(1);
         assertGt(price, 0, "fulfillEpoch priced the epoch while the venue was silent");
-        assertEq(core.aycMarked(address(venue)), held, "the silent venue still counts at its watermark");
+        assertEq(metaVifi.aycMarked(address(venue)), held, "the silent venue still counts at its watermark");
     }
 
     /// @notice Control: one `markYield` while the venue answers clears the stamp, so the second silence is
@@ -139,7 +139,7 @@ contract AYCSilentStampTest is AYCSilentStampBase {
         keeper.markYield();
         _secondSilence();
 
-        assertEq(aycFrozenHeldOf(core), held, "the second silence is frozen at the venue's watermark");
+        assertEq(aycFrozenHeldOf(metaVifi), held, "the second silence is frozen at the venue's watermark");
 
         vm.warp(eligible);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueFrozen.selector, held));
@@ -155,25 +155,25 @@ contract AYCSilentStampTest is AYCSilentStampBase {
         IERC20(address(usdc)).approve(address(vault), DEPOSIT);
         vault.deposit(DEPOSIT, lp);
         vm.stopPrank();
-        core.deployIdle(address(venue), IN_VENUE);
-        assertEq(core.silentSince(address(venue)), 0, "no mark has found a silence");
+        metaVifi.deployIdle(address(venue), IN_VENUE);
+        assertEq(metaVifi.silentSince(address(venue)), 0, "no mark has found a silence");
 
         uint256 stamp = START + FIRST_SILENCE_AT;
         vm.warp(stamp);
         venue.setUnreadable(true);
-        (, address[] memory unreadable,) = core.aycStatus();
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 1, "a read finds the venue unreadable");
-        assertEq(core.silentSince(address(venue)), 0, "a read alone stamps nothing");
+        assertEq(metaVifi.silentSince(address(venue)), 0, "a read alone stamps nothing");
         keeper.markYield();
-        assertEq(core.silentSince(address(venue)), stamp, "the mark that found the silence stamps it");
+        assertEq(metaVifi.silentSince(address(venue)), stamp, "the mark that found the silence stamps it");
 
         vm.warp(stamp + 1 hours);
         keeper.markYield();
-        assertEq(core.silentSince(address(venue)), stamp, "a later mark keeps the first stamp");
+        assertEq(metaVifi.silentSince(address(venue)), stamp, "a later mark keeps the first stamp");
 
         venue.setUnreadable(false);
         keeper.markYield();
-        assertEq(core.silentSince(address(venue)), 0, "a mark that reads the venue trusted clears it");
+        assertEq(metaVifi.silentSince(address(venue)), 0, "a mark that reads the venue trusted clears it");
     }
 
     /*  helpers  */
@@ -187,21 +187,21 @@ contract AYCSilentStampTest is AYCSilentStampBase {
         uint256 shares = vault.deposit(DEPOSIT, lp);
         vault.requestRedeem(shares / 2, lp, lp);
         vm.stopPrank();
-        core.deployIdle(address(venue), IN_VENUE);
-        held = core.aycMarked(address(venue));
+        metaVifi.deployIdle(address(venue), IN_VENUE);
+        held = metaVifi.aycMarked(address(venue));
         (, eligible,,,,) = vault.epochAt(1);
         assertGt(eligible, START + SECOND_SILENCE_AT, "setup: the epoch falls due after the second silence starts");
 
         vm.warp(START + FIRST_SILENCE_AT);
         venue.setUnreadable(true);
         keeper.markYield();
-        assertEq(aycFrozenHeldOf(core), held, "the first silence freezes");
+        assertEq(aycFrozenHeldOf(metaVifi), held, "the first silence freezes");
 
         vm.warp(START + ANSWERS_AGAIN_AT);
         venue.setUnreadable(false);
-        (, address[] memory unreadable,) = core.aycStatus();
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 0, "the venue is trusted again");
-        assertEq(aycFrozenHeldOf(core), 0, "nothing is frozen once the venue answers");
+        assertEq(aycFrozenHeldOf(metaVifi), 0, "nothing is frozen once the venue answers");
     }
 
     /// @dev The venue goes silent again, more than one freeze window after the first stamp

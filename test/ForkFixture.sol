@@ -266,13 +266,13 @@ abstract contract ForkFixture is Test {
 
     /// @notice A fresh core with its governance deployed, wired and bound, driven by this test
     /// contract. The rung every suite that used to call `new MetaVifi(...)` now stands on.
-    function _deployGovernedCore(uint256 rrMax) internal returns (MetaVifi core) {
+    function _deployGovernedCore(uint256 rrMax) internal returns (MetaVifi metaVifi) {
         return _deployGovernedCore(rrMax, PAUSE_MAX);
     }
 
-    function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi core) {
+    function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi metaVifi) {
         governance = _deployGovernance(address(this));
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
             rrMax,
@@ -283,14 +283,14 @@ abstract contract ForkFixture is Test {
             _terminationParams(),
             _rampParams()
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
     }
 
     /// @notice The same rung for the suites that drive `MetaVifiHarness`. Identical wiring; the
     /// harness only adds test-only reads of internals the production surface does not expose.
-    function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness core) {
+    function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness metaVifi) {
         governance = _deployGovernance(address(this));
-        core = new MetaVifiHarness(
+        metaVifi = new MetaVifiHarness(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
             rrMax,
@@ -300,10 +300,10 @@ abstract contract ForkFixture is Test {
             DEFEND_CAP_BPS,
             _terminationParams()
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
     }
 
-    /// @notice A keeper for `core` and `factory`, bound on the most recent governance. Deploy it
+    /// @notice A keeper for `metaVifi` and `factory`, bound on the most recent governance. Deploy it
     /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
     /// @dev IT BINDS THE KEEPER TO THE CORE TOO, with the one-shot `setKeeper` a deployment sends:
     /// the core's keeper doors and the factory's `createCurrency` admit that address alone.
@@ -312,16 +312,16 @@ abstract contract ForkFixture is Test {
     /// the fixture's Issuer holds `ISSUER_USDC` of USDC and `ISSUER_CNGN` of cNGN and has approved
     /// Permit2 for all of both. A suite that registers against another rwaFiat, or names another
     /// Issuer, funds and approves that pair itself.
-    function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
+    function _deployKeeper(MetaVifi metaVifi, ViFiFactory factory) internal returns (VifiKeeper k) {
         k = new VifiKeeper(
             address(governance),
             IPoolManager(Addresses.POOL_MANAGER),
-            core,
+            metaVifi,
             factory,
             ISignatureTransfer(Addresses.PERMIT2)
         );
         governance.bindKeeper(address(k));
-        core.setKeeper(address(k));
+        metaVifi.setKeeper(address(k));
         keeper = k;
         fundUSDC(issuer, ISSUER_USDC);
         _approvePermit2(issuer, Addresses.USDC);
@@ -472,11 +472,13 @@ abstract contract ForkFixture is Test {
     /// and their AUM is too small for the caps they need. So the core holds enough USDC for the
     /// bound to admit the cap during the listing only, and its balance is then put back. The ramp
     /// itself is tested in `test/lib/AycLibRamp.t.sol`.
-    function _listAboveTheRamp(MetaVifi core, address venue, DataTypes.AdmissionParams memory params) internal {
-        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(core));
-        deal(Addresses.USDC, address(core), idle + Math.mulDiv(params.exposureCap, 10_000, _rampParams().initialBps));
-        core.listAdapter(venue, params);
-        deal(Addresses.USDC, address(core), idle);
+    function _listAboveTheRamp(MetaVifi metaVifi, address venue, DataTypes.AdmissionParams memory params) internal {
+        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(metaVifi));
+        deal(
+            Addresses.USDC, address(metaVifi), idle + Math.mulDiv(params.exposureCap, 10_000, _rampParams().initialBps)
+        );
+        metaVifi.listAdapter(venue, params);
+        deal(Addresses.USDC, address(metaVifi), idle);
     }
 
     function fundCNGN(address to, uint256 amount) internal {
@@ -488,38 +490,38 @@ abstract contract ForkFixture is Test {
     /// @dev THE IDENTITY IS RESTATED DELIBERATELY, as a differential: a test that read the value
     /// back through the lens could agree with a wrong lens. The literal expectations in the
     /// suites (`GENESIS_BUFFER`, `PROVISION / 2`, ...) are what pin this to canon.
-    function _cU(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
+    function _cU(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;
     }
 
     /// @notice O_R, the rate one entry's own source publishes, WAD. The read layer owns `oR(id)`.
-    function _oR(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        return core.currency(id).rateSource.rate(id);
+    function _oR(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        return metaVifi.currency(id).rateSource.rate(id);
     }
 
     /// @notice The pause reads, restated: the lens owns them now.
-    function _isPaused(MetaVifi core, bytes32 id) internal view returns (bool) {
-        return block.timestamp < core.pausedUntil() || block.timestamp < core.pausedUntilOf(id);
+    function _isPaused(MetaVifi metaVifi, bytes32 id) internal view returns (bool) {
+        return block.timestamp < metaVifi.pausedUntil() || block.timestamp < metaVifi.pausedUntilOf(id);
     }
 
-    function _isPausedGlobal(MetaVifi core) internal view returns (bool) {
-        return block.timestamp < core.pausedUntil();
+    function _isPausedGlobal(MetaVifi metaVifi) internal view returns (bool) {
+        return block.timestamp < metaVifi.pausedUntil();
     }
 
     /// @notice P_R, rho, D and RR, restated because the core no longer exposes them: the read
     /// layer owns them now. Restated rather than read back through the lens for `_cU`'s reason,
     /// so a test cannot agree with a wrong lens.
-    function _pR(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
+    function _pR(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
-    function _rho(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), c.vpammKey.toId());
+    function _rho(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(metaVifi.poolManager(), c.vpammKey.toId());
         if (c.ftIsCurrency0) {
             // the reciprocal of the price, from the sqrt price directly, rounded up
             return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
@@ -528,14 +530,14 @@ abstract contract ForkFixture is Test {
         return Math.mulDiv(priceX96, 1e18, 1 << 96); // amount1 per amount0, WAD
     }
 
-    function _dMark(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        return _pR(core, id) + _rho(core, id);
+    function _dMark(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        return _pR(metaVifi, id) + _rho(metaVifi, id);
     }
 
-    function _rr(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        uint256 sR = core.currency(id).rt.totalSupply() / USDC_TO_WAD;
+    function _rr(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        uint256 sR = metaVifi.currency(id).rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
-        return Math.mulDiv(core.currency(id).sU, 1e18, sR);
+        return Math.mulDiv(metaVifi.currency(id).sU, 1e18, sR);
     }
 
     /// @dev One mined hook for one pool, through the same `Deploy` library
@@ -572,8 +574,8 @@ abstract contract ForkFixture is Test {
     /// @dev The Issuer's whole genesis book back out as tokens, through canon's cooldown and
     /// release (D117): the state an unseeded genesis used to start in, with `W_F` in the Issuer's
     /// hands, reached the only way it now can be. Warps to the unlock time.
-    function _exitGenesisBook(MetaVifi core, bytes32 id) internal {
-        ssAMMHook h = ssAMMHook(address(core.currency(id).ssammKey.hooks));
+    function _exitGenesisBook(MetaVifi metaVifi, bytes32 id) internal {
+        ssAMMHook h = ssAMMHook(address(metaVifi.currency(id).ssammKey.hooks));
         uint256 held = h.shares(issuer);
         vm.prank(issuer);
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
@@ -585,11 +587,11 @@ abstract contract ForkFixture is Test {
     /// @dev `bps` of the Issuer's shares back out as tokens, through the cooldown, and the tokens paid. A real
     /// Guarantor withdrawal: both legs leave pro rata, so the pool keeps its price and theta falls by that share.
     /// Warps to the unlock time.
-    function _withdrawIssuerShare(MetaVifi core, bytes32 id, uint256 bps)
+    function _withdrawIssuerShare(MetaVifi metaVifi, bytes32 id, uint256 bps)
         internal
         returns (uint256 ftOut, uint256 fiatOut)
     {
-        ssAMMHook h = ssAMMHook(address(core.currency(id).ssammKey.hooks));
+        ssAMMHook h = ssAMMHook(address(metaVifi.currency(id).ssammKey.hooks));
         uint256 shares = h.shares(issuer) * bps / 10_000;
         vm.prank(issuer);
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
@@ -602,8 +604,8 @@ abstract contract ForkFixture is Test {
     /// ssAMM hook's ERC-6909 claim on the same token. Since D116 the genesis `W_F` sits in the
     /// PoolManager too, as the ssAMM's FT reserve, so the PoolManager's balance alone is no longer
     /// `Y_F`.
-    function _vpammFt(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
+    function _vpammFt(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         return c.ft.balanceOf(Addresses.POOL_MANAGER)
             - pm.balanceOf(address(c.ssammKey.hooks), uint256(uint160(address(c.ft))));
@@ -615,15 +617,15 @@ abstract contract ForkFixture is Test {
     /// address that can open its pool. A suite with no keeper drives its hooks without a core, so
     /// the hook is built for the stand-in, which names the test as its factory.
     function _deployHookFor(uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
-        address core = address(keeper) != address(0) ? address(keeper.metaVifi()) : address(_rentStub());
-        return _deployHookFor(core, a, tau);
+        address metaVifi = address(keeper) != address(0) ? address(keeper.metaVifi()) : address(_rentStub());
+        return _deployHookFor(metaVifi, a, tau);
     }
 
     /// @dev `_deployHookFor` for a core the test names, for a suite that builds a second core.
-    function _deployHookFor(address core, uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), core, a, tau, hookSalt);
+    function _deployHookFor(address metaVifi, uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), metaVifi, a, tau, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(core, a, tau, bytes32(salt));
+        fresh = Deploy.ssammHook(metaVifi, a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
         // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
         // and handed out by `_deployVARQHookFor()` without a call. See that function.
@@ -637,7 +639,7 @@ abstract contract ForkFixture is Test {
         stashedFor = keeper;
     }
 
-    /// @dev One mined `VARQHook` for one currency of `core` (D107), through `Deploy.mineVARQHook`
+    /// @dev One mined `VARQHook` for one currency of `metaVifi` (D107), through `Deploy.mineVARQHook`
     /// for `_deployHookFor`'s reason. It resumes from `hookSalt` too: the two hooks search
     /// different initcode, so sharing the cursor only skips salts, never repeats a match.
     /// @dev IT LEAVES THE HOOK UNBOUND: the factory initializes its pool and binds the id. The
@@ -660,12 +662,14 @@ abstract contract ForkFixture is Test {
     VARQHook internal stashedVARQHook;
     VifiKeeper internal stashedFor;
 
-    function _deployVARQHookFor(MetaVifi core) internal returns (VARQHook fresh) {
+    function _deployVARQHookFor(MetaVifi metaVifi) internal returns (VARQHook fresh) {
         (address candidate, uint256 salt) = Deploy.mineVARQHook(
-            address(this), address(core.poolManager()), address(core), address(core.usdc()), hookSalt
+            address(this), address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), hookSalt
         );
         hookSalt = salt + 1;
-        fresh = Deploy.varqHook(address(core.poolManager()), address(core), address(core.usdc()), bytes32(salt));
+        fresh = Deploy.varqHook(
+            address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), bytes32(salt)
+        );
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
@@ -674,31 +678,31 @@ abstract contract ForkFixture is Test {
 
     /// @dev The production deploy order (D108): the core exists, the door is mined with its
     /// address, and the factory takes the door. Every suite builds its factory here.
-    function _deployFactory(MetaVifi core) internal returns (ViFiFactory) {
-        return _deployFactory(core, address(_fixtureGate()));
+    function _deployFactory(MetaVifi metaVifi) internal returns (ViFiFactory) {
+        return _deployFactory(metaVifi, address(_fixtureGate()));
     }
 
-    function _deployFactory(MetaVifi core, address gate) internal returns (ViFiFactory) {
-        vpammDoor = _deployvpAMMHookFor(core);
-        return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor), gate);
+    function _deployFactory(MetaVifi metaVifi, address gate) internal returns (ViFiFactory) {
+        vpammDoor = _deployvpAMMHookFor(metaVifi);
+        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate);
     }
 
-    /// @dev One mined `vpAMMHook` for `core`, through `Deploy.minevpAMMHook`, resuming from
+    /// @dev One mined `vpAMMHook` for `metaVifi`, through `Deploy.minevpAMMHook`, resuming from
     /// `hookSalt` for `_deployHookFor`'s reason.
-    function _deployvpAMMHookFor(MetaVifi core) internal returns (vpAMMHook fresh) {
-        address pm = address(core.poolManager());
-        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(core), hookSalt);
+    function _deployvpAMMHookFor(MetaVifi metaVifi) internal returns (vpAMMHook fresh) {
+        address pm = address(metaVifi.poolManager());
+        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(metaVifi), hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.getvpAMMHook(pm, address(core), bytes32(salt));
+        fresh = Deploy.getvpAMMHook(pm, address(metaVifi), bytes32(salt));
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 
     /// @dev A core refusal as a swap through `id`'s VARQ pool surfaces it: v4 re-throws the
     /// hook's revert inside `WrappedError`, naming the hook and `beforeSwap`.
-    function _viaVARQ(MetaVifi core, bytes32 id, bytes memory inner) internal view returns (bytes memory) {
+    function _viaVARQ(MetaVifi metaVifi, bytes32 id, bytes memory inner) internal view returns (bytes memory) {
         return abi.encodeWithSelector(
             CustomRevert.WrappedError.selector,
-            address(core.currency(id).varqKey.hooks),
+            address(metaVifi.currency(id).varqKey.hooks),
             IHooks.beforeSwap.selector,
             inner,
             abi.encodeWithSelector(Hooks.HookCallFailed.selector)

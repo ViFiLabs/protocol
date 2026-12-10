@@ -225,30 +225,30 @@ contract ThetaInvariantTest is ForkFixture {
     /// @notice Before the seed lands, in the lock that admits the currency, theta reads over every floor and
     /// the door reports sound, so nothing divides by a zero genesis invariant
     function test_theta_beforeTheSeedReadsSoundAndTheDoorDoesNotDivideByZero() public {
-        MetaVifi core = _deployGovernedCore(RR_MAX);
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        UnseededKeeper bare = new UnseededKeeper(IPoolManager(Addresses.POOL_MANAGER), core, factory);
-        core.setKeeper(address(bare));
-        core.setVault(lp);
+        MetaVifi metaVifi = _deployGovernedCore(RR_MAX);
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        UnseededKeeper bare = new UnseededKeeper(IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
+        metaVifi.setKeeper(address(bare));
+        metaVifi.setVault(lp);
         fundUSDC(lp, 2 * PROVISION);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), 2 * PROVISION);
-        core.putFloat(2 * PROVISION);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 2 * PROVISION);
+        metaVifi.putFloat(2 * PROVISION);
         vm.stopPrank();
 
         ViFiFactory.CurrencyParams memory p =
-            _params("GHS", _gateFor("GHS"), _deployHookFor(address(core), SSAMM_A, hookTau));
-        p.varqHook = address(_deployVARQHookFor(core));
+            _params("GHS", _gateFor("GHS"), _deployHookFor(address(metaVifi), SSAMM_A, hookTau));
+        p.varqHook = address(_deployVARQHookFor(metaVifi));
         bare.register(p);
 
         bytes32 ghs = bare.id();
-        assertEq(core.genesisDOf(ghs), 0, "no genesis invariant before the seed");
+        assertEq(metaVifi.genesisDOf(ghs), 0, "no genesis invariant before the seed");
         assertEq(bare.genesisBeforeSeed(), 0);
         assertEq(bare.thetaBeforeSeed(), type(uint256).max, "theta reads over every floor");
         assertFalse(bare.pendingBeforeSeed(), "the vault's gate is open");
         assertEq(uint256(bare.doorBeforeSeed()), uint256(DataTypes.ThetaOutcome.Sound), "the door reports sound");
-        assertEq(core.thetaBreachedAtOf(ghs), 0, "and no clock started");
+        assertEq(metaVifi.thetaBreachedAtOf(ghs), 0, "and no clock started");
     }
 
     /// @notice A swap leaves theta within the rounding it leaves in the pool: never lower beyond the solver's

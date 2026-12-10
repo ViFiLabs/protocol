@@ -40,7 +40,7 @@ contract vpAMMHookTest is ForkFixture {
     /// @dev `sqrt(1) * 2^96`, a valid opening price for a key the test builds by hand.
     uint160 internal constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     TestSwapper internal swapper;
     OutsiderSwapper internal outsider;
@@ -50,22 +50,22 @@ contract vpAMMHookTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         address rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        core.listAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        metaVifi.listAdapter(
+            address(new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
         id = _admit(
@@ -89,7 +89,7 @@ contract vpAMMHookTest is ForkFixture {
             })
         );
 
-        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(core));
+        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
         outsider = new OutsiderSwapper(IPoolManager(Addresses.POOL_MANAGER));
     }
 
@@ -105,7 +105,7 @@ contract vpAMMHookTest is ForkFixture {
     }
 
     function _vpammKey() internal view returns (PoolKey memory) {
-        return core.currency(id).vpammKey;
+        return metaVifi.currency(id).vpammKey;
     }
 
     function _sqrtPrice(PoolKey memory key) internal view returns (uint160 sqrtPriceX96) {
@@ -114,7 +114,7 @@ contract vpAMMHookTest is ForkFixture {
 
     /// @dev Gives the outsider both vpAMM legs, as a third party that bought them would hold.
     function _fundOutsider(uint256 amount) internal {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         deal(address(c.ft), address(outsider), amount);
         deal(address(c.rt), address(outsider), amount);
     }
@@ -126,13 +126,13 @@ contract vpAMMHookTest is ForkFixture {
     /// @notice The factory holds the door, and the vpAMM it opened names it.
     function test_thevpAMMNamesTheFactorysDoor() public view {
         assertEq(factory.vpammHook(), address(vpammDoor), "the factory holds the door");
-        assertEq(vpammDoor.metaVifi(), address(core), "which admits this core");
+        assertEq(vpammDoor.metaVifi(), address(metaVifi), "which admits this core");
         assertEq(address(_vpammKey().hooks), address(vpammDoor), "the vpAMM names it");
     }
 
     /// @notice The factory refuses a door whose address bits are not exactly the door's four.
     function test_factoryRefusesADoorWithTheWrongBits() public {
-        address wrong = address(core.currency(id).ssammKey.hooks);
+        address wrong = address(metaVifi.currency(id).ssammKey.hooks);
         uint160 expected = uint160(
             Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
                 | Hooks.BEFORE_DONATE_FLAG
@@ -142,7 +142,7 @@ contract vpAMMHookTest is ForkFixture {
                 ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, wrong, address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate));
     }
 
     /// @notice The factory refuses a zero door: the zero address carries none of the door's four bits.
@@ -154,7 +154,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             abi.encodeWithSelector(ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), expected)
         );
-        new ViFiFactory(core, MAX_GAMMA, address(0), address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, address(0), address(oracleGate));
     }
 
     /// @notice A door built for the zero address, which its constructor takes, is refused by the factory.
@@ -168,10 +168,10 @@ contract vpAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.vpAMMHookCoreMismatch.selector, address(orphan), address(0), address(core)
+                ViFiFactory.vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, address(orphan), address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, address(orphan), address(oracleGate));
     }
 
     /// @notice The broadcast route `DeployVifi` runs: mine against the canonical CREATE2 proxy, then
@@ -197,28 +197,28 @@ contract vpAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.vpAMMHookCoreMismatch.selector, address(foreign), otherCore, address(core)
+                ViFiFactory.vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
             )
         );
-        new ViFiFactory(core, MAX_GAMMA, address(foreign), address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, address(foreign), address(oracleGate));
     }
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than
     /// the factory's, even when every other field is right.
     function test_registerCurrencyRefusesAvpAMMKeyOffTheDoor() public {
-        DataTypes.Currency memory c = core.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, _oR(core, id), PREMIUM, BUFFER);
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, _oR(metaVifi, id), PREMIUM, BUFFER);
         bytes32 other = keccak256("GHS");
 
         c.vpammKey.hooks = IHooks(address(0));
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        core.registerCurrency(other, c, g, THETA_MIN);
+        metaVifi.registerCurrency(other, c, g, THETA_MIN);
 
-        c.vpammKey.hooks = IHooks(address(_deployvpAMMHookFor(core)));
+        c.vpammKey.hooks = IHooks(address(_deployvpAMMHookFor(metaVifi)));
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        core.registerCurrency(other, c, g, THETA_MIN);
+        metaVifi.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -294,7 +294,7 @@ contract vpAMMHookTest is ForkFixture {
     function test_outsiderPoolOperationsLeaveNavLUnchanged() public {
         _fundOutsider(1_000e18);
         PoolKey memory key = _vpammKey();
-        uint256 navBefore = core.navL();
+        uint256 navBefore = metaVifi.navL();
         uint160 priceBefore = _sqrtPrice(key);
 
         _tryOutsider(abi.encodeCall(outsider.swap, (key, true, -100e18)));
@@ -308,7 +308,7 @@ contract vpAMMHookTest is ForkFixture {
         IPoolManager(Addresses.POOL_MANAGER).initialize(key, SQRT_PRICE_1_1);
 
         assertEq(_sqrtPrice(key), priceBefore, "no outsider operation moved the vpAMM price");
-        assertEq(core.navL(), navBefore, "so navL() reads exactly what it read before");
+        assertEq(metaVifi.navL(), navBefore, "so navL() reads exactly what it read before");
     }
 
     /// @notice The swap half of the same property, over the size and both directions and both
@@ -317,14 +317,14 @@ contract vpAMMHookTest is ForkFixture {
         size = bound(size, 1, 1_000e18);
         _fundOutsider(2_000e18);
         PoolKey memory key = _vpammKey();
-        uint256 navBefore = core.navL();
+        uint256 navBefore = metaVifi.navL();
 
         bytes memory call = toClaims
             ? abi.encodeCall(outsider.swapToClaims, (key, zeroForOne, -int256(size)))
             : abi.encodeCall(outsider.swap, (key, zeroForOne, -int256(size)));
         _tryOutsider(call);
 
-        assertEq(core.navL(), navBefore, "an outsider swap of any size leaves navL() unchanged");
+        assertEq(metaVifi.navL(), navBefore, "an outsider swap of any size leaves navL() unchanged");
     }
 
     /// @dev Runs one outsider call and requires that the door refused it: the outsider holds both
@@ -386,8 +386,8 @@ contract vpAMMHookTest is ForkFixture {
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
         bytes32 ghs = _admit(
             ViFiFactory.CurrencyParams({
@@ -409,7 +409,7 @@ contract vpAMMHookTest is ForkFixture {
                 vpammTickSpacing: 60
             })
         );
-        PoolKey memory opened = core.currency(ghs).vpammKey;
+        PoolKey memory opened = metaVifi.currency(ghs).vpammKey;
         assertEq(PoolId.unwrap(opened.toId()), PoolId.unwrap(next.toId()), "the factory opened the predicted key");
         assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(opened.toId()), 0, "with genesis depth");
     }

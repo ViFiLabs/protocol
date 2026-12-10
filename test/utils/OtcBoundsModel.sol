@@ -17,19 +17,19 @@ library OtcBoundsModel {
 
     /// @dev Whether setOtcPrices(id, pFwd, pRev) is accepted in the core's state now; street is the live street
     /// price, WAD
-    function allows(MetaVifi core, bytes32 id, uint256 pFwd, uint256 pRev, uint256 street)
+    function allows(MetaVifi metaVifi, bytes32 id, uint256 pFwd, uint256 pRev, uint256 street)
         internal
         view
         returns (bool)
     {
         if (pFwd == 0 && pRev == 0) return true;
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         if (c.gamma < MIN_GAMMA) return false;
         if (c.rateSource.isStale(id) || c.rateSource.isPending(id)) return false;
         uint256 cap = capOf(c);
         if (pFwd != 0) {
             if (pFwd < street / 2) return false;
-            if (forwardCapacity(c, core.otc(id).floorZF) > cap) return false;
+            if (forwardCapacity(c, metaVifi.otc(id).floorZF) > cap) return false;
         }
         if (pRev != 0) {
             if (pRev < street / 2) return false;
@@ -41,8 +41,8 @@ library OtcBoundsModel {
     }
 
     /// @dev The lowest reverse price the setter accepts at the served rate, WAD
-    function minReversePrice(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
+    function minReversePrice(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 ref = c.rateSource.rate(id) + c.premium;
         return Math.ceilDiv(ref * (1e18 - FEE_MULTIPLE * c.gamma), 1e18);
     }
@@ -62,8 +62,8 @@ library OtcBoundsModel {
     }
 
     /// @dev The lowest floorZF at which the forward capacity is at most the cap
-    function floorAtCap(MetaVifi core, bytes32 id) internal view returns (uint256 hi) {
-        DataTypes.Currency memory c = core.currency(id);
+    function floorAtCap(MetaVifi metaVifi, bytes32 id) internal view returns (uint256 hi) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 cap = capOf(c);
         if (forwardCapacity(c, 0) <= cap) return 0;
         uint256 lo;

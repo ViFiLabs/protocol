@@ -65,14 +65,14 @@ contract AycLibGasCapsTest is Test {
     uint256 internal constant HEAVY_WRITE = 800_000;
 
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     GasScriptedVenue[] internal venues;
     uint256[] internal reads;
     uint256[] internal writes;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -89,13 +89,13 @@ contract AycLibGasCapsTest is Test {
 
     /// @dev Lists a venue with the given caps and, when held is nonzero, deploys that much into it
     function _venue(uint256 held, uint256 readGas, uint256 writeGas) internal returns (GasScriptedVenue v) {
-        v = new GasScriptedVenue(address(core), address(asset));
-        asset.mint(address(core), held);
-        core.listAdapter(address(v), _params(held, readGas, writeGas));
+        v = new GasScriptedVenue(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), held);
+        metaVifi.listAdapter(address(v), _params(held, readGas, writeGas));
         venues.push(v);
         reads.push(readGas);
         writes.push(writeGas);
-        if (held != 0) core.deployIdle(address(v), held);
+        if (held != 0) metaVifi.deployIdle(address(v), held);
     }
 
     function _call(address target, bytes memory data, uint256 gasLimit) internal returns (bool ok, bytes memory ret) {
@@ -103,7 +103,7 @@ contract AycLibGasCapsTest is Test {
     }
 
     function _silentInStatus(GasScriptedVenue v) internal view returns (bool) {
-        (, address[] memory unreadable) = core.aycStatus();
+        (, address[] memory unreadable) = metaVifi.aycStatus();
         for (uint256 i = 0; i < unreadable.length; i++) {
             if (unreadable[i] == address(v)) return true;
         }
@@ -245,15 +245,15 @@ contract AycLibGasCapsTest is Test {
     }
 
     function _list(uint256 readGas, uint256 writeGas) internal {
-        GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
-        core.listAdapter(address(v), _params(0, readGas, writeGas));
+        GasScriptedVenue v = new GasScriptedVenue(address(metaVifi), address(asset));
+        metaVifi.listAdapter(address(v), _params(0, readGas, writeGas));
     }
 
     /// @dev Lists a fresh venue and expects the exact revert, with the venue built before the expectation
     function _listRevert(uint256 readGas, uint256 writeGas, bytes memory expected) internal {
-        GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue v = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(expected);
-        core.listAdapter(address(v), _params(0, readGas, writeGas));
+        metaVifi.listAdapter(address(v), _params(0, readGas, writeGas));
     }
 
     function _readRange(uint256 gas) internal pure returns (bytes memory) {
@@ -270,7 +270,7 @@ contract AycLibGasCapsTest is Test {
         _list(RAISED_READ, TEST_WRITE_GAS);
         _listRevert(AYC_READ_GAS_MAX + 1, TEST_WRITE_GAS, _readRange(AYC_READ_GAS_MAX + 1));
         _listRevert(0, TEST_WRITE_GAS, _readRange(0));
-        assertEq(core.adapterCount(), 2);
+        assertEq(metaVifi.adapterCount(), 2);
     }
 
     function test_listAdapter_writeGasRange() public {
@@ -279,13 +279,13 @@ contract AycLibGasCapsTest is Test {
         _list(TEST_READ_GAS, AYC_WRITE_GAS_MAX);
         _listRevert(TEST_READ_GAS, AYC_WRITE_GAS_MAX + 1, _writeRange(AYC_WRITE_GAS_MAX + 1));
         _listRevert(TEST_READ_GAS, 0, _writeRange(0));
-        assertEq(core.adapterCount(), 2);
+        assertEq(metaVifi.adapterCount(), 2);
     }
 
     /// @dev The lightest caps the range admits are listed as they are and are what the venue is read under
     function test_listAdapter_theCompiledMinimaAreListedAsTheyAre() public {
         GasScriptedVenue v = _venue(0, AYC_READ_GAS_MIN, AYC_WRITE_GAS_MIN);
-        DataTypes.AdmissionParams memory stored = core.admissionParams(address(v));
+        DataTypes.AdmissionParams memory stored = metaVifi.admissionParams(address(v));
         assertEq(stored.readGas, 50_000);
         assertEq(stored.writeGas, 150_000);
     }
@@ -308,17 +308,17 @@ contract AycLibGasCapsTest is Test {
         }
         assertEq(best, 494_156, "the model's room edge for one venue");
         reads[0] = best + 1;
-        GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue v = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(reads, writes), TX_GAS));
-        core.listAdapter(address(v), _params(0, best + 1, TEST_WRITE_GAS));
+        metaVifi.listAdapter(address(v), _params(0, best + 1, TEST_WRITE_GAS));
         reads[0] = best;
         _venue(0, best, TEST_WRITE_GAS);
-        assertEq(core.adapterCount(), 1);
+        assertEq(metaVifi.adapterCount(), 1);
     }
 
     function test_listAdapter_storesTheCaps() public {
         GasScriptedVenue v = _venue(0, 450_000, 900_000);
-        DataTypes.AdmissionParams memory stored = core.admissionParams(address(v));
+        DataTypes.AdmissionParams memory stored = metaVifi.admissionParams(address(v));
         assertEq(stored.readGas, 450_000);
         assertEq(stored.writeGas, 900_000);
     }
@@ -329,10 +329,10 @@ contract AycLibGasCapsTest is Test {
 
     function test_raise_raisesBothCapsAndEmitsTheOldAndNewValues() public {
         GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterGasCapsRaised(address(v), TEST_READ_GAS, 450_000, TEST_WRITE_GAS, 900_000);
-        core.raiseAdapterGasCaps(address(v), 450_000, 900_000);
-        DataTypes.AdmissionParams memory stored = core.admissionParams(address(v));
+        metaVifi.raiseAdapterGasCaps(address(v), 450_000, 900_000);
+        DataTypes.AdmissionParams memory stored = metaVifi.admissionParams(address(v));
         assertEq(stored.readGas, 450_000);
         assertEq(stored.writeGas, 900_000);
         assertEq(stored.exposureCap, 0, "the rest of the row is untouched");
@@ -341,14 +341,14 @@ contract AycLibGasCapsTest is Test {
 
     function test_raise_anEqualValueLeavesThatCapAsItIs() public {
         GasScriptedVenue v = _venue(0, 450_000, 900_000);
-        core.raiseAdapterGasCaps(address(v), 450_000, 1_000_000);
-        assertEq(core.admissionParams(address(v)).readGas, 450_000, "read stays");
-        assertEq(core.admissionParams(address(v)).writeGas, 1_000_000, "write raised alone");
-        core.raiseAdapterGasCaps(address(v), 500_000, 1_000_000);
-        assertEq(core.admissionParams(address(v)).readGas, 500_000, "read raised alone");
+        metaVifi.raiseAdapterGasCaps(address(v), 450_000, 1_000_000);
+        assertEq(metaVifi.admissionParams(address(v)).readGas, 450_000, "read stays");
+        assertEq(metaVifi.admissionParams(address(v)).writeGas, 1_000_000, "write raised alone");
+        metaVifi.raiseAdapterGasCaps(address(v), 500_000, 1_000_000);
+        assertEq(metaVifi.admissionParams(address(v)).readGas, 500_000, "read raised alone");
         // Both equal changes nothing, which reverts
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NothingToStep.selector, address(v)));
-        core.raiseAdapterGasCaps(address(v), 500_000, 1_000_000);
+        metaVifi.raiseAdapterGasCaps(address(v), 500_000, 1_000_000);
     }
 
     function test_raise_aLowerValueRevertsForEitherCap() public {
@@ -356,16 +356,16 @@ contract AycLibGasCapsTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__GasCapLowered.selector, address(v), 450_000, 900_000, 449_999, 900_000)
         );
-        core.raiseAdapterGasCaps(address(v), 449_999, 900_000);
+        metaVifi.raiseAdapterGasCaps(address(v), 449_999, 900_000);
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__GasCapLowered.selector, address(v), 450_000, 900_000, 450_000, 899_999)
         );
-        core.raiseAdapterGasCaps(address(v), 450_000, 899_999);
+        metaVifi.raiseAdapterGasCaps(address(v), 450_000, 899_999);
         // One cap up does not excuse the other falling
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__GasCapLowered.selector, address(v), 450_000, 900_000, 500_000, 800_000)
         );
-        core.raiseAdapterGasCaps(address(v), 500_000, 800_000);
+        metaVifi.raiseAdapterGasCaps(address(v), 500_000, 800_000);
     }
 
     /// @dev One below the compiled minimum is below the venue's own cap, so it reads as lowered
@@ -381,27 +381,27 @@ contract AycLibGasCapsTest is Test {
                 AYC_WRITE_GAS_MIN
             )
         );
-        core.raiseAdapterGasCaps(address(v), AYC_READ_GAS_MIN - 1, AYC_WRITE_GAS_MIN);
+        metaVifi.raiseAdapterGasCaps(address(v), AYC_READ_GAS_MIN - 1, AYC_WRITE_GAS_MIN);
     }
 
     function test_raise_theHardMaximumIsTheLimit() public {
         GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__ReadGasOutOfRange.selector, AYC_READ_GAS_MAX + 1));
-        core.raiseAdapterGasCaps(address(v), AYC_READ_GAS_MAX + 1, TEST_WRITE_GAS);
+        metaVifi.raiseAdapterGasCaps(address(v), AYC_READ_GAS_MAX + 1, TEST_WRITE_GAS);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__WriteGasOutOfRange.selector, AYC_WRITE_GAS_MAX + 1));
-        core.raiseAdapterGasCaps(address(v), TEST_READ_GAS, AYC_WRITE_GAS_MAX + 1);
+        metaVifi.raiseAdapterGasCaps(address(v), TEST_READ_GAS, AYC_WRITE_GAS_MAX + 1);
         // The write cap is not in the mark bound, so its maximum is accepted; the read maximum is over the bound
-        core.raiseAdapterGasCaps(address(v), TEST_READ_GAS, AYC_WRITE_GAS_MAX);
-        assertEq(core.admissionParams(address(v)).writeGas, AYC_WRITE_GAS_MAX);
+        metaVifi.raiseAdapterGasCaps(address(v), TEST_READ_GAS, AYC_WRITE_GAS_MAX);
+        assertEq(metaVifi.admissionParams(address(v)).writeGas, AYC_WRITE_GAS_MAX);
         reads[0] = AYC_READ_GAS_MAX;
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(reads, writes), TX_GAS));
-        core.raiseAdapterGasCaps(address(v), AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
+        metaVifi.raiseAdapterGasCaps(address(v), AYC_READ_GAS_MAX, AYC_WRITE_GAS_MAX);
     }
 
     function test_raise_anUnlistedVenueReverts() public {
-        GasScriptedVenue stranger = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue stranger = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotListed.selector, address(stranger)));
-        core.raiseAdapterGasCaps(address(stranger), 450_000, 900_000);
+        metaVifi.raiseAdapterGasCaps(address(stranger), 450_000, 900_000);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -415,16 +415,16 @@ contract AycLibGasCapsTest is Test {
         for (uint256 i = 0; i < 2; i++) {
             _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         }
-        assertEq(core.adapterCount(), 2);
+        assertEq(metaVifi.adapterCount(), 2);
         (uint256[] memory r3, uint256[] memory w3) = _defaults(3);
         assertLe(_needed(r3, w3), TX_GAS, "fixture: the third fits the plain bound");
-        GasScriptedVenue third = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue third = new GasScriptedVenue(address(metaVifi), address(asset));
         DataTypes.AdmissionParams memory params = _params(0, TEST_READ_GAS, TEST_WRITE_GAS);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(r3, w3), TX_GAS));
-        core.listAdapter(address(third), params);
-        core.delistAdapter(address(venues[0]));
-        core.listAdapter(address(third), params);
-        assertEq(core.adapterCount(), 2);
+        metaVifi.listAdapter(address(third), params);
+        metaVifi.delistAdapter(address(venues[0]));
+        metaVifi.listAdapter(address(third), params);
+        assertEq(metaVifi.adapterCount(), 2);
     }
 
     /// @dev A listing that fails the plain bound reports the bound, before the room rule is asked: one venue at the
@@ -446,7 +446,7 @@ contract AycLibGasCapsTest is Test {
     /// although the new venue could double
     function test_room_aListingThatTakesRoomFromAnEarlierVenueIsRefused() public {
         _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
-        core.raiseAdapterGasCaps(address(venues[0]), 380_000, TEST_WRITE_GAS);
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), 380_000, TEST_WRITE_GAS);
         reads[0] = 380_000;
         reads.push(TEST_READ_GAS);
         writes.push(TEST_WRITE_GAS);
@@ -454,9 +454,9 @@ contract AycLibGasCapsTest is Test {
         assertLe(_needed(dr, dw), TX_GAS, "fixture: the new venue has room to double");
         (dr, dw) = _doubledAt(reads, writes, 0);
         assertGt(_needed(dr, dw), TX_GAS, "fixture: the raised venue does not");
-        GasScriptedVenue second = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue second = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(reads, writes), TX_GAS));
-        core.listAdapter(address(second), _params(0, TEST_READ_GAS, TEST_WRITE_GAS));
+        metaVifi.listAdapter(address(second), _params(0, TEST_READ_GAS, TEST_WRITE_GAS));
     }
 
     /// @dev With two venues listed each can be doubled on its own, and doubling the second after the first reverts
@@ -467,17 +467,17 @@ contract AycLibGasCapsTest is Test {
         }
         for (uint256 i = 0; i < 2; i++) {
             uint256 snap = vm.snapshotState();
-            core.raiseAdapterGasCaps(address(venues[i]), ROOM_FACTOR * TEST_READ_GAS, ROOM_FACTOR * TEST_WRITE_GAS);
-            assertEq(core.admissionParams(address(venues[i])).readGas, ROOM_FACTOR * TEST_READ_GAS);
+            metaVifi.raiseAdapterGasCaps(address(venues[i]), ROOM_FACTOR * TEST_READ_GAS, ROOM_FACTOR * TEST_WRITE_GAS);
+            assertEq(metaVifi.admissionParams(address(venues[i])).readGas, ROOM_FACTOR * TEST_READ_GAS);
             vm.revertToState(snap);
         }
-        core.raiseAdapterGasCaps(address(venues[0]), ROOM_FACTOR * TEST_READ_GAS, ROOM_FACTOR * TEST_WRITE_GAS);
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), ROOM_FACTOR * TEST_READ_GAS, ROOM_FACTOR * TEST_WRITE_GAS);
         reads[0] = ROOM_FACTOR * TEST_READ_GAS;
         reads[1] = ROOM_FACTOR * TEST_READ_GAS;
         assertEq(_needed(reads, writes), 20_370_004);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, 20_370_004, TX_GAS));
-        core.raiseAdapterGasCaps(address(venues[1]), ROOM_FACTOR * TEST_READ_GAS, ROOM_FACTOR * TEST_WRITE_GAS);
-        assertEq(core.admissionParams(address(venues[1])).readGas, TEST_READ_GAS, "the refused raise moved nothing");
+        metaVifi.raiseAdapterGasCaps(address(venues[1]), ROOM_FACTOR * TEST_READ_GAS, ROOM_FACTOR * TEST_WRITE_GAS);
+        assertEq(metaVifi.admissionParams(address(venues[1])).readGas, TEST_READ_GAS, "the refused raise moved nothing");
     }
 
     /// @dev The raise path keeps the plain bound, so the reserved room can be used past the factor: one venue of
@@ -490,8 +490,8 @@ contract AycLibGasCapsTest is Test {
         reads[0] = 640_000;
         assertLe(_needed(reads, writes), TX_GAS, "fixture: the plain bound holds");
         assertFalse(_roomFits(reads, writes), "fixture: the room rule would refuse a listing at these caps");
-        core.raiseAdapterGasCaps(address(venues[0]), 640_000, TEST_WRITE_GAS);
-        assertEq(core.admissionParams(address(venues[0])).readGas, 640_000);
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), 640_000, TEST_WRITE_GAS);
+        assertEq(metaVifi.admissionParams(address(venues[0])).readGas, 640_000);
     }
 
     /// @dev One venue at the room edge (494,156) leaves no room for a second venue
@@ -500,9 +500,9 @@ contract AycLibGasCapsTest is Test {
         reads.push(TEST_READ_GAS);
         writes.push(TEST_WRITE_GAS);
         assertFalse(_roomFits(reads, writes));
-        GasScriptedVenue extra = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue extra = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(reads, writes), TX_GAS));
-        core.listAdapter(address(extra), _params(0, TEST_READ_GAS, TEST_WRITE_GAS));
+        metaVifi.listAdapter(address(extra), _params(0, TEST_READ_GAS, TEST_WRITE_GAS));
     }
 
     /// @dev With two venues listed, the largest read cap one raise may reach, found by the model, is accepted, and
@@ -524,11 +524,11 @@ contract AycLibGasCapsTest is Test {
             best = g;
         }
         assertEq(best, 685_813, "the largest read cap of one of two venues");
-        core.raiseAdapterGasCaps(address(venues[0]), best, TEST_WRITE_GAS);
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), best, TEST_WRITE_GAS);
         reads[0] = best + 1;
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(reads, writes), TX_GAS));
-        core.raiseAdapterGasCaps(address(venues[0]), best + 1, TEST_WRITE_GAS);
-        assertEq(core.admissionParams(address(venues[0])).readGas, best, "the refused raise changed nothing");
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), best + 1, TEST_WRITE_GAS);
+        assertEq(metaVifi.admissionParams(address(venues[0])).readGas, best, "the refused raise changed nothing");
     }
 
     /// @dev The mark does not read the withdrawal cap, so raising every venue's write cap to the maximum never
@@ -538,8 +538,8 @@ contract AycLibGasCapsTest is Test {
             _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         }
         for (uint256 i = 0; i < 2; i++) {
-            core.raiseAdapterGasCaps(address(venues[i]), TEST_READ_GAS, AYC_WRITE_GAS_MAX);
-            assertEq(core.admissionParams(address(venues[i])).writeGas, AYC_WRITE_GAS_MAX);
+            metaVifi.raiseAdapterGasCaps(address(venues[i]), TEST_READ_GAS, AYC_WRITE_GAS_MAX);
+            assertEq(metaVifi.admissionParams(address(venues[i])).writeGas, AYC_WRITE_GAS_MAX);
         }
     }
 
@@ -560,13 +560,13 @@ contract AycLibGasCapsTest is Test {
     function test_launch_thePairIsListedWithRoomForEitherToDouble() public {
         _prime();
         _susds();
-        assertEq(core.adapterCount(), 2);
+        assertEq(metaVifi.adapterCount(), 2);
         assertEq(_needed(reads, writes), 6_112_050, "the pair");
         assertEq(_roomNeeded(reads, writes), 10_808_788, "the pair, the heaviest one doubled");
         // Prime raised to twice its read cap and sUSDS to twice its own are each accepted on their own
         for (uint256 i = 0; i < 2; i++) {
             uint256 snap = vm.snapshotState();
-            core.raiseAdapterGasCaps(address(venues[i]), 2 * reads[i], 2 * writes[i]);
+            metaVifi.raiseAdapterGasCaps(address(venues[i]), 2 * reads[i], 2 * writes[i]);
             vm.revertToState(snap);
         }
     }
@@ -580,16 +580,16 @@ contract AycLibGasCapsTest is Test {
         for (uint256 i = 0; i < 3; i++) {
             _venue(0, SUSDS_READ, SUSDS_WRITE);
         }
-        assertEq(core.adapterCount(), 5);
+        assertEq(metaVifi.adapterCount(), 5);
         assertEq(_needed(reads, writes), 9_760_409, "five venues");
         assertEq(_roomNeeded(reads, writes), 14_457_146, "five venues, the heaviest one doubled");
         assertLe(_roomNeeded(reads, writes), TX_GAS);
-        GasScriptedVenue sixth = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue sixth = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
-        core.listAdapter(address(sixth), _params(0, SUSDS_READ, SUSDS_WRITE));
-        core.delistAdapter(address(venues[4]));
-        core.listAdapter(address(sixth), _params(0, SUSDS_READ, SUSDS_WRITE));
-        assertEq(core.adapterCount(), 5, "a delisting frees the place");
+        metaVifi.listAdapter(address(sixth), _params(0, SUSDS_READ, SUSDS_WRITE));
+        metaVifi.delistAdapter(address(venues[4]));
+        metaVifi.listAdapter(address(sixth), _params(0, SUSDS_READ, SUSDS_WRITE));
+        assertEq(metaVifi.adapterCount(), 5, "a delisting frees the place");
     }
 
     /// @dev A second venue at Prime's caps is listed beside the pair, with room to double (10,850,723 gas plain,
@@ -599,17 +599,17 @@ contract AycLibGasCapsTest is Test {
         _prime();
         _susds();
         _venue(0, PRIME_READ, PRIME_WRITE);
-        assertEq(core.adapterCount(), 3);
+        assertEq(metaVifi.adapterCount(), 3);
         assertEq(_needed(reads, writes), 10_850_723, "three venues");
         assertEq(_roomNeeded(reads, writes), 15_547_461, "three venues, the heaviest one doubled");
         reads.push(PRIME_READ);
         writes.push(PRIME_WRITE);
         assertEq(_needed(reads, writes), 15_589_396, "four venues");
         assertLe(_needed(reads, writes), TX_GAS, "fixture: the fourth fits the plain bound");
-        GasScriptedVenue fourth = new GasScriptedVenue(address(core), address(asset));
+        GasScriptedVenue fourth = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, 20_286_133, TX_GAS));
-        core.listAdapter(address(fourth), _params(0, PRIME_READ, PRIME_WRITE));
-        assertEq(core.adapterCount(), 3);
+        metaVifi.listAdapter(address(fourth), _params(0, PRIME_READ, PRIME_WRITE));
+        assertEq(metaVifi.adapterCount(), 3);
     }
 
     /// @dev The heaviest read cap one venue can be raised to beside the other launch venue, found by the model: a
@@ -629,10 +629,10 @@ contract AycLibGasCapsTest is Test {
             best = g;
         }
         assertEq(best, LAUNCH_LARGEST_RAISE, "the largest read cap of Prime beside sUSDS");
-        core.raiseAdapterGasCaps(address(venues[0]), best, PRIME_WRITE);
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), best, PRIME_WRITE);
         reads[0] = best + 1;
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(reads, writes), TX_GAS));
-        core.raiseAdapterGasCaps(address(venues[0]), best + 1, PRIME_WRITE);
+        metaVifi.raiseAdapterGasCaps(address(venues[0]), best + 1, PRIME_WRITE);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -641,13 +641,13 @@ contract AycLibGasCapsTest is Test {
 
     /// @dev Reads the floor each path reports at a gas limit far below it, for the listed venue set
     function _reportedFloors() internal returns (uint256 fundFloor, uint256 markFloor, uint256 raiseFloor) {
-        (bool ok, bytes memory ret) = _call(address(core), abi.encodeCall(core.fund, (PAY)), PROBE_GAS);
+        (bool ok, bytes memory ret) = _call(address(metaVifi), abi.encodeCall(metaVifi.fund, (PAY)), PROBE_GAS);
         assertFalse(ok);
         (, fundFloor) = _floorArgs(ret);
-        (ok, ret) = _call(address(core), abi.encodeCall(core.markYield, ()), PROBE_GAS);
+        (ok, ret) = _call(address(metaVifi), abi.encodeCall(metaVifi.markYield, ()), PROBE_GAS);
         assertFalse(ok);
         (, markFloor) = _floorArgs(ret);
-        (ok, ret) = _call(address(core), abi.encodeCall(core.lowerWatermarksForRaise, (1)), PROBE_GAS);
+        (ok, ret) = _call(address(metaVifi), abi.encodeCall(metaVifi.lowerWatermarksForRaise, (1)), PROBE_GAS);
         assertFalse(ok);
         (, raiseFloor) = _floorArgs(ret);
     }
@@ -671,7 +671,7 @@ contract AycLibGasCapsTest is Test {
         _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         (uint256 fundBefore, uint256 markBefore, uint256 raiseBefore) = _reportedFloors();
-        core.raiseAdapterGasCaps(address(venues[1]), 500_000, 1_100_000);
+        metaVifi.raiseAdapterGasCaps(address(venues[1]), 500_000, 1_100_000);
         reads[1] = 500_000;
         writes[1] = 1_100_000;
         (uint256 fundAfter, uint256 markAfter, uint256 raiseAfter) = _reportedFloors();
@@ -688,29 +688,29 @@ contract AycLibGasCapsTest is Test {
         for (uint256 i = 0; i < n; i++) {
             uint256 r = bound(uint256(keccak256(abi.encode(seed, i, "r"))), AYC_READ_GAS_MIN, AYC_READ_GAS_MAX);
             uint256 w = bound(uint256(keccak256(abi.encode(seed, i, "w"))), AYC_WRITE_GAS_MIN, AYC_WRITE_GAS_MAX);
-            GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
+            GasScriptedVenue v = new GasScriptedVenue(address(metaVifi), address(asset));
             reads.push(r);
             writes.push(w);
             if (_needed(reads, writes) > TX_GAS) {
                 vm.expectRevert(
                     abi.encodeWithSelector(Errors.AYC__GasBudgetTooLarge.selector, _needed(reads, writes), TX_GAS)
                 );
-                core.listAdapter(address(v), _params(0, r, w));
+                metaVifi.listAdapter(address(v), _params(0, r, w));
                 reads.pop();
                 writes.pop();
             } else if (!_roomFits(reads, writes)) {
                 vm.expectRevert(
                     abi.encodeWithSelector(Errors.AYC__NoRaiseRoom.selector, _roomNeeded(reads, writes), TX_GAS)
                 );
-                core.listAdapter(address(v), _params(0, r, w));
+                metaVifi.listAdapter(address(v), _params(0, r, w));
                 reads.pop();
                 writes.pop();
             } else {
-                core.listAdapter(address(v), _params(0, r, w));
+                metaVifi.listAdapter(address(v), _params(0, r, w));
                 venues.push(v);
             }
         }
-        if (core.adapterCount() == 0) return;
+        if (metaVifi.adapterCount() == 0) return;
         _assertFloorsEqualTheModel();
     }
 
@@ -725,23 +725,23 @@ contract AycLibGasCapsTest is Test {
         v.script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS + 20_000);
         assertTrue(_silentInStatus(v), "the heavier venue is silent");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex""));
-        core.fund(PAY);
+        metaVifi.fund(PAY);
 
-        core.raiseAdapterGasCaps(address(v), 450_000, TEST_WRITE_GAS);
+        metaVifi.raiseAdapterGasCaps(address(v), 450_000, TEST_WRITE_GAS);
         assertFalse(_silentInStatus(v), "it answers after the raise");
-        core.fund(PAY);
-        assertEq(asset.balanceOf(address(core)), PAY, "and pays");
+        metaVifi.fund(PAY);
+        assertEq(asset.balanceOf(address(metaVifi)), PAY, "and pays");
     }
 
     function test_heavierWithdrawal_refusesThenPaysAfterTheWriteCapIsRaised() public {
         GasScriptedVenue v = _venue(HELD, TEST_READ_GAS, TEST_WRITE_GAS);
         v.script(WITHDRAW, GasScriptedVenue.Mode.Spend, TEST_WRITE_GAS + 20_000);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex""));
-        core.fund(PAY);
+        metaVifi.fund(PAY);
 
-        core.raiseAdapterGasCaps(address(v), TEST_READ_GAS, 1_000_000);
-        core.fund(PAY);
-        assertEq(asset.balanceOf(address(core)), PAY);
+        metaVifi.raiseAdapterGasCaps(address(v), TEST_READ_GAS, 1_000_000);
+        metaVifi.fund(PAY);
+        assertEq(asset.balanceOf(address(metaVifi)), PAY);
     }
 
     /// @dev An empty venue that outgrew its cap cannot be delisted, because delisting needs it to answer. The
@@ -750,12 +750,12 @@ contract AycLibGasCapsTest is Test {
         GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         v.script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS + 20_000);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(v)));
-        core.delistAdapter(address(v));
-        assertEq(core.adapterCount(), 1);
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 1);
 
-        core.raiseAdapterGasCaps(address(v), 450_000, TEST_WRITE_GAS);
-        core.delistAdapter(address(v));
-        assertEq(core.adapterCount(), 0);
+        metaVifi.raiseAdapterGasCaps(address(v), 450_000, TEST_WRITE_GAS);
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -787,8 +787,8 @@ contract AycLibGasCapsTest is Test {
     function test_site_valuationReadInFund() public {
         GasScriptedVenue v = _venue(HELD, RAISED_READ, TEST_WRITE_GAS);
         v.script(VALUATION, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.fund(PAY);
-        assertEq(asset.balanceOf(address(core)), PAY);
+        metaVifi.fund(PAY);
+        assertEq(asset.balanceOf(address(metaVifi)), PAY);
     }
 
     function test_site_liquidityRead() public {
@@ -796,15 +796,15 @@ contract AycLibGasCapsTest is Test {
         _venue(HELD, TEST_READ_GAS, TEST_WRITE_GAS);
         first.setLiquidityCap(40e6);
         first.script(LIQUIDITY, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        vm.expectCall(address(first), abi.encodeCall(first.withdrawExact, (40e6, address(core))), 1);
-        core.fund(60e6);
+        vm.expectCall(address(first), abi.encodeCall(first.withdrawExact, (40e6, address(metaVifi))), 1);
+        metaVifi.fund(60e6);
     }
 
     function test_site_withdrawal() public {
         GasScriptedVenue v = _venue(HELD, TEST_READ_GAS, RAISED_WRITE);
         v.script(WITHDRAW, GasScriptedVenue.Mode.Spend, HEAVY_WRITE);
-        core.fund(PAY);
-        assertEq(asset.balanceOf(address(core)), PAY);
+        metaVifi.fund(PAY);
+        assertEq(asset.balanceOf(address(metaVifi)), PAY);
     }
 
     /// @dev The full-pull fallback is a second withdrawal under the same venue cap
@@ -812,14 +812,14 @@ contract AycLibGasCapsTest is Test {
         GasScriptedVenue v = _venue(HELD, TEST_READ_GAS, RAISED_WRITE);
         uint256 entry = _entryGasOfWithdraw(v, RAISED_WRITE);
         v.script(WITHDRAW, GasScriptedVenue.Mode.FrictionOnPart, entry);
-        core.fund(PAY);
-        assertEq(asset.balanceOf(address(core)), HELD, "the fallback pulled the whole position");
+        metaVifi.fund(PAY);
+        assertEq(asset.balanceOf(address(metaVifi)), HELD, "the fallback pulled the whole position");
         // One unit more than the venue's own cap refuses the fallback
-        asset.burn(address(core), HELD);
+        asset.burn(address(metaVifi), HELD);
         asset.mint(address(v), HELD);
         v.script(WITHDRAW, GasScriptedVenue.Mode.FrictionOnPart, entry + 1);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
-        core.fund(PAY);
+        metaVifi.fund(PAY);
     }
 
     /// @dev What a venue entering a withdrawal with exactly its write cap sees as its entry gas
@@ -835,46 +835,46 @@ contract AycLibGasCapsTest is Test {
     }
 
     function test_site_principalReadInDeployIdle() public {
-        GasScriptedVenue w = new GasScriptedVenue(address(core), address(asset));
-        asset.mint(address(core), HELD);
-        core.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
+        GasScriptedVenue w = new GasScriptedVenue(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), HELD);
+        metaVifi.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
         w.script(PRINCIPAL, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.deployIdle(address(w), HELD);
-        assertEq(core.aycMarked(address(w)), HELD, "the deposit went through");
+        metaVifi.deployIdle(address(w), HELD);
+        assertEq(metaVifi.aycMarked(address(w)), HELD, "the deposit went through");
     }
 
     function test_site_valuationReadsOfDeployIdle() public {
-        GasScriptedVenue w = new GasScriptedVenue(address(core), address(asset));
-        asset.mint(address(core), HELD);
-        core.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
+        GasScriptedVenue w = new GasScriptedVenue(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), HELD);
+        metaVifi.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
         // The read before the deposit and the read after it both cost more than the suite cap
         w.script(VALUATION, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.deployIdle(address(w), HELD);
-        assertEq(core.aycMarked(address(w)), HELD);
+        metaVifi.deployIdle(address(w), HELD);
+        assertEq(metaVifi.aycMarked(address(w)), HELD);
     }
 
     function test_site_postDepositValuationRead() public {
-        GasScriptedVenue w = new GasScriptedVenue(address(core), address(asset));
-        asset.mint(address(core), HELD);
-        core.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
+        GasScriptedVenue w = new GasScriptedVenue(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), HELD);
+        metaVifi.listAdapter(address(w), _params(HELD, RAISED_READ, TEST_WRITE_GAS));
         // Only the read after the deposit is heavy: the venue turns heavy when it takes the deposit
         w.script(IBaseAYCAdapter.deposit.selector, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.deployIdle(address(w), HELD);
-        assertEq(core.aycMarked(address(w)), HELD);
+        metaVifi.deployIdle(address(w), HELD);
+        assertEq(metaVifi.aycMarked(address(w)), HELD);
     }
 
     function test_site_principalReadInDelistAdapter() public {
         GasScriptedVenue v = _venue(0, RAISED_READ, TEST_WRITE_GAS);
         v.script(PRINCIPAL, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.delistAdapter(address(v));
-        assertEq(core.adapterCount(), 0);
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     function test_site_valuationReadInDelistAdapter() public {
         GasScriptedVenue v = _venue(0, RAISED_READ, TEST_WRITE_GAS);
         v.script(VALUATION, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.delistAdapter(address(v));
-        assertEq(core.adapterCount(), 0);
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     /// @dev The four listing views run under the cap the listing itself names
@@ -886,11 +886,11 @@ contract AycLibGasCapsTest is Test {
             IBaseAYCAdapter.valuationRoundingBound.selector
         ];
         for (uint256 i = 0; i < views.length; i++) {
-            GasScriptedVenue v = new GasScriptedVenue(address(core), address(asset));
+            GasScriptedVenue v = new GasScriptedVenue(address(metaVifi), address(asset));
             v.script(views[i], GasScriptedVenue.Mode.Spend, HEAVY_READ);
-            core.listAdapter(address(v), _params(0, RAISED_READ, TEST_WRITE_GAS));
-            assertEq(core.adapterCount(), 1, "the heavy view was read under the venue's own cap");
-            core.delistAdapter(address(v));
+            metaVifi.listAdapter(address(v), _params(0, RAISED_READ, TEST_WRITE_GAS));
+            assertEq(metaVifi.adapterCount(), 1, "the heavy view was read under the venue's own cap");
+            metaVifi.delistAdapter(address(v));
         }
     }
 
@@ -898,9 +898,9 @@ contract AycLibGasCapsTest is Test {
     /// venue's own cap: when it answers, the empty venue's watermark is cleared
     function test_site_principalReadInTheMark() public {
         GasScriptedVenue v = _venue(0, RAISED_READ, TEST_WRITE_GAS);
-        core.setMarked(address(v), HELD);
+        metaVifi.setMarked(address(v), HELD);
         v.script(PRINCIPAL, GasScriptedVenue.Mode.Spend, HEAVY_READ);
-        core.markYield();
-        assertEq(core.aycMarked(address(v)), 0, "the principal read answered, so the empty venue was cleared");
+        metaVifi.markYield();
+        assertEq(metaVifi.aycMarked(address(v)), 0, "the principal read answered, so the empty venue was cleared");
     }
 }

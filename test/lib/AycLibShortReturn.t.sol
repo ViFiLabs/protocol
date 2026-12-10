@@ -17,7 +17,7 @@ import {ShortReturnVenue} from "test/utils/ShortReturnVenue.sol";
 /// venue that reverted its read: silent, and never able to revert the caller through that read.
 contract AycLibShortReturnTest is Test {
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     ShortReturnVenue internal short;
     BaseAYCAdapter internal first;
     FaultyAYCAdapter internal second;
@@ -25,18 +25,18 @@ contract AycLibShortReturnTest is Test {
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
-        short = new ShortReturnVenue(address(new FaultyAYCAdapter(address(core), address(asset))));
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        short = new ShortReturnVenue(address(new FaultyAYCAdapter(address(metaVifi), address(asset))));
         first = BaseAYCAdapter(address(short));
         // The implementation's storage defaults do not reach the forwarding venue's own storage.
         FaultyAYCAdapter(address(short)).setSynchronous(true);
         FaultyAYCAdapter(address(short)).setLiquidityCap(type(uint256).max);
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 200e6);
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 200e6);
     }
 
     function _list(address venue) internal {
-        core.listAdapter(
+        metaVifi.listAdapter(
             venue,
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
@@ -45,8 +45,8 @@ contract AycLibShortReturnTest is Test {
     function _fundBoth() internal {
         _list(address(first));
         _list(address(second));
-        core.deployIdle(address(first), CAP);
-        core.deployIdle(address(second), CAP);
+        metaVifi.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(second), CAP);
     }
 
     /// @dev Every length below one word, 0 and 31 included.
@@ -55,12 +55,12 @@ contract AycLibShortReturnTest is Test {
     }
 
     function _assertSilentAtItsWatermark() internal view {
-        assertEq(core.aycValue(), 2 * CAP, "the silent venue counts at its watermark");
-        (uint256 total, address[] memory unreadable) = core.aycStatus();
+        assertEq(metaVifi.aycValue(), 2 * CAP, "the silent venue counts at its watermark");
+        (uint256 total, address[] memory unreadable) = metaVifi.aycStatus();
         assertEq(total, 2 * CAP);
         assertEq(unreadable.length, 1);
         assertEq(unreadable[0], address(first));
-        (, uint256[] memory values, bool[] memory readable) = core.snapshot();
+        (, uint256[] memory values, bool[] memory readable) = metaVifi.snapshot();
         assertEq(values[0], CAP);
         assertFalse(readable[0]);
         assertTrue(readable[1]);
@@ -71,9 +71,9 @@ contract AycLibShortReturnTest is Test {
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
 
         _assertSilentAtItsWatermark();
-        core.markYield();
-        assertEq(core.aycMarked(address(first)), CAP, "the mark skips the silent venue");
-        assertGt(core.silentSince(address(first)), 0, "and starts its silence");
+        metaVifi.markYield();
+        assertEq(metaVifi.aycMarked(address(first)), CAP, "the mark skips the silent venue");
+        assertGt(metaVifi.silentSince(address(first)), 0, "and starts its silence");
     }
 
     function test_fuzz_shortPriceTime_isSilentOnEveryRead(uint256 seed) public {
@@ -81,19 +81,19 @@ contract AycLibShortReturnTest is Test {
         short.setShort(BaseAYCAdapter.priceUpdatedAt.selector, _length(seed), true);
 
         _assertSilentAtItsWatermark();
-        core.markYield();
-        assertEq(core.aycMarked(address(first)), CAP);
+        metaVifi.markYield();
+        assertEq(metaVifi.aycMarked(address(first)), CAP);
     }
 
     /// @dev An empty venue whose valuation is silent counts as zero only when its principal read answers.
     function test_fuzz_shortPrincipal_doesNotProveAnEmptyVenue(uint256 seed) public {
         _list(address(first));
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
-        (, address[] memory unreadable) = core.aycStatus();
+        (, address[] memory unreadable) = metaVifi.aycStatus();
         assertEq(unreadable.length, 0, "principal answers zero, so the venue is empty");
 
         short.setShort(first.principal.selector, _length(seed), true);
-        (, unreadable) = core.aycStatus();
+        (, unreadable) = metaVifi.aycStatus();
         assertEq(unreadable.length, 1, "no principal answer, so the venue stays silent");
         assertEq(unreadable[0], address(first));
     }
@@ -103,22 +103,22 @@ contract AycLibShortReturnTest is Test {
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
-        core.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(first), CAP);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
 
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, 0, false);
-        core.delistAdapter(address(first));
-        assertEq(core.adapterCount(), 0);
+        metaVifi.delistAdapter(address(first));
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     function test_fuzz_fund_skipsAVenueWithAShortValuation(uint256 seed) public {
         _fundBoth();
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterUnreadable(address(first), CAP);
-        core.fund(80e6);
+        metaVifi.fund(80e6);
         assertEq(first.principal(), CAP);
         assertEq(second.principal(), 20e6);
     }
@@ -128,8 +128,8 @@ contract AycLibShortReturnTest is Test {
         _fundBoth();
         short.setShort(BaseAYCAdapter.withdrawableNow.selector, _length(seed), true);
 
-        core.fund(80e6);
-        assertEq(asset.balanceOf(address(core)), 80e6);
+        metaVifi.fund(80e6);
+        assertEq(asset.balanceOf(address(metaVifi)), 80e6);
         assertEq(first.principal(), 20e6);
         assertEq(second.principal(), CAP);
     }

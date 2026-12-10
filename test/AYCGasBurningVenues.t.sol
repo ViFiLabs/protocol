@@ -27,7 +27,7 @@ contract GasBurningAdapter is BaseAYCAdapter {
 
     bool public burning;
 
-    constructor(address core_, address usdc_) BaseAYCAdapter(core_, usdc_) {}
+    constructor(address metaVifi_, address usdc_) BaseAYCAdapter(metaVifi_, usdc_) {}
 
     function setBurning(bool on) external {
         burning = on;

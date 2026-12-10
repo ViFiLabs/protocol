@@ -42,7 +42,7 @@ contract OtcDeskHandler is Test {
     using PoolIdLibrary for PoolKey;
 
     struct World {
-        MetaVifi core;
+        MetaVifi metaVifi;
         TestSwapper router;
         bytes32 id;
     }
@@ -96,7 +96,7 @@ contract OtcDeskHandler is Test {
         i_gamma = gamma;
         i_genesisZF = genesisZF;
         i_s0 = _street(0);
-        i_oR0 = on.core.currency(on.id).rateSource.rate(on.id);
+        i_oR0 = on.metaVifi.currency(on.id).rateSource.rate(on.id);
         lastTime = vm.getBlockTimestamp();
         for (uint256 i = 0; i < 2; i++) {
             deal(Addresses.USDC, address(w[i].router), START_USDC, true);
@@ -108,13 +108,13 @@ contract OtcDeskHandler is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _pR(uint256 i) internal view returns (uint256) {
-        DataTypes.Currency memory c = w[i].core.currency(w[i].id);
+        DataTypes.Currency memory c = w[i].metaVifi.currency(w[i].id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
     function _rho(uint256 i) internal view returns (uint256) {
-        DataTypes.Currency memory c = w[i].core.currency(w[i].id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(w[i].core.poolManager(), c.vpammKey.toId());
+        DataTypes.Currency memory c = w[i].metaVifi.currency(w[i].id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(w[i].metaVifi.poolManager(), c.vpammKey.toId());
         if (c.ftIsCurrency0) {
             // the reciprocal of the price, from the sqrt price directly, rounded up
             return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
@@ -128,14 +128,14 @@ contract OtcDeskHandler is Test {
     }
 
     function _mintPrice(uint256 i) internal view returns (uint256) {
-        DataTypes.Currency memory c = w[i].core.currency(w[i].id);
+        DataTypes.Currency memory c = w[i].metaVifi.currency(w[i].id);
         uint256 rate = c.rateSource.rate(w[i].id);
         uint256 fr = Math.mulDiv(_pR(i), 1e18, rate);
         return rate + Math.mulDiv(fr, _rho(i), 1e18);
     }
 
     function _fiat(uint256 i) internal view returns (uint256) {
-        return w[i].core.currency(w[i].id).ft.balanceOf(address(w[i].router));
+        return w[i].metaVifi.currency(w[i].id).ft.balanceOf(address(w[i].router));
     }
 
     function _usdc(uint256 i) internal view returns (uint256) {
@@ -143,7 +143,7 @@ contract OtcDeskHandler is Test {
     }
 
     function _parked(uint256 i) internal view returns (uint256) {
-        return w[i].core.currency(w[i].id).zF;
+        return w[i].metaVifi.currency(w[i].id).zF;
     }
 
     /// @dev The actor's result on world i at the start price, USDC 6 dp
@@ -184,7 +184,7 @@ contract OtcDeskHandler is Test {
         if (!ok) return false;
         bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
         for (uint256 k = 0; k < logs.length; k++) {
-            if (logs[k].emitter != address(w[i].core) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
+            if (logs[k].emitter != address(w[i].metaVifi) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
                 continue;
             }
             (uint256 fmr, uint256 amountIn, uint256 filled,,) =
@@ -203,7 +203,7 @@ contract OtcDeskHandler is Test {
                 if (fmr < sPre || fmr * (10_000 - TAU_BPS) > sPre * 10_000) fillOffTheVaultsSide = true;
                 _checkMark(i, sPre);
             }
-            if (filled == amountIn && w[i].core.currency(w[i].id).ft.totalSupply() != supplyBefore) {
+            if (filled == amountIn && w[i].metaVifi.currency(w[i].id).ft.totalSupply() != supplyBefore) {
                 fillChangedSupply = true;
             }
         }
@@ -211,7 +211,7 @@ contract OtcDeskHandler is Test {
 
     /// @dev A reverse fill needs the block's price within one fee of the mark, decayed by one fee per period
     function _checkMark(uint256 i, uint256 sPre) internal {
-        DataTypes.OtcSnapshot memory snap = w[i].core.otcSnapshot(w[i].id);
+        DataTypes.OtcSnapshot memory snap = w[i].metaVifi.otcSnapshot(w[i].id);
         if (sPre > snap.sBlock) reverseOverBlockFills++;
         // forge-lint: disable-next-line(unsafe-typecast) , the stored time is the low 32 bits of a timestamp
         uint256 age = uint32(vm.getBlockTimestamp()) - snap.markTime;
@@ -223,7 +223,7 @@ contract OtcDeskHandler is Test {
     /// @dev A forward fill never takes the parked fiat under the floor: after a purchase the parked fiat is at
     /// least the lower of what it was and the floor level
     function _checkFloor(uint256 parkedBefore) internal {
-        uint256 level = Math.mulDiv(w[0].core.otc(w[0].id).floorZF, i_genesisZF, 1e18);
+        uint256 level = Math.mulDiv(w[0].metaVifi.otc(w[0].id).floorZF, i_genesisZF, 1e18);
         uint256 held = parkedBefore < level ? parkedBefore : level;
         if (_parked(0) < held) forwardPastTheFloor = true;
     }
@@ -264,7 +264,7 @@ contract OtcDeskHandler is Test {
             BuyReads memory pre;
             pre.sPre = _street(i);
             pre.mpPre = _mintPrice(i);
-            pre.supply = w[i].core.currency(w[i].id).ft.totalSupply();
+            pre.supply = w[i].metaVifi.currency(w[i].id).ft.totalSupply();
             pre.fiatBefore = _fiat(i);
             pre.usdBefore = _usdc(i);
             pre.parkedBefore = _parked(i);
@@ -315,7 +315,7 @@ contract OtcDeskHandler is Test {
         for (uint256 i = 0; i < 2; i++) {
             uint256 sPre = _street(i);
             uint256 mpPre = _mintPrice(i);
-            uint256 supply = w[i].core.currency(w[i].id).ft.totalSupply();
+            uint256 supply = w[i].metaVifi.currency(w[i].id).ft.totalSupply();
             uint256 fiatBefore = _fiat(i);
             uint256 usdBefore = _usdc(i);
             bool ok;
@@ -363,20 +363,20 @@ contract OtcDeskHandler is Test {
         uint256 s = _street(0);
         uint256 pFwd = _price(seedF, s);
         uint256 pRev = _price(seedR, s);
-        MetaVifi core = w[0].core;
+        MetaVifi metaVifi = w[0].metaVifi;
         bytes32 id = w[0].id;
-        if (OtcBoundsModel.allows(core, id, pFwd, pRev, s)) {
-            core.setOtcPrices(id, pFwd, pRev); // the bounds allow it, so the setter must too: a revert fails the run
+        if (OtcBoundsModel.allows(metaVifi, id, pFwd, pRev, s)) {
+            metaVifi.setOtcPrices(id, pFwd, pRev); // the bounds allow it, so the setter must too: a revert fails the run
             realPosts++;
             return;
         }
-        try core.setOtcPrices(id, pFwd, pRev) {
+        try metaVifi.setOtcPrices(id, pFwd, pRev) {
             setterAcceptedPastABound = true;
         } catch {}
         // Raw post. A price or a capacity the bounds refuse now is a state a valid post reaches later: a print raises
         // the reverse reference, forward fills and convertExcessHeadroom grow the hub, reverse fills grow the parked
         // fiat above the floor, and a post made with the door off leaves its capacity unchecked
-        OtcRawPost.post(address(core), id, pFwd, pRev);
+        OtcRawPost.post(address(metaVifi), id, pFwd, pRev);
     }
 
     function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
@@ -389,26 +389,29 @@ contract OtcDeskHandler is Test {
     /// parked fiat
     function setFloor(uint256 seed) external {
         uint256 floorZF = bound(seed, 0, MAX_FLOOR);
-        DataTypes.Currency memory c = w[0].core.currency(w[0].id);
-        if (w[0].core.otc(w[0].id).pFwd == 0 || OtcBoundsModel.forwardCapacity(c, floorZF) <= OtcBoundsModel.capOf(c)) {
-            w[0].core.setOtcFloors(w[0].id, floorZF, 0);
+        DataTypes.Currency memory c = w[0].metaVifi.currency(w[0].id);
+        if (
+            w[0].metaVifi.otc(w[0].id).pFwd == 0
+                || OtcBoundsModel.forwardCapacity(c, floorZF) <= OtcBoundsModel.capOf(c)
+        ) {
+            w[0].metaVifi.setOtcFloors(w[0].id, floorZF, 0);
             return;
         }
         // Raw floor. A floor the setter refuses under a posted forward price is a state a valid floor reaches later,
         // once reverse fills have grown the parked fiat above it
-        OtcRawPost.floors(address(w[0].core), w[0].id, floorZF);
+        OtcRawPost.floors(address(w[0].metaVifi), w[0].id, floorZF);
     }
 
     /// @dev The Curator and the Allocator fit the desk to the cap: the hub back to a quarter of the provision and the
     /// forward floor to the lowest that leaves a quarter of it to sell, so the next posts can pass the setter
     function fit() external {
-        MetaVifi core = w[0].core;
+        MetaVifi metaVifi = w[0].metaVifi;
         bytes32 id = w[0].id;
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 cap = OtcBoundsModel.capOf(c);
-        if (c.hU > cap) core.pullFromHub(id, c.hU - cap);
-        uint256 floorZF = OtcBoundsModel.floorAtCap(core, id);
-        if (OtcBoundsModel.forwardCapacity(c, floorZF) <= cap) core.setOtcFloors(id, floorZF, 0);
+        if (c.hU > cap) metaVifi.pullFromHub(id, c.hU - cap);
+        uint256 floorZF = OtcBoundsModel.floorAtCap(metaVifi, id);
+        if (OtcBoundsModel.forwardCapacity(c, floorZF) <= cap) metaVifi.setOtcFloors(id, floorZF, 0);
     }
 
     /// @dev An oracle print up to MAX_PRINT_BPS either way of the start rate, on both cores, which share the
@@ -427,7 +430,7 @@ contract OtcDeskHandler is Test {
         // The script posts past the setter, at half the street price and on the fixture's hub: states a valid post
         // reaches after later prints and fills, which the campaign then drives from
         uint256 s = _street(0);
-        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, s / 2);
+        OtcRawPost.post(address(w[0].metaVifi), w[0].id, s / 2, s / 2);
         this.nextBlock();
         this.buy(400e6, false);
         this.nextBlock();
@@ -436,7 +439,7 @@ contract OtcDeskHandler is Test {
         this.buy(2_000e6, true);
         this.warp(30 days);
         s = _street(0);
-        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, s / 2);
+        OtcRawPost.post(address(w[0].metaVifi), w[0].id, s / 2, s / 2);
         this.nextBlock();
         this.sell(50, true);
         this.nextBlock();
@@ -445,13 +448,13 @@ contract OtcDeskHandler is Test {
         // A fall is outwaited until the reverse door is open again; a first sale with the door off lifts the street
         // price inside the band, and a second in the same block fills over the block's price.
         this.nextBlock();
-        OtcRawPost.post(address(w[0].core), w[0].id, 0, 0);
+        OtcRawPost.post(address(w[0].metaVifi), w[0].id, 0, 0);
         this.buy(8_000e6, false);
         this.warp(60 days);
         this.nextBlock();
         this.sell(3, false);
         s = _street(0);
-        OtcRawPost.post(address(w[0].core), w[0].id, 0, s / 2);
+        OtcRawPost.post(address(w[0].metaVifi), w[0].id, 0, s / 2);
         this.sell(3, false);
 
         // A push is made and offered to the reverse door at once; the door is shut while the push is young.
@@ -459,16 +462,16 @@ contract OtcDeskHandler is Test {
         this.buy(3_000e6, false);
         this.nextBlock();
         s = _street(0);
-        OtcRawPost.post(address(w[0].core), w[0].id, 0, s / 2);
+        OtcRawPost.post(address(w[0].metaVifi), w[0].id, 0, s / 2);
         this.sell(100, false);
 
         // The forward door with a floor that binds: a large purchase may not take the parked fiat under it.
         this.nextBlock();
-        OtcRawPost.floors(address(w[0].core), w[0].id, MAX_FLOOR);
+        OtcRawPost.floors(address(w[0].metaVifi), w[0].id, MAX_FLOOR);
         s = _street(0);
-        OtcRawPost.post(address(w[0].core), w[0].id, s / 2, 0);
+        OtcRawPost.post(address(w[0].metaVifi), w[0].id, s / 2, 0);
         this.buy(MAX_BUY, false);
-        OtcRawPost.floors(address(w[0].core), w[0].id, 0);
+        OtcRawPost.floors(address(w[0].metaVifi), w[0].id, 0);
 
         // The forward door with the mint price under the street price: the fill clears at the mint price.
         this.nextBlock();
@@ -496,7 +499,7 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
         super.setUp(); // the desk-on core, with its currency and funded hub
         VifiGovernance onGovernance = governance;
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
-        OtcDeskHandler.World memory on = OtcDeskHandler.World({core: meta, router: router, id: id});
+        OtcDeskHandler.World memory on = OtcDeskHandler.World({metaVifi: meta, router: router, id: id});
 
         MetaVifi offCore = _deployGovernedCore(RR_MAX);
         TestSwapper offRouter = new TestSwapper(Addresses.POOL_MANAGER, address(offCore));
@@ -511,7 +514,7 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
         vm.stopPrank();
         bytes32 offId = _createCurrency("NGN", PROVISION, GAMMA_20BPS, ALPHA_BPS);
         offCore.pushToHub(offId, HUB);
-        OtcDeskHandler.World memory off = OtcDeskHandler.World({core: offCore, router: offRouter, id: offId});
+        OtcDeskHandler.World memory off = OtcDeskHandler.World({metaVifi: offCore, router: offRouter, id: offId});
 
         handler = new OtcDeskHandler(on, off, rateSource, GAMMA_20BPS, _genesisZF(id));
         onGovernance.grantRole(onGovernance.ALLOCATOR_ROLE(), address(handler), 0);
@@ -589,7 +592,7 @@ contract OtcCapHandler is Test {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    MetaVifi internal immutable i_core;
+    MetaVifi internal immutable i_metaVifi;
     VifiUSDC internal immutable i_vault;
     TestSwapper internal immutable i_router;
     bytes32 internal immutable i_id;
@@ -626,14 +629,14 @@ contract OtcCapHandler is Test {
     uint256 public ops;
     uint256 internal requestedShares;
 
-    constructor(MetaVifi core, VifiUSDC vault, TestSwapper router, bytes32 id, address rateSource, address holder) {
-        i_core = core;
+    constructor(MetaVifi metaVifi, VifiUSDC vault, TestSwapper router, bytes32 id, address rateSource, address holder) {
+        i_metaVifi = metaVifi;
         i_vault = vault;
         i_router = router;
         i_id = id;
         i_rateSource = rateSource;
         i_holder = holder;
-        i_oR0 = core.currency(id).rateSource.rate(id);
+        i_oR0 = metaVifi.currency(id).rateSource.rate(id);
         deal(Addresses.USDC, address(router), START_USDC, true);
     }
 
@@ -643,7 +646,7 @@ contract OtcCapHandler is Test {
 
     function _net() internal view returns (int256 fiat, int256 usdc) {
         bytes32 slot = keccak256(abi.encode(i_id, uint256(OtcLib.OTC_STORAGE_LOCATION) + 1));
-        uint256 w = uint256(vm.load(address(i_core), slot));
+        uint256 w = uint256(vm.load(address(i_metaVifi), slot));
         // forge-lint: disable-next-line(unsafe-typecast) , the two halves of the word are the two int128 fields
         fiat = int256(int128(uint128(w)));
         // forge-lint: disable-next-line(unsafe-typecast) , the two halves of the word are the two int128 fields
@@ -656,7 +659,7 @@ contract OtcCapHandler is Test {
         PoolId pid = c.vpammKey.toId();
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtP,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(i_core), lower, upper, bytes32(0));
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(i_metaVifi), lower, upper, bytes32(0));
         uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtP);
         uint256 amt1 = Math.mulDiv(liq, sqrtP, 1 << 96);
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
@@ -673,7 +676,7 @@ contract OtcCapHandler is Test {
 
     /// @dev The effect, USDC 6 dp, and the currency's equity at exit value, WAD
     function _read() internal view returns (int256 effect, uint256 equity) {
-        DataTypes.Currency memory c = i_core.currency(i_id);
+        DataTypes.Currency memory c = i_metaVifi.currency(i_id);
         (int256 fiat, int256 usdc) = _net();
         (uint256 xR, uint256 yF, uint256 pooledF) = _curve(c);
         uint256 circ = c.ft.totalSupply() - pooledF - c.zF;
@@ -688,8 +691,8 @@ contract OtcCapHandler is Test {
     }
 
     function _street() internal view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(i_id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_core.poolManager(), c.vpammKey.toId());
+        DataTypes.Currency memory c = i_metaVifi.currency(i_id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_metaVifi.poolManager(), c.vpammKey.toId());
         uint256 rho;
         if (c.ftIsCurrency0) {
             // the reciprocal of the price, from the sqrt price directly, rounded up
@@ -701,7 +704,7 @@ contract OtcCapHandler is Test {
     }
 
     function _fiat() internal view returns (uint256) {
-        return i_core.currency(i_id).ft.balanceOf(address(i_router));
+        return i_metaVifi.currency(i_id).ft.balanceOf(address(i_router));
     }
 
     /// @dev What the call's recorded logs say about the desk: whether it filled, and whether the fill was smaller
@@ -710,7 +713,7 @@ contract OtcCapHandler is Test {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
         for (uint256 k = 0; k < logs.length; k++) {
-            if (logs[k].emitter != address(i_core) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
+            if (logs[k].emitter != address(i_metaVifi) || logs[k].topics.length == 0 || logs[k].topics[0] != topic) {
                 continue;
             }
             if ((uint256(logs[k].topics[2]) != 0) != forward) continue;
@@ -730,7 +733,7 @@ contract OtcCapHandler is Test {
 
     function _checkNav() internal {
         (, uint256 equity) = _read();
-        if (i_core.aU() * WAD_TO_USDC + equity != i_core.nav()) navMismatch = true;
+        if (i_metaVifi.aU() * WAD_TO_USDC + equity != i_metaVifi.nav()) navMismatch = true;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -740,7 +743,7 @@ contract OtcCapHandler is Test {
     function _before() internal returns (int256 d0, int256 cap0) {
         (d0,) = _read();
         // forge-lint: disable-next-line(unsafe-typecast) , nav is far inside int256
-        cap0 = int256(i_core.nav() / WAD_TO_USDC * CAP_BPS / BPS);
+        cap0 = int256(i_metaVifi.nav() / WAD_TO_USDC * CAP_BPS / BPS);
         vm.recordLogs();
     }
 
@@ -878,30 +881,30 @@ contract OtcCapHandler is Test {
         uint256 s = _street();
         uint256 pFwd = _price(seedF, s);
         uint256 pRev = _price(seedR, s);
-        if (OtcBoundsModel.allows(i_core, i_id, pFwd, pRev, s)) {
-            try i_core.setOtcPrices(i_id, pFwd, pRev) {
+        if (OtcBoundsModel.allows(i_metaVifi, i_id, pFwd, pRev, s)) {
+            try i_metaVifi.setOtcPrices(i_id, pFwd, pRev) {
                 realPosts++;
             } catch {
                 reverts++; // the bounds allow it, so a refusal is a failure
             }
             return;
         }
-        try i_core.setOtcPrices(i_id, pFwd, pRev) {
+        try i_metaVifi.setOtcPrices(i_id, pFwd, pRev) {
             setterAcceptedPastABound = true;
         } catch {}
         // Raw post. A price or a capacity the bounds refuse now is a state a valid post reaches later: a print raises
         // the reverse reference, forward fills and convertExcessHeadroom grow the hub, reverse fills grow the parked
         // fiat above the floor, and a post made with the door off leaves its capacity unchecked
-        OtcRawPost.post(address(i_core), i_id, pFwd, pRev);
+        OtcRawPost.post(address(i_metaVifi), i_id, pFwd, pRev);
     }
 
     /// @dev The Curator and the Allocator fit the desk to the cap, so the next posts can pass the setter
     function fit() external {
-        DataTypes.Currency memory c = i_core.currency(i_id);
+        DataTypes.Currency memory c = i_metaVifi.currency(i_id);
         uint256 cap = OtcBoundsModel.capOf(c);
-        if (c.hU > cap) i_core.pullFromHub(i_id, c.hU - cap);
-        uint256 floorZF = OtcBoundsModel.floorAtCap(i_core, i_id);
-        if (OtcBoundsModel.forwardCapacity(c, floorZF) <= cap) i_core.setOtcFloors(i_id, floorZF, 0);
+        if (c.hU > cap) i_metaVifi.pullFromHub(i_id, c.hU - cap);
+        uint256 floorZF = OtcBoundsModel.floorAtCap(i_metaVifi, i_id);
+        if (OtcBoundsModel.forwardCapacity(c, floorZF) <= cap) i_metaVifi.setOtcFloors(i_id, floorZF, 0);
     }
 
     function _price(uint256 seed, uint256 s) internal pure returns (uint256) {
@@ -924,19 +927,20 @@ contract OtcCapHandler is Test {
         // The script posts past the setter, at half the street price and on the fixture's hub: states a valid post
         // reaches after later prints and fills, which the campaign then drives from
         uint256 s = _street();
-        OtcRawPost.post(address(i_core), i_id, 0, 0);
+        OtcRawPost.post(address(i_metaVifi), i_id, 0, 0);
         this.nextBlock();
         this.buy(MAX_BUY, false);
-        DataTypes.OtcSnapshot memory sn = i_core.otcSnapshot(i_id);
+        DataTypes.OtcSnapshot memory sn = i_metaVifi.otcSnapshot(i_id);
         uint256 street = _street();
         if (sn.mark > street) {
-            uint256 decay =
-                Math.mulDiv(uint256(sn.mark) - street, 1e18 * DECAY, uint256(sn.mark) * i_core.currency(i_id).gamma);
+            uint256 decay = Math.mulDiv(
+                uint256(sn.mark) - street, 1e18 * DECAY, uint256(sn.mark) * i_metaVifi.currency(i_id).gamma
+            );
             vm.warp(uint256(sn.markTime) + decay + 1 days);
         }
         this.nextBlock();
         s = _street();
-        OtcRawPost.post(address(i_core), i_id, s / 2, s / 2);
+        OtcRawPost.post(address(i_metaVifi), i_id, s / 2, s / 2);
         this.sell(100, false);
         this.nextBlock();
         this.buy(MAX_BUY, false);
@@ -966,27 +970,27 @@ contract OtcCapInvariantTest is ForkFixture {
     uint256 internal constant GAMMA_20BPS = 0.002e18;
 
     OtcCapHandler internal handler;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     VifiUSDC internal vault;
     bytes32 internal id;
 
     function setUp() public override {
         super.setUp();
-        core = _deployGovernedCore(RR_MAX);
-        TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(core));
-        vault = new VifiUSDC(address(core), Addresses.USDC, address(governance), 1 days, 2 days);
-        core.setVault(address(vault));
+        metaVifi = _deployGovernedCore(RR_MAX);
+        TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
+        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 1 days, 2 days);
+        metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
-        ERC4626Adapter adapter = new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        core.listAdapter(
+        ERC4626Adapter adapter = new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        metaVifi.listAdapter(
             address(adapter),
             DataTypes.AdmissionParams(
                 type(uint256).max, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
@@ -1016,10 +1020,10 @@ contract OtcCapInvariantTest is ForkFixture {
                 vpammTickSpacing: 60
             })
         );
-        core.pushToHub(id, HUB);
+        metaVifi.pushToHub(id, HUB);
         vm.mockCall(gate, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(false));
 
-        handler = new OtcCapHandler(core, vault, router, id, gate, lp);
+        handler = new OtcCapHandler(metaVifi, vault, router, id, gate, lp);
         governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
         handler.prelude();

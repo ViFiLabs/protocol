@@ -62,7 +62,7 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
-    function bindCurrency(address core, bytes32 id) external;
+    function bindCurrency(address metaVifi, bytes32 id) external;
     function settleRent(address holder) external returns (uint256 owed);
     function reserves() external view returns (uint256 r0, uint256 r1);
     function wadScales() external view returns (uint256 s0, uint256 s1);

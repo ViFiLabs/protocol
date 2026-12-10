@@ -221,21 +221,21 @@ contract RoleDelaysTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev A governance appointed to the Base Sepolia holders in `config.toml`, run through the proposal.
-    function _sepoliaGovernance() internal returns (VifiGovernance g, address core) {
+    function _sepoliaGovernance() internal returns (VifiGovernance g, address metaVifi) {
         vm.chainId(Addresses.BASE_SEPOLIA);
         g = _genesis(Deploy.resolveGovernance(vm.readFile("config.toml"), Addresses.BASE_SEPOLIA));
-        core = address(new CoreGovernanceStub(address(g)));
+        metaVifi = address(new CoreGovernanceStub(address(g)));
     }
 
     /// @dev The Owner's batch is the one grantRole call, the Admin's is five setGrantDelay calls, and the
     /// simulation leaves the Curator at the delay. The tests read the batches the run returns: the files they
     /// are also written to are shared by every test in the suite, which forge runs in parallel.
     function test_proposal_buildsTheOwnerBatchAndTheAdminBatch() public {
-        (VifiGovernance g, address core) = _sepoliaGovernance();
+        (VifiGovernance g, address metaVifi) = _sepoliaGovernance();
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
 
         (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
-            new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+            new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
 
         (, uint32 current,,) = g.getAccess(g.CURATOR_ROLE(), holders.curator);
         assertEq(current, CURATOR_DELAY, "the simulation left the Curator at the delay");
@@ -259,36 +259,36 @@ contract RoleDelaysTest is Test {
     /// @dev A grant delay of zero on a table at zero builds no Admin batch, and a run with nothing left to
     /// change stops by name.
     function test_proposal_leavesOutABatchWithNothingToChangeAndStopsWhenAllIsSet() public {
-        (, address core) = _sepoliaGovernance();
+        (, address metaVifi) = _sepoliaGovernance();
 
         (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
-            new ProposeSetRoleDelays().run(core, CURATOR_DELAY, 0);
+            new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, 0);
         assertEq(ownerCalls.length, 1, "the Owner batch is built");
         assertEq(adminCalls.length, 0, "no Admin batch at an unchanged grant delay");
 
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(bytes("role delays: already at the targets"));
-        script.run(core, CURATOR_DELAY, 0);
+        script.run(metaVifi, CURATOR_DELAY, 0);
     }
 
     /// @dev The first run leaves the grant delay pending for five days. A rerun inside that time has nothing
     /// to propose, so a signed duplicate cannot restart the five-day clock.
     function test_proposal_aRerunWhileTheGrantDelayIsPendingStopsWithNothingToPropose() public {
-        (, address core) = _sepoliaGovernance();
-        new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        (, address metaVifi) = _sepoliaGovernance();
+        new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
 
         vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK - 1);
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(bytes("role delays: already at the targets"));
-        script.run(core, CURATOR_DELAY, GRANT_DELAY);
+        script.run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
     }
 
     /// @dev A role that reads the target now but has another value pending is proposed, and the time the
     /// script warps through is not left behind.
     function test_proposal_proposesARoleWhoseInForceValueIsTheTargetButAnotherIsPending() public {
-        (VifiGovernance g, address core) = _sepoliaGovernance();
+        (VifiGovernance g, address metaVifi) = _sepoliaGovernance();
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
-        new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
         vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK);
         assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), GRANT_DELAY, "the target is in force");
 
@@ -297,7 +297,7 @@ contract RoleDelaysTest is Test {
 
         uint256 startedAt = vm.getBlockTimestamp();
         (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
-            new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+            new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
         assertEq(vm.getBlockTimestamp(), startedAt, "the script leaves the clock where it found it");
         assertEq(ownerCalls.length, 0, "the Curator is already at its delay");
         assertEq(adminCalls.length, 5, "all five roles are proposed again");
@@ -311,13 +311,13 @@ contract RoleDelaysTest is Test {
     /// @dev A cut of more than the minimum setback stays pending for the size of the cut, not five days. A rerun
     /// after five days still sees it pending and proposes nothing.
     function test_proposal_aRerunWhileALargeCutIsPendingStopsWithNothingToPropose() public {
-        (VifiGovernance g, address core) = _sepoliaGovernance();
+        (VifiGovernance g, address metaVifi) = _sepoliaGovernance();
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
         _send(holders.admin, Deploy.grantDelayCalls(g, LARGE_GRANT_DELAY));
         vm.warp(vm.getBlockTimestamp() + OZ_MIN_SETBACK);
         assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), LARGE_GRANT_DELAY, "the large delay is in force");
 
-        (, SafeBatch.Call[] memory adminCalls) = new ProposeSetRoleDelays().run(core, CURATOR_DELAY, GRANT_DELAY);
+        (, SafeBatch.Call[] memory adminCalls) = new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
         assertEq(adminCalls.length, 5, "the cut is proposed once");
         assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), LARGE_GRANT_DELAY, "and is still pending");
 
@@ -325,7 +325,7 @@ contract RoleDelaysTest is Test {
         assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), LARGE_GRANT_DELAY, "pending past the minimum setback");
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(bytes("role delays: already at the targets"));
-        script.run(core, CURATOR_DELAY, GRANT_DELAY);
+        script.run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
 
         vm.warp(vm.getBlockTimestamp() + LARGE_GRANT_DELAY - GRANT_DELAY);
         assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), GRANT_DELAY, "the cut lands after its own size");
@@ -351,18 +351,18 @@ contract RoleDelaysTest is Test {
 
     /// @dev A Curator delay above the compiled cap stops the run in the Owner simulation, by the contract's name.
     function test_proposal_refusesACuratorDelayAboveTheCap() public {
-        (, address core) = _sepoliaGovernance();
+        (, address metaVifi) = _sepoliaGovernance();
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(abi.encodeWithSelector(CURATOR_DELAY_ABOVE_MAX, uint256(3 days + 1), uint256(3 days)));
-        script.run(core, 3 days + 1, GRANT_DELAY);
+        script.run(metaVifi, 3 days + 1, GRANT_DELAY);
     }
 
     /// @dev Base mainnet's holders are still the zero placeholder, so the proposal stops before it reads a role.
     function test_proposal_refusesBaseMainnetWhileTheSafesAreUnset() public {
         vm.chainId(Addresses.BASE);
-        address core = address(new CoreGovernanceStub(address(gov)));
+        address metaVifi = address(new CoreGovernanceStub(address(gov)));
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(bytes("governance: zero holder"));
-        script.run(core, CURATOR_DELAY, GRANT_DELAY);
+        script.run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
     }
 }

@@ -21,7 +21,7 @@ import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 /// Vaults V2 shape.
 contract AycLibRetryTest is Test {
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
@@ -31,21 +31,21 @@ contract AycLibRetryTest is Test {
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 2 * CAP);
-        core.listAdapter(
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 2 * CAP);
+        metaVifi.listAdapter(
             address(first),
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(second),
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        core.deployIdle(address(first), CAP);
-        core.deployIdle(address(second), CAP);
-        assertEq(asset.balanceOf(address(core)), 0, "nothing idle");
+        metaVifi.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(second), CAP);
+        assertEq(asset.balanceOf(address(metaVifi)), 0, "nothing idle");
     }
 
     /// @dev The first venue reports zero and can really pay `liquid`. The second pays what it reports.
@@ -68,27 +68,27 @@ contract AycLibRetryTest is Test {
     /// that are left.
     function test_fund_retriesAVenueThatRefusedTheWholeShortfall() public {
         second.lose(CAP / 2);
-        core.setMarked(address(second), CAP / 2);
+        metaVifi.setMarked(address(second), CAP / 2);
         _partlyLiquid(60e6, type(uint256).max);
 
-        assertEq(core.fund(CAP), 0);
+        assertEq(metaVifi.fund(CAP), 0);
 
-        assertEq(asset.balanceOf(address(core)), CAP);
+        assertEq(asset.balanceOf(address(metaVifi)), CAP);
         assertEq(first.principal(), CAP / 2, "the retry paid 50");
         assertEq(second.principal(), 0, "the second venue paid all it held");
-        assertEq(core.aycMarked(address(first)), CAP / 2);
-        assertEq(core.aycMarked(address(second)), 0);
+        assertEq(metaVifi.aycMarked(address(first)), CAP / 2);
+        assertEq(metaVifi.aycMarked(address(second)), 0);
     }
 
     function test_fund_retriesAVenueThatOverstatedItsLiquidity() public {
         second.lose(CAP / 2);
-        core.setMarked(address(second), CAP / 2);
+        metaVifi.setMarked(address(second), CAP / 2);
         first.setLiquidityCap(60e6);
         first.setLiquidityReport(type(uint256).max / 2);
 
-        core.fund(CAP);
+        metaVifi.fund(CAP);
 
-        assertEq(asset.balanceOf(address(core)), CAP);
+        assertEq(asset.balanceOf(address(metaVifi)), CAP);
         assertEq(first.principal(), CAP / 2);
         assertEq(second.principal(), 0);
     }
@@ -98,26 +98,26 @@ contract AycLibRetryTest is Test {
     /// is set to 20, so 30 of the 50 it pays on the retry are carried.
     function test_fund_retryBooksThroughTheSettleHelper() public {
         second.lose(CAP / 2);
-        core.setMarked(address(second), CAP / 2);
-        core.setMarked(address(first), 20e6);
+        metaVifi.setMarked(address(second), CAP / 2);
+        metaVifi.setMarked(address(first), 20e6);
         _partlyLiquid(60e6, type(uint256).max);
 
-        core.fund(CAP);
+        metaVifi.fund(CAP);
 
-        assertEq(core.aycMarked(address(first)), 0, "the watermark fell by the value consumed");
-        assertEq(core.pendingGain(), 30e6, "the part above the watermark is carried");
+        assertEq(metaVifi.aycMarked(address(first)), 0, "the watermark fell by the value consumed");
+        assertEq(metaVifi.pendingGain(), 30e6, "the part above the watermark is carried");
     }
 
     /// @dev The friction of the retry pull is returned with the rest.
     function test_fund_retryReturnsItsFriction() public {
         second.lose(CAP / 2);
-        core.setMarked(address(second), CAP / 2);
+        metaVifi.setMarked(address(second), CAP / 2);
         _partlyLiquid(60e6, type(uint256).max);
         first.setWithdrawalLoss(2);
 
-        assertEq(core.fund(CAP), 2);
+        assertEq(metaVifi.fund(CAP), 2);
         assertEq(first.principal(), CAP / 2, "the basis follows the 50 paid");
-        assertEq(core.aycMarked(address(first)), CAP / 2 - 2, "the watermark follows the 52 consumed");
+        assertEq(metaVifi.aycMarked(address(first)), CAP / 2 - 2, "the watermark follows the 52 consumed");
     }
 
     /// @dev Two venues that both report zero while only partly liquid: nothing is paid on the first pass,
@@ -131,7 +131,7 @@ contract AycLibRetryTest is Test {
         _expectWithdrawals(first, 1);
         _expectWithdrawals(second, 1);
         _expectCannotPay(0, 90e6, EXCEEDS_LIQUIDITY);
-        core.fund(90e6);
+        metaVifi.fund(90e6);
     }
 
     /// @dev The retry goes to the venue that refused, after a later venue has paid its part. The first can pay 60
@@ -143,9 +143,9 @@ contract AycLibRetryTest is Test {
 
         _expectWithdrawals(first, 2);
         _expectWithdrawals(second, 1);
-        core.fund(80e6);
+        metaVifi.fund(80e6);
 
-        assertEq(asset.balanceOf(address(core)), 80e6);
+        assertEq(asset.balanceOf(address(metaVifi)), 80e6);
         assertEq(first.principal(), CAP - 50e6, "the first venue paid the 50 left");
         assertEq(second.principal(), CAP - 30e6);
     }
@@ -158,7 +158,7 @@ contract AycLibRetryTest is Test {
         _expectWithdrawals(first, 2);
         _expectWithdrawals(second, 1);
         _expectCannotPay(30e6, CAP, EXCEEDS_LIQUIDITY);
-        core.fund(CAP);
+        metaVifi.fund(CAP);
     }
 
     /// @dev A venue that refuses on friction is emptied in one full pull on the first ask. The retry does not
@@ -172,7 +172,7 @@ contract AycLibRetryTest is Test {
         // The first ask: the part pull and then the full pull. The retry: the part pull only.
         _expectWithdrawals(first, 3);
         _expectCannotPay(30e6, CAP, abi.encodePacked(Errors.AYCAdapter__WithdrawFrictionExceeded.selector));
-        core.fund(CAP);
+        metaVifi.fund(CAP);
     }
 
     /// @dev A payout that the first pass pays makes no extra venue call: each venue is read and asked once.
@@ -183,7 +183,7 @@ contract AycLibRetryTest is Test {
         _expectWithdrawals(second, 0);
         vm.expectCall(address(second), abi.encodeWithSelector(BaseAYCAdapter.valuationInUSDC.selector), 0);
 
-        core.fund(60e6);
+        metaVifi.fund(60e6);
     }
 
     function test_fund_aPayoutThatNeedsTwoVenuesMakesOneCallToEach() public {
@@ -195,7 +195,7 @@ contract AycLibRetryTest is Test {
         _expectWithdrawals(first, 1);
         _expectWithdrawals(second, 1);
 
-        core.fund(CAP);
+        metaVifi.fund(CAP);
         assertEq(first.principal(), 40e6);
         assertEq(second.principal(), 60e6);
     }
@@ -208,7 +208,7 @@ contract AycLibRetryTest is Test {
         _expectWithdrawals(first, 1);
         _expectWithdrawals(second, 1);
 
-        core.fund(CAP);
+        metaVifi.fund(CAP);
         assertEq(second.principal(), 0);
         assertEq(first.principal(), CAP);
     }
@@ -220,7 +220,7 @@ contract AycLibRetryTest is Test {
     /// @dev Gas of a payout the first venue covers, measured around the call. Reported, not pinned.
     function test_fund_gasOfAOnePassPayout() public {
         uint256 gasBefore = gasleft();
-        core.fund(60e6);
+        metaVifi.fund(60e6);
         emit log_named_uint("fund gas, one venue pays", gasBefore - gasleft());
     }
 
@@ -228,17 +228,17 @@ contract AycLibRetryTest is Test {
     function test_fund_gasOfAPayoutWithARefusalAndNoRetry() public {
         _partlyLiquid(60e6, CAP);
         uint256 gasBefore = gasleft();
-        core.fund(CAP);
+        metaVifi.fund(CAP);
         emit log_named_uint("fund gas, refusal and no retry", gasBefore - gasleft());
     }
 
     /// @dev Gas of the retry path: the refusal, the second venue's part payment, and the retry.
     function test_fund_gasOfTheRetryPath() public {
         second.lose(CAP / 2);
-        core.setMarked(address(second), CAP / 2);
+        metaVifi.setMarked(address(second), CAP / 2);
         _partlyLiquid(60e6, type(uint256).max);
         uint256 gasBefore = gasleft();
-        core.fund(CAP);
+        metaVifi.fund(CAP);
         emit log_named_uint("fund gas, retry path", gasBefore - gasleft());
     }
 
@@ -275,14 +275,14 @@ contract AycLibRetryTest is Test {
         }
 
         if (idle >= amount) {
-            core.fund(amount);
-            assertEq(asset.balanceOf(address(core)), idle, "the model's idle");
+            metaVifi.fund(amount);
+            assertEq(asset.balanceOf(address(metaVifi)), idle, "the model's idle");
         } else {
             vm.expectPartialRevert(MetaVifi.VenueCannotPay.selector);
-            core.fund(amount);
+            metaVifi.fund(amount);
         }
         assertEq(
-            asset.balanceOf(address(core)) + asset.balanceOf(address(first)) + asset.balanceOf(address(second)),
+            asset.balanceOf(address(metaVifi)) + asset.balanceOf(address(first)) + asset.balanceOf(address(second)),
             2 * CAP,
             "no USDC is created or lost"
         );

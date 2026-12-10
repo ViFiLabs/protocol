@@ -17,12 +17,12 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// batch is simulated as its Safe first, and the result is read back from the role. The values are arguments,
 /// never config. It returns the two batches for the test that drives it.
 contract ProposeSetRoleDelays is ScriptUtils {
-    function run(address core, uint32 curatorDelay, uint32 grantDelay)
+    function run(address metaVifi, uint32 curatorDelay, uint32 grantDelay)
         external
         returns (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls)
     {
-        _requireCode(core, "core");
-        VifiGovernance gov = VifiGovernance(address(MetaVifi(core).governance()));
+        _requireCode(metaVifi, "core");
+        VifiGovernance gov = VifiGovernance(address(MetaVifi(metaVifi).governance()));
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(_config(), block.chainid);
 
         ownerCalls = Deploy.curatorDelayCalls(gov, holders.curator, curatorDelay);

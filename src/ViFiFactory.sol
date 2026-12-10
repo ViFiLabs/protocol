@@ -63,9 +63,9 @@ contract ViFiFactory {
     error AlphaShareOutOfRange(uint256 alphaBps);
     /// @notice The vpAMM door was built for a different core, so it would refuse this core's
     /// genesis depth and every vpAMM swap.
-    error vpAMMHookCoreMismatch(address hook, address hookCore, address core);
+    error vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
     /// @notice The VARQ hook was built for a core other than this factory's.
-    error VARQHookCoreMismatch(address hook, address hookCore, address core);
+    error VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
     /// @notice The VARQ hook was built for a USDC other than the core's.
     error VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
 
@@ -140,8 +140,8 @@ contract ViFiFactory {
         require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
         _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
-        address doorCore = vpAMMHook(vpammHook_).metaVifi();
-        if (doorCore != address(meta_)) revert vpAMMHookCoreMismatch(vpammHook_, doorCore, address(meta_));
+        address doorMetaVifi = vpAMMHook(vpammHook_).metaVifi();
+        if (doorMetaVifi != address(meta_)) revert vpAMMHookMetaVifiMismatch(vpammHook_, doorMetaVifi, address(meta_));
         meta = meta_;
         poolManager = meta_.poolManager();
         i_maxGamma = maxGamma_;
@@ -174,7 +174,7 @@ contract ViFiFactory {
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
         _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
-        _checkVARQHookCore(p.varqHook);
+        _checkVARQHookMetaVifi(p.varqHook);
         uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
         // The bounds are this build's constants, never read off the hook: a hook reporting its own
         // bounds could report any bounds.
@@ -295,12 +295,12 @@ contract ViFiFactory {
     /// @dev The VARQ hook names its core and USDC in its constructor, so a hook mined for another
     /// deployment has the right bits and still the wrong books. This mirrors the door's check in the
     /// constructor: the hook must name this factory's core and the core's USDC.
-    function _checkVARQHookCore(address varqHook) internal view {
-        address hookCore = address(VARQHook(varqHook).metaVifi());
-        if (hookCore != address(meta)) revert VARQHookCoreMismatch(varqHook, hookCore, address(meta));
+    function _checkVARQHookMetaVifi(address varqHook) internal view {
+        address hookMetaVifi = address(VARQHook(varqHook).metaVifi());
+        if (hookMetaVifi != address(meta)) revert VARQHookMetaVifiMismatch(varqHook, hookMetaVifi, address(meta));
         address hookUsdc = address(VARQHook(varqHook).usdc());
-        address coreUsdc = address(meta.usdc());
-        if (hookUsdc != coreUsdc) revert VARQHookUsdcMismatch(varqHook, hookUsdc, coreUsdc);
+        address metaVifiUsdc = address(meta.usdc());
+        if (hookUsdc != metaVifiUsdc) revert VARQHookUsdcMismatch(varqHook, hookUsdc, metaVifiUsdc);
     }
 
     /// @dev Opens the VARQ pool: USDC against the FT, no fee, no liquidity, priced by the VARQ hook, which runs

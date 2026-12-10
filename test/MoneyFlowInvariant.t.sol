@@ -101,7 +101,7 @@ contract MoneyFlowHandler is Test {
         bool repriced; // the oracle rate stood above the protocol rate
     }
 
-    MetaVifi internal immutable i_core;
+    MetaVifi internal immutable i_metaVifi;
     VifiUSDC internal immutable i_vault;
     VifiKeeper internal immutable i_keeper;
     ERC4626Adapter internal immutable i_adapter;
@@ -163,7 +163,7 @@ contract MoneyFlowHandler is Test {
     uint256 public sweepBreaches;
 
     constructor(
-        MetaVifi core,
+        MetaVifi metaVifi,
         VifiUSDC vault,
         VifiKeeper keeper,
         ERC4626Adapter adapter,
@@ -173,7 +173,7 @@ contract MoneyFlowHandler is Test {
         bytes32[CURRENCY_COUNT] memory currencyIds,
         address[ACTOR_COUNT] memory vaultHolders
     ) {
-        i_core = core;
+        i_metaVifi = metaVifi;
         i_vault = vault;
         i_keeper = keeper;
         i_adapter = adapter;
@@ -184,7 +184,7 @@ contract MoneyFlowHandler is Test {
         guarantors = [makeAddr("moneyFlowGuarantorA"), makeAddr("moneyFlowGuarantorB")];
         for (uint256 i = 0; i < CURRENCY_COUNT; i++) {
             ids.push(currencyIds[i]);
-            startRate[currencyIds[i]] = core.currency(currencyIds[i]).rateSource.rate(currencyIds[i]);
+            startRate[currencyIds[i]] = metaVifi.currency(currencyIds[i]).rateSource.rate(currencyIds[i]);
         }
         deal(Addresses.USDC, address(router), ROUTER_USDC, true);
     }
@@ -199,11 +199,11 @@ contract MoneyFlowHandler is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function booked() public view returns (uint256) {
-        return BackingBound.mU(i_core, idList());
+        return BackingBound.mU(i_metaVifi, idList());
     }
 
     function held() public view returns (uint256) {
-        return BackingBound.valueAum(i_core);
+        return BackingBound.valueAum(i_metaVifi);
     }
 
     function unbacked() public view returns (uint256) {
@@ -232,7 +232,7 @@ contract MoneyFlowHandler is Test {
     /// still circulating, held for its owner until a claim pays it, so it is counted once, through the claim, and is
     /// not subtracted
     function census(bytes32 id) external view returns (uint256 total) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         address hook = address(c.ssammKey.hooks);
         total = c.ft.balanceOf(address(i_router)) + c.ft.balanceOf(c.issuer) + c.ft.balanceOf(hook)
             + IPoolManager(Addresses.POOL_MANAGER).balanceOf(hook, uint256(uint160(address(c.ft))));
@@ -298,7 +298,7 @@ contract MoneyFlowHandler is Test {
     /// @dev Called at the end of every action
     function _observe() internal {
         for (uint256 i = 0; i < ids.length; i++) {
-            DataTypes.Currency memory c = i_core.currency(ids[i]);
+            DataTypes.Currency memory c = i_metaVifi.currency(ids[i]);
             uint256 supply = c.rt.totalSupply();
             uint256 escrow = c.sU * USDC_TO_WAD;
             if (supply > escrow && supply - escrow > maxCanonGap) maxCanonGap = supply - escrow;
@@ -314,15 +314,15 @@ contract MoneyFlowHandler is Test {
         s.price = i_vault.sharePrice();
         s.supply = i_vault.totalSupply();
         s.pending = i_vault.pendingManagerFees();
-        s.purse = i_core.tU();
-        s.nav = i_core.nav();
+        s.purse = i_metaVifi.tU();
+        s.nav = i_metaVifi.nav();
         for (uint256 i = 0; i < ids.length; i++) {
             s.headroom[i] = _headroom(ids[i]);
         }
     }
 
     function _headroom(bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         return c.sU - c.rt.totalSupply() / USDC_TO_WAD;
     }
 
@@ -348,8 +348,8 @@ contract MoneyFlowHandler is Test {
         uint256 p1 = i_vault.sharePrice();
         if (p1 >= s.price) return;
         uint256 fall = Math.mulDiv(s.price - p1, Math.min(s.supply, i_vault.totalSupply()), 1e18);
-        int256 booked = int256(i_vault.pendingManagerFees()) + int256(i_core.tU()) - int256(s.pending) - int256(s.purse)
-            - int256(ownerFees);
+        int256 booked = int256(i_vault.pendingManagerFees()) + int256(i_metaVifi.tU()) - int256(s.pending)
+            - int256(s.purse) - int256(ownerFees);
         uint256 fees = booked > 0 ? uint256(booked) : 0;
         uint256 explained = (fees + loss + channel) * USDC_TO_WAD;
         uint256 unexplained = fall > explained ? fall - explained : 0;
@@ -405,7 +405,7 @@ contract MoneyFlowHandler is Test {
     /// @dev A provision drawn from the seed, lowered to the float's room when its draw is larger. Zero when the room
     /// cannot fund MIN_GENESIS
     function _genesisProvision(uint256 seed, uint256 rate) internal view returns (uint256 provision) {
-        uint256 room = Math.min(i_core.maxDraw(), i_core.deployableFloat());
+        uint256 room = Math.min(i_metaVifi.maxDraw(), i_metaVifi.deployableFloat());
         provision = bound(seed, MIN_GENESIS, MAX_GENESIS);
         uint256 draw = _genesisDraw(provision, rate);
         if (draw > room) {
@@ -455,7 +455,7 @@ contract MoneyFlowHandler is Test {
     /// @dev Adds a created currency to the live ones every later action draws from
     function _admitted(bytes32 id) internal {
         ids.push(id);
-        startRate[id] = i_core.currency(id).rateSource.rate(id);
+        startRate[id] = i_metaVifi.currency(id).rateSource.rate(id);
         genesisCount++;
     }
 
@@ -497,7 +497,7 @@ contract MoneyFlowHandler is Test {
     /// rate, and whether the oracle rate stood above the protocol rate. Public, so a test can measure a trade it makes
     function beginTrade(bytes32 id) public returns (Trade memory t) {
         vm.recordLogs();
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         t.id = id;
         t.usdc0 = IERC20(Addresses.USDC).balanceOf(address(i_router));
         t.fees0 = c.qU + c.bU;
@@ -521,7 +521,7 @@ contract MoneyFlowHandler is Test {
         uint256 cap;
         uint256 desk;
         if (usdIn != 0) {
-            DataTypes.Currency memory c = i_core.currency(t.id);
+            DataTypes.Currency memory c = i_metaVifi.currency(t.id);
             (uint256 deskUsd, uint256 deskFee,) = _deskFill(true);
             uint256 rest = usdIn - deskUsd;
             uint256 restFee = Math.mulDiv(rest, c.gamma, 1e18, Math.Rounding.Ceil);
@@ -550,7 +550,7 @@ contract MoneyFlowHandler is Test {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
         for (uint256 k = 0; k < logs.length; k++) {
-            if (logs[k].emitter != address(i_core) || logs[k].topics.length < 3 || logs[k].topics[0] != topic) {
+            if (logs[k].emitter != address(i_metaVifi) || logs[k].topics.length < 3 || logs[k].topics[0] != topic) {
                 continue;
             }
             if ((uint256(logs[k].topics[2]) != 0) != forward) continue;
@@ -571,14 +571,14 @@ contract MoneyFlowHandler is Test {
     /// @dev What a depth call may move the vault's price by, USDC 6 dp: the core's own bound on the movement of
     /// `nav()` across a depth call, in bps of the `nav()` before it (`MetaVifi.depthNavCapBps`)
     function depthChannel(Snap memory s) public view returns (uint256) {
-        return Math.mulDiv(s.nav, i_core.depthNavCapBps(), BPS, Math.Rounding.Ceil) / USDC_TO_WAD + 1;
+        return Math.mulDiv(s.nav, i_metaVifi.depthNavCapBps(), BPS, Math.Rounding.Ceil) / USDC_TO_WAD + 1;
     }
 
     /// @dev The router sells part of the vFiat it holds back through the VARQ pool, exact-in or exact-out
     function contraction(uint256 seed, uint256 which, bool exactOut) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        DataTypes.Currency memory c0 = i_core.currency(id);
+        DataTypes.Currency memory c0 = i_metaVifi.currency(id);
         uint256 fiat = Math.mulDiv(c0.ft.balanceOf(address(i_router)), bound(seed, 1, 100), 100);
         if (fiat == 0) return;
         vm.recordLogs();
@@ -631,7 +631,7 @@ contract MoneyFlowHandler is Test {
         uint256 deskFee,
         uint256 deskRate
     ) internal {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.sU > sU0) {
             exitFeeBreaches++;
             return;
@@ -667,14 +667,14 @@ contract MoneyFlowHandler is Test {
     function pushToHub(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        uint256 room = i_core.deployableFloat();
-        if (i_core.otc(id).pRev != 0) {
-            uint256 hub = i_core.currency(id).hU;
-            uint256 maxHub = _maxCapacity(i_core.currency(id));
+        uint256 room = i_metaVifi.deployableFloat();
+        if (i_metaVifi.otc(id).pRev != 0) {
+            uint256 hub = i_metaVifi.currency(id).hU;
+            uint256 maxHub = _maxCapacity(i_metaVifi.currency(id));
             room = Math.min(room, hub < maxHub ? maxHub - hub : 0);
         }
         if (room == 0) return;
-        try i_core.pushToHub(id, bound(seed, 1, Math.min(room, MAX_HUB_MOVE))) {
+        try i_metaVifi.pushToHub(id, bound(seed, 1, Math.min(room, MAX_HUB_MOVE))) {
             landed[this.pushToHub.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.pushToHub.selector, reason);
@@ -686,9 +686,9 @@ contract MoneyFlowHandler is Test {
     function pullFromHub(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        uint256 hub = i_core.currency(id).hU;
+        uint256 hub = i_metaVifi.currency(id).hU;
         if (hub == 0) return;
-        try i_core.pullFromHub(id, bound(seed, 1, hub)) {
+        try i_metaVifi.pullFromHub(id, bound(seed, 1, hub)) {
             landed[this.pullFromHub.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.pullFromHub.selector, reason);
@@ -700,9 +700,9 @@ contract MoneyFlowHandler is Test {
     function deployHubToHeadroom(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        uint256 hub = i_core.currency(id).hU;
+        uint256 hub = i_metaVifi.currency(id).hU;
         if (hub == 0) return;
-        try i_core.deployHubToHeadroom(id, bound(seed, 1, hub)) {
+        try i_metaVifi.deployHubToHeadroom(id, bound(seed, 1, hub)) {
             landed[this.deployHubToHeadroom.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.deployHubToHeadroom.selector, reason);
@@ -713,7 +713,7 @@ contract MoneyFlowHandler is Test {
     /// @dev Moves the escrow above the reserve cap back to the hub. Anyone may call it
     function convertExcessHeadroom(uint256 which) external {
         Snap memory s = snapshot();
-        try i_core.convertExcessHeadroom(_id(which)) {
+        try i_metaVifi.convertExcessHeadroom(_id(which)) {
             landed[this.convertExcessHeadroom.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.convertExcessHeadroom.selector, reason);
@@ -724,11 +724,11 @@ contract MoneyFlowHandler is Test {
     /// @dev Deploys idle USDC to the venue, leaving the buffer floor idle
     function deployIdle(uint256 seed) external {
         Snap memory s = snapshot();
-        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(i_core));
-        uint256 floor_ = i_core.navL() / BUFFER_FLOOR_DIVISOR;
+        uint256 idle = IERC20(Addresses.USDC).balanceOf(address(i_metaVifi));
+        uint256 floor_ = i_metaVifi.navL() / BUFFER_FLOOR_DIVISOR;
         if (idle <= floor_) return;
         uint256 amount = bound(seed, 1, Math.min(idle - floor_, MAX_HUB_MOVE));
-        try i_core.deployIdle(address(i_adapter), amount) {
+        try i_metaVifi.deployIdle(address(i_adapter), amount) {
             landed[this.deployIdle.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.deployIdle.selector, reason);
@@ -788,14 +788,14 @@ contract MoneyFlowHandler is Test {
     function _allowance() internal view returns (uint256) {
         bytes32 slot = keccak256(abi.encode(address(i_adapter), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
         uint256 elapsed =
-            Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_core), slot)), AYC_GAIN_ELAPSED_CAP);
-        uint256 base = Math.max(i_core.aycMarked(address(i_adapter)), i_adapter.principal());
+            Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_metaVifi), slot)), AYC_GAIN_ELAPSED_CAP);
+        uint256 base = Math.max(i_metaVifi.aycMarked(address(i_adapter)), i_adapter.principal());
         return Math.mulDiv(base, TEST_GAIN_RATE_BPS * elapsed, AYC_GAIN_BPS * AYC_GAIN_YEAR);
     }
 
     function _mark(bytes4 action, Snap memory s) internal {
         uint256 loss = pendingLoss;
-        uint256 markedBefore = i_core.aycMarked(address(i_adapter));
+        uint256 markedBefore = i_metaVifi.aycMarked(address(i_adapter));
         uint256 liveBefore = i_adapter.valuationInUSDC();
         uint256 bookable = liveBefore > markedBefore ? Math.min(liveBefore - markedBefore, _allowance()) : 0;
         try i_keeper.markYield() returns (uint256 y) {
@@ -805,7 +805,7 @@ contract MoneyFlowHandler is Test {
             pendingLoss = 0;
             uint256 gap = unbacked();
             if (gap > maxUnbackedAfterMark) maxUnbackedAfterMark = gap;
-            uint256 marked = i_core.aycMarked(address(i_adapter));
+            uint256 marked = i_metaVifi.aycMarked(address(i_adapter));
             uint256 advanced = marked > markedBefore ? marked - markedBefore : 0;
             if (bookable > advanced && bookable - advanced > maxUnrecognizedAfterMark) {
                 maxUnrecognizedAfterMark = bookable - advanced;
@@ -901,7 +901,7 @@ contract MoneyFlowHandler is Test {
     /// while one stands. Returns false when an unmarked loss keeps an epoch from being priced. The strikes are calls of
     /// their own, measured on their own
     function _depthReady() internal returns (bool) {
-        vm.warp(Math.max(vm.getBlockTimestamp(), i_core.depthNextAt()));
+        vm.warp(Math.max(vm.getBlockTimestamp(), i_metaVifi.depthNextAt()));
         if (dirty) return false;
         for (uint256 k = 0; k < 4 && i_vault.eligibleUnstruckEpoch(); k++) {
             this.fulfillEpoch();
@@ -914,7 +914,7 @@ contract MoneyFlowHandler is Test {
     /// rate, whatever the push returns to the pool
     function _depthRoom(DataTypes.Currency memory c, bytes32 id) internal view returns (uint256) {
         uint256 unit = (c.genesisOr + c.premium) * USDC_TO_WAD;
-        uint256 held = Math.mulDiv(i_core.otc(id).floorZF, _genesisZF(c), 1e18);
+        uint256 held = Math.mulDiv(i_metaVifi.otc(id).floorZF, _genesisZF(c), 1e18);
         uint256 limit = Math.mulDiv(_maxCapacity(c), unit, 1e18) + held;
         if (limit <= c.zF) return 0;
         return Math.mulDiv(limit - c.zF, 1e18, c.rateSource.rate(id) * USDC_TO_WAD);
@@ -923,9 +923,9 @@ contract MoneyFlowHandler is Test {
     /// @dev The Allocator pulls dollars from a hub into the vpAMM, with the price band at the live price
     function addDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 top = c.hU;
-        if (i_core.otc(id).pFwd != 0) top = Math.min(top, _depthRoom(c, id));
+        if (i_metaVifi.otc(id).pFwd != 0) top = Math.min(top, _depthRoom(c, id));
         if (top == 0 || !_depthReady()) return;
         Snap memory s = snapshot();
         (uint160 sqrtP,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.vpammKey.toId());
@@ -942,9 +942,9 @@ contract MoneyFlowHandler is Test {
     /// posted the amount stays inside the hub's room under the desk's capacity
     function removeDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 top = c.xR / 10;
-        if (i_core.otc(id).pRev != 0) {
+        if (i_metaVifi.otc(id).pRev != 0) {
             uint256 maxHub = _maxCapacity(c);
             top = Math.min(top, c.hU < maxHub ? (maxHub - c.hU) * USDC_TO_WAD : 0);
         }
@@ -993,13 +993,13 @@ contract MoneyFlowHandler is Test {
     /// the rate is stale or pending, is left out
     function post(uint256 seedF, uint256 seedR, uint256 which) external {
         bytes32 id = _id(which);
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.rateSource.isStale(id) || c.rateSource.isPending(id)) return;
         Snap memory s = snapshot();
         uint256 street = i_lens.dMark(id);
-        uint256 pFwd = _forwardCapacity(c, i_core.otc(id).floorZF) > _maxCapacity(c) ? 0 : _price(seedF, street);
+        uint256 pFwd = _forwardCapacity(c, i_metaVifi.otc(id).floorZF) > _maxCapacity(c) ? 0 : _price(seedF, street);
         uint256 pRev = c.hU > _maxCapacity(c) ? 0 : _reversePrice(seedR, street, c, c.rateSource.rate(id));
-        try i_core.setOtcPrices(id, pFwd, pRev) {
+        try i_metaVifi.setOtcPrices(id, pFwd, pRev) {
             landed[this.post.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.post.selector, reason);
@@ -1040,7 +1040,7 @@ contract MoneyFlowHandler is Test {
     /// not allow one. It counts as landed when the desk filled
     function reverseCycle(uint256 seed, uint256 which) external {
         uint256 fillsBefore = deskReverseFills;
-        DataTypes.Currency memory c = i_core.currency(_id(which));
+        DataTypes.Currency memory c = i_metaVifi.currency(_id(which));
         uint256 cap = _maxCapacity(c);
         if (c.hU > cap) this.pullFromHub(c.hU - cap, which);
         this.print(MAX_PRINT_BPS, which, true);
@@ -1058,12 +1058,12 @@ contract MoneyFlowHandler is Test {
     /// when none does
     function setFloor(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
-        uint256 low = _minFloor(i_core.currency(id));
+        uint256 low = _minFloor(i_metaVifi.currency(id));
         if (low > MAX_OTC_FLOOR) return;
         Snap memory s = snapshot();
         uint256 span = (seed >> 128) % 4 == 3 ? MAX_OTC_FLOOR - low : Math.min(MAX_OTC_FLOOR - low, FLOOR_SPREAD);
         uint256 floorZF = low + seed % (span + 1);
-        try i_core.setOtcFloors(id, floorZF, bound(seed >> 128, 0, MAX_OTC_FLOOR)) {
+        try i_metaVifi.setOtcFloors(id, floorZF, bound(seed >> 128, 0, MAX_OTC_FLOOR)) {
             landed[this.setFloor.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.setFloor.selector, reason);
@@ -1076,7 +1076,7 @@ contract MoneyFlowHandler is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _hook(bytes32 id) internal view returns (ssAMMHook) {
-        return ssAMMHook(address(i_core.currency(id).ssammKey.hooks));
+        return ssAMMHook(address(i_metaVifi.currency(id).ssammKey.hooks));
     }
 
     /// @dev A Guarantor adds a share of the ssAMM's reserves in both legs. The fiat comes from the router's holding, so
@@ -1084,7 +1084,7 @@ contract MoneyFlowHandler is Test {
     function guarantorAdd(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         (uint256 r0, uint256 r1) = _hook(id).reserves();
         bool ftIs0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
         uint256 bps = bound(seed >> 8, 10, 500);
@@ -1111,7 +1111,7 @@ contract MoneyFlowHandler is Test {
     function _exitIsSafe(bytes32 id, uint256 shares) internal view returns (bool) {
         ssAMMHook h = _hook(id);
         uint256 supply = h.totalShares() + h.totalPending();
-        return shares != 0 && supply > shares && i_core.theta(id) * (supply - shares) / supply >= MIN_THETA_AFTER;
+        return shares != 0 && supply > shares && i_metaVifi.theta(id) * (supply - shares) / supply >= MIN_THETA_AFTER;
     }
 
     /// @dev A Guarantor asks to withdraw a part of its shares, which starts the cooldown
@@ -1156,7 +1156,7 @@ contract MoneyFlowHandler is Test {
     function donate(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 amount = Math.mulDiv(c.ft.balanceOf(address(i_router)), bound(seed, 1, 500), BPS);
         if (amount == 0) return;
         address hook = address(_hook(id));
@@ -1173,10 +1173,10 @@ contract MoneyFlowHandler is Test {
     function sweep(uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        uint256 zF0 = i_core.currency(id).zF;
+        uint256 zF0 = i_metaVifi.currency(id).zF;
         try i_keeper.sweepssAMM(id) returns (uint256 ftToZF, uint256) {
             landed[this.sweep.selector]++;
-            if (i_core.currency(id).zF != zF0 + ftToZF || ftToZF < donated[id]) sweepBreaches++;
+            if (i_metaVifi.currency(id).zF != zF0 + ftToZF || ftToZF < donated[id]) sweepBreaches++;
             donated[id] = 0;
         } catch (bytes memory reason) {
             _refusal(this.sweep.selector, reason);
@@ -1188,8 +1188,8 @@ contract MoneyFlowHandler is Test {
     function claimRent(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        address holder = seed % 3 == 0 ? i_core.currency(id).issuer : guarantors[seed % GUARANTOR_COUNT];
-        try i_core.claimRent(id, holder) {
+        address holder = seed % 3 == 0 ? i_metaVifi.currency(id).issuer : guarantors[seed % GUARANTOR_COUNT];
+        try i_metaVifi.claimRent(id, holder) {
             landed[this.claimRent.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.claimRent.selector, reason);

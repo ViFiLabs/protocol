@@ -126,7 +126,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
     uint256 internal constant FEE_ALPHA_BPS = 5_000;
     uint256 internal constant JOIN = 1_000e18;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     MisbehavingFiat internal fiat;
     address internal rateSource;
@@ -135,16 +135,16 @@ contract RwaFiatAdversarialTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
         // The Issuer holds the mock and has approved Permit2, as `_deployKeeper` does for cNGN.
@@ -276,7 +276,7 @@ contract RwaFiatAdversarialTest is ForkFixture {
 
     /// @dev Gives `who` a balanced deposit: `ftAmount` FT and the same value of the mock fiat.
     function _fundJoin(bytes32 id, address who, uint256 ftAmount) internal returns (uint256 fiatAmount) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         fiatAmount = ftAmount / 1e12;
         deal(address(c.ft), who, ftAmount);
         fiat.mint(who, fiatAmount);
@@ -287,12 +287,12 @@ contract RwaFiatAdversarialTest is ForkFixture {
     }
 
     function _ssamm(bytes32 id) internal view returns (ssAMMHook) {
-        return ssAMMHook(address(core.currency(id).ssammKey.hooks));
+        return ssAMMHook(address(metaVifi.currency(id).ssammKey.hooks));
     }
 
     /// @dev The fiat leg of the hook's reserve ledger.
     function _fiatReserve(bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         (uint256 r0, uint256 r1) = _ssamm(id).reserves();
         return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? r1 : r0;
     }

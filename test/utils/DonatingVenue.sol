@@ -12,7 +12,7 @@ contract DonatingVenue is BaseAYCAdapter {
     uint256 public loss;
     uint256 public donation;
 
-    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {
+    constructor(address _metaVifi, address _usdc) BaseAYCAdapter(_metaVifi, _usdc) {
         usdcToken = MockUSDC(_usdc);
     }
 
