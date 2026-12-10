@@ -138,7 +138,7 @@ FLOAT_ASSET = $(shell $(CAST) call $(LP_VAULT) "asset()(address)" --rpc-url $(RP
 COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
-.PHONY: build fmt fmt-check lint-events lint-comments test test-pr test-ci test-nightly coverage snapshot clean
+.PHONY: build fmt fmt-check lint-events lint-errors lint-comments test test-pr test-ci test-nightly coverage snapshot clean
 .PHONY: poc-test check-rpc-base
 .PHONY: prepare-sepolia-mocks prepare-sepolia-mocks-simulate deploy-mocks deploy-mocks-simulate
 .PHONY: prepare-sepolia-fiat prepare-sepolia-fiat-simulate deploy-currency-mocks deploy-currency-mocks-simulate
@@ -226,6 +226,10 @@ fmt-check:
 # Keep every first-party protocol event declaration on IViFiCore's central surface.
 lint-events:
 	@python3 tooling/check_event_surface.py
+
+# Keep every first-party custom error declared in src/utils/Errors.sol.
+lint-errors:
+	@python3 tooling/check_errors_surface.py
 
 # Keep spec provenance out of the inline `//` comments in `src/`.
 lint-comments:
