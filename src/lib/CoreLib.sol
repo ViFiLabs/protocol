@@ -14,6 +14,7 @@ import {VARQMath} from "src/math/VARQMath.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
 import {SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The reads and small effects that MetaVifi and its linked libraries share, declared once so the
 /// copies cannot drift apart
@@ -39,7 +40,7 @@ library CoreLib {
         uint160 sqrtPriceX96;
     }
 
-    /// @dev Returns id's registry entry. Reverts with UnknownCurrency for an id never registered: registration
+    /// @dev Returns id's registry entry. Reverts with Core__UnknownCurrency for an id never registered: registration
     /// always deploys a fresh FT, so a zero ft means no entry
     function currency(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id)
         internal
@@ -47,26 +48,26 @@ library CoreLib {
         returns (DataTypes.Currency storage c)
     {
         c = currencies[id];
-        if (address(c.ft) == address(0)) revert MetaVifi.UnknownCurrency(id);
+        if (address(c.ft) == address(0)) revert Errors.Core__UnknownCurrency(id);
     }
 
     /// @notice Returns the currency's headroom: its escrowed dollars less its redemption supply, USDC 6 dp
     /// @dev Derived, not stored. The supply is floored to 6 dp, which keeps the genesis buffer exact; do not
-    /// round it up. Reverts with HeadroomNegative if the escrow is below the supply, a state no operation
+    /// round it up. Reverts with Core__HeadroomNegative if the escrow is below the supply, a state no operation
     /// should reach. Must not be read for a terminated currency, where the difference is the holders'
     /// claim rather than headroom
     function headroom(DataTypes.Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        if (c.sU < sR) revert Errors.Core__HeadroomNegative(c.sU, sR);
         return c.sU - sR;
     }
 
     /// @dev Returns the funding rate, WAD: the protocol rate over the last accepted reference rate.
     /// Returns 1 when a rate above 1 has too little headroom to fund it. Reverts with
-    /// ReferenceRateZero on a zero rate. Shared with VARQLib so exact-out mints apply the same rule
+    /// Core__ReferenceRateZero on a zero rate. Shared with VARQLib so exact-out mints apply the same rule
     /// @dev Deviates: the rate follows the standard rule, with no governed per-currency setting for its curve
     function lambda(DataTypes.Currency storage c, uint256 rate) internal view returns (uint256) {
-        if (rate == 0) revert MetaVifi.ReferenceRateZero();
+        if (rate == 0) revert Errors.Core__ReferenceRateZero();
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // fiat supply over redemption supply
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate);
@@ -175,10 +176,10 @@ library CoreLib {
     /// fiat tokens to the core; a donation is unowned surplus, not a fault
     function assertLocations(DataTypes.Currency storage c) internal view {
         if (c.rt.totalSupply() != c.xR + c.zR) {
-            revert MetaVifi.RLocationInvariantViolated(c.rt.totalSupply(), c.xR + c.zR);
+            revert Errors.Core__RLocationInvariantViolated(c.rt.totalSupply(), c.xR + c.zR);
         }
         uint256 held = c.ft.balanceOf(address(this));
-        if (held < c.zF) revert MetaVifi.FLocationInvariantViolated(held, c.zF);
+        if (held < c.zF) revert Errors.Core__FLocationInvariantViolated(held, c.zF);
     }
 
     /// @notice Returns the vpAMM redemption-token depth removeDepth may take, WAD: the pool's reserve less what

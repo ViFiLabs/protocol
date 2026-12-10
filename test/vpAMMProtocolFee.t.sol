@@ -489,7 +489,9 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         _setFee(FEE_BOTH);
 
         vm.expectRevert(
-            _wrap(address(vpammDoor), abi.encodeWithSignature("UnauthorizedvpAMMSwap(address)", address(outsider)))
+            _wrap(
+                address(vpammDoor), abi.encodeWithSignature("vpAMM__UnauthorizedvpAMMSwap(address)", address(outsider))
+            )
         );
         outsider.swap(vpammKey, true, -1e18);
     }

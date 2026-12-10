@@ -1,4 +1,4 @@
-"""Regression checks for the layout check and event allowlist."""
+"""Regression checks for the layout check, the event allowlist and the error surface."""
 
 import io
 import tempfile
@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tooling"))
 from check_contract_layout import violations
+import check_errors_surface
 import check_event_surface
 
 
@@ -88,6 +89,50 @@ class LayoutTest(unittest.TestCase):
     def test_event_in_a_mock_is_ignored(self):
         self.assertEqual(self._event_surface({
             "src/mocks/MockX.sol": "contract MockX {\n event Anything();\n}\n",
+        }), 0)
+
+    def _error_surface(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative, text in files.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            with patch.object(check_errors_surface, "REPO_ROOT", root),                  patch.object(check_errors_surface, "SRC_ROOT", root / "src"),                  patch("sys.stdout", new_callable=io.StringIO):
+                return check_errors_surface.main()
+
+    def test_error_in_the_errors_library_is_admitted(self):
+        self.assertEqual(self._error_surface({
+            "src/utils/Errors.sol": "library Errors {\n error Core__NotAuthorized(address caller);\n}\n",
+        }), 0)
+
+    def test_error_in_a_contract_is_rejected(self):
+        self.assertEqual(self._error_surface({
+            "src/MetaVifi.sol": "contract MetaVifi {\n error NotAuthorized();\n}\n",
+        }), 1)
+
+    def test_error_in_a_library_or_interface_is_rejected(self):
+        self.assertEqual(self._error_surface({
+            "src/lib/XLib.sol": "library XLib {\n error Stray(uint256 a);\n}\n",
+        }), 1)
+        self.assertEqual(self._error_surface({
+            "src/interfaces/IX.sol": "interface IX {\n error Stray();\n}\n",
+        }), 1)
+
+    def test_error_declared_across_lines_is_rejected(self):
+        self.assertEqual(self._error_surface({
+            "src/ViFiFactory.sol": "contract ViFiFactory {\n error Stray(\n uint256 a\n );\n}\n",
+        }), 1)
+
+    def test_unscoped_error_in_the_errors_library_is_rejected(self):
+        self.assertEqual(self._error_surface({
+            "src/utils/Errors.sol": "library Errors {\n error NotAuthorized();\n}\n",
+        }), 1)
+
+    def test_error_in_a_mock_or_a_comment_is_ignored(self):
+        self.assertEqual(self._error_surface({
+            "src/mocks/MockX.sol": "contract MockX {\n error Anything();\n}\n",
+            "src/MetaVifi.sol": "contract MetaVifi {\n // error Commented();\n}\n",
         }), 0)
 
 if __name__ == "__main__":

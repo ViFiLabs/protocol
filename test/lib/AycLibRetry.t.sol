@@ -2,17 +2,27 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {Test} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+
 import {AYC_FUND_RETRIES} from "src/lib/AycLib.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Errors} from "src/utils/Errors.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
+
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
 /// @notice `AycLib.fund` asks a venue that refused its pull once more, after the later venues have paid
@@ -56,7 +66,7 @@ contract AycLibRetryTest is Test {
     }
 
     function _expectCannotPay(uint256 idle, uint256 owed, bytes memory reason) internal {
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, idle, owed, reason));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, idle, owed, reason));
     }
 
     function _expectWithdrawals(FaultyAYCAdapter venue, uint64 count) internal {
@@ -278,7 +288,7 @@ contract AycLibRetryTest is Test {
             metaVifi.fund(amount);
             assertEq(asset.balanceOf(address(metaVifi)), idle, "the model's idle");
         } else {
-            vm.expectPartialRevert(MetaVifi.VenueCannotPay.selector);
+            vm.expectPartialRevert(Errors.Core__VenueCannotPay.selector);
             metaVifi.fund(amount);
         }
         assertEq(

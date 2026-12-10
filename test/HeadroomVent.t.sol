@@ -18,6 +18,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A vent caller with no fiat, no role and no starting dollars beyond the fee it pays. In one
 /// PoolManager lock it contracts fiat it does not hold, vents the headroom the dip exposes, and expands
@@ -300,7 +301,7 @@ contract HeadroomVentTest is ForkFixture {
     /// @notice The control: at the cap, with no dip, there is nothing to vent
     function test_vent_atTheCapWithNoDipVentsNothing() public {
         bytes32 id = _atCap(LAUNCH_GAMMA);
-        vm.expectPartialRevert(MetaVifi.HeadroomWithinCap.selector);
+        vm.expectPartialRevert(Errors.Core__HeadroomWithinCap.selector);
         meta.convertExcessHeadroom(id);
     }
 
@@ -349,7 +350,7 @@ contract HeadroomVentTest is ForkFixture {
     }
 
     /// @notice The refill sequence. The Allocator-only principal refills the first vent inside the defend cap.
-    /// A second round trip vents again, and the second refill in the same window reverts `DefendCapExceeded`
+    /// A second round trip vents again, and the second refill in the same window reverts `Core__DefendCapExceeded`
     /// whenever the two together pass the cap. The Allocator then refills up to the cap and a Curator returns
     /// the rest, which charges no budget. At the end the hub holds what it held before the first dip
     /// forge-config: default.fuzz.runs = 64
@@ -378,7 +379,7 @@ contract HeadroomVentTest is ForkFixture {
         uint256 cap = _defendCap(id);
         if (spent + e2 > cap) {
             vm.prank(allocator);
-            vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapExceeded.selector, e2, spent, cap));
+            vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapExceeded.selector, e2, spent, cap));
             meta.deployHubToHeadroom(id, e2);
             vm.prank(allocator);
             meta.deployHubToHeadroom(id, cap - spent);

@@ -172,7 +172,7 @@ interface IVifiUSDC {
     /// claimable amount, or when a claim above one raw USDC unit would pay zero. A one-unit claim can
     /// close with no USDC paid when its entire value is lost to tolerated residue or venue rounding.
     /// When the free float cannot absorb the venue's rounding, the receiver gets up to 10 raw units less
-    /// than assets, and a claim that loses more reverts with ClaimFrictionTooHigh. When idle USDC does not
+    /// than assets, and a claim that loses more reverts with Vault__ClaimFrictionTooHigh. When idle USDC does not
     /// cover the payment, the AYC venues pay the rest, and before each venue it asks the call reverts as a
     /// whole if the gas left is below what that venue's capped calls can use. The vault itself is refused as
     /// receiver
@@ -184,7 +184,7 @@ interface IVifiUSDC {
 
     /// @notice Claims exactly assets USDC from the controller's earliest payable request
     /// @dev As redeem, except the shares discharged are rounded up at the epoch's fixed rate. The same 10 raw
-    /// unit friction bound, ClaimFrictionTooHigh revert, gas rule and refusal of the vault as receiver apply
+    /// unit friction bound, Vault__ClaimFrictionTooHigh revert, gas rule and refusal of the vault as receiver apply
     /// @param assets The USDC to pay, 6 dp
     /// @param receiver The USDC recipient
     /// @param controller The claim owner

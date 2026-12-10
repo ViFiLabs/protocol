@@ -147,7 +147,7 @@ contract ExpansionTest is ForkFixture {
     /// (`:673`) rests on it, and `expansion` is the first operation that moves R between its
     /// two locations. The third clause is that the router holds nothing at rest.
     /// @dev Clause 1 (`totalSupply == pooled + zR`) is a BACKSTOP, not an independent
-    /// check: with the production P step in place (`RLocationInvariantViolated`), any
+    /// check: with the production P step in place (`Core__RLocationInvariantViolated`), any
     /// call that would fail this clause has already reverted inside `expansion` itself, so
     /// by the time this line runs it can only be reached in a state where it was always
     /// going to pass. It earns its place as insurance against someone deleting or

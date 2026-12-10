@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A currency's genesis amounts, as pure arithmetic
 library GenesisMath {
@@ -9,18 +10,6 @@ library GenesisMath {
 
     /// @dev The Issuer's share of the genesis provision, 10%, WAD
     uint256 internal constant IOTA = 0.1e18;
-
-    /// @notice The premium is zero, so the vpAMM would open with no fiat and could not quote
-    error ZeroPremium();
-
-    /// @notice The vpAMM's fiat seed rounds to zero, so the pool could not quote
-    /// @dev Caught here so the factory refuses the currency before it deploys anything
-    error ZeroPoolLeg();
-
-    /// @notice The premium is too large for the fiat mint to cover the vpAMM seed and the Issuer's share
-    /// @param fmr The reference rate plus the premium, WAD
-    /// @param ceiling The most that sum may be, WAD
-    error Infeasible(uint256 fmr, uint256 ceiling);
 
     struct Genesis {
         uint256 xR; // redemption tokens minted, all seeded into the vpAMM
@@ -45,20 +34,20 @@ library GenesisMath {
         pure
         returns (Genesis memory g)
     {
-        if (iR == 0) revert ZeroPremium();
+        if (iR == 0) revert Errors.GenesisMath__ZeroPremium();
 
         uint256 oneMinusZeta = WAD - zeta;
         g.xR = Math.mulDiv(oneMinusZeta, provisionWad, WAD);
         g.f0 = Math.mulDiv(g.xR, oR, WAD);
         g.yF = Math.mulDiv(iR, g.xR, WAD);
-        if (g.yF == 0) revert ZeroPoolLeg();
+        if (g.yF == 0) revert Errors.GenesisMath__ZeroPoolLeg();
         g.wF = Math.mulDiv(Math.mulDiv(IOTA, provisionWad, WAD), oR + iR, WAD);
         g.cU = Math.mulDiv(zeta, provisionWad, WAD);
 
         // The vpAMM seed and the Issuer's fiat must fit inside the mint, or the parked fiat goes negative.
         uint256 claims = g.yF + g.wF;
         if (claims > g.f0) {
-            revert Infeasible(oR + iR, Math.mulDiv(2 * oR, oneMinusZeta, oneMinusZeta + IOTA));
+            revert Errors.GenesisMath__Infeasible(oR + iR, Math.mulDiv(2 * oR, oneMinusZeta, oneMinusZeta + IOTA));
         }
         g.zF = g.f0 - claims;
     }

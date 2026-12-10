@@ -2,28 +2,49 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {TestSwapper} from "./TestSwapper.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {MetaVifi} from "src/MetaVifi.sol";
+
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
+
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Test} from "@forge-std/Test.sol";
+
 import {ssAMMSwapRouter} from "test/ssAMMHook.t.sol";
+
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Guarantor book's liquidity doors (D115-D118): VifiKeeper is the only way in, the
 /// owner is the keeper's caller, the ssAMM hook never unlocks, and exit is canon's two steps,
@@ -158,7 +179,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         vm.startPrank(bob);
         c.ft.approve(address(keeper), JOIN);
         IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
-        vm.expectPartialRevert(GuarantorLib.SharesBelowMinimum.selector);
+        vm.expectPartialRevert(Errors.Core__SharesBelowMinimum.selector);
         keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max);
         vm.stopPrank();
     }
@@ -172,7 +193,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         vm.startPrank(bob);
         c.ft.approve(address(keeper), JOIN);
         IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1);
         vm.stopPrank();
     }
@@ -227,12 +248,14 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         _terminate(id);
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.syncTheta.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, stranger, MetaVifi.syncTheta.selector)
+        );
         metaVifi.syncTheta(id);
 
         // Any new hook-to-core path that syncs theta must account for this gate.
         vm.prank(hook);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         metaVifi.syncTheta(id);
     }
 
@@ -252,42 +275,42 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
 
     function test_directAddLiquidityOnTheHookIsRefused() public {
         ssAMMHook hook = _ssamm(id);
-        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         hook.addLiquidity(_addParams(bob));
     }
 
     /// @dev Every liquidity door on the hook is the core's, the removals included.
     function test_directRemovalsOnTheHookAreRefused() public {
         ssAMMHook hook = _ssamm(id);
-        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         hook.requestRemoveLiquidity(issuer, 1);
-        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         hook.removeLiquidity(_removeParams(issuer));
-        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         hook.claimBook(issuer);
-        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         hook.sweep(bob, bob);
     }
 
     /// @dev The core's four doors admit only the bound keeper (D112, D115): the test contract holds
     /// every role and is still refused.
     function test_coreLiquidityDoorsRefuseAnyoneButTheKeeper() public {
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.addLiquidity(id, address(this), 1, 1, 0);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.requestRemoveLiquidity(id, issuer, 1);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.removeLiquidity(id, issuer, 0, 0);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.claimBook(id, issuer);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.sweepssAMM(id);
     }
 
     function test_hookNeverUnlocks() public {
         ssAMMHook hook = _ssamm(id);
         vm.prank(Addresses.POOL_MANAGER);
-        vm.expectRevert(ssAMMHook.NoUnlock.selector);
+        vm.expectRevert(Errors.ssAMM__NoUnlock.selector);
         hook.unlockCallback("");
     }
 
@@ -343,7 +366,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
 
         vm.warp(unlockAt - 1);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, unlockAt));
         keeper.removeLiquidity(id, 0, 0);
     }
 
@@ -403,7 +426,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         vm.warp(unlockAt);
 
         vm.prank(alice);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.removeLiquidity(id, 0, 0);
 
         assertEq(_ssamm(id).pendingShares(bob), shares, "bob's pending row is untouched");
@@ -425,22 +448,22 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
 
         vm.warp(first);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, second));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, second));
         keeper.removeLiquidity(id, 0, 0);
     }
 
     function test_requestRemove_refusesMoreThanTheCallerHolds() public {
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, shares + 1);
 
         vm.prank(alice);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, 1);
 
         vm.prank(bob);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, 0);
     }
 
@@ -510,7 +533,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
     function test_claimBook_refusesALiveCurrency() public {
         _join(bob, JOIN);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotTerminated.selector, id));
         keeper.claimBook(id);
     }
 
@@ -540,7 +563,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
     function test_factoryRefusesAHookWithTauUnderOneDay() public {
         uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, floor - 1));
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, floor - 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__CommitmentLockTooShort.selector, floor - 1));
         _admit(p);
     }
 
@@ -624,7 +647,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
 
         vm.prank(issuer);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, unlockAt));
         keeper.removeLiquidity(id, 0, 0);
     }
 
@@ -844,7 +867,7 @@ contract TerminatedSsAMMHandler is Test {
                 CustomRevert.WrappedError.selector,
                 address(_key.hooks),
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, _id),
+                abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, _id),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );

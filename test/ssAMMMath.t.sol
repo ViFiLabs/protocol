@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The stableswap invariant, pinned against a closed form, a round trip, D
 /// conservation across a swap, and the amplification ordering a constant-product curve
@@ -72,13 +73,13 @@ contract ssAMMMathTest is Test {
         }
     }
 
-    /// @dev DidNotConverge is reachable under the REAL 255-iteration cap, not just under a
+    /// @dev ssAMMMath__DidNotConverge is reachable under the REAL 255-iteration cap, not just under a
     /// cap tampered down to prove the guard exists. Found by exploratory fuzzing: at a
     /// ~1e8:1 reserve skew and A=404, `d`'s Newton solve does not close to within 1 wei in
     /// 255 steps and reverts, rather than returning a half-converged value. Pinned exactly
     /// as found -- this is the counterexample, not a synthesized one.
     function test_d_revertsAtExtremeSkew() public {
-        vm.expectRevert(ssAMMMath.DidNotConverge.selector);
+        vm.expectRevert(Errors.ssAMMMath__DidNotConverge.selector);
         ssAMMMath.d(99999999000000000000002440, 1000000000000000000, 404);
     }
 
@@ -89,14 +90,14 @@ contract ssAMMMathTest is Test {
     /// Panic(0x11) from inside Math.mulDiv, indistinguishable from a genuine defect.
     /// Pinned exactly as found.
     function test_y_revertsOutOfDomain() public {
-        vm.expectRevert(ssAMMMath.OutOfDomain.selector);
+        vm.expectRevert(Errors.ssAMMMath__OutOfDomain.selector);
         ssAMMMath.y(1, 129235283466363132073419459699, 993561);
     }
 
     /// @dev The iterate's own bound: `c` and `b` are representable at this pair, but `y` seeds
     /// at `D = 1e39`, above `2**128`, so squaring it would overflow. It refuses by name.
     function test_y_refusesAnIterateBeyondUint128() public {
-        vm.expectRevert(ssAMMMath.OutOfDomain.selector);
+        vm.expectRevert(Errors.ssAMMMath__OutOfDomain.selector);
         ssAMMMath.y(1e40, 1e39, 100);
     }
 
@@ -134,12 +135,12 @@ contract ssAMMMathTest is Test {
             yy = (_refMulDiv(yy, yy, 1) + c) / (2 * yy + b - dInvariant);
             if (yy > yPrev ? yy - yPrev <= 1 : yPrev - yy <= 1) return yy;
         }
-        revert ssAMMMath.DidNotConverge();
+        revert Errors.ssAMMMath__DidNotConverge();
     }
 
     function _refMulDiv(uint256 p, uint256 q, uint256 denominator) private pure returns (uint256) {
         (uint256 high,) = Math.mul512(p, q);
-        if (high != 0 && denominator <= high) revert ssAMMMath.OutOfDomain();
+        if (high != 0 && denominator <= high) revert Errors.ssAMMMath__OutOfDomain();
         return Math.mulDiv(p, q, denominator);
     }
 
@@ -176,7 +177,7 @@ contract ssAMMMathTest is Test {
         assertEq(dd, 2e18, "and it does not depend on A");
     }
 
-    /// @dev The counterexample test_d_revertsAtExtremeSkew pins: where d reverts DidNotConverge, tryD reports it
+    /// @dev The counterexample test_d_revertsAtExtremeSkew pins: where d reverts ssAMMMath__DidNotConverge, tryD reports it
     /// unsettled and returns zero
     function test_tryD_isNotOkWhereDDoesNotConverge() public pure {
         (bool ok, uint256 dd) = ssAMMMath.tryD(99999999000000000000002440, 1000000000000000000, 404);
@@ -370,7 +371,7 @@ contract ssAMMMathTest is Test {
     /// an amplification of 1, every power of ten up to 1e6 at 100, up to 1e5 at 1000 and up to 1e10 at 999,999
     /// (the pool's own swap refuses every state this solver cannot settle). Each pair has an
     /// exact invariant between 2*sqrt(x*y) and x + y, so it is a pool the maths can describe and only the
-    /// solver's step cap refuses. tryD reports it unsettled and d reverts DidNotConverge
+    /// solver's step cap refuses. tryD reports it unsettled and d reverts ssAMMMath__DidNotConverge
     function test_differential_d_atTheNonConvergenceEdge() public {
         uint256[5] memory xs = [uint256(1e22), 1e24, 1e25, 1e27, 1e29];
         uint256[5] memory ys = [uint256(1e18), 1e18, 1e18, 1e18, 1e18];
@@ -379,7 +380,7 @@ contract ssAMMMathTest is Test {
         for (uint256 i = 0; i < xs.length; i++) {
             (bool ok,) = ssAMMMath.tryD(xs[i], ys[i], as_[i]);
             assertFalse(ok, "the solver does not settle at this skew");
-            vm.expectRevert(ssAMMMath.DidNotConverge.selector);
+            vm.expectRevert(Errors.ssAMMMath__DidNotConverge.selector);
             this.dExt(xs[i], ys[i], as_[i]);
 
             uint256 want = _ffi("d", xs[i], ys[i], as_[i]);

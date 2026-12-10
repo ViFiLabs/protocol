@@ -22,6 +22,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The VARQ pool (D107): one `VARQHook` per currency, opened fee 0 and liquidity-free at
 /// genesis, whose `beforeSwap` runs `MetaVifi.expansion` or `contraction` and returns the delta.
@@ -238,7 +239,9 @@ contract VARQHookTest is ForkFixture {
         LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
         PoolKey memory key = metaVifi.currency(id).varqKey;
         vm.expectRevert(
-            _wrapped(IHooks.beforeAddLiquidity.selector, abi.encodeWithSelector(VARQHook.LiquidityNotAllowed.selector))
+            _wrapped(
+                IHooks.beforeAddLiquidity.selector, abi.encodeWithSelector(Errors.VARQ__LiquidityNotAllowed.selector)
+            )
         );
         holder.run(
             Addresses.POOL_MANAGER,
@@ -268,7 +271,7 @@ contract VARQHookTest is ForkFixture {
             hooks: IHooks(address(varqHook))
         });
         vm.expectRevert(
-            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VARQHook.AlreadyInitialized.selector))
+            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(Errors.VARQ__AlreadyInitialized.selector))
         );
         vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
@@ -286,7 +289,7 @@ contract VARQHookTest is ForkFixture {
             hooks: IHooks(address(varqHook))
         });
         vm.expectRevert(
-            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VARQHook.NotFactory.selector))
+            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(Errors.VARQ__NotFactory.selector))
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(key, SQRT_PRICE_1_1);
     }
@@ -304,7 +307,7 @@ contract VARQHookTest is ForkFixture {
             hooks: IHooks(address(varqHook))
         });
         vm.expectRevert(
-            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VARQHook.KeyNotVARQ.selector))
+            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(Errors.VARQ__KeyNotVARQ.selector))
         );
         vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(noUsdc, SQRT_PRICE_1_1);
@@ -317,7 +320,7 @@ contract VARQHookTest is ForkFixture {
             hooks: IHooks(address(varqHook))
         });
         vm.expectRevert(
-            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VARQHook.KeyNotVARQ.selector))
+            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(Errors.VARQ__KeyNotVARQ.selector))
         );
         vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(feeBearing, SQRT_PRICE_1_1);
@@ -339,12 +342,12 @@ contract VARQHookTest is ForkFixture {
     /// @notice `bind` is the core's bound factory's, and once.
     function test_bind_isTheFactorysAndOnlyOnce() public {
         VARQHook fresh = _deployVARQHookFor(metaVifi);
-        vm.expectRevert(VARQHook.NotFactory.selector);
+        vm.expectRevert(Errors.VARQ__NotFactory.selector);
         fresh.bind(id);
 
         vm.startPrank(address(factory));
         fresh.bind(id);
-        vm.expectRevert(VARQHook.AlreadyBound.selector);
+        vm.expectRevert(Errors.VARQ__AlreadyBound.selector);
         fresh.bind(id);
         vm.stopPrank();
         assertEq(fresh.currencyId(), id, "the first binding stands");
@@ -352,7 +355,7 @@ contract VARQHookTest is ForkFixture {
 
     /// @notice Only the core may ask the hook to pay: the callback takes from the PoolManager.
     function test_varqCallback_refusesAnyoneButTheCore() public {
-        vm.expectRevert(VARQHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.VARQ__NotMetaVifi.selector);
         varqHook.varqCallback(id, Addresses.USDC, 1e6, "");
     }
 
@@ -387,7 +390,7 @@ contract VARQHookTest is ForkFixture {
         });
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
+                Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
         _admit(p);
@@ -432,7 +435,9 @@ contract VARQHookTest is ForkFixture {
         assertEq(address(VARQHook(foreign).metaVifi()), otherCore, "not vacuous: it names the other core");
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.VARQHookMetaVifiMismatch.selector, foreign, otherCore, address(metaVifi))
+            abi.encodeWithSelector(
+                Errors.Factory__VARQHookMetaVifiMismatch.selector, foreign, otherCore, address(metaVifi)
+            )
         );
         _admit(p);
     }
@@ -445,7 +450,7 @@ contract VARQHookTest is ForkFixture {
         assertEq(address(VARQHook(foreign).usdc()), otherUsdc, "not vacuous: it names the other USDC");
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
+            abi.encodeWithSelector(Errors.Factory__VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
         );
         _admit(p);
     }

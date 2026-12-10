@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Sizes a holder's exit: how many redemption tokens a fiat amount can buy from the vpAMM and then
 /// exercise, with the fiat split between the two legs so all of it is used. WAD in, WAD out
@@ -11,9 +12,6 @@ library ExitMath {
     /// @dev The bit width each scaled term is kept under before squaring: two squares and a cross term must
     /// fit 256 bits, which leaves 2^120 per term with margin for the sum
     uint256 private constant SQUARE_HEADROOM_BITS = 120;
-
-    /// @notice The protocol rate is zero, so the exit cannot be sized
-    error ZeroRate();
 
     /// @notice Returns the redemption tokens x that exitF of fiat buys and exercises, the root below xR of
     /// exitF = yF*x/(xR - x) + x*pR
@@ -27,7 +25,7 @@ library ExitMath {
     /// @param pR The protocol rate, the price redemption tokens are exercised at, fiat per redemption token, WAD
     /// @return The redemption tokens, WAD
     function optimalR(uint256 exitF, uint256 xR, uint256 yF, uint256 pR) internal pure returns (uint256) {
-        if (pR == 0) revert ZeroRate();
+        if (pR == 0) revert Errors.ExitMath__ZeroRate();
         if (exitF == 0) return 0;
         return _root(exitF, xR, yF, pR);
     }

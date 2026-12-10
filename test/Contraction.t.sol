@@ -2,32 +2,57 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+
 import {aycValueOf, aycFrozenHeldOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
+
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
+
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {MetaVifi} from "src/MetaVifi.sol";
+
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {TestSwapper, ReentrantCoreCaller} from "./TestSwapper.sol";
+
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {VARQLib} from "src/lib/VARQLib.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+
 import {ExitMath} from "src/math/ExitMath.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice `MetaVifi.contraction`, canon's P2 exit (`core-maths.md:294` Definition 7,
 /// `:345-351`) -- the mirror of `Expansion.t.sol`'s entry: a holder buys back R from the vpAMM
@@ -303,7 +328,7 @@ contract ContractionTest is ContractionFixture {
     /// @dev Regression for Base Sepolia TTD (2026-10-23): the quadratic was solved on the
     /// position's real amounts while the swap priced on its virtual reserves, so below
     /// `rho = 1` the buy-back cost a few wei more than predicted and the exit reverted
-    /// `ExerciseShortfall`. Genesis opens at `rho = I_R`, so the premium sets the side. Before
+    /// `Core__ExerciseShortfall`. Genesis opens at `rho = I_R`, so the premium sets the side. Before
     /// the fix, the three sub-one premiums revert on a scattering of these sizes.
     function test_contraction_exactInClearsTheExerciseAtAnyRho() public {
         uint256[4] memory premiums = [uint256(0.25e18), 0.5e18, 0.9e18, 1.5e18];
@@ -386,7 +411,7 @@ contract ContractionTest is ContractionFixture {
     /// the fiat clause, reporting custody exactly the seeded unit below the book.
     function _assertOneUnitShort(bytes memory reason) internal pure {
         bytes memory inner = _unwrapHookRevert(reason);
-        assertEq(bytes4(inner), MetaVifi.FLocationInvariantViolated.selector, "the fiat clause fired");
+        assertEq(bytes4(inner), Errors.Core__FLocationInvariantViolated.selector, "the fiat clause fired");
         bytes memory args = new bytes(inner.length - 4);
         for (uint256 i = 0; i < args.length; i++) {
             args[i] = inner[i + 4];
@@ -447,7 +472,7 @@ contract ContractionTest is ContractionFixture {
     /// @dev A currency with `provision = 1e6` (1 USDC) lands its vpAMM position at
     /// `L ~= sqrt(X_R*Y_F) ~ 4.08e18`, under the `L ~ 9.2e18` threshold: the sqrt-price step that
     /// exhausts `int128` on `amountCalculated` only reaches `sqrtPriceLimitX96` (a genuine short
-    /// fill) below that line. Above it `SafeCastOverflow` fires first and `IncompleteFill` is
+    /// fill) below that line. Above it `SafeCastOverflow` fires first and `Core__IncompleteFill` is
     /// unreachable, as the standard fixture (`L ~ 4.1e23`) shows.
     uint256 internal constant PARTIAL_FILL_PROVISION = 1e6;
 
@@ -456,7 +481,7 @@ contract ContractionTest is ContractionFixture {
         return _createCurrency("GHS", PARTIAL_FILL_PROVISION); // standard PREMIUM/BUFFER
     }
 
-    /// @notice `VARQLib.IncompleteFill`: the vpAMM refuses to fill a buy-back that asks for more
+    /// @notice `Core__IncompleteFill`: the vpAMM refuses to fill a buy-back that asks for more
     /// redemption tokens than the pool holds.
     /// @dev Reached through the exact-out exit, which buys `usdcOut` whole dollars of R with no sizing
     /// solve in front of it: a payout of one dollar more than the pool's R can supply asks for `xR`
@@ -467,7 +492,9 @@ contract ContractionTest is ContractionFixture {
         bytes32 id = _createPartialFillCurrency();
         (uint256 xR, uint256 yF) = _reserves(id);
         assertLt(
-            Math.sqrt(xR * yF), 9.2e18, "this pool's own L sits under the threshold that makes IncompleteFill reachable"
+            Math.sqrt(xR * yF),
+            9.2e18,
+            "this pool's own L sits under the threshold that makes Core__IncompleteFill reachable"
         );
         uint256 usdcOut = xR / 1e12 + 1; // whole dollars of R, one dollar past what the pool holds
         assertLe(usdcOut, meta.currency(id).sU, "the escrow covers the payout, so the pool is what runs short");
@@ -485,7 +512,7 @@ contract ContractionTest is ContractionFixture {
                 filled := mload(add(reason, 0x24))
                 requested := mload(add(reason, 0x44))
             }
-            assertEq(selector, VARQLib.IncompleteFill.selector, "the fill guard fired");
+            assertEq(selector, Errors.Core__IncompleteFill.selector, "the fill guard fired");
             assertEq(requested, usdcOut * 1e12, "for exactly the R the payout needs");
             assertLt(filled, requested, "and the pool delivered less");
         }

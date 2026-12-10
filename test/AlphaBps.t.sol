@@ -174,7 +174,7 @@ contract AlphaBpsTest is OtcDeskFixture {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.setAlphaBps.selector)
+                abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, callers[i], MetaVifi.setAlphaBps.selector)
             );
             meta.setAlphaBps(id, ALPHA_FIRST);
         }
@@ -276,7 +276,7 @@ contract AlphaBpsTest is OtcDeskFixture {
 
     function test_setAlphaBps_refusesAnUnknownCurrency() public {
         bytes32 unknown = keccak256("XXX");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, unknown));
         meta.setAlphaBps(unknown, ALPHA_FIRST);
     }
 
@@ -285,7 +285,7 @@ contract AlphaBpsTest is OtcDeskFixture {
         keeper.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "not vacuous: the currency is closed");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         meta.setAlphaBps(id, ALPHA_FIRST);
     }
 

@@ -33,6 +33,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A caller that holds a lock and pays the core in `varqCallback`, with three ways to get
 /// the payment wrong: short, in the wrong token, or by re-entering the core.
@@ -238,39 +239,39 @@ contract VARQTest is ForkFixture {
     /// @dev D105, amended 2026-09-28: the core refuses a call outside a lock before anything else,
     /// with its own error rather than v4's `ManagerLocked` from the vpAMM leg.
     function test_expansion_outsideALockReverts() public {
-        vm.expectRevert(MetaVifi.NotInLock.selector);
+        vm.expectRevert(Errors.Core__NotInLock.selector);
         metaVifi.expansion(id, -int256(1_000e6), alice, "");
     }
 
     function test_contraction_outsideALockReverts() public {
         uint256 ftIn = _expandFor(1_000e6);
         vm.prank(address(caller));
-        vm.expectRevert(MetaVifi.NotInLock.selector);
+        vm.expectRevert(Errors.Core__NotInLock.selector);
         metaVifi.contraction(id, -int256(ftIn), alice, "");
     }
 
     /// @dev `type(int256).min` has no negation, and reverts by name
     /// rather than with `Panic(0x11)`.
     function test_expansion_int256MinReverts() public {
-        vm.expectRevert(VARQLib.AmountSpecifiedOutOfRange.selector);
+        vm.expectRevert(Errors.Core__AmountSpecifiedOutOfRange.selector);
         caller.expand(id, type(int256).min, alice);
     }
 
     function test_contraction_int256MinReverts() public {
-        vm.expectRevert(VARQLib.AmountSpecifiedOutOfRange.selector);
+        vm.expectRevert(Errors.Core__AmountSpecifiedOutOfRange.selector);
         caller.contract_(id, type(int256).min, alice);
     }
 
     function test_expansion_shortPaymentReverts() public {
         shortCaller.setShortBy(1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, Addresses.USDC, 1_000e6 - 1, 1_000e6));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnderPaid.selector, Addresses.USDC, 1_000e6 - 1, 1_000e6));
         shortCaller.expand(id, -int256(1_000e6), alice);
     }
 
     function test_expansion_wrongTokenReverts() public {
         fundCNGN(address(shortCaller), 1_000e6);
         shortCaller.setWrongToken(Addresses.CNGN);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, Addresses.USDC, 0, 1_000e6));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnderPaid.selector, Addresses.USDC, 0, 1_000e6));
         shortCaller.expand(id, -int256(1_000e6), alice);
     }
 
@@ -280,7 +281,7 @@ contract VARQTest is ForkFixture {
     }
 
     function test_expansion_zeroAmountReverts() public {
-        vm.expectRevert(MetaVifi.ZeroAmount.selector);
+        vm.expectRevert(Errors.Core__ZeroAmount.selector);
         caller.expand(id, 0, alice);
     }
 
@@ -302,7 +303,7 @@ contract VARQTest is ForkFixture {
         vm.prank(address(caller));
         ft.transfer(address(shortCaller), ftIn);
         shortCaller.setShortBy(1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, address(ft), ftIn - 1, ftIn));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnderPaid.selector, address(ft), ftIn - 1, ftIn));
         shortCaller.contract_(id, -int256(ftIn), alice);
     }
 
@@ -459,7 +460,7 @@ contract VARQTest is ForkFixture {
         vm.mockCallRevert(Addresses.MORPHO_PRIME_USDC, abi.encodeWithSelector(IERC4626.withdraw.selector), illiquid);
 
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, keep, owed, abi.encodePacked(bytes4(illiquid)))
+            abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, keep, owed, abi.encodePacked(bytes4(illiquid)))
         );
         caller.contract_(id, -int256(ftIn), alice);
     }
@@ -584,7 +585,9 @@ contract VARQTest is ForkFixture {
         _moveFt(address(shortCaller), ftIn);
         deal(Addresses.USDC, address(shortCaller), ftIn);
         shortCaller.setWrongToken(Addresses.USDC);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, address(metaVifi.currency(id).ft), 0, ftIn));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__UnderPaid.selector, address(metaVifi.currency(id).ft), 0, ftIn)
+        );
         shortCaller.contract_(id, -int256(ftIn), alice);
     }
 
@@ -699,7 +702,7 @@ contract VARQTest is ForkFixture {
 
         uint256 zFBefore = metaVifi.currency(id).zF;
         vm.prank(address(caller));
-        vm.expectRevert(MetaVifi.NotInLock.selector);
+        vm.expectRevert(Errors.Core__NotInLock.selector);
         metaVifi.expansion(id, -int256(1_000e6), alice, "");
         assertEq(metaVifi.currency(id).zF, zFBefore, "no fill booked");
     }
@@ -710,7 +713,7 @@ contract VARQTest is ForkFixture {
         _expandFor(1_000e6);
         uint256 dust = 3;
         vm.prank(address(caller));
-        vm.expectRevert(MetaVifi.NotInLock.selector);
+        vm.expectRevert(Errors.Core__NotInLock.selector);
         metaVifi.contraction(id, -int256(dust), alice, "");
 
         DataTypes.Currency memory c = metaVifi.currency(id);
@@ -837,7 +840,7 @@ contract VARQTest is ForkFixture {
         uint256 fIn = h.swapFForRExactOut(rOut, type(uint256).max);
         vm.revertToState(snap);
 
-        vm.expectRevert(abi.encodeWithSelector(VARQLib.MaxFInExceeded.selector, fIn, fIn - 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__MaxFInExceeded.selector, fIn, fIn - 1));
         h.swapFForRExactOut(rOut, fIn - 1);
 
         assertEq(h.swapFForRExactOut(rOut, fIn), fIn, "exactly the ceiling passes");

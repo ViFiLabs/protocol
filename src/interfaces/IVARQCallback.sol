@@ -7,7 +7,7 @@ pragma solidity 0.8.30;
 interface IVARQCallback {
     /// @notice Pays the core the input of an expansion or contraction
     /// @dev Called on msg.sender. Must transfer amountOwed of token to MetaVifi before returning; the core
-    /// reverts UnderPaid if its balance rose by less, and does not refund an overpayment. It is always called
+    /// reverts Core__UnderPaid if its balance rose by less, and does not refund an overpayment. It is always called
     /// while a v4 lock is open, so an implementation may settle v4 balances here, but it cannot open a lock
     /// of its own
     /// @param id The currency, as keccak256(bytes(currencyName))

@@ -46,29 +46,6 @@ contract ViFiFactory {
         int24 vpammTickSpacing;
     }
 
-    /// @notice createCurrency was called by an address other than the core's bound keeper.
-    error NotKeeper();
-    /// @notice The ssAMM hook's commitment lock is under the one-day minimum.
-    error CommitmentLockTooShort(uint256 commitmentLock);
-    error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
-    error AmplificationOutOfRange(uint256 a);
-    error ssAMMFeeUnsupported(uint256 fee);
-    error vpAMMFeeUnsupported(uint24 fee);
-    error FeeRateOutOfRange(uint256 gamma);
-
-    /// @notice The maxGamma_ constructor argument is zero or above MAX_GAMMA.
-    /// @dev A currency may charge no fee, but a factory with a zero ceiling could never admit one that does,
-    /// and zero is what a missing config key parses to.
-    error FeeCeilingOutOfRange(uint256 maxGamma);
-    error AlphaShareOutOfRange(uint256 alphaBps);
-    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
-    /// genesis depth and every vpAMM swap.
-    error vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice The VARQ hook was built for a core other than this factory's.
-    error VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice The VARQ hook was built for a USDC other than the core's.
-    error VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
-
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
 
@@ -138,10 +115,12 @@ contract ViFiFactory {
     /// first, the hook second and this factory third.
     constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_, address _oracleGate) {
         require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
-        if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
+        if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert Errors.Factory__FeeCeilingOutOfRange(maxGamma_);
         _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
         address doorMetaVifi = vpAMMHook(vpammHook_).metaVifi();
-        if (doorMetaVifi != address(meta_)) revert vpAMMHookMetaVifiMismatch(vpammHook_, doorMetaVifi, address(meta_));
+        if (doorMetaVifi != address(meta_)) {
+            revert Errors.Factory__vpAMMHookMetaVifiMismatch(vpammHook_, doorMetaVifi, address(meta_));
+        }
         meta = meta_;
         poolManager = meta_.poolManager();
         i_maxGamma = maxGamma_;
@@ -165,20 +144,20 @@ contract ViFiFactory {
     /// @dev The hook's commitment lock must lie between one day and 90 days, both inclusive.
     /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
-        if (msg.sender != meta.keeper()) revert NotKeeper();
+        if (msg.sender != meta.keeper()) revert Errors.Factory__NotKeeper();
         require(p.rateSource == i_oracleGate, Errors.Factory__OracleGateRequired());
-        if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
-        if (p.ssammFee != 0) revert ssAMMFeeUnsupported(p.ssammFee);
-        if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
-        if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
-        if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
+        if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert Errors.Factory__AmplificationOutOfRange(p.ssammA);
+        if (p.ssammFee != 0) revert Errors.Factory__ssAMMFeeUnsupported(p.ssammFee);
+        if (p.vpammFee != 0) revert Errors.Factory__vpAMMFeeUnsupported(p.vpammFee);
+        if (p.gamma > i_maxGamma) revert Errors.Factory__FeeRateOutOfRange(p.gamma);
+        if (p.alphaBps > MAX_ALPHA_BPS) revert Errors.Factory__AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
         _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
         _checkVARQHookMetaVifi(p.varqHook);
         uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
         // The bounds are this build's constants, never read off the hook: a hook reporting its own
         // bounds could report any bounds.
-        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
+        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert Errors.Factory__CommitmentLockTooShort(tau);
         require(tau <= SSAMM_MAX_COMMITMENT_LOCK, Errors.Factory__CommitmentLockTooLong(tau));
         _checkHookAmplification(p.ssammHook, p.ssammA);
 
@@ -297,10 +276,12 @@ contract ViFiFactory {
     /// constructor: the hook must name this factory's core and the core's USDC.
     function _checkVARQHookMetaVifi(address varqHook) internal view {
         address hookMetaVifi = address(VARQHook(varqHook).metaVifi());
-        if (hookMetaVifi != address(meta)) revert VARQHookMetaVifiMismatch(varqHook, hookMetaVifi, address(meta));
+        if (hookMetaVifi != address(meta)) {
+            revert Errors.Factory__VARQHookMetaVifiMismatch(varqHook, hookMetaVifi, address(meta));
+        }
         address hookUsdc = address(VARQHook(varqHook).usdc());
         address metaVifiUsdc = address(meta.usdc());
-        if (hookUsdc != metaVifiUsdc) revert VARQHookUsdcMismatch(varqHook, hookUsdc, metaVifiUsdc);
+        if (hookUsdc != metaVifiUsdc) revert Errors.Factory__VARQHookUsdcMismatch(varqHook, hookUsdc, metaVifiUsdc);
     }
 
     /// @dev Opens the VARQ pool: USDC against the FT, no fee, no liquidity, priced by the VARQ hook, which runs
@@ -359,7 +340,7 @@ contract ViFiFactory {
     /// against a hostile one. MetaVifi.registerCurrency then makes the hook confirm the key it is bound to.
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
-        if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);
+        if (flags != expected) revert Errors.Factory__HookPermissionsMismatch(hook, flags, expected);
     }
 
     /// @dev The curve runs on the hook's own amplification, so the value the factory range-checks and the

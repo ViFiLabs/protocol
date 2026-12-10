@@ -15,7 +15,7 @@ interface IManagerFees {
     /// the caller because a call relayed through VifiGovernance.execute arrives from the governance contract
     /// itself. If the dollars sit in an AYC venue, the payout withdraws them and the Vault bears the
     /// friction; before each venue it asks, the call reverts as a whole if the gas left is below what that
-    /// venue's capped calls can use. The call reverts with FrictionExceedsFloat when the Vault's books cannot
+    /// venue's capped calls can use. The call reverts with Core__FrictionExceedsFloat when the Vault's books cannot
     /// bear the friction, and an amount up to ViFiLens.idleUSDC pulls nothing from a venue. The fees rank behind
     /// the float reserved for redeemers: while a reservation stands, the call reverts when an unbooked loss
     /// leaves the float unable to cover it. Before the venue reads that decide this, it reverts as a whole if

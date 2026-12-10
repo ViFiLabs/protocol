@@ -444,7 +444,7 @@ contract PendingLossWindowTest is PendingLossFixture {
 
     // A priced redemption holds float in reserve, and the reservation is not part of the vault's claim. A remainder
     // past the unreserved claim but under claim plus reservation must go to the raise, not be booked against a claim
-    // that does not hold it: counting the reservation would make the mark revert FrictionExceedsFloat
+    // that does not hold it: counting the reservation would make the mark revert Core__FrictionExceedsFloat
     function test_record_aRemainderPastTheUnreservedClaimGoesToTheRaiseWhileARedemptionIsReserved() public {
         uint256 queued = vault.balanceOf(lp) / 20;
         vm.prank(lp);

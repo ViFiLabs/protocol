@@ -16,6 +16,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice One currency admitted against a rwaFiat that can refuse transfers, with the Guarantor doors reached
 /// through the real keeper and PoolManager path
@@ -731,7 +732,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         _remove(bob);
         assertEq(hook.claimableRent(bob), earned, "the exit left the rent as it was");
         vm.prank(bob);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.removeLiquidity(id, 0, 0);
 
         fiat.setFrozen(false);
@@ -754,7 +755,7 @@ abstract contract ssAMMEscrowSuite is ssAMMEscrowFixture {
         _terminate();
 
         vm.prank(bob);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.claimBook(id);
     }
 

@@ -11,6 +11,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The airlock's third boundary, canon `core-maths.md` §5.4: `H_U <-> C_U`, the
 /// deploy and convert legs — **P6** `(+d, 0, 0, 0, -d | +d, 0)` and **P5**
@@ -85,7 +86,7 @@ contract HeadroomTest is ForkFixture {
     function _deployAt(uint256 cap) internal returns (MetaVifi metaVifi, ViFiFactory f) {
         metaVifi = _deployGovernedCore(cap);
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
-        // float pair is gated, so `_fillFloat` reverts `NotVault` without this.
+        // float pair is gated, so `_fillFloat` reverts `Core__NotVault` without this.
         metaVifi.setVault(lp);
         f = _deployFactory(metaVifi);
         metaVifi.setFactory(address(f));
@@ -181,7 +182,7 @@ contract HeadroomTest is ForkFixture {
     /// constructor as the very next call.
     function test_constructor_refusesARrMaxBelowPar() public {
         address gov = address(_deployGovernance(address(this)));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.RrMaxBelowPar.selector, 1e18 - 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__RrMaxBelowPar.selector, 1e18 - 1));
         _coreWith(gov, 1e18 - 1, DEFEND_CAP_BPS);
     }
 
@@ -251,7 +252,7 @@ contract HeadroomTest is ForkFixture {
         assertEq(meta.navL(), nav, "P6 moved no value: navL is bit-identical");
     }
 
-    /// @dev The hub is the bound, and `PullExceedsHub` is reused rather than a near-duplicate
+    /// @dev The hub is the bound, and `Core__PullExceedsHub` is reused rather than a near-duplicate
     /// error minted for it: this is a third claim on the one hub ledger, after `pullFromHub`
     /// and `addDepth`. Pinned by selector with both operands, so the refusal cannot be
     /// satisfied by an underflow panic.
@@ -259,7 +260,7 @@ contract HeadroomTest is ForkFixture {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, HUB_FUNDING + 1, HUB_FUNDING));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PullExceedsHub.selector, HUB_FUNDING + 1, HUB_FUNDING));
         meta.deployHubToHeadroom(id, HUB_FUNDING + 1);
     }
 
@@ -275,7 +276,7 @@ contract HeadroomTest is ForkFixture {
         meta.pushToHub(id, HUB_FUNDING);
 
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.deployHubToHeadroom.selector)
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.deployHubToHeadroom.selector)
         );
         vm.prank(lp);
         meta.deployHubToHeadroom(id, DEPLOY);
@@ -286,7 +287,7 @@ contract HeadroomTest is ForkFixture {
     function test_deployHubToHeadroom_revertsForAnUnknownCurrency() public {
         _genesis();
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.deployHubToHeadroom(id, 1e6);
     }
 
@@ -325,7 +326,7 @@ contract HeadroomTest is ForkFixture {
         assertEq(_rr(meta, id), RR_MAX, "RR is the cap exactly, not under it");
         assertEq(_cU(meta, id), (RR_MAX - 1e18) * GENESIS_SR / 1e18, "so C_U is the (RR^max - 1) S_R canon retains");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, RR_MAX, RR_MAX));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__HeadroomWithinCap.selector, RR_MAX, RR_MAX));
         meta.convertExcessHeadroom(id);
     }
 
@@ -379,7 +380,7 @@ contract HeadroomTest is ForkFixture {
 
         assertEq(_rr(metaVifi, id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, GENESIS_RR, GENESIS_RR));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__HeadroomWithinCap.selector, GENESIS_RR, GENESIS_RR));
         metaVifi.convertExcessHeadroom(id);
     }
 
@@ -413,7 +414,7 @@ contract HeadroomTest is ForkFixture {
     function test_convertExcessHeadroom_revertsForAnUnknownCurrency() public {
         _genesis();
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.convertExcessHeadroom(id);
     }
 
@@ -508,7 +509,7 @@ contract HeadroomTest is ForkFixture {
 
         vm.startPrank(allocator);
         meta.deployHubToHeadroom(id, cap - 1);
-        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        vm.expectPartialRevert(Errors.Core__DefendCapExceeded.selector);
         meta.deployHubToHeadroom(id, 2);
         vm.stopPrank();
     }
@@ -524,7 +525,7 @@ contract HeadroomTest is ForkFixture {
         vm.startPrank(allocator);
         meta.deployHubToHeadroom(id, cap);
         assertEq(meta.defendSpentOf(id), cap, "exactly the cap is spendable");
-        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        vm.expectPartialRevert(Errors.Core__DefendCapExceeded.selector);
         meta.deployHubToHeadroom(id, 1);
         vm.stopPrank();
     }
@@ -561,7 +562,7 @@ contract HeadroomTest is ForkFixture {
         vm.warp(block.timestamp + DEFEND_WINDOW - 1);
 
         vm.prank(allocator);
-        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        vm.expectPartialRevert(Errors.Core__DefendCapExceeded.selector);
         meta.deployHubToHeadroom(id, 1);
     }
 
@@ -626,7 +627,7 @@ contract HeadroomTest is ForkFixture {
     /// grant carries an execution delay is refused a direct call, so it schedules; `execute` then
     /// reaches the core with `msg.sender == VifiGovernance`, which is not a Curator, and `canCall`
     /// admits it mid-`execute`. The spend is charged like a direct one, and a scheduled spend past
-    /// the cap is refused by `DefendCapExceeded` just as a direct one is.
+    /// the cap is refused by `Core__DefendCapExceeded` just as a direct one is.
     function test_deployHubToHeadroom_aScheduledAllocatorSpendIsCappedAndCharged() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
@@ -638,7 +639,9 @@ contract HeadroomTest is ForkFixture {
         // The delay is real: the direct call is refused, so the path below is the only one open.
         vm.prank(allocator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, allocator, MetaVifi.deployHubToHeadroom.selector)
+            abi.encodeWithSelector(
+                Errors.Core__NotAuthorized.selector, allocator, MetaVifi.deployHubToHeadroom.selector
+            )
         );
         meta.deployHubToHeadroom(id, DEPLOY);
 
@@ -655,7 +658,7 @@ contract HeadroomTest is ForkFixture {
         governance.schedule(address(meta), past, 0);
         vm.warp(block.timestamp + delay);
         vm.prank(allocator);
-        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        vm.expectPartialRevert(Errors.Core__DefendCapExceeded.selector);
         governance.execute(address(meta), past);
     }
 
@@ -777,7 +780,7 @@ contract HeadroomTest is ForkFixture {
     /// canon's continuous defence would stop entirely on a deployment that reads as fully wired.
     function test_constructor_refusesAZeroDefendCap() public {
         address gov = address(_deployGovernance(address(this)));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapBpsOutOfRange.selector, uint256(0)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapBpsOutOfRange.selector, uint256(0)));
         _coreAtDefendCap(gov, 0);
     }
 
@@ -787,7 +790,7 @@ contract HeadroomTest is ForkFixture {
     function test_constructor_refusesADefendCapPastTheCompiledCeiling() public {
         address gov = address(_deployGovernance(address(this)));
         uint256 tooLarge = DEFEND_CAP_BPS + 1;
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapBpsOutOfRange.selector, tooLarge));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapBpsOutOfRange.selector, tooLarge));
         _coreAtDefendCap(gov, tooLarge);
     }
 
@@ -821,7 +824,7 @@ contract HeadroomTest is ForkFixture {
 
         vm.startPrank(allocator);
         tight.deployHubToHeadroom(id, halfCap);
-        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        vm.expectPartialRevert(Errors.Core__DefendCapExceeded.selector);
         tight.deployHubToHeadroom(id, 1);
         vm.stopPrank();
     }

@@ -420,7 +420,7 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
         catch (bytes memory reason) {
             // A full unwind can fall a few wei short of its exercise when the swap crosses a tick bitmap word
             // (ViFi #373), so that size has no round trip to test
-            bytes4 shortfall = bytes4(keccak256("ExerciseShortfall(uint256,uint256)"));
+            bytes4 shortfall = bytes4(keccak256("Core__ExerciseShortfall(uint256,uint256)"));
             assertEq(bytes4(_unwrapHookRevert(reason)), shortfall, "the unwind failed for another reason");
             return;
         }
@@ -536,7 +536,7 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         assertEq(vault.maxRedeem(lp), 0, "the priced claim pays nothing");
         assertEq(vault.claimableRedeemRequest(1, lp), 0, "the priced epoch reads as unclaimable");
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, queued, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__ExceedsClaimable.selector, queued, 0));
         vault.redeem(queued, lp, lp);
 
         // A new request is accepted but no epoch is priced

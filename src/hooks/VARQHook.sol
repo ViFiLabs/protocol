@@ -15,6 +15,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /*
 __      __             _    _             _
@@ -48,19 +49,6 @@ contract VARQHook is BaseHook, IVARQCallback {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
 
-    /// @notice varqCallback was called by an address other than the core
-    error NotMetaVifi();
-    /// @notice bind or a pool initialization came from an address other than the core's bound factory
-    error NotFactory();
-    /// @notice bind was called a second time
-    error AlreadyBound();
-    /// @notice A second pool key named this hook
-    error AlreadyInitialized();
-    /// @notice Someone tried to add liquidity; the hook prices every swap itself
-    error LiquidityNotAllowed();
-    /// @notice The key has no USDC leg or charges a pool fee
-    error KeyNotVARQ();
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -89,8 +77,8 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// @dev The factory is read from the core at call time, so the core's one-shot setFactory is the only
     /// authority
     function bind(bytes32 id) external {
-        if (msg.sender != i_metaVifi.factory()) revert NotFactory();
-        if (currencyId != bytes32(0)) revert AlreadyBound();
+        if (msg.sender != i_metaVifi.factory()) revert Errors.VARQ__NotFactory();
+        if (currencyId != bytes32(0)) revert Errors.VARQ__AlreadyBound();
         currencyId = id;
     }
 
@@ -98,7 +86,7 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// @dev Core only, reached from this hook's own beforeSwap. Pays the core out of the PoolManager; the
     /// returned swap delta charges that to the swapper.
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
-        if (msg.sender != address(i_metaVifi)) revert NotMetaVifi();
+        if (msg.sender != address(i_metaVifi)) revert Errors.VARQ__NotMetaVifi();
         poolManager.take(V4Currency.wrap(token), address(i_metaVifi), amountOwed);
     }
 
@@ -110,13 +98,13 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// must have a USDC leg and no pool fee, since the fee is charged inside expansion and contraction.
     /// MetaVifi.registerCurrency checks the FT leg against the registry entry.
     function _beforeInitialize(address sender, PoolKey calldata key, uint160) internal override returns (bytes4) {
-        if (sender != i_metaVifi.factory()) revert NotFactory();
-        if (address(boundKey.hooks) != address(0)) revert AlreadyInitialized();
+        if (sender != i_metaVifi.factory()) revert Errors.VARQ__NotFactory();
+        if (address(boundKey.hooks) != address(0)) revert Errors.VARQ__AlreadyInitialized();
         if (
             key.fee != 0
                 || (V4Currency.unwrap(key.currency0) != address(i_usdc)
                     && V4Currency.unwrap(key.currency1) != address(i_usdc))
-        ) revert KeyNotVARQ();
+        ) revert Errors.VARQ__KeyNotVARQ();
         boundKey = key;
         return this.beforeInitialize.selector;
     }
@@ -127,7 +115,7 @@ contract VARQHook is BaseHook, IVARQCallback {
         override
         returns (bytes4)
     {
-        revert LiquidityNotAllowed();
+        revert Errors.VARQ__LiquidityNotAllowed();
     }
 
     /// @dev USDC in runs expansion, FT in runs contraction; this settles the core's output into the

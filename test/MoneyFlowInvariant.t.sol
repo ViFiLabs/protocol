@@ -249,31 +249,31 @@ contract MoneyFlowHandler is Test {
     }
 
     /// @dev The refusals the design makes by name, for each action that has any. Every other action accepts none.
-    /// `size` is the shares of a vault claim. A `ZeroAssets` from a claim of `DUST_SHARES` or more is a failure: the
+    /// `size` is the shares of a vault claim. A `Vault__ZeroAssets` from a claim of `DUST_SHARES` or more is a failure: the
     /// vault prices a claim that large to at least one raw unit, so a refusal for no assets means the core paid
     /// nothing on a priced claim
     function _isDesigned(bytes4 action, bytes4 s, uint256 size) internal view returns (bool) {
-        if (action == this.deployHubToHeadroom.selector) return s == MetaVifi.DefendCapExceeded.selector;
-        if (action == this.convertExcessHeadroom.selector) return s == MetaVifi.HeadroomWithinCap.selector;
-        if (action == this.deployIdle.selector) return s == MetaVifi.FrictionExceedsFloat.selector;
+        if (action == this.deployHubToHeadroom.selector) return s == Errors.Core__DefendCapExceeded.selector;
+        if (action == this.convertExcessHeadroom.selector) return s == Errors.Core__HeadroomWithinCap.selector;
+        if (action == this.deployIdle.selector) return s == Errors.Core__FrictionExceedsFloat.selector;
         if (action == this.deposit.selector) return dirty && s == Errors.Vault__LossNotMarked.selector;
         if (action == this.fulfillEpoch.selector) {
-            return s == VifiUSDC.AlreadyFulfilled.selector || (dirty && s == Errors.Vault__LossNotMarked.selector);
+            return s == Errors.Vault__AlreadyFulfilled.selector || (dirty && s == Errors.Vault__LossNotMarked.selector);
         }
         if (action == this.redeem.selector) {
-            return (s == VifiUSDC.ZeroAssets.selector && size < DUST_SHARES)
-                || s == VifiUSDC.ClaimFrictionTooHigh.selector || s == MetaVifi.VenueCannotPay.selector
-                || s == MetaVifi.FrictionExceedsFloat.selector;
+            return (s == Errors.Vault__ZeroAssets.selector && size < DUST_SHARES)
+                || s == Errors.Vault__ClaimFrictionTooHigh.selector || s == Errors.Core__VenueCannotPay.selector
+                || s == Errors.Core__FrictionExceedsFloat.selector;
         }
         // A depth call is bounded by the core's own caps on its effect on nav() and on the exit it leaves, and a
         // removal by the depth the pool can release and the fiat the parked book holds
         if (action == this.addDepth.selector) return s == Errors.Core__DepthNavExceeded.selector;
         if (action == this.removeDepth.selector) {
             return s == Errors.Core__DepthNavExceeded.selector || s == Errors.Core__ExitImpactTooHigh.selector
-                || s == MetaVifi.RemovalExceedsResidual.selector || s == MetaVifi.ParkedFiatShortfall.selector;
+                || s == Errors.Core__RemovalExceedsResidual.selector || s == Errors.Core__ParkedFiatShortfall.selector;
         }
         if (action == this.claimRent.selector) {
-            return s == MetaVifi.VenueCannotPay.selector || s == MetaVifi.FrictionExceedsFloat.selector;
+            return s == Errors.Core__VenueCannotPay.selector || s == Errors.Core__FrictionExceedsFloat.selector;
         }
         return false;
     }
@@ -1931,7 +1931,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         assertEq(handler.handlerReverts(), 1, "the deposit counts as a revert");
         assertEq(handler.firstRevertAction(), MoneyFlowHandler.deposit.selector, "and it is the deposit");
-        assertEq(bytes4(handler.firstRevertData()), VifiUSDC.ProtocolPaused.selector, "refused by the pause");
+        assertEq(bytes4(handler.firstRevertData()), Errors.Vault__ProtocolPaused.selector, "refused by the pause");
         vm.expectRevert();
         this.invariant_noHandlerCallReverts();
     }

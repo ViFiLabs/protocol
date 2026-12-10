@@ -55,7 +55,7 @@ tick_spacing = 60
 # Base Sepolia: the 18-dp open-mint cARS `MockFiat` deployed by `make deploy-currency-mocks
 # CURRENCY=ars` (2026-09-29).
 # The premium is `I_R` = parallel - official = 1,600 - 1,540 = 60 ARS per USD (2026-09-29), so the
-# vpAMM opens at 1,600. Inside `GenesisMath.Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
+# vpAMM opens at 1,600. Inside `GenesisMath__Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
 # The Issuer on this chain, which funds the genesis USDC stake and rwaFiat leg and owns the genesis
 # Guarantor shares (D116). The deployer's address for now; it approves Permit2 for the exact stake and
 # seed with `approve-issuer` and signs one permit for both with `sign-issuer-permit`.

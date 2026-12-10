@@ -111,7 +111,7 @@ contract VifiKeeperTest is ForkFixture {
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, stranger, VifiKeeper.createCurrency.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, stranger, VifiKeeper.createCurrency.selector)
         );
         _admit(p);
     }
@@ -120,7 +120,7 @@ contract VifiKeeperTest is ForkFixture {
     /// the Curator and the Admin included, and is refused there.
     function test_factoryAdmissionRefusesAnyoneButTheKeeper() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        vm.expectRevert(ViFiFactory.NotKeeper.selector);
+        vm.expectRevert(Errors.Factory__NotKeeper.selector);
         factory.createCurrency(p);
     }
 
@@ -129,17 +129,17 @@ contract VifiKeeperTest is ForkFixture {
     function test_coreKeeperDoorsRefuseAnyoneButTheKeeper() public {
         bytes32 id = _admit(_params("NGN"));
         metaVifi.cosignTermination(id); // so `declareTermination`'s refusal is the gate, not the co-sign
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.addDepth(id, 1e6);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.removeDepth(id, 1e6);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.realizeForLoss();
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.markYield();
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.declareTermination(id);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.enforceTermination(id);
     }
 
@@ -171,7 +171,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     function test_unlockCallback_refusesAnyoneButThePoolManager() public {
-        vm.expectRevert(VifiKeeper.NotPoolManager.selector);
+        vm.expectRevert(Errors.Keeper__NotPoolManager.selector);
         keeper.unlockCallback(abi.encode(uint8(0), bytes("")));
     }
 
@@ -212,7 +212,7 @@ contract VifiKeeperTest is ForkFixture {
         metaVifi.cosignTermination(id);
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, stranger));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotCurator.selector, stranger));
         keeper.declareTermination(id);
     }
 
@@ -223,11 +223,11 @@ contract VifiKeeperTest is ForkFixture {
         address nobody = makeAddr("nobody");
 
         vm.prank(nobody);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.realizeForLoss();
 
         vm.prank(nobody);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.markYield();
     }
 
@@ -243,7 +243,7 @@ contract VifiKeeperTest is ForkFixture {
         _exitGenesisBook(metaVifi, id);
 
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
         );
         keeper.addDepth(id, 1e6, 1, type(uint160).max);
 
@@ -280,7 +280,7 @@ contract VifiKeeperTest is ForkFixture {
     function test_realizeForLoss_isPermissionlessThroughTheKeeper() public {
         _admit(_params("NGN"));
         vm.prank(makeAddr("nobody"));
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);
         keeper.realizeForLoss();
     }
 

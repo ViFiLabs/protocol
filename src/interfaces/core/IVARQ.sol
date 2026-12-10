@@ -50,7 +50,7 @@ interface IVARQ {
     /// larger gap reverts. When idle USDC does not cover the payment, the venues pay the rest, and before each
     /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can
     /// use. A venue's rounding on the payout is borne by the Vault, not the caller; the call reverts with
-    /// FrictionExceedsFloat when the Vault's books cannot bear it. Reverts, wrapped in the PoolManager's hook
+    /// Core__FrictionExceedsFloat when the Vault's books cannot bear it. Reverts, wrapped in the PoolManager's hook
     /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
     /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
     /// entirely, is not refused

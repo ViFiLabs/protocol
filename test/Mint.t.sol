@@ -15,6 +15,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The VARQ mint leg (`MetaVifi._mint`) against a registered currency, driven
 /// through `MetaVifiHarness.exposed_mint` rather than a public entry point -- `split`, the
@@ -487,7 +488,7 @@ contract MintTest is ForkFixture {
         fundUSDC(router, MINT_IN);
         vm.startPrank(router);
         IERC20(Addresses.USDC).transfer(address(meta), MINT_IN);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.exposed_mint(id, MINT_IN);
         vm.stopPrank();
     }

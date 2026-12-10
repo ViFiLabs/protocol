@@ -35,6 +35,7 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {DateText} from "test/utils/DateText.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
 /// inherits this - 49 of the suite's 55. The exception is `test/Tokens.t.sol`, which is
@@ -499,7 +500,7 @@ abstract contract ForkFixture is Test {
     function _cU(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = metaVifi.currency(id);
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        if (c.sU < sR) revert Errors.Core__HeadroomNegative(c.sU, sR);
         return c.sU - sR;
     }
 
@@ -565,7 +566,7 @@ abstract contract ForkFixture is Test {
     /// address was mined rather than assumed.
     /// @dev IT LEAVES THE HOOK UNBOUND, which is what every caller that goes on to call
     /// `createCurrency` needs: the factory binds the hook itself, and a second binding reverts
-    /// `AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
+    /// `ssAMM__AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
     /// `_bindToRentStub` — the hook refuses a share change while unbound, deliberately.
     function _deployHookFor(uint256 a) internal virtual returns (ssAMMHook fresh) {
         return _deployHookFor(a, hookTau);

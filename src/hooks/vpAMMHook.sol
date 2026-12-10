@@ -44,15 +44,6 @@ contract vpAMMHook is BaseHook {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    /// @notice An address other than the core's bound factory tried to initialize a pool naming this hook
-    error UnauthorizedvpAMMInitialize(address sender);
-    /// @notice An address other than the core tried to swap the vpAMM
-    error UnauthorizedvpAMMSwap(address sender);
-    /// @notice An address other than the core tried to add liquidity to the vpAMM
-    error UnauthorizedvpAMMLiquidity(address sender);
-    /// @notice Someone tried to donate to the vpAMM; every sender is refused
-    error UnauthorizedvpAMMDonation(address sender);
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -72,7 +63,7 @@ contract vpAMMHook is BaseHook {
 
     /// @dev Admits only the core's bound factory, so no one can open a currency's vpAMM before genesis does.
     function _beforeInitialize(address sender, PoolKey calldata, uint160) internal view override returns (bytes4) {
-        if (sender != MetaVifi(i_metaVifi).factory()) revert UnauthorizedvpAMMInitialize(sender);
+        if (sender != MetaVifi(i_metaVifi).factory()) revert Errors.vpAMM__UnauthorizedvpAMMInitialize(sender);
         return this.beforeInitialize.selector;
     }
 
@@ -84,7 +75,7 @@ contract vpAMMHook is BaseHook {
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        if (sender != i_metaVifi) revert UnauthorizedvpAMMSwap(sender);
+        if (sender != i_metaVifi) revert Errors.vpAMM__UnauthorizedvpAMMSwap(sender);
         (,, uint24 protocolFee,) = poolManager.getSlot0(key.toId());
         if (protocolFee != 0) revert Errors.vpAMM__ProtocolFeeSet(protocolFee);
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
@@ -97,7 +88,7 @@ contract vpAMMHook is BaseHook {
         override
         returns (bytes4)
     {
-        if (sender != i_metaVifi) revert UnauthorizedvpAMMLiquidity(sender);
+        if (sender != i_metaVifi) revert Errors.vpAMM__UnauthorizedvpAMMLiquidity(sender);
         return this.beforeAddLiquidity.selector;
     }
 
@@ -108,7 +99,7 @@ contract vpAMMHook is BaseHook {
         override
         returns (bytes4)
     {
-        revert UnauthorizedvpAMMDonation(sender);
+        revert Errors.vpAMM__UnauthorizedvpAMMDonation(sender);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

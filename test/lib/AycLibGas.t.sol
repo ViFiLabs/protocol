@@ -2,8 +2,11 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {Test} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {
     AYC_READ_GAS_MAX,
     AYC_READ_GAS_MIN,
@@ -11,11 +14,15 @@ import {
     AYC_WRITE_GAS_MIN,
     IBaseAYCAdapter
 } from "src/interfaces/IBaseAYCAdapter.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Errors} from "src/utils/Errors.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
+
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 
 /// @notice The gas caps on every venue call in `AycLib`, and the floors on the paths that write from a read
@@ -77,7 +84,7 @@ contract AycLibGasTest is Test {
     }
 
     function _isCannotPay(bool ok, bytes memory ret) internal pure returns (bool) {
-        return !ok && ret.length >= 4 && bytes4(ret) == MetaVifi.VenueCannotPay.selector;
+        return !ok && ret.length >= 4 && bytes4(ret) == Errors.Core__VenueCannotPay.selector;
     }
 
     function _args(bytes memory ret) internal pure returns (uint256 first, uint256 second) {
@@ -253,7 +260,7 @@ contract AycLibGasTest is Test {
         asset.burn(address(metaVifi), PAY);
         v.script(WITHDRAW, GasScriptedVenue.Mode.NeedsGas, g0 + 1);
         // The refusal carries the first four bytes of the venue's Error(string) revert
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
         metaVifi.fund(PAY);
     }
 
@@ -269,7 +276,7 @@ contract AycLibGasTest is Test {
         asset.burn(address(metaVifi), HELD);
         asset.mint(address(v), HELD);
         v.script(WITHDRAW, GasScriptedVenue.Mode.FrictionOnPart, g0 + 1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
         metaVifi.fund(PAY);
     }
 
@@ -282,7 +289,7 @@ contract AycLibGasTest is Test {
         // Spending the whole cap leaves nothing for the venue's own transfer, so it refuses
         asset.burn(address(metaVifi), PAY);
         v.script(WITHDRAW, GasScriptedVenue.Mode.Spend, TEST_WRITE_GAS);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex""));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex""));
         metaVifi.fund(PAY);
     }
 
@@ -405,7 +412,7 @@ contract AycLibGasTest is Test {
         v.script(WITHDRAW, GasScriptedVenue.Mode.HugeRevert, 200_000);
         (bool ok, bytes memory ret) = _call(address(metaVifi), abi.encodeCall(metaVifi.fund, (PAY)), TX_GAS);
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex"deadbeef"));
+        assertEq(ret, abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex"deadbeef"));
         assertEq(ret.length, 164, "selector, idle, owed, offset, length and one word of reason");
     }
 
@@ -421,7 +428,7 @@ contract AycLibGasTest is Test {
         for (uint256 i = 0; i < kept; i++) {
             reason[i] = marker[i];
         }
-        assertEq(ret, abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, reason));
+        assertEq(ret, abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, reason));
     }
 
     /// @dev The caller pays for the payload it makes a venue build, never a second time to copy it

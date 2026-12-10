@@ -527,7 +527,7 @@ VIFI_FORK_LATEST=true RPC_BASE=<base rpc> forge test --isolate --match-path test
 
 It logs every ratio, prints a warning at 60% of a cap and fails above 75%. Raise the cap with `stepAdapterCap` at the
 warning, because the raise waits the Curator delay. An `AdapterUnreadable` event for an honest venue and a
-`VenueCannotPay` revert are alerts too.
+`Core__VenueCannotPay` revert are alerts too.
 
 Deposits use `deployIdle(venue, amount)`.
 Payments visit every listed venue in listing order.

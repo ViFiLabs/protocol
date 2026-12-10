@@ -14,6 +14,7 @@ import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Test-only stand-in for a v4 router that trades VARQ through the pools alone. It unlocks
 /// the PoolManager and swaps the currency's VARQ pool (D107), and the ssAMM for the composed
@@ -38,7 +39,6 @@ contract TestSwapper is IUnlockCallback {
     }
 
     error SlippageExceeded(uint256 out, uint256 minOut);
-    error IncompleteFill(uint256 filled, uint256 requested);
 
     IPoolManager internal immutable poolManager;
     MetaVifi internal immutable metaVifi;
@@ -141,7 +141,7 @@ contract TestSwapper is IUnlockCallback {
         (int128 paid, int128 got) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
         out = uint256(uint128(got));
         if (amountSpecified < 0 && uint256(uint128(-paid)) != uint256(-amountSpecified)) {
-            revert IncompleteFill(uint256(uint128(-paid)), uint256(-amountSpecified));
+            revert Errors.Core__IncompleteFill(uint256(uint128(-paid)), uint256(-amountSpecified));
         }
     }
 

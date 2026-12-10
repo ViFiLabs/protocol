@@ -312,7 +312,7 @@ contract MainnetForkGenesisTest is Test {
         // A delayed Curator reaches no door directly: each door asks for an immediate permission.
         assertEq(_failedWith(curator, calls[0]), Errors.Oracle__NotAuthorized.selector, "registerCurrency is delayed");
         assertEq(_failedWith(curator, calls[1]), Errors.Oracle__NotAuthorized.selector, "bindProofRequest is delayed");
-        assertEq(_failedWith(curator, calls[2]), VifiKeeper.NotAuthorized.selector, "createCurrency is delayed");
+        assertEq(_failedWith(curator, calls[2]), Errors.Keeper__NotAuthorized.selector, "createCurrency is delayed");
 
         _runCalls(curator, Deploy.scheduleCalls(g.governance, calls));
         SafeBatch.Call[] memory execution = Deploy.executeCalls(g.governance, calls);

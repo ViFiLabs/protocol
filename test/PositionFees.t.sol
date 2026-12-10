@@ -2,25 +2,43 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {MetaVifi} from "src/MetaVifi.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {TestSwapper} from "./TestSwapper.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
-import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Drives `PoolManager.donate` the way any third party can: its own `unlock`, its own
 /// callback, its own tokens. `PoolManager.donate` has no gate of its own, so the donor is a bare
@@ -176,7 +194,7 @@ contract PositionFeesTest is ForkFixture {
                 CustomRevert.WrappedError.selector,
                 address(c.vpammKey.hooks),
                 IHooks.beforeDonate.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMDonation.selector, address(donor)),
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMDonation.selector, address(donor)),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );

@@ -170,13 +170,13 @@ contract DepthLockTest is DepthLockBase {
         (,,,,, uint256 paidAfterFund) = vault.epochAt(1);
         assertEq(paidAfterFund, paidBefore, "fund found no new cash");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, uint256(1), uint256(0)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PullExceedsHub.selector, uint256(1), uint256(0)));
         meta.pullFromHub(id, 1);
 
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.AlreadyFulfilled.selector, uint64(1)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__AlreadyFulfilled.selector, uint64(1)));
         vault.fulfillEpoch();
 
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);
         vm.prank(outsider);
         keeper.realizeForLoss();
 

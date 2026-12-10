@@ -15,6 +15,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Theta against a pool that a swap has pushed to the edge of what the solver can settle, in both token
 /// orders and for the four swap shapes: an exact-input or an exact-output swap, paying in either leg
@@ -93,13 +94,13 @@ abstract contract ThetaSettleEdgeBase is ForkFixture {
     /*  helpers  */
 
     /// @dev The refusal a swap meets when the hook cannot settle the state it would leave: v4's wrapping of the
-    /// hook's DidNotConverge
+    /// hook's ssAMMMath__DidNotConverge
     function _refusal() internal view returns (bytes memory) {
         return abi.encodeWithSelector(
             CustomRevert.WrappedError.selector,
             address(hook),
             IHooks.beforeSwap.selector,
-            abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector),
+            abi.encodeWithSelector(Errors.ssAMMMath__DidNotConverge.selector),
             abi.encodeWithSelector(Hooks.HookCallFailed.selector)
         );
     }

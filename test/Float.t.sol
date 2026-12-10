@@ -8,6 +8,7 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 contract FloatTest is ForkFixture {
     MetaVifi internal metaVifi;
@@ -74,7 +75,7 @@ contract FloatTest is ForkFixture {
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
         metaVifi.putFloat(500e6);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 600e6, 500e6));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, 600e6, 500e6));
         metaVifi.drawFloat(600e6);
         vm.stopPrank();
     }
@@ -87,7 +88,7 @@ contract FloatTest is ForkFixture {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(unbound), 500e6);
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         unbound.putFloat(500e6);
         vm.stopPrank();
     }
@@ -97,7 +98,7 @@ contract FloatTest is ForkFixture {
     function test_drawFloat_revertsIfStrategyNotBound() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         unbound.drawFloat(0);
     }
 
@@ -108,7 +109,7 @@ contract FloatTest is ForkFixture {
         fundUSDC(issuer, 500e6);
         vm.startPrank(issuer);
         IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         metaVifi.putFloat(500e6);
         vm.stopPrank();
     }
@@ -123,14 +124,14 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
 
         vm.prank(issuer);
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         metaVifi.drawFloat(100e6);
     }
 
     /// @dev setUp already bound the vault to lp once; a second bind, even to a
     /// different address and even from the deployer itself, must be refused.
     function test_setVault_revertsIfAlreadyBound() public {
-        vm.expectRevert(MetaVifi.VaultAlreadySet.selector);
+        vm.expectRevert(Errors.Core__VaultAlreadySet.selector);
         metaVifi.setVault(makeAddr("otherVault"));
     }
 
@@ -139,7 +140,7 @@ contract FloatTest is ForkFixture {
     function test_setVault_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setVault.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.setVault.selector));
         unbound.setVault(lp);
     }
 
@@ -148,7 +149,7 @@ contract FloatTest is ForkFixture {
     /// address(this) default, this address is operator-supplied.
     function test_setVault_revertsOnZeroAddress() public {
         MetaVifi unbound = _deployCore();
-        vm.expectRevert(MetaVifi.ZeroVault.selector);
+        vm.expectRevert(Errors.Core__ZeroVault.selector);
         unbound.setVault(address(0));
     }
 }
@@ -187,7 +188,7 @@ contract FloatReservationTest is ForkFixture {
 
     function test_reserveFloat_isVaultOnly() public {
         vm.prank(address(0xBEEF));
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         metaVifi.reserveFloat(1e6);
     }
 
@@ -288,7 +289,7 @@ contract FloatReservationTest is ForkFixture {
 
     function test_releaseFloat_isVaultOnly() public {
         vm.prank(address(0xBEEF));
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         metaVifi.releaseFloat(1);
     }
 
@@ -478,12 +479,12 @@ contract ManagerPurseTest is ForkFixture {
     }
 
     function test_collectManagerFee_refusesAZeroRecipient() public {
-        vm.expectRevert(MetaVifi.ZeroRecipient.selector);
+        vm.expectRevert(Errors.Core__ZeroRecipient.selector);
         metaVifi.collectManagerFee(address(0), 1e6);
     }
 
     function test_collectManagerFee_refusesMoreThanThePurse() public {
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FeeExceedsPurse.selector, uint256(101e6), uint256(100e6)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FeeExceedsPurse.selector, uint256(101e6), uint256(100e6)));
         metaVifi.collectManagerFee(address(this), 101e6);
     }
 
@@ -491,7 +492,7 @@ contract ManagerPurseTest is ForkFixture {
     function test_collectManagerFee_refusesANonOwner() public {
         vm.prank(lp);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.collectManagerFee.selector)
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.collectManagerFee.selector)
         );
         metaVifi.collectManagerFee(lp, 1e6);
     }

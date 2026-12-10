@@ -2,22 +2,37 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {aycValueOf} from "test/utils/AycViews.sol";
+
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {TestSwapper} from "./TestSwapper.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
-import {ssAMMMath} from "src/math/ssAMMMath.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice `TestSwapper.usdcToFiat`/`fiatToUsdc`, the whole USDC <-> fiat round trip inside one
 /// lock, over the permissionless `expansion`/`contraction`. `usdcToFiat` composes `MetaVifi.expansion`
@@ -457,13 +472,13 @@ contract RouteTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(router)), 0, "no USDC left behind");
     }
 
-    /// @notice A trade the ssAMM cannot price reverts `DidNotConverge`, wrapped in v4's own
+    /// @notice A trade the ssAMM cannot price reverts `ssAMMMath__DidNotConverge`, wrapped in v4's own
     /// `WrappedError`, and this route does NOT catch it into a generic failure -- the inner
     /// selector survives intact.
     /// @dev `UNPRICEABLE_IN` sizes `expansion`'s `ftOut` past what the genesis-only ssAMM seed
     /// can price in one exact-input trade -- measured on this fixture (file docblock): 7,519,531
     /// USDC still prices, 7,539,062 does not. It carries ~2.65x headroom over that boundary so a
-    /// change in genesis sizing does not silently make this test vacuous. `ssAMMMath.DidNotConverge` (extreme skew) is the
+    /// change in genesis sizing does not silently make this test vacuous. `ssAMMMath__DidNotConverge` (extreme skew) is the
     /// error that actually fires here, verified by decoding the real revert data on this
     /// fixture rather than assumed from the two the hook's own docblock names.
     /// @dev Production change this catches: wrapping the ssAMM `_swap` call in a try/catch
@@ -477,7 +492,7 @@ contract RouteTest is ForkFixture {
         vm.prank(user);
         IERC20(Addresses.USDC).approve(address(router), UNPRICEABLE_IN);
 
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector)));
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(Errors.ssAMMMath__DidNotConverge.selector)));
         vm.prank(user);
         router.usdcToFiat(id, UNPRICEABLE_IN, 0, user);
     }

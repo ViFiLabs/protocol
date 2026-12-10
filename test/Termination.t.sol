@@ -361,13 +361,13 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Float ABOVE the provision, so `A_U` is non-empty after genesis. Two reasons, and
     /// neither is decoration. `deployIdle` books the venue's round-trip friction against the
-    /// float (`MetaVifi._bookFriction`) and reverts `FrictionExceedsFloat` at `A_U = 0`; and
+    /// float (`MetaVifi._bookFriction`) and reverts `Core__FrictionExceedsFloat` at `A_U = 0`; and
     /// `A_U` is the first stage of the Vault claim, so a guard tested against an empty float
     /// could not tell "the claim was exceeded" from "there was no claim".
     /// @dev THE PAD ALSO HAS TO CLEAR THE BUFFER FLOOR. `deployableFloat()` holds back
     /// `navL() / 100`, and at genesis `navL()` is `PROVISION + PAD`, so a pad under
     /// `PROVISION / 99` leaves the genesis short of its own provision by a hair and it reverts
-    /// `DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
+    /// `Core__DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
     /// enough that `A_U` after genesis stays a rounding-scale number rather than a second float.
     uint256 internal constant PAD = PROVISION / 50;
 
@@ -760,7 +760,7 @@ contract TerminationTest is ForkFixture {
         c.ft.transfer(makeAddr("sink"), leak);
 
         vm.prank(curator);
-        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        vm.expectPartialRevert(Errors.Core__FLocationInvariantViolated.selector);
         keeper.declareTermination(id);
     }
 
@@ -825,7 +825,7 @@ contract TerminationTest is ForkFixture {
 
         // THE REFUSAL IS THE RAISE'S NOW: the collateral door fires from inside it (D93), so a
         // residual the Vault claim still covers is answered one step earlier, with the same payload.
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ForcedRealizationNotRequired.selector, claim, claim));
         keeper.realizeForLoss();
 
         assertEq(keeper.markYield(), 0, "and the ladder really does absorb it, which is why the door is shut");
@@ -970,10 +970,10 @@ contract TerminationTest is ForkFixture {
         assertGt(claim, 0, "not vacuous: there is a Vault claim to report in the payload");
 
         // THE REFUSAL MOVED TO THE RAISE, WHICH IS THE DOOR'S ONLY CALLER NOW (D93). The payload is
-        // unchanged -- `ForcedRealizationNotRequired` carries the same two numbers, from the same
+        // unchanged -- `Core__ForcedRealizationNotRequired` carries the same two numbers, from the same
         // `_impairmentResidual` -- so what is asserted is still that a solvent protocol cannot
         // reach the collateral door, only one step earlier in the call chain.
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, 0, claim));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ForcedRealizationNotRequired.selector, 0, claim));
         keeper.realizeForLoss();
     }
 
@@ -988,11 +988,11 @@ contract TerminationTest is ForkFixture {
         address curator = _appointCurator();
 
         vm.prank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, ghost));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, ghost));
         meta.cosignTermination(ghost);
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, ghost));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotCosigned.selector, ghost));
         keeper.declareTermination(ghost);
     }
 
@@ -1000,7 +1000,7 @@ contract TerminationTest is ForkFixture {
     /// against a `D` the first pass moved, re-emit, and sweep whatever headroom had accrued --
     /// none of which canon has a row for. The flag is checked before every other requirement so
     /// the answer does not depend on what the ladder is doing at the time.
-    /// @dev THE ERROR IS NOW `CurrencyTerminated`, FROM THE `notTerminated` MODIFIER the operating
+    /// @dev THE ERROR IS NOW `Core__CurrencyTerminated`, FROM THE `notTerminated` MODIFIER the operating
     /// surface already carries, which is what retired the separate `AlreadyTerminated`: with the
     /// collateral door internal and skipping, the only door left to answer is a gated external, and
     /// it answers the same way `expansion` does. The raise's own skip is pinned in
@@ -1013,7 +1013,7 @@ contract TerminationTest is ForkFixture {
         address curator = _appointCurator();
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         keeper.declareTermination(id);
     }
 
@@ -1118,7 +1118,7 @@ contract TerminationTest is ForkFixture {
     /// @dev THE HOLE THE SPLIT WOULD OTHERWISE HAVE LEFT, ACROSS TWO CALLS. Stage 3a exhausts every
     /// live gauge without closing anything -- the residual it leaves is one the Vault claim still
     /// covers -- and THEN the impairment deepens. The collateral door has no external entry any
-    /// more, so if the raise refused `NoLiquidCapacity` at its first statement there would be no
+    /// more, so if the raise refused `Core__NoLiquidCapacity` at its first statement there would be no
     /// door at all: the declared door needs a co-sign and a mark that refuses in this very state.
     /// The raise skips the sweep it cannot run and fires the door regardless.
     /// @dev Killed by: restoring `_realizationNeed`'s zero-total revert in `realizeForLoss`, which
@@ -1257,13 +1257,13 @@ contract TerminationTest is ForkFixture {
     /// it, a terminated entry's user claim -- which the bare identity reads as headroom over a dust
     /// `S_R` -- inflates `vaultClaim`, and `_raise`'s shared
     /// guard (`residual <= vaultClaim`) can then read "covered" when it is not -- answering
-    /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach, which
+    /// `Core__ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach, which
     /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door, `:429`)
     /// on an affected VFE. Sizes the residual strictly between the real (post-skip) `vaultClaim`
     /// and what the pre-fix total would have reported, so the guard must NOT fire here.
     /// @dev Killed by: dropping `_vaultClaimTotal`'s `if (c.terminated) continue;` alone
     /// (`_absorbStage`'s own skip left intact). MEASURED: with only that skip reverted,
-    /// `realizeForLoss` on this exact state reverts `ForcedRealizationNotRequired` instead of
+    /// `realizeForLoss` on this exact state reverts `Core__ForcedRealizationNotRequired` instead of
     /// proceeding.
     function test_realizeForLoss_isNotBlockedByATerminatedEntrysUserClaim() public {
         (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
@@ -1550,7 +1550,7 @@ contract TerminationTest is ForkFixture {
 
         _loseVenueShares(5e6, ids);
         vm.prank(second);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(id, fiatSecond);
 
         uint256 owed = ssAMMHook(address(c.ssammKey.hooks)).claimableRent(issuer);
@@ -1664,7 +1664,9 @@ contract TerminationTest is ForkFixture {
         _impairTo(front + rent + ONE_CURRENCY_TOLERANCE + 1, ids);
         vm.prank(holder);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, rent + ONE_CURRENCY_TOLERANCE + 1, rent)
+            abi.encodeWithSelector(
+                Errors.Core__ForcedRealizationRequired.selector, rent + ONE_CURRENCY_TOLERANCE + 1, rent
+            )
         );
         meta.claimFiat(id, fiat);
     }
@@ -1705,7 +1707,7 @@ contract TerminationTest is ForkFixture {
         past = _pastTheVaultClaim(p.ids);
         assertGt(past, _rent(p.ids) + ONE_CURRENCY_TOLERANCE * p.ids.length, "not vacuous: the loss is past the rent");
         vm.prank(p.holder);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(p.dead, p.fiat);
         _rentClaimWaits(p.dead, "");
     }
@@ -1847,7 +1849,7 @@ contract TerminationTest is ForkFixture {
         assertEq(_sLoss(p.ids), 0, "and cuts nobody");
 
         vm.prank(p.holder);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, left, rent));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ForcedRealizationRequired.selector, left, rent));
         meta.claimFiat(p.dead, p.fiat);
         _rentClaimWaits(p.dead, abi.encodeWithSelector(RENT_WAITS, left));
         uint256 snap = vm.snapshotState();
@@ -2008,7 +2010,7 @@ contract TerminationTest is ForkFixture {
     function test_claimFiat_refusesWhileActive() public {
         bytes32 id = _terminable();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotTerminated.selector, id));
         meta.claimFiat(id, 1e18);
     }
 
@@ -2022,7 +2024,7 @@ contract TerminationTest is ForkFixture {
         assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol really is stopped");
 
         vm.prank(holder);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 7 days));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ProtocolPaused.selector, block.timestamp + 7 days));
         meta.claimFiat(id, fiat);
 
         vm.warp(block.timestamp + 7 days);
@@ -2086,7 +2088,7 @@ contract TerminationTest is ForkFixture {
         _loseVenueShares(_vaultClaim(ids) + _rent(ids) + SHORTFALL, ids);
 
         vm.prank(holder);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(dead, fiat);
 
         // The raise realizes only what the loss needs, so the sibling keeps depth -- and the claim must
@@ -2116,7 +2118,7 @@ contract TerminationTest is ForkFixture {
 
         _loseVenueShares(_vaultClaim(ids) + _rent(ids) + SHORTFALL, ids);
         vm.prank(holder);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(dead, fiat);
 
         keeper.markYield();
@@ -2157,7 +2159,7 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.currency(dead).sLossU, 0, "not the closed holders either");
 
         vm.prank(holder);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(dead, fiat);
     }
 
@@ -2315,7 +2317,7 @@ contract TerminationTest is ForkFixture {
         assertEq(_rent(ids), rent, "no Guarantor is cut");
         assertEq(_sLoss(ids), 0, "and no holder is cut");
         vm.prank(holder);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(dead, fiat);
 
         _loseVenueShares(_vaultClaim(ids) + _rent(ids) + SHORTFALL, ids);
@@ -2365,7 +2367,7 @@ contract TerminationTest is ForkFixture {
             assertEq(claimOver, owed + 1, "not vacuous: the claim is one unit past the escrow and the cut");
             deal(address(c.ft), first, fiatOver);
             vm.prank(first);
-            vm.expectRevert(abi.encodeWithSelector(MetaVifi.ClaimExceedsEscrow.selector, claimOver, owed));
+            vm.expectRevert(abi.encodeWithSelector(Errors.Core__ClaimExceedsEscrow.selector, claimOver, owed));
             meta.claimFiat(a, fiatOver);
             deal(address(c.ft), first, fiatFirst);
         }
@@ -2408,7 +2410,7 @@ contract TerminationTest is ForkFixture {
         _loseVenueShares(secondLoss, ids);
         assertEq(meta.currency(id).sLossU, firstCut, "the second loss is not booked yet");
         vm.prank(second);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationRequired.selector);
         meta.claimFiat(id, fiatSecond);
 
         keeper.markYield();
@@ -2578,7 +2580,7 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev It cannot drain past what the holder holds, which is the first bound a token gives it,
-    /// and `ClaimExceedsEscrow` stands behind that for a state where the two disagree.
+    /// and `Core__ClaimExceedsEscrow` stands behind that for a state where the two disagree.
     function test_claimFiat_cannotDrainPastTheEscrow() public {
         (bytes32 id, address holder,) = _terminatedWithHolder();
 
@@ -3492,7 +3494,9 @@ contract TerminationTest is ForkFixture {
         address stranger = makeAddr("stranger");
 
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.syncTheta.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, stranger, MetaVifi.syncTheta.selector)
+        );
         meta.syncTheta(id);
     }
 
@@ -3546,7 +3550,7 @@ contract TerminationTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
+                Errors.Core__ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
             )
         );
         _admit(
@@ -3578,10 +3582,12 @@ contract TerminationTest is ForkFixture {
     function test_constructor_refusesThetaBoundsThatAreNotARange() public {
         address gov = address(_deployGovernance(address(this)));
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ThetaMinBoundsOutOfRange.selector, uint256(0), THETA_MIN));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ThetaMinBoundsOutOfRange.selector, uint256(0), THETA_MIN));
         _coreWithThetaBounds(gov, 0, THETA_MIN);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ThetaMinBoundsOutOfRange.selector, THETA_MIN, THETA_MIN_FLOOR));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__ThetaMinBoundsOutOfRange.selector, THETA_MIN, THETA_MIN_FLOOR)
+        );
         _coreWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
     }
 
@@ -4265,7 +4271,7 @@ contract TerminationTest is ForkFixture {
     /// @dev IT IS THE CASE THE OLD GUARD COULD NOT EXPRESS AT ALL. `residualDepth + Z_R` stays
     /// positive on a drained entry -- measured at 2,471.44 R where canon's gauge reads zero
     /// -- so the old form weighed a registry-wide `unmet` against a capacity `removeDepth` would
-    /// answer `ParkedFiatShortfall` to, and the verdict it reached there was an accident of how
+    /// answer `Core__ParkedFiatShortfall` to, and the verdict it reached there was an accident of how
     /// big the loss happened to be.
     /// @dev Killed by, MEASURED, in both directions: `share = unmet` with the gauge left alone
     /// closes `NGN` too and the refusal never comes (2 kills); `min(share, capacity)` spares
@@ -4306,7 +4312,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev THE STATE STAGE 3a LEAVES BEHIND, AND THE DOOR THAT WOULD OTHERWISE SHUT ON IT.
     /// Past `liquidCapacityTotal()` the driver drains every live gauge flat, so afterwards the
-    /// apportionment has a ZERO denominator and `realizationShare` answers `NoLiquidCapacity`
+    /// apportionment has a ZERO denominator and `realizationShare` answers `Core__NoLiquidCapacity`
     /// rather than a share. Canon's sequence is exactly this one -- `realizeForLoss()`, then
     /// `terminate(id)` for what 3a left capped (`:429`) -- so forwarding that revert would strand
     /// every VFE the stage had just exhausted: `markYield` refuses, `realizeForLoss` refuses, and
@@ -4315,7 +4321,7 @@ contract TerminationTest is ForkFixture {
     /// `NGN` collapses its Vault share through the hub to the float, which GROWS `A_U` and with
     /// it the claim the FIRST guard half measures against -- so the sibling's door is re-opened
     /// deliberately instead of assumed to have survived.
-    /// @dev Killed by: dropping the `capacity == 0` arm, which forwards `NoLiquidCapacity` and
+    /// @dev Killed by: dropping the `capacity == 0` arm, which forwards `Core__NoLiquidCapacity` and
     /// reverts both terminations; by reading the demand there as zero, which refuses both with
     /// `LiquidCapacityCovers(0, 0)`.
     function test_terminate_closesTheVfesStage3aDrainedFlat() public {
@@ -4353,13 +4359,13 @@ contract TerminationTest is ForkFixture {
     /// modifier and that call SUCCEEDS: the float pays dollars into a closed venue's `H_U`, a
     /// book with no door left to pay them back out of, and says nothing. A wrong revert is a bug
     /// a caller can see; this one is money accepted into a dead book in silence.
-    /// @dev WHAT KILLS EACH TEST BELOW. `CurrencyTerminated` is thrown from exactly one place, so
+    /// @dev WHAT KILLS EACH TEST BELOW. `Core__CurrencyTerminated` is thrown from exactly one place, so
     /// pinning it selector-and-payload proves the gate fired rather than that the call happened
     /// to fail. MEASURED, by dropping the modifier and re-running these eight: besides
     /// `pushToHub` above, `expansion` and `contraction` revert on a token allowance;
-    /// `pullFromHub`, `addDepth` and `deployHubToHeadroom` answer `PullExceedsHub(_, 0)`;
-    /// `removeDepth` answers `ParkedFiatShortfall`; `convertExcessHeadroom` answers
-    /// `HeadroomWithinCap`. Seven true statements about the wrong question and one silent
+    /// `pullFromHub`, `addDepth` and `deployHubToHeadroom` answer `Core__PullExceedsHub(_, 0)`;
+    /// `removeDepth` answers `Core__ParkedFiatShortfall`; `convertExcessHeadroom` answers
+    /// `Core__HeadroomWithinCap`. Seven true statements about the wrong question and one silent
     /// success, and `vm.expectRevert` on the exact bytes fails on every one of them.
     /// @dev `markYield` IS NOT IN THIS SECTION AND MUST NOT BE. It takes no `id` and marks the
     /// whole AYC position, so refusing it would let one closed venue stop every live VFE from
@@ -4368,7 +4374,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         fundUSDC(address(router), MINT_IN);
 
-        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id)));
         router.expansion(id, MINT_IN, address(this));
     }
 
@@ -4381,7 +4387,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         deal(address(meta.currency(id).ft), address(router), 1e18);
 
-        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id)));
         router.contraction(id, 1e18, address(this));
     }
 
@@ -4396,21 +4402,21 @@ contract TerminationTest is ForkFixture {
         _declare(id);
         assertGt(meta.maxDraw(), 1e6, "not vacuous: the float really could fund this push");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         meta.pushToHub(id, 1e6);
     }
 
     function test_pullFromHub_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         meta.pullFromHub(id, HUB_PUSH);
     }
 
     function test_addDepth_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 
@@ -4421,21 +4427,21 @@ contract TerminationTest is ForkFixture {
     function test_removeDepth_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         keeper.removeDepth(id, 1e18);
     }
 
     function test_deployHubToHeadroom_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         meta.deployHubToHeadroom(id, 1e6);
     }
 
     function test_convertExcessHeadroom_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         meta.convertExcessHeadroom(id);
     }
 
@@ -4444,7 +4450,7 @@ contract TerminationTest is ForkFixture {
     /// used to be written inline at the top of the body -- one function, two `if`s, authored
     /// together, with no order to get wrong. Collapsing them into modifiers CREATED one: modifiers
     /// run left to right, so `notTerminated(id) whenNotPaused(id) onlyGovernance` answers closure
-    /// first, and any order putting `onlyGovernance` ahead would answer `NotAuthorized` to a
+    /// first, and any order putting `onlyGovernance` ahead would answer `Core__NotAuthorized` to a
     /// stranger at a CLOSED venue's door, hiding the older and more important fact behind the
     /// newer one. The pause gate sits between them and termination outranks it too: a closed
     /// venue is closed for good, a paused one only for now.
@@ -4457,7 +4463,7 @@ contract TerminationTest is ForkFixture {
     /// section head gives: a bare `expectRevert` cannot tell the two errors apart.
     function test_terminationIsAnsweredBeforeTheGovernanceGate() public {
         bytes32 id = _terminated();
-        bytes memory closed = abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id);
+        bytes memory closed = abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id);
 
         vm.startPrank(lp);
         vm.expectRevert(closed);
@@ -4468,7 +4474,7 @@ contract TerminationTest is ForkFixture {
 
         // The depth pair is asked on the core, whose own order is still closure first. At
         // `VifiKeeper` the Allocator gate is the entry's first statement, so a stranger there hears
-        // `NotAuthorized` before the lock opens (D112).
+        // `Keeper__NotAuthorized` before the lock opens (D112).
         vm.expectRevert(closed);
         meta.addDepth(id, 1e6);
 
@@ -4495,7 +4501,7 @@ contract TerminationTest is ForkFixture {
         (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
         assertTrue(meta.currency(dead).terminated, "not vacuous: there really is a closed entry present");
         assertFalse(meta.currency(live).terminated, "and the sibling really is live");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 1e6, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, 1e6, 0));
         meta.pushToHub(live, 1e6);
         // The fixture leaves an unbooked venue loss. Restore its backing before testing
         // the live entry's operations; a closed sibling must not stop those operations.
@@ -4795,14 +4801,14 @@ contract TerminationTest is ForkFixture {
     /// and useless.
 
     /// @dev The Curator alone is not enough, and the refusal is now the door's OWN rather than a
-    /// fall-through: the two arms are two functions, so an un-armed door answers `NotCosigned`
+    /// fall-through: the two arms are two functions, so an un-armed door answers `Core__NotCosigned`
     /// instead of meeting the collateral guard behind it.
     function test_declareTermination_refusesTheCuratorWithoutACosign() public {
         bytes32 id = _terminable();
         address curator = _appointCurator();
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotCosigned.selector, id));
         keeper.declareTermination(id);
     }
 
@@ -4814,7 +4820,7 @@ contract TerminationTest is ForkFixture {
         address stranger = makeAddr("stranger");
 
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, stranger));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotCurator.selector, stranger));
         keeper.declareTermination(id);
     }
 
@@ -4856,7 +4862,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev A second pass is refused by the terminal edge itself, whichever door opened the first.
     /// `notTerminated` is the leading modifier, so it outranks the door's own gate: a closed entry
-    /// answers `CurrencyTerminated` rather than `NotCosigned`, even though the co-sign is still
+    /// answers `Core__CurrencyTerminated` rather than `Core__NotCosigned`, even though the co-sign is still
     /// standing and always will be -- nothing clears it.
     function test_declareTermination_isStillAOneWayEdge() public {
         bytes32 id = _terminable();
@@ -4867,7 +4873,7 @@ contract TerminationTest is ForkFixture {
         keeper.declareTermination(id);
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         keeper.declareTermination(id);
     }
 
@@ -4918,7 +4924,7 @@ contract TerminationTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.cosignTermination.selector)
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, curator, MetaVifi.cosignTermination.selector)
         );
         meta.cosignTermination(id);
     }
@@ -4930,7 +4936,7 @@ contract TerminationTest is ForkFixture {
         address guardian = _appointGuardian();
 
         vm.prank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.cosignTermination(id);
     }
 

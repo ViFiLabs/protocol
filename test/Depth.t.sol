@@ -579,19 +579,19 @@ contract DepthTest is ForkFixture {
         );
     }
 
-    /// @dev The hub is the bound, and `PullExceedsHub` is reused rather than a near-duplicate
+    /// @dev The hub is the bound, and `Core__PullExceedsHub` is reused rather than a near-duplicate
     /// error minted for it: this is a second claim on the one hub ledger, exactly as
-    /// `pushToHub` is a third claim on the one float ledger and reuses `DrawExceedsMax`.
+    /// `pushToHub` is a third claim on the one float ledger and reuses `Core__DrawExceedsMax`.
     function test_addDepth_refusesMoreThanTheHub() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, GENESIS_HUB + 1, GENESIS_HUB));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PullExceedsHub.selector, GENESIS_HUB + 1, GENESIS_HUB));
         keeper.addDepth(id, GENESIS_HUB + 1, 1, type(uint160).max);
     }
 
     /// @dev Pinned by selector: a bare `expectRevert` would pass on a downstream currency read.
     function test_addDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, lp, VifiKeeper.addDepth.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, lp, VifiKeeper.addDepth.selector));
         vm.prank(lp);
         keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
@@ -599,7 +599,7 @@ contract DepthTest is ForkFixture {
     function test_addDepth_revertsForAnUnknownCurrency() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
 
@@ -711,7 +711,7 @@ contract DepthTest is ForkFixture {
     /// @dev THE BOUND THAT IS THE POINT OF P8, canon's Definition 8 (`:379`, bound at `:385`):
     /// `Delta_R <= S^res_R`, i.e. the pool retains at least `Delta^max_R = x(W_F)`, the
     /// redemption depth the ENTIRE circulating supply would consume if it contracted at once.
-    /// Mutation-tested: delete the check and this test dies with `ParkedFiatShortfall`
+    /// Mutation-tested: delete the check and this test dies with `Core__ParkedFiatShortfall`
     /// instead, which is a different selector and therefore a failure.
     /// @dev THE BOUND READS ON THE POOL LEG, NOT ON `rOut`, so the request here is the
     /// parked book PLUS one wei past the residual -- parked R is not purchasable, so spending
@@ -723,7 +723,7 @@ contract DepthTest is ForkFixture {
         uint256 zR = meta.currency(id).zR;
 
         emit log_named_uint("S^res_R", residual);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.RemovalExceedsResidual.selector, residual + 1, residual));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__RemovalExceedsResidual.selector, residual + 1, residual));
         keeper.removeDepth(id, zR + residual + 1);
     }
 
@@ -744,7 +744,7 @@ contract DepthTest is ForkFixture {
         uint256 zR = meta.currency(id).zR;
         assertGt(residual, _parkedFiatCeiling(id), "the request below clears the residual and not the fiat");
 
-        vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
+        vm.expectPartialRevert(Errors.Core__ParkedFiatShortfall.selector);
         keeper.removeDepth(id, zR + residual);
     }
 
@@ -753,7 +753,7 @@ contract DepthTest is ForkFixture {
     /// spare; a capacity that is a whole number of units leaves none. So the request here is the
     /// capacity unfloored, rebuilt from `liquidCapacity`'s own terms, and every amount below it.
     /// @dev Killed by: a pull that rounds the fiat it returns below what the exercise burns (the raise
-    /// reverts `ParkedFiatShortfall` at its last pull and every escalating mark with it).
+    /// reverts `Core__ParkedFiatShortfall` at its last pull and every escalating mark with it).
     /// forge-config: pr.fuzz.runs = 1000
     /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_removeDepth_clearsTheParkedFiatCheckAtTheExactCapacity(uint256 parkedSeed, uint256 drawSeed)
@@ -795,7 +795,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         _leakOneUnitPastZF(id);
 
-        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        vm.expectPartialRevert(Errors.Core__FLocationInvariantViolated.selector);
         keeper.addDepth(id, ADD, 1, type(uint160).max);
     }
 
@@ -803,7 +803,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         _leakOneUnitPastZF(id);
 
-        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        vm.expectPartialRevert(Errors.Core__FLocationInvariantViolated.selector);
         keeper.removeDepth(id, ADD * 1e12);
     }
 
@@ -818,14 +818,16 @@ contract DepthTest is ForkFixture {
 
     function test_removeDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.removeDepth.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, lp, MetaVifi.removeDepth.selector)
+        );
         vm.prank(lp);
         keeper.removeDepth(id, 1e18);
     }
 
     function test_removeDepth_revertsForAnUnknownCurrency() public {
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         keeper.removeDepth(id, 1e18);
     }
 
@@ -915,7 +917,7 @@ contract DepthTest is ForkFixture {
     /// @dev Canon's EMPTY-SLICE BOUNDARY (`:406`): "the balanced push is zero and the entire
     /// mint stays parked; P7 does not revert and never opens a pool". A P7 that cannot afford
     /// a unit of liquidity is a no-op, not a failure -- the opposite rule to
-    /// `_mintvpAMM`'s `NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
+    /// `_mintvpAMM`'s `Core__NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
     function test_addDepth_ofNothingIsANoOp() public {
         bytes32 id = _genesis();
         DataTypes.Currency memory before = meta.currency(id);

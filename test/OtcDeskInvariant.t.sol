@@ -28,6 +28,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice One actor, two cores. Every action runs on both: the desk-on core, where the Allocator posts door
 /// prices and the Curator posts the forward floor, and a desk-off core in the same state. The ghosts keep the
@@ -858,7 +859,7 @@ contract OtcCapHandler is Test {
     /// pending-termination refusal here would be a failure, and counts like any other revert
     function _vaultRefusal(bytes memory reason) internal {
         bytes4 sel = bytes4(reason);
-        if (sel == VifiUSDC.AlreadyFulfilled.selector) {
+        if (sel == Errors.Vault__AlreadyFulfilled.selector) {
             vaultClosed++;
         } else {
             reverts++;

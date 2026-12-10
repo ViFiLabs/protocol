@@ -260,7 +260,7 @@ contract PauseMatrixHandler is Test {
         uint256 globalUntil = meta.pausedUntil();
         bool pausedGlobal = block.timestamp < globalUntil;
         if (k == Class.GlobalOnly) {
-            return (true, pausedGlobal, abi.encodeWithSelector(VifiUSDC.ProtocolPaused.selector));
+            return (true, pausedGlobal, abi.encodeWithSelector(Errors.Vault__ProtocolPaused.selector));
         }
 
         uint256 currencyUntil = meta.pausedUntilOf(id);
@@ -279,8 +279,8 @@ contract PauseMatrixHandler is Test {
                     ? abi.encodeWithSelector(SSAMM_PROTOCOL_PAUSED, globalUntil)
                     : abi.encodeWithSelector(SSAMM_CURRENCY_PAUSED, id, currencyUntil))
             : (pausedGlobal
-                    ? abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, globalUntil)
-                    : abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, currencyUntil));
+                    ? abi.encodeWithSelector(Errors.Core__ProtocolPaused.selector, globalUntil)
+                    : abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, currencyUntil));
 
         if (d == Door.Swap) {
             expected = _wrapped(address(meta.currency(id).ssammKey.hooks), inner);
@@ -317,9 +317,9 @@ contract PauseMatrixHandler is Test {
         bytes memory inner = _unwrap(reason);
         if (inner.length < 4) return false;
         bytes4 selector = bytes4(inner);
-        return selector == MetaVifi.ProtocolPaused.selector || selector == MetaVifi.CurrencyPaused.selector
+        return selector == Errors.Core__ProtocolPaused.selector || selector == Errors.Core__CurrencyPaused.selector
             || selector == SSAMM_PROTOCOL_PAUSED || selector == SSAMM_CURRENCY_PAUSED
-            || selector == VifiUSDC.ProtocolPaused.selector;
+            || selector == Errors.Vault__ProtocolPaused.selector;
     }
 
     function _violate(Door d, string memory why) internal {
@@ -786,7 +786,7 @@ contract PauseMatrixTest is PauseMatrixBase {
         assertLt(block.timestamp, meta.pausedUntil(), "not vacuous: still inside the pause");
         assertTrue(vault.eligibleUnstruckEpoch(), "the queued epoch is eligible and unpriced");
 
-        vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
+        vm.expectRevert(Errors.Vault__ProtocolPaused.selector);
         vault.fulfillEpoch();
         vm.expectRevert(Errors.Core__DepthDuringEligibleEpoch.selector);
         keeper.addDepth(idA, SMALL, 1, type(uint160).max);

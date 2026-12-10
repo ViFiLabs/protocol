@@ -2,12 +2,18 @@
 pragma solidity 0.8.30;
 
 import {LambdaFixture} from "./Lambda.t.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+
+import {USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Allocator's defend cap as a bounded acceptance (Cyfrin #15). The cap is a rate limit on the one
 /// door, `deployHubToHeadroom`: it is a share of the four-term escrow, which includes the hub, so a push raises
@@ -156,7 +162,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
         uint256 capBefore = _cap(id);
 
         vm.prank(allocator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapExceeded.selector, capBefore + 1, 0, capBefore));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapExceeded.selector, capBefore + 1, 0, capBefore));
         meta.deployHubToHeadroom(id, capBefore + 1);
 
         _push(id, PUSH);
@@ -173,7 +179,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
         assertEq(_headroom(spentBooks), _headroom(before) + capAfter, "the headroom grew by the spend");
 
         vm.prank(allocator);
-        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        vm.expectPartialRevert(Errors.Core__DefendCapExceeded.selector);
         meta.deployHubToHeadroom(id, 1);
 
         uint256 vented = meta.convertExcessHeadroom(id);
@@ -243,7 +249,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
         assertApproxEqAbs(capWith - capBefore, x * meta.defendCapBps() / WHOLE_BPS, 1, "the input raised the base");
 
         vm.prank(allocator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapExceeded.selector, capWith + 1, 0, capWith));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapExceeded.selector, capWith + 1, 0, capWith));
         meta.deployHubToHeadroom(id, capWith + 1);
         _spend(id, capWith);
         assertGt(capWith, capBefore, "the Allocator moved more than the cap before the expansion");
@@ -341,7 +347,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
 
     function _spendRefused(bytes32 id, uint256 amount, uint256 spent, uint256 cap) internal {
         vm.prank(allocator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapExceeded.selector, amount, spent, cap));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapExceeded.selector, amount, spent, cap));
         meta.deployHubToHeadroom(id, amount);
     }
 
@@ -412,7 +418,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
     }
 
     function _ventRefused(bytes32 id) internal {
-        vm.expectPartialRevert(MetaVifi.HeadroomWithinCap.selector);
+        vm.expectPartialRevert(Errors.Core__HeadroomWithinCap.selector);
         meta.convertExcessHeadroom(id);
     }
 

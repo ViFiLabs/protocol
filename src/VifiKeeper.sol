@@ -83,17 +83,6 @@ contract VifiKeeper is IUnlockCallback {
         bytes signature;
     }
 
-    /// @notice unlockCallback was called by something other than the PoolManager.
-    error NotPoolManager();
-    /// @notice VifiGovernance does not admit caller at selector right now.
-    error NotAuthorized(address caller, bytes4 selector);
-    /// @notice declareTermination was called by an address that is not a Curator.
-    error NotCurator(address caller);
-    /// @notice A genesis lowered navL by more than the rounding allows.
-    error GenesisDilutesVault(uint256 navBefore, uint256 navAfter);
-    /// @notice The core's USDC rose by less than the Issuer's stake.
-    error IssuerStakeShort(uint256 expected, uint256 received);
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Constant Variables                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -168,8 +157,8 @@ contract VifiKeeper is IUnlockCallback {
     /// @dev The Issuer consents by signature, never by allowance: permit funds this currency, with these
     /// parameters, at this genesis rate, once, before its deadline. Permit2 refuses an Issuer that did not
     /// sign, a changed field or another rate, and checks an Issuer with code through EIP-1271.
-    /// @dev The Issuer also pays a USDC stake of 10% of the provision. Reverts with IssuerStakeShort if the
-    /// core's USDC rose by less, and GenesisDilutesVault if navL fell across the genesis.
+    /// @dev The Issuer also pays a USDC stake of 10% of the provision. Reverts with Keeper__IssuerStakeShort if the
+    /// core's USDC rose by less, and Keeper__GenesisDilutesVault if navL fell across the genesis.
     /// @dev The seed enters as ordinary Guarantor shares owned by the Issuer, under the same cooldown as any
     /// other. A scheduled admission's permit deadline must fall after the Curator's execution delay.
     function createCurrency(ViFiFactory.CurrencyParams calldata p, IssuerPermit calldata permit)
@@ -232,7 +221,7 @@ contract VifiKeeper is IUnlockCallback {
     /// @dev Checks isCurator rather than canCall: termination is not a timelocked action, so the
     /// Curator's execution delay does not apply.
     function declareTermination(bytes32 id) external returns (uint256 vaultTake) {
-        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert NotCurator(msg.sender);
+        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert Errors.Keeper__NotCurator(msg.sender);
         emit ITerminator.TerminationDeclared(id, msg.sender);
         vaultTake = abi.decode(_run(Op.DeclareTermination, abi.encode(id)), (uint256));
     }
@@ -324,7 +313,7 @@ contract VifiKeeper is IUnlockCallback {
     /// @dev Only the PoolManager may call it, and it calls back only the address that called unlock, so the
     /// payload is always one this contract encoded.
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
-        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        if (msg.sender != address(poolManager)) revert Errors.Keeper__NotPoolManager();
         (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
         if (op == Op.CreateCurrency) {
             (ViFiFactory.CurrencyParams memory p, IssuerPermit memory permit) =
@@ -402,7 +391,9 @@ contract VifiKeeper is IUnlockCallback {
         _pullIssuer(p, permit, id, rwaAmount);
         metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1);
         uint256 navAfter = metaVifi.navL();
-        if (navAfter + GENESIS_NAV_TOLERANCE < navBefore) revert GenesisDilutesVault(navBefore, navAfter);
+        if (navAfter + GENESIS_NAV_TOLERANCE < navBefore) {
+            revert Errors.Keeper__GenesisDilutesVault(navBefore, navAfter);
+        }
     }
 
     /// @dev Asks id's hook to pay owner the legs an exit held back, and names them by token. The hook pays the
@@ -439,7 +430,7 @@ contract VifiKeeper is IUnlockCallback {
             permit.signature
         );
         uint256 received = IERC20(usdc).balanceOf(address(metaVifi)) - usdcBefore;
-        if (received < stake) revert IssuerStakeShort(stake, received);
+        if (received < stake) revert Errors.Keeper__IssuerStakeShort(stake, received);
     }
 
     /// @dev The EIP-712 struct hash of the Issuer's witness for p. The rate is the gate's rate for id, which
@@ -486,6 +477,6 @@ contract VifiKeeper is IUnlockCallback {
     /// through VifiGovernance.execute also passes.
     function _onlyGovernance() internal view {
         (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
-        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
+        if (!immediate) revert Errors.Keeper__NotAuthorized(msg.sender, msg.sig);
     }
 }

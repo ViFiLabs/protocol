@@ -11,6 +11,7 @@ import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {LossyAYCAdapter} from "test/AYCEmptyVenue.t.sol";
 import {PoolUnlocker} from "test/utils/PoolUnlocker.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The vault's float draw when a venue holds one or two raw units less than the books say. The test
 /// contract is the vault.
@@ -70,7 +71,7 @@ contract AYCDrawFloatTest is Test {
     function test_drawFloat_twoUnitResidualRefusesTheWholeFloat() public {
         venue.lose(2);
         assertEq(metaVifi.maxDraw(), 10e6 - 2);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 10e6, 10e6 - 2));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, 10e6, 10e6 - 2));
         metaVifi.drawFloat(10e6);
     }
 

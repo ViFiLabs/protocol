@@ -19,6 +19,7 @@ import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Swaps rwaFiat for vFiat on a currency's ssAMM alone, as any v4 router can, with no call to the core
 contract SsammOnlySwapper is IUnlockCallback {
@@ -419,7 +420,8 @@ contract StaleExitTest is ForkFixture {
         uint256 depthBefore = _ssammVfiat();
         meta.pause(false, id, 1 days);
         uint256 until = block.timestamp + 1 days;
-        bytes memory refused = _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, until));
+        bytes memory refused =
+            _viaVARQ(meta, id, abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, until));
 
         uint256 rwaIn = _fundTraderForSwap(EXAMPLE_SPEND, EXAMPLE_GAP_BPS);
         bytes memory swapRefused = _viaSsamm(abi.encodeWithSelector(SSAMM_CURRENCY_PAUSED, id, until));
@@ -500,7 +502,7 @@ contract StaleExitTest is ForkFixture {
         uint256 vfiat = _swapToVfiat(2_000e6, EXAMPLE_GAP_BPS);
         meta.pause(true, bytes32(0), 1 days);
         uint256 until = block.timestamp + 1 days;
-        bytes memory refused = abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, until);
+        bytes memory refused = abi.encodeWithSelector(Errors.Core__ProtocolPaused.selector, until);
         bytes memory ssammRefused = abi.encodeWithSelector(SSAMM_PROTOCOL_PAUSED, until);
         vm.expectRevert(refused);
         meta.claimRent(id, issuer);
@@ -550,7 +552,7 @@ contract StaleExitTest is ForkFixture {
         meta.claimFiat(id, vfiat / 2);
         assertGt(IERC20(Addresses.USDC).balanceOf(trader) - before, 0, "released, claimFiat pays");
 
-        bytes memory terminated = _viaSsamm(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        bytes memory terminated = _viaSsamm(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         vm.prank(trader);
         vm.expectRevert(terminated);
         ssammOnly.fiatToVfiat(id, rwaIn, trader);

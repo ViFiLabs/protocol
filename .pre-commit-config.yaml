@@ -50,6 +50,12 @@ repos:
         language: system
         files: \.sol$
         pass_filenames: false
+      - id: error-surface
+        name: custom errors declared in Errors.sol
+        entry: python3 tooling/check_errors_surface.py
+        language: system
+        files: \.sol$
+        pass_filenames: false
       - id: inline-comments
         name: inline comment provenance
         entry: python3 tooling/check_inline_comments.py

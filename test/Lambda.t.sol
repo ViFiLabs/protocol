@@ -41,7 +41,7 @@ import {Errors} from "src/utils/Errors.sol";
 /// BUG RATHER THAN TIGHTENING A RULE. `_headroom` is reached only from `navL()` and `cU(id)`,
 /// both views, so nothing on the issuance path ever asserted it: while the rule was
 /// unbudgeted, an expansion one raw USDC unit past `C_U/(lambda-1)` COMMITTED, left
-/// `S_R > S_U`, and reverted `HeadroomNegative` out of both views permanently -- `navL()`
+/// `S_R > S_U`, and reverted `Core__HeadroomNegative` out of both views permanently -- `navL()`
 /// included, and `nav()` with it, which is what `VifiUSDC` prices against, so the vifiUSDC
 /// valuation bricked with it and no un-mint existed. The budget tests below are written as
 /// LIVENESS tests for that reason: each one reads `navL()` after the trade it makes.
@@ -562,7 +562,7 @@ contract LambdaTest is LambdaFixture {
     function test_lambda_revertsForAnUnknownCurrency() public {
         _genesis();
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         lens.lambda(id);
     }
 
@@ -580,7 +580,7 @@ contract LambdaTest is LambdaFixture {
         bytes32 id = _genesis();
         src.setRate(0);
 
-        vm.expectRevert(MetaVifi.ReferenceRateZero.selector);
+        vm.expectRevert(Errors.Core__ReferenceRateZero.selector);
         lens.lambda(id);
     }
 
@@ -650,7 +650,7 @@ contract LambdaTest is LambdaFixture {
 
     /// @notice THE LIVENESS TEST, and the one the mutation kills: an over-budget issuance
     /// leaves `navL()` readable. Without the split it commits, leaves `S_R > S_U`, and takes
-    /// `navL()` and `cU(id)` down with `HeadroomNegative` for good.
+    /// `navL()` and `cU(id)` down with `Core__HeadroomNegative` for good.
     /// @dev `navL()` IS READ FIRST, BEFORE `cU(id)`, and the order is the whole design of
     /// this test. Both views reach `_headroom`, so either would die under the mutation; only
     /// this order makes the failure name the number `VifiUSDC` prices every share against,
@@ -661,10 +661,10 @@ contract LambdaTest is LambdaFixture {
     /// so the size is chosen to be far outside the budget rather than adjacent to it.
     /// @dev BOTH MUTATIONS WERE RUN AND BOTH LAND HERE. `_fundedR` reduced to the raw
     /// `mulDiv(deltaU, lam, 1e18)` fails this test at
-    /// `HeadroomNegative(137_500, 237_500)` -- thrown out of `navL()`, on state the mint had
+    /// `Core__HeadroomNegative(137_500, 237_500)` -- thrown out of `navL()`, on state the mint had
     /// already committed. Moving its budget read below `_mintLegs`' `c.sU += usdcIn` (so the
     /// cap is sized off the purse the trade has already grown) fails it at
-    /// `HeadroomNegative(137_500, 175_000)`: less wrong, equally bricked.
+    /// `Core__HeadroomNegative(137_500, 175_000)`: less wrong, equally bricked.
     function test_mint_pastTheCapLeavesTheValuationReadable() public {
         bytes32 id = _genesis();
         src.setRate(SUBSIDY_RATE);
@@ -695,7 +695,7 @@ contract LambdaTest is LambdaFixture {
     /// @dev THE MECHANISM IS DELIBERATELY NOT ASSERTED HERE. `test_mint_issuesTheCapAt...`
     /// pins the two legs; this one pins what the legs are FOR, so a future funding rule that
     /// spends the purse by some other arithmetic still has to satisfy it. `cU(id)` and
-    /// `navL()` are called rather than merely compared -- both revert `HeadroomNegative` on a
+    /// `navL()` are called rather than merely compared -- both revert `Core__HeadroomNegative` on a
     /// negative purse, so reaching the assertion at all is half of what is being tested.
     /// @dev THE `== 0` IS AN IFF, AND IT IS EXACT ON BOTH SIDES because this fixture's
     /// arithmetic leaves no residue: `S_R` starts at a whole multiple of `1e12` and `lambda`
@@ -721,7 +721,7 @@ contract LambdaTest is LambdaFixture {
         IERC20(Addresses.USDC).transfer(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
-        uint256 purseAfter = _cU(meta, id); // reverts HeadroomNegative if the subsidy overdrew
+        uint256 purseAfter = _cU(meta, id); // reverts Core__HeadroomNegative if the subsidy overdrew
         assertGt(meta.navL(), 0, "the valuation still reads at every size");
         assertLe(purseAfter, purseBefore, "a strengthening spends the purse and never fills it");
         assertEq(purseAfter == 0, usdcIn >= cap, "empty exactly at and past canon's Delta^cap_U");

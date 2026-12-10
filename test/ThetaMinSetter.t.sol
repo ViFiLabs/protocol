@@ -11,6 +11,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Curator's setter for a currency's theta floor, against a real core: the role and the delay it
 /// runs behind, the Guardian's cancel, the band, the refusals, the event, and the breach clock across a change.
@@ -94,7 +95,7 @@ contract ThetaMinSetterTest is ForkFixture {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.setThetaMin.selector)
+                abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, callers[i], MetaVifi.setThetaMin.selector)
             );
             meta.setThetaMin(id, 0.2e18);
         }
@@ -163,20 +164,20 @@ contract ThetaMinSetterTest is ForkFixture {
     function test_setThetaMin_refusesAFloorOneOutsideTheBand() public {
         vm.expectRevert(
             abi.encodeWithSelector(
-                MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_FLOOR - 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
+                Errors.Core__ThetaMinOutOfRange.selector, THETA_MIN_FLOOR - 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
             )
         );
         meta.setThetaMin(id, THETA_MIN_FLOOR - 1);
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
+                Errors.Core__ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
             )
         );
         meta.setThetaMin(id, THETA_MIN_CEILING + 1);
 
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.ThetaMinOutOfRange.selector, 0, THETA_MIN_FLOOR, THETA_MIN_CEILING)
+            abi.encodeWithSelector(Errors.Core__ThetaMinOutOfRange.selector, 0, THETA_MIN_FLOOR, THETA_MIN_CEILING)
         );
         meta.setThetaMin(id, 0);
         assertEq(meta.thetaMinOf(id), THETA_MIN, "nothing moved");
@@ -184,7 +185,7 @@ contract ThetaMinSetterTest is ForkFixture {
 
     function test_setThetaMin_refusesAnUnknownCurrency() public {
         bytes32 unknown = keccak256("XXX");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, unknown));
         meta.setThetaMin(unknown, 0.2e18);
     }
 
@@ -193,7 +194,7 @@ contract ThetaMinSetterTest is ForkFixture {
         keeper.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "not vacuous: the currency is closed");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         meta.setThetaMin(id, 0.2e18);
     }
 

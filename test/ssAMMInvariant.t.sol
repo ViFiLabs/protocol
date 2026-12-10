@@ -34,7 +34,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 /// own default cadence for them.
 /// @dev A REFUSAL IS A SKIPPED STEP, NOT A FAILURE, for the same reason
 /// `ssAMMRounding.t.sol` treats one that way: an unpriceable trade or a solver that cannot
-/// converge at extreme skew is the protocol refusing to mis-price (`ssAMMMath.DidNotConverge`,
+/// converge at extreme skew is the protocol refusing to mis-price (`ssAMMMath__DidNotConverge`,
 /// documented at `ssAMMHook.sol:652` as the same limit Curve's own solver shares), not a
 /// defect this harness should fail a run on. `foundry.toml`'s `fail_on_revert = false` is
 /// the matching engine-level setting: a reverting call is simply not counted toward the

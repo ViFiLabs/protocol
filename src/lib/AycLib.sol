@@ -424,7 +424,7 @@ library AycLib {
     /// @dev Withdraws from venues in payment order until the core holds amount of idle USDC. A venue that
     /// refused its pull is asked once more, after the later venues have paid, for the shortfall that is
     /// left. Returns the friction: what the venues consumed above what they paid. Reverts with
-    /// VenueCannotPay if they cannot cover it, carrying the first four bytes of the last refusal's revert
+    /// Core__VenueCannotPay if they cannot cover it, carrying the first four bytes of the last refusal's revert
     /// data. That can still happen while the venues together hold
     /// enough: when two partly liquid venues both report zero, or report more than they can pay, a
     /// venue that refused the first ask is not asked in smaller parts. Before each venue it asks, and before the
@@ -474,7 +474,7 @@ library AycLib {
                 if (idle >= amount) return friction;
             }
         }
-        revert MetaVifi.VenueCannotPay(idle, amount, lastReason);
+        revert Errors.Core__VenueCannotPay(idle, amount, lastReason);
     }
 
     /// @dev Reverts unless the gas left covers the capped calls fund can make on this venue: on the first ask its

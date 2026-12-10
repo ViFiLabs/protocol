@@ -19,7 +19,7 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
     event AdapterRecovered(address indexed adapter, uint256 redeemed);
 
     uint256 internal constant DEPOSIT = 20_000e6;
-    bytes4 internal constant NOT_AUTHORIZED = bytes4(keccak256("NotAuthorized(address,bytes4)"));
+    bytes4 internal constant NOT_AUTHORIZED = bytes4(keccak256("Core__NotAuthorized(address,bytes4)"));
     bytes4 internal constant NOT_RETIRED = bytes4(keccak256("AYC__NotRetired(address)"));
 
     IRecoveryDoor internal door;

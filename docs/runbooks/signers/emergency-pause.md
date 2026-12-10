@@ -16,7 +16,7 @@ This page is the fast path. Its checks are a shortened form of [How to check and
 | Safe | Guardian, `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` on Base Sepolia. |
 | Contract and function | `MetaVifi`, `pause(isGlobal, ccy, duration)` |
 | Delay | None. The pause starts in the block that executes it. |
-| Longest pause | `pauseMax()` on `MetaVifi`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `PauseDurationExceedsMax`. Read `pauseMax` on the explorer before you use the 7-day calldata. A pause ends by itself. |
+| Longest pause | `pauseMax()` on `MetaVifi`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `Core__PauseDurationExceedsMax`. Read `pauseMax` on the explorer before you use the 7-day calldata. A pause ends by itself. |
 | Extend | Pause again before it ends. The new pause runs from that moment; it does not add to the old one. |
 | End early | Pause again with a duration of 0. This takes the full signing process, never this fast path. |
 | Who can end it | Only the Guardian Safe, with `pause` and a duration of 0. There is no `unpause` function. The Owner, the Curator and the Allocator hold no pause door. |

@@ -23,6 +23,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The vpAMM door (D108): one `vpAMMHook` for every currency's vpAMM. Only the core may
 /// swap the pool or add liquidity to it, and no one may donate to it.
@@ -139,7 +140,7 @@ contract vpAMMHookTest is ForkFixture {
         );
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
+                Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate));
@@ -152,7 +153,7 @@ contract vpAMMHookTest is ForkFixture {
                 | Hooks.BEFORE_DONATE_FLAG
         );
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), expected)
+            abi.encodeWithSelector(Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), expected)
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, address(0), address(oracleGate));
     }
@@ -168,7 +169,7 @@ contract vpAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
+                Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
             )
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, address(orphan), address(oracleGate));
@@ -197,7 +198,7 @@ contract vpAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
+                Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
             )
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, address(foreign), address(oracleGate));
@@ -212,12 +213,12 @@ contract vpAMMHookTest is ForkFixture {
 
         c.vpammKey.hooks = IHooks(address(0));
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         metaVifi.registerCurrency(other, c, g, THETA_MIN);
 
         c.vpammKey.hooks = IHooks(address(_deployvpAMMHookFor(metaVifi)));
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         metaVifi.registerCurrency(other, c, g, THETA_MIN);
     }
 
@@ -232,7 +233,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMSwap.selector, address(outsider))
             )
         );
         outsider.swap(key, true, -1e18);
@@ -262,7 +263,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMLiquidity.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMLiquidity.selector, address(outsider))
             )
         );
         outsider.addLiquidity(key, 1e18);
@@ -275,7 +276,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeDonate.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMDonation.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMDonation.selector, address(outsider))
             )
         );
         outsider.donate(key, 1e15, 1e15);
@@ -355,7 +356,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMInitialize.selector, address(this))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMInitialize.selector, address(this))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
@@ -379,7 +380,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMInitialize.selector, address(this))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMInitialize.selector, address(this))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(next, SQRT_PRICE_1_1);
@@ -426,7 +427,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMLiquidity.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMLiquidity.selector, address(outsider))
             )
         );
         outsider.addLiquidity(rival, 1e18);
@@ -434,7 +435,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMSwap.selector, address(outsider))
             )
         );
         outsider.swap(rival, true, -1e15);

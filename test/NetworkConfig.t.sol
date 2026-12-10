@@ -272,7 +272,7 @@ contract NetworkConfigTest is Test {
 
     /// @dev Guarded here rather than left to `ViFiFactory`: an under-floor `tau` would still mine
     /// and deploy a real `ssAMMHook` before `createCurrency` ever reads it back off the hook and
-    /// refuses `CommitmentLockTooShort` -- a wasted broadcast this catches one frame earlier.
+    /// refuses `Factory__CommitmentLockTooShort` -- a wasted broadcast this catches one frame earlier.
     function test_resolveCommitmentLock_refusesUnderOneDay() public {
         string memory badToml = "[currency.ssamm]\ncommitment_lock = 3600\n";
         vm.expectRevert(bytes("commitment_lock"));

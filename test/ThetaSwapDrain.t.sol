@@ -16,6 +16,7 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A swap-only drain of the ssAMM no longer takes a currency toward termination, and the breach
 /// clock follows only what lowers the pool's invariant: a Guarantor withdrawal. These tests replace the ones
@@ -145,7 +146,7 @@ contract ThetaSwapDrainTest is ForkFixture {
         uint256 pausedUntil = clock + 7 days;
 
         _warpBy(1 days);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, pausedUntil));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, pausedUntil));
         keeper.enforceTermination(id);
 
         // Past a plain grace window from the breach, and still no close: the paused days do not count
@@ -213,7 +214,7 @@ contract ThetaSwapDrainTest is ForkFixture {
                 CustomRevert.WrappedError.selector,
                 address(hook),
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector),
+                abi.encodeWithSelector(Errors.ssAMMMath__DidNotConverge.selector),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );

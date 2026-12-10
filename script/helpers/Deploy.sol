@@ -201,7 +201,7 @@ library Deploy {
     /// @dev Canon's `RR^max` (`core-maths.md:419`), WAD. A Curator parameter inside
     /// deploy-time bounds (Definition 6), which is exactly AGENTS section 8's test for
     /// config: ViFi decides it and an operator may retune it per deployment without a code
-    /// change. Not guarded here — `MetaVifi`'s constructor reverts `RrMaxBelowPar(rrMax_)`
+    /// change. Not guarded here — `MetaVifi`'s constructor reverts `Core__RrMaxBelowPar(rrMax_)`
     /// on anything under par, including the `0` a missing key parses to, and forge runs that
     /// constructor in simulation before it broadcasts anything. A `require` here would be
     /// the same check one frame earlier with a worse message.
@@ -340,7 +340,7 @@ library Deploy {
     /// honest rate can clear, so every deploy into the venue refuses and the failure would
     /// surface on the first `deployIdle` rather than at the deploy that caused it. A missing key is
     /// refused by the same label as a zero one. The upper end DOES revert in the constructor
-    /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
+    /// (`SusdsAdapter__PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
     /// one place and names the key in the failure. `susdsAdapter` also refuses a bound the live
     /// rate has already passed.
     function resolveSusdsMaxPremiumBps(string memory toml) internal view returns (uint256 bps) {
@@ -353,7 +353,7 @@ library Deploy {
     /// end of genesis. Keyed by chain because the holders are contracts deployed per chain: a Safe on
     /// Base Sepolia has no code on Base. A chain with no table is refused by name.
     /// @dev ZERO IS REFUSED HERE BECAUSE NOTHING DOWNSTREAM SEES IT. `VifiGovernance` is constructed
-    /// with the deploy key in every seat (`soloAppointment`), so its `ZeroAppointment` refusal never
+    /// with the deploy key in every seat (`soloAppointment`), so its `Governance__ZeroAppointment` refusal never
     /// reads these; the sweep would grant a role to the zero address and strand it.
     /// @dev A chain whose Safes are not created yet keeps the zero address in its table as the placeholder,
     /// and a holder key left out is refused by name too. Either way the deploy stops before it broadcasts.
@@ -401,14 +401,14 @@ library Deploy {
 
     /// @dev Canon's execution window, `expiration()`. Not guarded here: the constructor
     /// refuses both zero and anything past its compiled 7-day ceiling by name
-    /// (`ExpirationOutOfRange`), and forge runs that constructor in simulation before it
+    /// (`Governance__ExpirationOutOfRange`), and forge runs that constructor in simulation before it
     /// broadcasts. The same reasoning as `rr_max`.
     function resolveExecutionWindow(string memory toml) internal pure returns (uint32) {
         return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.admission_execution"));
     }
 
     /// @dev The Allocator defend window, seconds. `MetaVifi`'s constructor refuses anything
-    /// below the compiled floor by name (`DefendWindowTooShort`), which catches the zero a
+    /// below the compiled floor by name (`Core__DefendWindowTooShort`), which catches the zero a
     /// missing key parses to, so this reads and does not guard.
     function resolveDefendWindow(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".governance.windows.defend_window");
@@ -417,7 +417,7 @@ library Deploy {
     /// @dev Canon's Allocator defend cap, bps: the share of `E_U` the Allocator may spend per
     /// window on its own authority. `MetaVifi`'s constructor refuses zero — what a missing or
     /// misspelled key parses to, and which would freeze the defend entirely — and anything past
-    /// the compiled `ALLOCATOR_DEFEND_CAP_BPS` by name (`DefendCapBpsOutOfRange`).
+    /// the compiled `ALLOCATOR_DEFEND_CAP_BPS` by name (`Core__DefendCapBpsOutOfRange`).
     /// @dev NOT GUARDED HERE, WHICH IS THE `max_gamma` SPLIT AND NOT AN OMISSION. This library's
     /// header admits a `require` only for a free input NO constructor already rejects; both ends
     /// of this one are rejected by name one frame later, and forge runs that constructor in
@@ -428,7 +428,7 @@ library Deploy {
     }
 
     /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
-    /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
+    /// anything past the compiled `MAX_GAMMA` by name (`Factory__FeeCeilingOutOfRange`).
     /// @notice `[termination]`'s protocol-level settings: the cure window, and the ranges a
     /// deployment's theta floors and cure window must sit inside.
     /// @dev IT IS A STRUCT BECAUSE THEY ARE ONE BLOCK AND ONE ARGUMENT LIST. Five loose `uint256`s
@@ -488,7 +488,7 @@ library Deploy {
 
     /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
     /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
-    /// (`PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
+    /// (`Core__PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
     function resolvePauseMax(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".governance.windows.pause_max");
     }
@@ -561,7 +561,7 @@ library Deploy {
     /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
     /// not a registration parameter: the mine needs it before the hook exists.
     /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
-    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) and above the
+    /// does refuse a hook under canon's one-day floor by name (`Factory__CommitmentLockTooShort`) and above the
     /// 90-day ceiling (`Factory__CommitmentLockTooLong`) -- but only
     /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
     /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
@@ -1026,7 +1026,7 @@ library Deploy {
     /// `poolManager` and `rrMax` are all constructor-set immutables, so
     /// re-reading any of them can only ever agree. The free inputs are the two rented
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
-    /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
+    /// and by the constructor's own `Core__RrMaxBelowPar` respectively — all before a transaction is
     /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
     /// pools; the AYC venue must be built over the same address, which `ERC4626Adapter` enforces.
     /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
@@ -1036,7 +1036,7 @@ library Deploy {
     /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
-    /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
+    /// whose whole privileged surface is bricked with no way back -- `Core__GovernanceHasNoCode` is
     /// that refusal, and forge runs it in simulation before broadcasting anything.
     function metaVifi(
         uint256 rrMax,
@@ -1090,8 +1090,8 @@ library Deploy {
     /// that must be in the same broadcast: `setFactory` is Admin-gated and one-shot, so if the
     /// deploy ends before it runs, only the Admin can ever bind a factory. Split so a test can
     /// drive the two halves apart and prove the binder's own refusals.
-    /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
-    /// second call and `ZeroFactory` on the empty one, so a successful call has already
+    /// @dev No readback of `meta.factory()`: `setFactory` reverts `Core__FactoryAlreadySet` on a
+    /// second call and `Core__ZeroFactory` on the empty one, so a successful call has already
     /// proven the write.
     function bindFactory(MetaVifi meta, ViFiFactory f) internal {
         meta.setFactory(address(f));
@@ -1118,7 +1118,7 @@ library Deploy {
     /// @dev `setKeeper` is sent from here rather than from `VifiGovernance.bindKeeper` because the
     /// core admits `setKeeper` through `canCall`, which answers `immediate` for the manager itself
     /// only inside `execute`. No readback of `meta.keeper()`: `setKeeper` reverts
-    /// `KeeperAlreadySet` on a second call and `ZeroKeeper` on the empty one.
+    /// `Core__KeeperAlreadySet` on a second call and `Core__ZeroKeeper` on the empty one.
     function bindKeeper(VifiGovernance gov, MetaVifi meta, VifiKeeper k) internal {
         gov.bindKeeper(address(k));
         meta.setKeeper(address(k));
@@ -1158,7 +1158,7 @@ library Deploy {
     /// leaves `putFloat` callable by nobody until the Admin binds it — and since it is also
     /// one-shot, the first vifiUSDC the Admin binds is the only one there will ever be.
     /// @dev No readback of `meta.vault()`: the binder reverts
-    /// `VaultAlreadySet` on a second call and `ZeroVault` on the empty one,
+    /// `Core__VaultAlreadySet` on a second call and `Core__ZeroVault` on the empty one,
     /// so a successful call has already proven the write.
     function bindVault(MetaVifi meta, VifiUSDC vifiUsdc) internal {
         meta.setVault(address(vifiUsdc));
@@ -1253,7 +1253,7 @@ library Deploy {
 
     /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `venue`.
     /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
-    /// contract that funds it: `AssetMismatch` is what refuses a venue built over anything else.
+    /// contract that funds it: `ERC4626Adapter__AssetMismatch` is what refuses a venue built over anything else.
     function aycAdapter(MetaVifi meta, address venue) internal returns (ERC4626Adapter) {
         return new ERC4626Adapter(address(meta), address(meta.usdc()), venue);
     }

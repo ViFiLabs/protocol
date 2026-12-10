@@ -82,7 +82,7 @@ interface ITerminator {
     /// venues for that check, and before each venue it pays from when idle USDC does not cover the payment,
     /// the call reverts as a whole if the gas left is below what that read or that venue's capped calls can use.
     /// A venue's rounding on the payout is borne by the Vault, not the holders; the call reverts with
-    /// FrictionExceedsFloat when the Vault's books cannot bear it, and a claim up to ViFiLens.idleUSDC pulls
+    /// Core__FrictionExceedsFloat when the Vault's books cannot bear it, and a claim up to ViFiLens.idleUSDC pulls
     /// nothing from a venue
     /// @param id The terminated currency
     /// @param fiatAmount The FT to burn, WAD

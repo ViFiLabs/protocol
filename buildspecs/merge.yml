@@ -76,6 +76,8 @@ phases:
       - forge fmt --check
       # Keeps first-party event declarations in the admitted contract interfaces.
       - python3 tooling/check_event_surface.py
+      # Keeps every first-party custom error in src/utils/Errors.sol.
+      - python3 tooling/check_errors_surface.py
       # Keeps spec citations out of the inline `//` comments in `src/`.
       - python3 tooling/check_inline_comments.py
       - python3 tooling/check_contract_layout.py

@@ -159,7 +159,7 @@ contract ssAMMRoundingTest is ForkFixture {
 
         // Deterministic bookends, best-effort: most runs land one priced swap and one
         // priced withdrawal here whatever the dice rolled above, but neither is REQUIRED
-        // to. `ssAMMMath`'s `DidNotConverge` is a deliberate fail-closed refusal at
+        // to. `ssAMMMath`'s `ssAMMMath__DidNotConverge` is a deliberate fail-closed refusal at
         // extreme reserve skew (the same limit Curve's own solver shares, per
         // `ssAMMHook.sol:652`), and the random steps already walked the pool there can
         // legitimately leave it skewed enough that even this bookend's modest size hits
@@ -261,7 +261,7 @@ contract ssAMMRoundingTest is ForkFixture {
     /// ceils, and the two zero cliffs never pay out for free: an exact-input trade whose
     /// WAD output floors below one native unit settles at zero output and the pool keeps
     /// the input, and an exact-output trade the leg cannot charge for reverts
-    /// `SwapAmountTooSmall`.
+    /// `ssAMM__SwapAmountTooSmall`.
     /// @dev THE ZERO-DECIMAL LEG IS THE SHARPEST CASE AND IS IN DOMAIN: at 0 decimals
     /// the scale is 1e18, one native unit is a whole WAD, and any output below 1e18 WAD
     /// is a zero cliff.

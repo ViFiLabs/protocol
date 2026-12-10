@@ -14,6 +14,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /*
 __      ___ ______ _   _
@@ -101,7 +102,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     function pR(bytes32 id) external view returns (uint256) {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
-        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
+        if (c.terminated) revert Errors.Core__CurrencyTerminated(id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
@@ -157,10 +158,10 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         (uint256 aycValue,,) = i_metaVifi.aycStatus();
         uint256 backing = i_metaVifi.usdc().balanceOf(address(i_metaVifi)) + aycValue;
         uint256 residual = booked > backing ? booked - backing : 0;
-        if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
+        if (residual <= vaultClaim) revert Errors.Core__ForcedRealizationNotRequired(residual, vaultClaim);
 
         uint256 need = residual - vaultClaim;
-        if (capacityTotal == 0) revert MetaVifi.NoLiquidCapacity(need);
+        if (capacityTotal == 0) revert Errors.Core__NoLiquidCapacity(need);
         return Math.mulDiv(need, _liquidCapacity(target), capacityTotal);
     }
 
@@ -194,12 +195,12 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @dev Mirrors CoreLib.lambda, the rule a mint applies; change the two together.
     function lambda(bytes32 id) external view returns (uint256) {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
-        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
+        if (c.terminated) revert Errors.Core__CurrencyTerminated(id);
         return _lambda(c, c.rateSource.rate(id));
     }
 
     function _lambda(DataTypes.Currency memory c, uint256 rate) private view returns (uint256) {
-        if (rate == 0) revert MetaVifi.ReferenceRateZero();
+        if (rate == 0) revert Errors.Core__ReferenceRateZero();
         uint256 sR = c.rt.totalSupply();
         uint256 fr = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, sR), 1e18, rate); // unclamped funding rate
         if (fr > 1e18 && _cU(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
@@ -211,7 +212,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     function _cU(DataTypes.Currency memory c) private view returns (uint256) {
         if (c.terminated) return 0;
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        if (c.sU < sR) revert Errors.Core__HeadroomNegative(c.sU, sR);
         return c.sU - sR;
     }
 
@@ -225,7 +226,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @dev Mirrors OtcLib's observer and door checks as a read; change the three together.
     function otcDesk(bytes32 id) external view returns (DataTypes.OtcDeskView memory d) {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
-        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
+        if (c.terminated) revert Errors.Core__CurrencyTerminated(id);
         d.pFwd = i_metaVifi.otc(id).pFwd;
         d.pRev = i_metaVifi.otc(id).pRev;
         DataTypes.OtcSnapshot memory w = i_metaVifi.otcSnapshot(id);

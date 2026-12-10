@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {VifiUSDCFixture} from "test/VifiUSDC.t.sol";
-import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Guardian's global pause on the vault: every mutating entry refuses while it is on, the role setters
 /// included, the share token's own transfers do not, and it ends at its deadline.
@@ -208,7 +208,7 @@ contract VifiUSDCPauseTest is VifiUSDCFixture {
     }
 
     function _expectRefused(Door door) internal {
-        vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
+        vm.expectRevert(Errors.Vault__ProtocolPaused.selector);
         _call(door);
     }
 

@@ -2,18 +2,29 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Test} from "@forge-std/Test.sol";
+
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {VifiKeeper} from "src/VifiKeeper.sol";
+
 import {TestSwapper} from "./TestSwapper.sol";
+
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Drives the five R-moving bodies against one live currency in whatever order the
 /// invariant engine picks: `expansion`, `contraction`, the bare mint into the parked books,
@@ -21,7 +32,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// the engine invents can land on a state a body refuses by name (a hub too small to deploy, a
 /// depth the residual will not release), and a refusal is not what this suite measures.
 /// @dev `terminate` is left out on purpose. It ends the entry, so every later call in the
-/// sequence would refuse `CurrencyTerminated` and the engine's depth would buy nothing;
+/// sequence would refuse `Core__CurrencyTerminated` and the engine's depth would buy nothing;
 /// `Termination.t.sol` checks the ledger after it.
 contract RLocationHandler is Test {
     MetaVifiHarness public meta;
@@ -131,11 +142,11 @@ contract RLocationHandler is Test {
         }
     }
 
-    /// @dev Flags a revert that carries `RLocationInvariantViolated` anywhere in its data. The
+    /// @dev Flags a revert that carries `Core__RLocationInvariantViolated` anywhere in its data. The
     /// router's bodies run inside `VARQHook`, which wraps the core's revert in v4's `WrappedError`,
     /// so the selector is searched for rather than read off the first word.
     function _screen(bytes memory reason) internal {
-        bytes4 sel = MetaVifi.RLocationInvariantViolated.selector;
+        bytes4 sel = Errors.Core__RLocationInvariantViolated.selector;
         for (uint256 i = 0; i + 4 <= reason.length; i++) {
             if (
                 bytes4(reason[i]) == sel[0] && reason[i + 1] == sel[1] && reason[i + 2] == sel[2]
@@ -244,7 +255,7 @@ contract RLocationInvariantTest is ForkFixture {
     /// @notice No body refused on its own P step. This is where a writer that forgets `xR`
     /// alone shows up: its P step reverts, and the handler's `try` would otherwise hide it.
     function invariant_noBodyFailedItsPStep() public view {
-        assertFalse(handler.ghost_pStepFailed(), "a body reverted RLocationInvariantViolated");
+        assertFalse(handler.ghost_pStepFailed(), "a body reverted Core__RLocationInvariantViolated");
     }
 
     /// @notice The parked book is the core's real holding, so the two ledgers between them place

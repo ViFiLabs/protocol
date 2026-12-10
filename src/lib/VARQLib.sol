@@ -20,6 +20,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The vpAMM legs of VARQ's expansion and contraction, the expansion's OTC branch and exact-out
 /// sizing, and the whole contraction. The expansion sells the redemption tokens it just minted for fiat
@@ -33,20 +34,13 @@ library VARQLib {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    error IncompleteFill(uint256 filled, uint256 requested);
-    error MaxFInExceeded(uint256 fIn, uint256 maxFIn);
-    /// @notice An exact-out expansion produced less FT than requested
-    error ExactOutShortfall(uint256 produced, uint256 requested);
-    /// @notice amountSpecified was type(int256).min, which cannot be negated into an exact-in amount
-    error AmountSpecifiedOutOfRange();
-
     /// @notice Raw USDC units added to the exact-out expansion's sized input, so the executed swap still
     /// covers the FT target after rounding
     uint256 internal constant PAD = 1;
 
     /// @notice The most raw USDC units an exact-in exit may exercise under the amount its sizing buys back
     /// when the pool's rounding leaves the exercise short of fiat tokens. A larger gap reverts
-    /// ExerciseShortfall, so an exit that is mis-sized, rather than rounded, is never paid out short
+    /// Core__ExerciseShortfall, so an exit that is mis-sized, rather than rounded, is never paid out short
     uint256 internal constant MAX_EXIT_UNDERPAY_UNITS = 10;
 
     /// @dev The inputs to the exact-out expansion sizing, each rounded against the swapper
@@ -61,7 +55,7 @@ library VARQLib {
 
     /// @notice Sells exactly rIn of the currency's redemption tokens on the vpAMM for fiat tokens
     /// @dev Pays the redemption tokens in and takes the fiat tokens to the core before returning. Reverts
-    /// with IncompleteFill if the pool fills less than rIn, so unsold tokens never stay on the core
+    /// with Core__IncompleteFill if the pool fills less than rIn, so unsold tokens never stay on the core
     function swapRForF(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rIn)
         external
         returns (uint256 fOut)
@@ -79,7 +73,7 @@ library VARQLib {
         (int128 rLeg, int128 fLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
         // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (input) leg on an exact-in swap, which PoolManager returns negative (owed by the caller); negating makes it positive
         uint256 paid = uint256(uint128(-rLeg));
-        if (paid != rIn) revert IncompleteFill(paid, rIn);
+        if (paid != rIn) revert Errors.Core__IncompleteFill(paid, rIn);
         // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (output) leg on an exact-in swap, which PoolManager returns positive (owed to the caller)
         fOut = uint256(uint128(fLeg));
         _pay(poolManager, address(c.rt), rIn);
@@ -89,8 +83,8 @@ library VARQLib {
 
     /// @notice Buys exactly rOut of the currency's redemption tokens from the vpAMM, spending at most
     /// maxFIn fiat tokens
-    /// @dev Reverts with IncompleteFill on a short fill, which would otherwise pass the cost check, and
-    /// with MaxFInExceeded above maxFIn. A zero rOut swaps nothing and returns zero
+    /// @dev Reverts with Core__IncompleteFill on a short fill, which would otherwise pass the cost check, and
+    /// with Core__MaxFInExceeded above maxFIn. A zero rOut swaps nothing and returns zero
     function swapFForRExactOut(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rOut, uint256 maxFIn)
         external
         returns (uint256 fIn)
@@ -104,7 +98,7 @@ library VARQLib {
     {
         if (rOut == 0) return 0;
         fIn = _buyR(poolManager, c, rOut);
-        if (fIn > maxFIn) revert MaxFInExceeded(fIn, maxFIn);
+        if (fIn > maxFIn) revert Errors.Core__MaxFInExceeded(fIn, maxFIn);
         _settleR(poolManager, c, fIn, rOut);
     }
 
@@ -122,7 +116,7 @@ library VARQLib {
         (int128 fLeg, int128 rLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
         // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (output) leg on an exact-out swap, which PoolManager returns positive (owed to the caller)
         uint256 received = uint256(uint128(rLeg));
-        if (received != rOut) revert IncompleteFill(received, rOut);
+        if (received != rOut) revert Errors.Core__IncompleteFill(received, rOut);
         // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (input) leg on an exact-out swap, which PoolManager returns negative (owed by the caller); negating makes it positive
         fIn = uint256(uint128(-fLeg));
     }
@@ -134,7 +128,7 @@ library VARQLib {
         c.xR -= rOut; // track the R the core took out of the pool
     }
 
-    /// @notice Asks the caller for owed of token through IVARQCallback, then reverts with UnderPaid unless
+    /// @notice Asks the caller for owed of token through IVARQCallback, then reverts with Core__UnderPaid unless
     /// the core's balance rose by at least that much
     /// @dev Delegatecall keeps msg.sender, so the callback reaches the core's caller
     function collect(IERC20 token, bytes32 id, uint256 owed, bytes calldata data) external {
@@ -145,7 +139,7 @@ library VARQLib {
         uint256 before = token.balanceOf(address(this));
         IVARQCallback(msg.sender).varqCallback(id, address(token), owed, data);
         uint256 received = token.balanceOf(address(this)) - before;
-        if (received < owed) revert MetaVifi.UnderPaid(address(token), received, owed);
+        if (received < owed) revert Errors.Core__UnderPaid(address(token), received, owed);
     }
 
     /// @notice Runs an expansion's OTC leg and sizes the rest for the VARQ mint and swap. Returns the USDC
@@ -175,7 +169,7 @@ library VARQLib {
 
     /// @notice Runs a contraction in either mode: the OTC leg first, then the exit through the vpAMM for
     /// the rest. Returns the FT paid in and the USDC owed, the OTC leg included
-    /// @dev Reverts with ZeroAmount on a zero amountSpecified. Does not pay the USDC out: the core does,
+    /// @dev Reverts with Core__ZeroAmount on a zero amountSpecified. Does not pay the USDC out: the core does,
     /// since the payout can draw on an AYC venue and books its friction against the float
     function contraction(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
@@ -186,7 +180,7 @@ library VARQLib {
         int256 amountSpecified,
         bytes calldata data
     ) external returns (uint256 ftIn, uint256 usdcOut) {
-        if (amountSpecified == 0) revert MetaVifi.ZeroAmount();
+        if (amountSpecified == 0) revert Errors.Core__ZeroAmount();
         if (amountSpecified < 0) {
             ftIn = _exactIn(amountSpecified);
             usdcOut = _contractionExactIn(otcOf, rentPerShare, currencies, poolManager, id, ftIn, data);
@@ -241,7 +235,7 @@ library VARQLib {
 
     /// @dev The redemption tokens an exit exercises when the buy-back of optR left available fiat tokens, fewer
     /// than the exercise of optR requires: whole raw USDC units, rounded down, so the burn never exceeds
-    /// available. Reverts ExerciseShortfall when that is more than MAX_EXIT_UNDERPAY_UNITS units under optR.
+    /// available. Reverts Core__ExerciseShortfall when that is more than MAX_EXIT_UNDERPAY_UNITS units under optR.
     /// Callers pass available below required
     function exercisable(uint256 optR, uint256 available, uint256 required, uint256 rate)
         internal
@@ -250,7 +244,7 @@ library VARQLib {
     {
         exercised = (Math.mulDiv(available, 1e18, rate) / USDC_TO_WAD) * USDC_TO_WAD;
         if (optR - exercised > MAX_EXIT_UNDERPAY_UNITS * USDC_TO_WAD) {
-            revert MetaVifi.ExerciseShortfall(available, required);
+            revert Errors.Core__ExerciseShortfall(available, required);
         }
     }
 
@@ -280,7 +274,7 @@ library VARQLib {
         if (optR > 0) optR = ((optR - 1) / USDC_TO_WAD) * USDC_TO_WAD;
         // A dust exitF buys nothing: the swap is skipped, nothing burns, and all of it is parked below.
         uint256 fIn = optR == 0 ? 0 : _buyR(poolManager, c, optR);
-        if (fIn > exitF) revert MaxFInExceeded(fIn, exitF);
+        if (fIn > exitF) revert Errors.Core__MaxFInExceeded(fIn, exitF);
 
         uint256 available = exitF - fIn;
         uint256 required = Math.mulDiv(optR, rate, 1e18); // the fiat tokens the exercise burns
@@ -368,7 +362,7 @@ library VARQLib {
     /// @dev The exact-in size of a negative amountSpecified. Refuses type(int256).min, whose negation
     /// would overflow
     function _exactIn(int256 amountSpecified) private pure returns (uint256) {
-        if (amountSpecified == type(int256).min) revert AmountSpecifiedOutOfRange();
+        if (amountSpecified == type(int256).min) revert Errors.Core__AmountSpecifiedOutOfRange();
         // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative and above type(int256).min here, so -amountSpecified is positive
         return uint256(-amountSpecified);
     }
@@ -414,7 +408,7 @@ library VARQLib {
     /// contraction's bound on this leg is maxFIn, and a caller's is its own minimum on the output
     /// @dev The extreme limit is deliberate. A tighter one would only guard against someone else moving
     /// the price first, and only the core can move this pool: vpAMMHook refuses every other swapper,
-    /// liquidity change and donation. IncompleteFill refuses a fill the pool cuts short
+    /// liquidity change and donation. Core__IncompleteFill refuses a fill the pool cuts short
     function _limit(bool zeroForOne) private pure returns (uint160) {
         return zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
     }

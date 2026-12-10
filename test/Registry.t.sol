@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Guards for the once-only Admin-gated `factory` pointer, plus the registry's own
 /// not-found behavior. No currency is ever registered here, so there is no onlyFactory-gated
@@ -27,7 +28,7 @@ contract RegistryTest is ForkFixture {
     /// `new MetaVifi(...)`) may bind the factory — not an arbitrary caller.
     function test_setFactory_revertsForAnUnappointedCaller() public {
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setFactory.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.setFactory.selector));
         metaVifi.setFactory(lp);
     }
 
@@ -35,7 +36,7 @@ contract RegistryTest is ForkFixture {
     /// "never bound", permanently disabling registerCurrency — worth a guard because, unlike
     /// an address(this) default, this address is operator-supplied.
     function test_setFactory_revertsOnZeroAddress() public {
-        vm.expectRevert(MetaVifi.ZeroFactory.selector);
+        vm.expectRevert(Errors.Core__ZeroFactory.selector);
         metaVifi.setFactory(address(0));
     }
 
@@ -43,7 +44,7 @@ contract RegistryTest is ForkFixture {
     /// must be refused — registerCurrency will move real USDC out of the float once bound.
     function test_setFactory_revertsIfAlreadyBound() public {
         metaVifi.setFactory(makeAddr("factory"));
-        vm.expectRevert(MetaVifi.FactoryAlreadySet.selector);
+        vm.expectRevert(Errors.Core__FactoryAlreadySet.selector);
         metaVifi.setFactory(makeAddr("otherFactory"));
     }
 
@@ -60,7 +61,7 @@ contract RegistryTest is ForkFixture {
     /// a real, empty currency.
     function test_currency_revertsForUnregisteredId() public {
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         metaVifi.currency(id);
     }
 
@@ -79,19 +80,19 @@ contract RegistryTest is ForkFixture {
         // entry, and an unregistered id reverts out of `_currency` before any arithmetic.
         ViFiLens lens = new ViFiLens(metaVifi);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         lens.pR(id);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         lens.rho(id);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         lens.dMark(id);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         lens.rr(id);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         metaVifi.currency(id);
     }
 

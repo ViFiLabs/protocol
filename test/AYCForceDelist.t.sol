@@ -26,7 +26,7 @@ contract AYCForceDelistTest is SilentVenueWriteDownBase {
     bytes4 internal constant WATERMARK_NOT_ZERO = bytes4(keccak256("AYC__WatermarkNotZero(address,uint256)"));
     bytes4 internal constant FREEZE_NOT_OVER_ERR = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
     bytes4 internal constant SILENCE_NOT_MARKED = bytes4(keccak256("AYC__SilenceNotMarked(address)"));
-    bytes4 internal constant NOT_AUTHORIZED = bytes4(keccak256("NotAuthorized(address,bytes4)"));
+    bytes4 internal constant NOT_AUTHORIZED = bytes4(keccak256("Core__NotAuthorized(address,bytes4)"));
     bytes4 internal constant NOT_LISTED = bytes4(keccak256("AYC__NotListed(address)"));
     bytes4 internal constant VENUE_RETIRED = bytes4(keccak256("AYC__VenueRetired(address)"));
 

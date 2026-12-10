@@ -26,6 +26,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The fixture and helpers both exact-out suites share: an NGN core with two currencies,
 /// one at `gamma = 0` and one with a fee, so the gross-up (D121) is exercised both ways, and the
@@ -772,14 +773,14 @@ contract VARQExactIOTest is VARQExactIOBase {
     }
 
     /// @notice Exact-out runs only inside a lock too (D105, amended 2026-09-28): both directions
-    /// revert `NotInLock` outside one, before the sizing or the OTC branch runs.
+    /// revert `Core__NotInLock` outside one, before the sizing or the OTC branch runs.
     function test_exactOut_outsideALockReverts() public {
         _stock(id, 10_000e6);
         uint256 zFBefore = metaVifi.currency(id).zF;
         vm.startPrank(address(caller));
-        vm.expectRevert(MetaVifi.NotInLock.selector);
+        vm.expectRevert(Errors.Core__NotInLock.selector);
         metaVifi.expansion(id, int256(1_000_000e18), alice, "");
-        vm.expectRevert(MetaVifi.NotInLock.selector);
+        vm.expectRevert(Errors.Core__NotInLock.selector);
         metaVifi.contraction(id, int256(1_000e6), alice, "");
         vm.stopPrank();
         assertEq(metaVifi.currency(id).zF, zFBefore, "nothing booked");
@@ -958,7 +959,7 @@ contract VARQExactIOTest is VARQExactIOBase {
 /// and stays within D120's bound of the least input across funding rates from 40% to 250%, at
 /// targets packed tightly around I2's threshold `u_c = C_U/(lambda - 1)`, at a near-par `O_R`
 /// where one raw unit buys the least FT, and at the steepest vpAMM price genesis admits, each
-/// with and without a fee. A counterexample to the lemma reverts `ExactOutShortfall`.
+/// with and without a fee. A counterexample to the lemma reverts `Core__ExactOutShortfall`.
 contract VARQExactOutStressTest is VARQExactIOBase {
     /// @dev A TTD-like `O_R`: one raw USDC unit mints only 6.8e12 wei FT, the thinnest padding.
     uint256 internal constant PAR_RATE = 6.8e18;

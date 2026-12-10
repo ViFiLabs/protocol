@@ -9,6 +9,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the funding helpers and the genesis
 /// maths are reached through this thin wrapper.
@@ -129,7 +130,7 @@ contract SepoliaFundingTest is Test {
         assertEq(
             seedAtEdge, wrapper.fiatStarter(vm.readFile("config/ngn.config.toml")), "the mint is the seed at the edge"
         );
-        vm.expectPartialRevert(GenesisMath.Infeasible.selector);
+        vm.expectPartialRevert(Errors.GenesisMath__Infeasible.selector);
         wrapper.wF(provisionWad, 1_329e18, 886e18 + 1, 0.5e18);
     }
 

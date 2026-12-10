@@ -466,7 +466,7 @@ contract OtcPricingTest is OtcDeskFixture {
     }
 
     function test_setter_refusesAnUnknownCurrencyByName() public {
-        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("UnknownCurrency(bytes32)")), bytes32("none")));
+        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("Core__UnknownCurrency(bytes32)")), bytes32("none")));
         meta.setOtcPrices(bytes32("none"), 0, 0);
     }
 

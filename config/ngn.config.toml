@@ -65,7 +65,7 @@ theta_min = "100000000000000000"
 # decimals; this is what the mock is deployed with, so the deploy takes no metadata arguments.
 #
 # ANY WIDTH UP TO 18 IS VALID. `ssAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
-# pool binds and refuses above 18 (`UnsupportedDecimals`); that frozen scale is what the ssAMM
+# pool binds and refuses above 18 (`ssAMM__UnsupportedDecimals`); that frozen scale is what the ssAMM
 # books forever, and the Issuer's seed leg is `W_F / 10 ** (18 - decimals)` units of this token.
 # Match the production wrapped fiat (cNGN is 6 dp on Base: `decimals()` checked 2026-09-29), never
 # the 18 dp the FT is minted at. cTTD and cARS are 18 dp; cCOP reuses its 6-dp Sepolia token.
@@ -115,7 +115,7 @@ amplification = 1_000
 # An `ssAMMHook` constructor argument, so the mine reads it.
 commitment_lock = 604_800
 
-# `f^ss`. MUST BE ZERO — `createCurrency` reverts `ssAMMFeeUnsupported` on
+# `f^ss`. MUST BE ZERO — `createCurrency` reverts `Factory__ssAMMFeeUnsupported` on
 # anything else. It is registration-fixed at zero (D17) because the rented
 # `BaseCustomCurve` computes a swap fee and then uses it ONLY in an event, never
 # in settlement, so a nonzero value would register a currency whose declared fee
@@ -124,7 +124,7 @@ commitment_lock = 604_800
 fee = 0
 
 [currency.vpamm]
-# MUST BE ZERO — `createCurrency` reverts `vpAMMFeeUnsupported` on anything else,
+# MUST BE ZERO — `createCurrency` reverts `Factory__vpAMMFeeUnsupported` on anything else,
 # and for a sharper reason than `f^ss`: `ExitMath.optimalR` solves the exit
 # quadratic against a FEE-FREE constant product, so a fee-bearing pool makes the
 # exercise leg come up short of what the root predicted. Measured at 30 bps in

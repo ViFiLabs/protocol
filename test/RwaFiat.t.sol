@@ -70,7 +70,7 @@ contract RwaFiatTest is ForkFixture {
         assertEq(FIAT.totalSupply(), supply, "and so is the supply");
     }
 
-    /// @dev The factory refuses more than 18 decimals (`UnsupportedDecimals`).
+    /// @dev The factory refuses more than 18 decimals (`ssAMM__UnsupportedDecimals`).
     function test_decimals_areAtMost18() public view {
         assertLe(IERC20Decimals(Addresses.CNGN).decimals(), 18);
     }

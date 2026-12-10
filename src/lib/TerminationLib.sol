@@ -65,7 +65,7 @@ library TerminationLib {
     /// of the escrow that no loss has cut. The escrow and the cut together fall by the whole claim. The door
     /// checks the currency is terminated, then funds and pays the USDC
     /// @dev Termination leaves the escrow holding the holders' claim rounded up, so floored payouts do not
-    /// outrun it; ClaimExceedsEscrow refuses one that would
+    /// outrun it; Core__ClaimExceedsEscrow refuses one that would
     /// @dev The cut is booked by the raise, so a claim reads the venues only to refuse while a loss past the rent
     /// is still to be booked: a claim paid in full ahead of it would leave the later claims to bear it
     /// @dev Claimed keeps its redemption-token field and emits zero, so the event signature stays stable
@@ -82,7 +82,7 @@ library TerminationLib {
 
         uint256 claim = Math.mulDiv(fiatAmount, 1e18, c.lockedD) / USDC_TO_WAD;
         uint256 owed = c.sU + c.sLossU;
-        if (claim > owed) revert MetaVifi.ClaimExceedsEscrow(claim, owed);
+        if (claim > owed) revert Errors.Core__ClaimExceedsEscrow(claim, owed);
 
         (uint256 past, uint256 rent, uint256 fiat, bool live) =
             _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
@@ -91,7 +91,9 @@ library TerminationLib {
             // every currency closed, a loss past the rent that still leaves claims standing is one the raise has
             // not booked yet. What is left once the claims are all cut is the loss past every claim: the claims
             // pay nothing and nobody is refused.
-            if (past - rent > _roundingTolerance(currencyIds)) revert MetaVifi.ForcedRealizationRequired(past, rent);
+            if (past - rent > _roundingTolerance(currencyIds)) {
+                revert Errors.Core__ForcedRealizationRequired(past, rent);
+            }
         }
         usdcOut = owed == 0 ? 0 : Math.mulDiv(claim, c.sU, owed);
 
@@ -210,10 +212,10 @@ library TerminationLib {
         bytes32 ccy,
         uint256 duration
     ) external returns (uint256 until) {
-        if (duration > pauseMax) revert MetaVifi.PauseDurationExceedsMax(duration, pauseMax);
+        if (duration > pauseMax) revert Errors.Core__PauseDurationExceedsMax(duration, pauseMax);
         until = block.timestamp + duration;
         if (isGlobal) {
-            if (ccy != bytes32(0)) revert MetaVifi.PauseScopeMismatch(ccy);
+            if (ccy != bytes32(0)) revert Errors.Core__PauseScopeMismatch(ccy);
         } else {
             CoreLib.currency(currencies, ccy); // existence check only; the pause lives in pausedUntilOf
         }
@@ -257,7 +259,7 @@ library TerminationLib {
         k = clocks[id];
         if (c.terminated) {
             // The ssAMM hook syncs inside every swap on its pool. Refusing its call also refuses the swap.
-            if (msg.sender == address(c.ssammKey.hooks)) revert MetaVifi.CurrencyTerminated(id);
+            if (msg.sender == address(c.ssammKey.hooks)) revert Errors.Core__CurrencyTerminated(id);
             return (k, false);
         }
 
@@ -312,7 +314,7 @@ library TerminationLib {
         {
             uint256 vaultClaim;
             (residual, vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
-            if (residual <= vaultClaim) revert MetaVifi.ForcedRealizationNotRequired(residual, vaultClaim);
+            if (residual <= vaultClaim) revert Errors.Core__ForcedRealizationNotRequired(residual, vaultClaim);
             uint256 need = residual - vaultClaim;
             uint256 total = _liquidCapacityTotal(currencies, currencyIds, ctx.poolManager);
             // The close decision is taken before the pulls, which thin the pools and lower the exit value of the

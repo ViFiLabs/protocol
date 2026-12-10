@@ -394,7 +394,7 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
                 if (ok) {
                     assertEq(IERC20(Addresses.USDC).balanceOf(lp), DRAW, label);
                 } else {
-                    assertEq(bytes4(ret), MetaVifi.VenueCannotPay.selector, label);
+                    assertEq(bytes4(ret), Errors.Core__VenueCannotPay.selector, label);
                 }
                 vm.revertToState(snapshot);
             }
@@ -408,7 +408,7 @@ contract AYCScriptedGasBurningFundTest is ForkFixture {
         }
         (bool ok, bytes memory ret) = _draw(TX_GAS);
         assertFalse(ok);
-        assertEq(bytes4(ret), MetaVifi.VenueCannotPay.selector);
+        assertEq(bytes4(ret), Errors.Core__VenueCannotPay.selector);
     }
 
     /// @dev Below the first venue's floor the draw reverts as a whole, before any venue call, and the vault is paid

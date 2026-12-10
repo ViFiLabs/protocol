@@ -2,19 +2,31 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {AycFixture} from "test/Ayc.t.sol";
+
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
+
 import {TestSwapper} from "test/TestSwapper.sol";
+
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+
 import {idleFloorOf} from "test/utils/AycViews.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {IManagerFees} from "src/interfaces/core/IManagerFees.sol";
+
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice MetaVifiHarness with the payout friction booking exposed, so a test can book a friction of any size
 /// without a venue that can charge it
@@ -633,7 +645,7 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         uint256 reserved = meta.aResU();
         uint256 purse = meta.tU();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, capacity + 1, free));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, capacity + 1, free));
         _book(capacity + 1);
         assertEq(_cur(a).hU, beforeA.hU, "the refusal booked nothing");
         assertEq(meta.aU(), reserved + free);
@@ -665,7 +677,7 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         uint256 claimBefore = meta.currency(a).sU;
 
         vm.prank(holder);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 1, 0));
         meta.claimFiat(a, fiatA);
 
         assertEq(meta.currency(a).ft.balanceOf(holder), fiatA, "the holder kept the fiat");
@@ -684,7 +696,7 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         meta.drawFloat(all);
         venue.setWithdrawalLoss(1);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 1, 0));
         meta.collectManagerFee(address(this), PURSE);
 
         assertEq(meta.tU(), PURSE, "the purse still stands");
@@ -704,7 +716,7 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         venue.setWithdrawalLoss(1);
         fundUSDC(address(meta), 400e6);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 1, 0));
         meta.collectManagerFee(address(this), PURSE);
 
         meta.collectManagerFee(address(this), 400e6);
@@ -772,7 +784,7 @@ contract PayoutFrictionTest is PayoutFrictionBase {
         assertEq(_freeFloat(), 0);
         assertGt(meta.currency(a).hU, 0);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 1, 0));
         meta.deployIdle(address(venue), 1_000e6);
     }
 }
@@ -813,7 +825,7 @@ contract PayoutFrictionFuzzTest is PayoutFrictionBase {
         uint256 purse = meta.tU();
 
         if (friction > capacity) {
-            vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, friction, free));
+            vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, friction, free));
             _book(friction);
             assertEq(meta.aU(), floatBefore, "a refusal books nothing");
             return;

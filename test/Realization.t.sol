@@ -81,7 +81,7 @@ contract RealizationTest is ForkFixture {
     /// @dev THE PAD ALSO HAS TO CLEAR THE BUFFER FLOOR. `deployableFloat()` holds back
     /// `navL() / 100`, and at genesis `navL()` is `PROVISION + PAD`, so a pad under
     /// `PROVISION / 99` leaves the genesis short of its own provision by a hair and it reverts
-    /// `DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
+    /// `Core__DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
     /// enough that `A_U` after genesis stays a rounding-scale number rather than a second float.
     uint256 internal constant PAD = PROVISION / 50;
     uint256 internal constant ZETA_HALF = 0.5e18;
@@ -429,7 +429,7 @@ contract RealizationTest is ForkFixture {
     /// a 6-dp boundary, so losing that wei drops the raised dollars by one raw unit. `assertLe` is
     /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
     /// @dev Killed by: the superseded form and every other over-stating mutation, which make the SECOND call
-    /// revert `ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
+    /// revert `Core__ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
     function test_liquidCapacity_isWhatAMaximalForcedRemovalRaises() public {
         bytes32 id = _funded();
         uint256 gauge = lens.liquidCapacity(id);
@@ -439,7 +439,7 @@ contract RealizationTest is ForkFixture {
         // One raw unit past the gauge is refused, which is what makes the gauge MAXIMAL rather
         // than merely feasible. Partial, because both payload fields are the pool's rounding to
         // decide and not this test's to predict.
-        vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
+        vm.expectPartialRevert(Errors.Core__ParkedFiatShortfall.selector);
         keeper.removeDepth(id, (gauge + 1) * 1e12);
 
         (uint256 rExercised, uint256 usdcToHub) = meta.exposed_forcedRemoveDepth(id, gauge * 1e12);
@@ -457,7 +457,7 @@ contract RealizationTest is ForkFixture {
 
     /// @dev Finding 13: P7 can make the parked leg fiat-limited while P_R <= rho. The
     /// quoted capacity then needs a pool pull even when the request is less than Z_R.
-    /// Killed by: using min(rOut, Z_R), which skips that pull and reverts ParkedFiatShortfall.
+    /// Killed by: using min(rOut, Z_R), which skips that pull and reverts Core__ParkedFiatShortfall.
     function test_forcedRemoveDepth_usesThePoolWhenParkedFiatIsTheLimit() public {
         bytes32 id = _fiatLimitedCurrency();
         DataTypes.Currency memory before = meta.currency(id);
@@ -467,7 +467,7 @@ contract RealizationTest is ForkFixture {
         assertGt(gauge * USDC_TO_WAD_T, parkedLimit, "the quote needs the pool's fiat");
         assertLt(gauge * USDC_TO_WAD_T, before.zR, "the old split would skip the pool");
 
-        vm.expectPartialRevert(MetaVifi.RemovalExceedsResidual.selector);
+        vm.expectPartialRevert(Errors.Core__RemovalExceedsResidual.selector);
         keeper.removeDepth(id, (gauge + 1) * USDC_TO_WAD_T);
 
         (uint256 exercised, uint256 raised) = meta.exposed_forcedRemoveDepth(id, gauge * USDC_TO_WAD_T);
@@ -525,7 +525,7 @@ contract RealizationTest is ForkFixture {
     /// gauge could not have been built on the old number.
     /// @dev THE REQUEST IS THE SUPERSEDED FIGURE IN WAD, `S^res_R + Z_R`, and not its 6-dp form: the 6-dp
     /// form CEILS, which pushes the pool leg one rounding step past Definition 8's bound and earns
-    /// `RemovalExceedsResidual` instead. The substantive claim is the other one -- that the
+    /// `Core__RemovalExceedsResidual` instead. The substantive claim is the other one -- that the
     /// exercise runs out of FIAT, which is the wall `r*` is measured against -- so the request is
     /// the one that clears the residual check and fails at the fiat.
     /// @dev PINNED BY SELECTOR WITHOUT ITS ARGUMENTS, through `expectPartialRevert` and not a bare
@@ -538,7 +538,7 @@ contract RealizationTest is ForkFixture {
         uint256 oldWad = meta.residualDepth(id) + meta.currency(id).zR;
         assertGt(oldWad / 1e12, lens.liquidCapacity(id), "not vacuous: the two figures really differ here");
 
-        vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
+        vm.expectPartialRevert(Errors.Core__ParkedFiatShortfall.selector);
         keeper.removeDepth(id, oldWad);
     }
 
@@ -952,7 +952,7 @@ contract RealizationTest is ForkFixture {
     /// Definition 8's bound still reports real depth there: `residualDepth` reads over 2,400 R
     /// (measured) while the gauge reads zero. A driver weighted on the superseded
     /// `residualDepth + Z_R` would apportion a share to it and `_removeDepth` would answer
-    /// `ParkedFiatShortfall` -- so this test fails by REVERTING under that mutation, not by an
+    /// `Core__ParkedFiatShortfall` -- so this test fails by REVERTING under that mutation, not by an
     /// assertion.
     /// @dev Killed by: weighting on anything that reports capacity for a spent VFE; by dropping
     /// the per-VFE cap, which lets the sweep reach into a book that cannot fund an exercise.
@@ -989,7 +989,7 @@ contract RealizationTest is ForkFixture {
         address nobody = makeAddr("nobody");
 
         vm.prank(nobody);
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         meta.markYield();
 
         vm.prank(nobody);
@@ -1029,7 +1029,7 @@ contract RealizationTest is ForkFixture {
         // The old sequence, run by hand afterwards, has nothing left to do: the raise refuses
         // BY NAME because nothing is due -- the payload's `residual` is zero -- and the mark is a
         // no-op. That refusal is the raise's own door speaking, not the mark's old one.
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);
         keeper.realizeForLoss();
         assertEq(keeper.markYield(), 0, "and the mark finds the books square");
     }
@@ -1167,7 +1167,7 @@ contract RealizationTest is ForkFixture {
 
     /// @dev THE DOOR IS SHUT WHILE THE VAULT CLAIM STILL COVERS, AND THE BOUNDARY IS EXACT.
     /// Canon's stage 3 opens only past stages 1 and 2, so the refusal is `terminate`'s own
-    /// `ForcedRealizationNotRequired` with the same two numbers -- one error for one boundary,
+    /// `Core__ForcedRealizationNotRequired` with the same two numbers -- one error for one boundary,
     /// whichever door asks about it.
     /// @dev THE SECOND HALF IS WHAT MAKES THE FIRST NON-VACUOUS: one raw 6-dp unit past the claim
     /// the same call succeeds, so the refusal is a boundary and not a blanket.
@@ -1179,7 +1179,7 @@ contract RealizationTest is ForkFixture {
         assertGt(claim, 0, "not vacuous: there is a Vault claim to be covered by");
         _impairTo(claim, ids);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ForcedRealizationNotRequired.selector, claim, claim));
         keeper.realizeForLoss();
 
         _impairTo(claim + 1, ids);
@@ -1197,7 +1197,7 @@ contract RealizationTest is ForkFixture {
     /// @dev Killed by: dropping the zero-gauge refusal, which divides by zero in the pass-0
     /// `mulDiv`; by refusing on `residualDepth` instead, which is still positive here.
     /// @dev THE REFUSAL MOVED TO THE VIEW, AND THE DRIVER NOW RUNS HERE ANYWAY. `realizationShare`
-    /// still answers `NoLiquidCapacity` -- a caller asking for a share that cannot be published
+    /// still answers `Core__NoLiquidCapacity` -- a caller asking for a share that cannot be published
     /// must hear so rather than read a zero -- but `realizeForLoss` skips the passes instead of
     /// forwarding it, because the collateral door it fires is the only way to close a VFE now
     /// (D93). Forwarding would leave an impairment that deepens after stage 3a exhausted every
@@ -1214,7 +1214,7 @@ contract RealizationTest is ForkFixture {
 
         _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NoLiquidCapacity.selector, SHORTFALL));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NoLiquidCapacity.selector, SHORTFALL));
         lens.realizationShare(a);
 
         (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
@@ -1423,7 +1423,7 @@ contract RealizationTest is ForkFixture {
 
     function test_liquidCapacity_revertsForAnUnknownCurrency() public {
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         lens.liquidCapacity(id);
     }
 

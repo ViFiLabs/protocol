@@ -2,19 +2,29 @@
 pragma solidity 0.8.30;
 
 import {ssAMMLiquidityFixture} from "test/ssAMMLiquidity.t.sol";
+
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
+
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+
 import {Vm} from "@forge-std/Vm.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {GuarantorLib} from "src/lib/GuarantorLib.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Guarantor events the core's liquidity doors emit: who moved, by how many shares and which
 /// legs. Every call goes through VifiKeeper and the real hook, so the owner is the keeper's caller, as in
@@ -107,7 +117,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         _fund(bob, JOIN, JOIN / 1e12);
         vm.recordLogs();
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(GuarantorLib.SharesBelowMinimum.selector, expected, type(uint256).max));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__SharesBelowMinimum.selector, expected, type(uint256).max));
         keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max);
         assertEq(_count(vm.getRecordedLogs(), LIQUIDITY_MODIFIED), 0, "a reverted deposit leaves no event");
     }
@@ -164,7 +174,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         uint256 shares = _join(bob, JOIN);
         vm.recordLogs();
         vm.prank(bob);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, shares + 1);
         assertEq(_count(vm.getRecordedLogs(), COOLDOWN_INITIATED), 0, "a reverted request leaves no event");
     }
@@ -217,7 +227,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         vm.warp(unlockAt - 1);
         vm.recordLogs();
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, unlockAt));
         keeper.removeLiquidity(id, 0, 0);
         assertEq(_count(vm.getRecordedLogs(), LIQUIDITY_MODIFIED), 0, "a reverted payout leaves no event");
     }
@@ -274,7 +284,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         _join(bob, JOIN);
         vm.recordLogs();
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotTerminated.selector, id));
         keeper.claimBook(id);
         assertEq(_count(vm.getRecordedLogs(), LIQUIDITY_MODIFIED), 0, "a reverted claim leaves no event");
     }

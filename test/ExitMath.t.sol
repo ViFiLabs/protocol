@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Canon Definition 7's optimal-redemption root. Pure, so no fork and no RPC.
 contract ExitMathTest is Test {
@@ -53,7 +54,7 @@ contract ExitMathTest is Test {
     /// quadratic degenerates to a line and there is no exit to quote. Named rather than a
     /// division panic.
     function test_optimalR_refusesAZeroRate() public {
-        vm.expectRevert(ExitMath.ZeroRate.selector);
+        vm.expectRevert(Errors.ExitMath__ZeroRate.selector);
         ExitMath.optimalR(1_000e18, X_R, Y_F, 0);
     }
 

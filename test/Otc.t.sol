@@ -13,6 +13,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The OTC desk's routing: the shared entry branches into the parked-book rows when a door is open,
 /// prices at the core's own street and mint prices, and never takes a parked book below its genesis-measured
@@ -40,7 +41,7 @@ contract OtcTest is OtcDeskFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_setOtcFloors_refusesPastTheCapAndRecords() public {
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.OtcFloorTooHigh.selector, 1e18 + 1, 1e18));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__OtcFloorTooHigh.selector, 1e18 + 1, 1e18));
         meta.setOtcFloors(id, 1e18 + 1, 0);
 
         vm.expectEmit(address(meta));
@@ -60,13 +61,13 @@ contract OtcTest is OtcDeskFixture {
 
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setOtcPrices.selector)
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, curator, MetaVifi.setOtcPrices.selector)
         );
         meta.setOtcPrices(id, 1e21, 1e21);
 
         vm.prank(allocator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, allocator, MetaVifi.setOtcFloors.selector)
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, allocator, MetaVifi.setOtcFloors.selector)
         );
         meta.setOtcFloors(id, FLOOR_F25, 0);
 
