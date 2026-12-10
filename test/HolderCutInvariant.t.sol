@@ -31,8 +31,8 @@ contract HolderCutHandler is Test {
     uint256 internal constant RENT_GATE_TOLERANCE = 2;
     // How far the handler's own estimate of the loss past the Vault claim can sit from the core's, in raw units.
     uint256 internal constant RENT_GATE_MARGIN = 10;
-    bytes4 internal constant ZERO_ASSETS = bytes4(keccak256("ZeroAssets()"));
-    bytes4 internal constant FRICTION_TOO_HIGH = bytes4(keccak256("ClaimFrictionTooHigh(uint256)"));
+    bytes4 internal constant ZERO_ASSETS = bytes4(keccak256("Vault__ZeroAssets()"));
+    bytes4 internal constant FRICTION_TOO_HIGH = bytes4(keccak256("Vault__ClaimFrictionTooHigh(uint256)"));
 
     MetaVifi internal meta;
     VifiUSDC internal vault;

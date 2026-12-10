@@ -9,6 +9,28 @@ library Errors {
     error Vault__TerminationPending();
     error Vault__EntryFeeBelowDepthFloor(uint256 fee, uint256 minimum);
     error Vault__ExitFeeBelowDepthFloor(uint256 fee, uint256 minimum);
+    error Vault__NotGovernance(address caller, bytes4 selector);
+    error Vault__ProtocolPaused();
+    error Vault__NotAuthorized(address controller);
+    error Vault__SelfOperator();
+    error Vault__FeeAboveCap(uint16 given, uint16 cap);
+    error Vault__ZeroAssets();
+    /// @dev A claim lost more than `MAX_CLAIM_FRICTION` to venue rounding, so it is refused.
+    error Vault__ClaimFrictionTooHigh(uint256 lost);
+    error Vault__ZeroShares();
+    error Vault__PriceUndefined();
+    error Vault__FirstDepositTooSmall(uint256 given, uint256 floor);
+    error Vault__AlreadyFulfilled(uint64 epoch);
+    error Vault__EpochNotEligible(uint64 epoch, uint64 eligibleTime);
+    error Vault__ExceedsClaimable(uint256 requested, uint256 claimable);
+    error Vault__NothingToClaim();
+    error Vault__AsyncFlowHasNoPreview();
+    error Vault__ZeroMetaVifi();
+    error Vault__ZeroAsset();
+    error Vault__ZeroGovernance();
+    error Vault__CooldownOutOfRange(uint64 cooldown);
+    error Vault__EpochLengthOutOfRange(uint64 epochLength);
+    error Vault__CooldownExceedsEpochLength(uint64 cooldown, uint64 epochLength);
 
     error Core__CosignExpired(bytes32 id);
     error Core__DepthCooldown(uint256 nextAt);

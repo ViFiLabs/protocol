@@ -2,12 +2,17 @@
 pragma solidity 0.8.30;
 
 import {HolderCutFixture} from "test/utils/HolderCutFixture.sol";
+
 import {BackingBound} from "test/BackingBound.sol";
+
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
-import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A loss that passes the Vault claim and every position closes the currency. These tests pin who bears it
 /// from there: the Guarantors' rent first, then the holders of the closed currency's vFiat, in one cut booked at
@@ -161,8 +166,8 @@ contract HolderCutPriorityTest is HolderCutFixture {
         assertEq(vault.maxWithdraw(lp), 0, "so lp is frozen");
         assertEq(vault.maxWithdraw(dave), 0, "and dave");
 
-        bytes memory lpRefused = abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, lpRequested, 0);
-        bytes memory daveRefused = abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, daveShares / 2, 0);
+        bytes memory lpRefused = abi.encodeWithSelector(Errors.Vault__ExceedsClaimable.selector, lpRequested, 0);
+        bytes memory daveRefused = abi.encodeWithSelector(Errors.Vault__ExceedsClaimable.selector, daveShares / 2, 0);
         uint256 snap = vm.snapshotState();
         vm.prank(lp);
         vm.expectRevert(lpRefused);

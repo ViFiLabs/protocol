@@ -173,7 +173,7 @@ contract DepthLockTest is DepthLockBase {
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__PullExceedsHub.selector, uint256(1), uint256(0)));
         meta.pullFromHub(id, 1);
 
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.AlreadyFulfilled.selector, uint64(1)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__AlreadyFulfilled.selector, uint64(1)));
         vault.fulfillEpoch();
 
         vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);

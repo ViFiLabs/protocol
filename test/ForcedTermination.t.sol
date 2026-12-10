@@ -532,7 +532,7 @@ contract ForcedTerminationPendingLossTest is ForcedTerminationFixture {
         assertEq(vault.maxRedeem(lp), 0, "the priced claim pays nothing");
         assertEq(vault.claimableRedeemRequest(1, lp), 0, "the priced epoch reads as unclaimable");
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, queued, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__ExceedsClaimable.selector, queued, 0));
         vault.redeem(queued, lp, lp);
 
         // A new request is accepted but no epoch is priced

@@ -116,8 +116,8 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 
 - All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` → **Read Contract** → `fees`. It returns entry, exit, management and performance, in that order.
 - Entry and exit must each be at least 25 bps. A lower entry fee reverts with `Vault__EntryFeeBelowDepthFloor` and a lower exit fee with `Vault__ExitFeeBelowDepthFloor`. Management and performance can be 0.
-- A value above its cap reverts with `FeeAboveCap`.
-- It reverts with `ProtocolPaused` while a global pause stands. A pause on one currency does not stop it. Queue it again after the pause ends.
+- A value above its cap reverts with `Vault__FeeAboveCap`.
+- It reverts with `Vault__ProtocolPaused` while a global pause stands. A pause on one currency does not stop it. Queue it again after the pause ends.
 - Fees earned before the change are charged at the old rates. The new rates apply from the block that executes it.
 - Turning the performance fee on starts it from the higher of the high-water mark and the marked share price.
 - With shares outstanding, the call marks venue yield first. It reverts with `Vault__LossNotMarked` while a venue loss waits to be marked: ask a proposer to run `realizeForLoss` on `VifiKeeper` first. Anyone can call it. If the loss stays pending after that (the pools could not raise it and the live currencies' equity covers it), the vault stays refused until the pending-loss window ends: `pendingLossWindow()` (7 days) after `pendingLossSince()`. The next `markYield` or `realizeForLoss` then closes currencies in registry order until the loss is booked, and the mark after that reopens the vault. There is nothing to sign for that close. The call also reverts if the gas left is too low for every venue read of the mark. After that revert, the executing signer sends it again with more gas.

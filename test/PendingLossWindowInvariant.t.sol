@@ -34,7 +34,7 @@ contract PendingLossHandler is Test {
     uint8 internal constant CAUSE_RECOVERY = 1;
     uint8 internal constant CAUSE_TOP_UP = 2;
     uint8 internal constant CAUSE_FEES = 3;
-    bytes4 internal constant PRICE_UNDEFINED = bytes4(keccak256("PriceUndefined()"));
+    bytes4 internal constant PRICE_UNDEFINED = bytes4(keccak256("Vault__PriceUndefined()"));
     uint256 internal constant DEPOSIT = 1_000e6;
     uint256 internal constant MIN_REFILL = 300_000e6;
     uint256 internal constant MAX_REFILL = 700_000e6;

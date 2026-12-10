@@ -57,37 +57,6 @@ contract VifiUSDC is
     /*                   Errors (existing ABI)                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    error NotGovernance(address caller, bytes4 selector);
-
-    error ProtocolPaused();
-
-    error NotAuthorized(address controller);
-
-    error SelfOperator();
-
-    error FeeAboveCap(uint16 given, uint16 cap);
-
-    error ZeroAssets();
-
-    /// @dev A claim lost more than `MAX_CLAIM_FRICTION` to venue rounding, so it is refused.
-    error ClaimFrictionTooHigh(uint256 lost);
-
-    error ZeroShares();
-
-    error PriceUndefined();
-
-    error FirstDepositTooSmall(uint256 given, uint256 floor);
-
-    error AlreadyFulfilled(uint64 epoch);
-
-    error EpochNotEligible(uint64 epoch, uint64 eligibleTime);
-
-    error ExceedsClaimable(uint256 requested, uint256 claimable);
-
-    error NothingToClaim();
-
-    error AsyncFlowHasNoPreview();
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -132,10 +101,10 @@ contract VifiUSDC is
         nonReentrant
     {
         _requireNotPaused();
-        if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
-        if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
-        if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
-        if (_perfFeeBps > MAX_PERF_FEE_BPS) revert FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
+        if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert Errors.Vault__FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
+        if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert Errors.Vault__FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
+        if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert Errors.Vault__FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
+        if (_perfFeeBps > MAX_PERF_FEE_BPS) revert Errors.Vault__FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
         // Each fee alone covers its share of the depth fee floor, so a deposit's entry fee plus whatever
         // exit fee its epoch later charges still meets the floor, even after a fee change.
         uint256 minimumLegFee =
@@ -166,7 +135,7 @@ contract VifiUSDC is
     /// @inheritdoc IERC7540Operator
     function setOperator(address operator, bool approved) external override returns (bool) {
         _requireNotPaused();
-        if (operator == msg.sender) revert SelfOperator();
+        if (operator == msg.sender) revert Errors.Vault__SelfOperator();
         operators[msg.sender][operator] = approved;
         emit OperatorSet(msg.sender, operator, approved);
         return true;
@@ -189,7 +158,7 @@ contract VifiUSDC is
         _checkDeposit(assets);
         uint256 fee = _entryFee(assets);
         shares = _convertToShares(assets - fee, Math.Rounding.Floor);
-        if (shares == 0) revert ZeroShares();
+        if (shares == 0) revert Errors.Vault__ZeroShares();
         _settleDeposit(assets, fee, shares, receiver);
     }
 
@@ -201,7 +170,7 @@ contract VifiUSDC is
         returns (uint256 assets)
     {
         _prepareDeposit();
-        if (shares == 0) revert ZeroShares();
+        if (shares == 0) revert Errors.Vault__ZeroShares();
         assets = _grossForShares(shares, liveNav());
         _checkDeposit(assets);
         _settleDeposit(assets, _entryFee(assets), shares, receiver);
@@ -215,8 +184,8 @@ contract VifiUSDC is
         returns (uint256 requestId)
     {
         _requireNotPaused();
-        if (shares == 0) revert ZeroShares();
-        if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
+        if (shares == 0) revert Errors.Vault__ZeroShares();
+        if (owner != msg.sender && !operators[owner][msg.sender]) revert Errors.Vault__NotAuthorized(owner);
         if (controller == address(0) || controller == address(this)) {
             revert Errors.Vault__InvalidController(controller);
         }
@@ -243,8 +212,8 @@ contract VifiUSDC is
 
         uint64 epoch = settlementEpoch;
         Epoch storage current = epochs[epoch];
-        if (current.fulfilled) revert AlreadyFulfilled(epoch);
-        if (block.timestamp < current.eligibleTime) revert EpochNotEligible(epoch, current.eligibleTime);
+        if (current.fulfilled) revert Errors.Vault__AlreadyFulfilled(epoch);
+        if (block.timestamp < current.eligibleTime) revert Errors.Vault__EpochNotEligible(epoch, current.eligibleTime);
 
         _markBeforePricing();
         _requireNoPendingTermination();
@@ -309,7 +278,7 @@ contract VifiUSDC is
 
         uint64 epoch = _headEpoch(controller);
         uint256 available = _claimable(epoch, controller);
-        if (shares > available) revert ExceedsClaimable(shares, available);
+        if (shares > available) revert Errors.Vault__ExceedsClaimable(shares, available);
 
         assets = _settlementAssets(epoch, shares);
         _deliver(epoch, controller, receiver, shares, assets);
@@ -329,14 +298,14 @@ contract VifiUSDC is
 
         // An unfulfilled head request has no obligation yet. Refuse before dividing by it.
         uint256 obligation = epochs[epoch].obligation;
-        if (obligation == 0) revert ExceedsClaimable(assets, 0);
+        if (obligation == 0) revert Errors.Vault__ExceedsClaimable(assets, 0);
 
         // Rounded up, so the claimant gives up the share dust and the epoch never pays more than it
         // was funded. The payout side rounds down; the two directions are deliberate.
         shares = Math.mulDiv(assets, epochs[epoch].sharesRequested, obligation, Math.Rounding.Ceil);
 
         uint256 available = _claimable(epoch, controller);
-        if (shares > available) revert ExceedsClaimable(shares, available);
+        if (shares > available) revert Errors.Vault__ExceedsClaimable(shares, available);
 
         _deliver(epoch, controller, receiver, shares, assets);
     }
@@ -349,12 +318,12 @@ contract VifiUSDC is
     /// comes through AccessManager schedule and execute, where the manager itself is the caller
     function _onlyGovernance() internal view {
         (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
-        if (!immediate) revert NotGovernance(msg.sender, msg.sig);
+        if (!immediate) revert Errors.Vault__NotGovernance(msg.sender, msg.sig);
     }
 
     /// @dev Reverts while the core's global pause is in force. The vault reads no currency pause
     function _requireNotPaused() internal view {
-        if (block.timestamp < ICircuitBreaker(i_metaVifi).pausedUntil()) revert ProtocolPaused();
+        if (block.timestamp < ICircuitBreaker(i_metaVifi).pausedUntil()) revert Errors.Vault__ProtocolPaused();
     }
 
     function _rollOpenEpoch() internal returns (uint64) {
@@ -391,7 +360,9 @@ contract VifiUSDC is
     /// @dev The caller must be the controller or its operator. An ERC-20 allowance is not enough: it lets
     /// someone move shares, not decide where a controller's proceeds go
     function _authorized(address controller) internal view {
-        if (msg.sender != controller && !operators[controller][msg.sender]) revert NotAuthorized(controller);
+        if (msg.sender != controller && !operators[controller][msg.sender]) {
+            revert Errors.Vault__NotAuthorized(controller);
+        }
     }
 
     /// @dev Accrues the management and performance fees into pendingFees. Fees come out of NAV; no share
@@ -561,7 +532,7 @@ contract VifiUSDC is
     /// and the USDC sent, so a re-entrant call sees the money already counted as paid
     function _deliver(uint64 epoch, address controller, address receiver, uint256 shares, uint256 assets) internal {
         if (receiver == address(this)) revert Errors.Vault__ReceiverIsVault(receiver);
-        if (shares == 0 || assets == 0) revert ZeroAssets();
+        if (shares == 0 || assets == 0) revert Errors.Vault__ZeroAssets();
 
         claimed[epoch][controller] += shares;
         epochClaimedShares[epoch] += shares;
@@ -571,15 +542,15 @@ contract VifiUSDC is
 
         if (release != 0) ICustodian(i_metaVifi).releaseFloat(release);
         uint256 paid = ICustodian(i_metaVifi).drawFloat(assets);
-        if (paid == 0 && assets != 1) revert ZeroAssets();
-        if (assets - paid > MAX_CLAIM_FRICTION) revert ClaimFrictionTooHigh(assets - paid);
+        if (paid == 0 && assets != 1) revert Errors.Vault__ZeroAssets();
+        if (assets - paid > MAX_CLAIM_FRICTION) revert Errors.Vault__ClaimFrictionTooHigh(assets - paid);
         if (paid != 0) IERC20(i_usdc).safeTransfer(receiver, paid);
 
         emit Withdraw(msg.sender, receiver, controller, paid, shares);
     }
 
     /// @dev The controller's earliest request that can still pay, discharging the spent and dust requests
-    /// it passes. The cursor only moves forward. Reverts NothingToClaim when none is left
+    /// it passes. The cursor only moves forward. Reverts Vault__NothingToClaim when none is left
     function _headEpoch(address controller) internal returns (uint64) {
         uint64[] storage list = controllerEpochs[controller];
         uint256 index = claimHead[controller];
@@ -596,7 +567,7 @@ contract VifiUSDC is
         }
 
         claimHead[controller] = index;
-        revert NothingToClaim();
+        revert Errors.Vault__NothingToClaim();
     }
 
     /// @dev The controller's pro-rata share of what the epoch has been funded, less what it has claimed.
@@ -638,11 +609,11 @@ contract VifiUSDC is
     }
 
     function _checkDeposit(uint256 assets) internal view {
-        if (assets == 0) revert ZeroAssets();
+        if (assets == 0) revert Errors.Vault__ZeroAssets();
         if (totalSupply() == 0 && assets < MIN_FIRST_DEPOSIT) {
-            revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
+            revert Errors.Vault__FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
         }
-        if (!_priceDefined()) revert PriceUndefined();
+        if (!_priceDefined()) revert Errors.Vault__PriceUndefined();
     }
 
     /// @dev Whether a deposit has a price that does not pay someone else's claim. With shares live, the
@@ -782,12 +753,12 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function previewRedeem(uint256) public pure override(ERC4626, IVifiUSDC) returns (uint256) {
-        revert AsyncFlowHasNoPreview();
+        revert Errors.Vault__AsyncFlowHasNoPreview();
     }
 
     /// @inheritdoc IVifiUSDC
     function previewWithdraw(uint256) public pure override(ERC4626, IVifiUSDC) returns (uint256) {
-        revert AsyncFlowHasNoPreview();
+        revert Errors.Vault__AsyncFlowHasNoPreview();
     }
 
     /// @inheritdoc IVifiUSDC

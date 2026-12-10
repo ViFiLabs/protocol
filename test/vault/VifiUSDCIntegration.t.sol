@@ -345,7 +345,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     /// @dev The adapter lets each part pull lose two units, and a venue pays a claim at most once per payout (a
     /// venue that refused is asked again only in the retry, a venue that paid is not asked again, and the
     /// full-pull fallback loses none), so a claim loses at most two units a venue. The listing bound admits two
-    /// venues, so at most four raw units are withheld, under the vault's cap of ten: ClaimFrictionTooHigh cannot be
+    /// venues, so at most four raw units are withheld, under the vault's cap of ten: Vault__ClaimFrictionTooHigh cannot be
     /// reached through the number of venues
     function test_redeem_aLossOnEachPartPullIsWithheld() public {
         uint256 venueCount = 2;

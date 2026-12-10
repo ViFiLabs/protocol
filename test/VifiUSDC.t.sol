@@ -2,18 +2,30 @@
 pragma solidity 0.8.30;
 
 import {Test, console} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
+
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
+
 import {Errors} from "src/utils/Errors.sol";
+
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+
 import {MetaVifi} from "src/MetaVifi.sol";
-import {VifiUSDCStorage, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
+
+import {SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
+
 import {VifiGovernance} from "src/VifiGovernance.sol";
 
 /// @notice The shared rig: a core, an asset, a vault bound to both, and funded actors.
@@ -140,13 +152,13 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
     function test_deposit_revertsWhilePaused() public {
         metaVifi.setPaused(true);
         vm.prank(alice);
-        vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
+        vm.expectRevert(Errors.Vault__ProtocolPaused.selector);
         vault.deposit(1000 * ONE_USDC, alice);
     }
 
     function test_deposit_revertsOnZero() public {
         vm.prank(alice);
-        vm.expectRevert(VifiUSDC.ZeroAssets.selector);
+        vm.expectRevert(Errors.Vault__ZeroAssets.selector);
         vault.deposit(0, alice);
     }
 
@@ -220,7 +232,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
         assertEq(vault.liveNav(), 0, "fixture did not reach the degenerate state");
 
         vm.prank(bob);
-        vm.expectRevert(VifiUSDC.PriceUndefined.selector);
+        vm.expectRevert(Errors.Vault__PriceUndefined.selector);
         vault.deposit(1000 * ONE_USDC, bob);
     }
 }
@@ -289,7 +301,7 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
     function test_request_revertsForAnUnauthorizedCaller() public {
         _deposit(alice, 1000 * ONE_USDC);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotAuthorized.selector, alice));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__NotAuthorized.selector, alice));
         vault.requestRedeem(1e18, alice, alice);
     }
 
@@ -376,7 +388,7 @@ contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
         assertEq(vault.settlementEpochIndex(), 2, "a fully funded epoch did not advance settlement");
         (, uint64 nextEligible,,,,) = _epochView(2);
         vm.prank(keeper);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.EpochNotEligible.selector, uint64(2), nextEligible));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__EpochNotEligible.selector, uint64(2), nextEligible));
         vault.fulfillEpoch();
     }
 
@@ -431,7 +443,7 @@ contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
         (, uint64 eligible,,,,) = _epochView(2);
         vm.warp(eligible + 1);
         vm.prank(keeper);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.AlreadyFulfilled.selector, uint64(1)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__AlreadyFulfilled.selector, uint64(1)));
         vault.fulfillEpoch();
     }
 }
@@ -526,7 +538,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
         assertEq(obligation, 0, "fixture did not reach a zero obligation");
 
         vm.prank(alice);
-        vm.expectRevert(VifiUSDC.NothingToClaim.selector);
+        vm.expectRevert(Errors.Vault__NothingToClaim.selector);
         vault.withdraw(1, alice, alice);
     }
 
@@ -560,7 +572,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
         _fulfilNext();
 
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotAuthorized.selector, alice));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__NotAuthorized.selector, alice));
         vault.redeem(1, bob, alice);
     }
 
@@ -582,7 +594,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
 
         metaVifi.setPaused(true);
         vm.prank(alice);
-        vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
+        vm.expectRevert(Errors.Vault__ProtocolPaused.selector);
         vault.redeem(1, alice, alice);
     }
 }
@@ -614,16 +626,16 @@ contract VifiUSDCClaimFrictionTest is VifiUSDCFixture {
         assertGt(expected, MAX_FRICTION, "fixture: the claim is larger than the cap");
         metaVifi.setDrawShortfall(MAX_FRICTION + 1);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ClaimFrictionTooHigh.selector, MAX_FRICTION + 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__ClaimFrictionTooHigh.selector, MAX_FRICTION + 1));
         vault.redeem(claimable, alice, alice);
     }
 }
 
 contract VifiUSDCViewTest is VifiUSDCFixture {
     function test_asyncPreviews_revert() public {
-        vm.expectRevert(VifiUSDC.AsyncFlowHasNoPreview.selector);
+        vm.expectRevert(Errors.Vault__AsyncFlowHasNoPreview.selector);
         vault.previewRedeem(1e18);
-        vm.expectRevert(VifiUSDC.AsyncFlowHasNoPreview.selector);
+        vm.expectRevert(Errors.Vault__AsyncFlowHasNoPreview.selector);
         vault.previewWithdraw(1e6);
     }
 
@@ -681,9 +693,9 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
     }
 
     function test_feeSetters_refuseAboveTheCapAndAcceptZero() public {
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.FeeAboveCap.selector, uint16(101), uint16(100)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__FeeAboveCap.selector, uint16(101), uint16(100)));
         vault.setFees(101, 0, 0, 0);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.FeeAboveCap.selector, uint16(2001), uint16(2000)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__FeeAboveCap.selector, uint16(2001), uint16(2000)));
         vault.setFees(0, 0, 0, 2001);
 
         // This fixture has no depth operation, so it reports a zero depth cap.
@@ -693,19 +705,19 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
 
     function test_feeSetters_areGated() public {
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, alice, VifiUSDC.setFees.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__NotGovernance.selector, alice, VifiUSDC.setFees.selector));
         vault.setFees(1, 0, 0, 0);
 
         vm.prank(alice);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, alice, VifiUSDC.setEpochTiming.selector)
+            abi.encodeWithSelector(Errors.Vault__NotGovernance.selector, alice, VifiUSDC.setEpochTiming.selector)
         );
         vault.setEpochTiming(1 days, 1 days);
     }
 
     function test_epochTiming_refusesAnOrderingThatSpillsAcrossBatches() public {
         vm.expectRevert(
-            abi.encodeWithSelector(VifiUSDCStorage.CooldownExceedsEpochLength.selector, uint64(10 days), uint64(5 days))
+            abi.encodeWithSelector(Errors.Vault__CooldownExceedsEpochLength.selector, uint64(10 days), uint64(5 days))
         );
         vault.setEpochTiming(10 days, 5 days);
     }
@@ -1002,7 +1014,9 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
         (VifiUSDC v,) = _split(0);
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, curator, VifiUSDC.setFees.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Vault__NotGovernance.selector, curator, VifiUSDC.setFees.selector)
+        );
         v.setFees(10, 10, 0, 0);
 
         vm.prank(owner);
@@ -1017,7 +1031,7 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
 
         vm.prank(owner);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, owner, VifiUSDC.setEpochTiming.selector)
+            abi.encodeWithSelector(Errors.Vault__NotGovernance.selector, owner, VifiUSDC.setEpochTiming.selector)
         );
         v.setEpochTiming(2 days, 3 days);
 
@@ -1036,7 +1050,7 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
 
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, curator, VifiUSDC.setEpochTiming.selector)
+            abi.encodeWithSelector(Errors.Vault__NotGovernance.selector, curator, VifiUSDC.setEpochTiming.selector)
         );
         v.setEpochTiming(2 days, 3 days);
 
@@ -1059,7 +1073,7 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
     }
 
     function test_constructor_refusesAZeroGovernance() public {
-        vm.expectRevert(VifiUSDCStorage.ZeroGovernance.selector);
+        vm.expectRevert(Errors.Vault__ZeroGovernance.selector);
         new VifiUSDC(address(metaVifi), address(usdc), address(0), COOLDOWN, EPOCH_LENGTH);
     }
 }

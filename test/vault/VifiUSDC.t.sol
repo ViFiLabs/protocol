@@ -57,7 +57,7 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertEq(vault.previewDeposit(400), 399e12);
 
         vm.prank(bob);
-        vm.expectRevert(VifiUSDC.ZeroShares.selector);
+        vm.expectRevert(Errors.Vault__ZeroShares.selector);
         vault.deposit(1, bob);
 
         uint256 preview = vault.previewDeposit(399);
@@ -696,7 +696,7 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertEq(vault.maxDeposit(bob), 0, "maxDeposit is zero in a deficit");
         assertEq(vault.maxMint(bob), 0, "maxMint is zero in a deficit");
         vm.prank(bob);
-        vm.expectRevert(VifiUSDC.PriceUndefined.selector);
+        vm.expectRevert(Errors.Vault__PriceUndefined.selector);
         vault.deposit(10e6, bob);
         metaVifi.markNav(int256(10e6)); // NAV back to the obligation: no deficit, zero equity
         assertEq(vault.maxDeposit(bob), type(uint256).max);

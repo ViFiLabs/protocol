@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Errors} from "src/utils/Errors.sol";
+
 // Scales USDC's 6 dp to the 18 dp that shares and NAV use. Declared here so the vault does not import
 // MetaVifi and its v4 stack; it reaches the core only through the core's interfaces.
 uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
@@ -33,12 +35,6 @@ abstract contract VifiUSDCStorage {
     }
 
     // Constructor errors.
-    error ZeroMetaVifi();
-    error ZeroAsset();
-    error ZeroGovernance();
-    error CooldownOutOfRange(uint64 cooldown);
-    error EpochLengthOutOfRange(uint64 epochLength);
-    error CooldownExceedsEpochLength(uint64 cooldown, uint64 epochLength);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Constant Variables                     */
@@ -165,9 +161,9 @@ abstract contract VifiUSDCStorage {
     /// @param _cooldown Seconds from an epoch's cutoff to its earliest fulfilment, within 1 to 30 days
     /// @param _epochLength Seconds between cutoffs, within 1 to 30 days and at least _cooldown
     constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength) {
-        if (_metaVifi == address(0)) revert ZeroMetaVifi();
-        if (_usdc == address(0)) revert ZeroAsset();
-        if (_governance == address(0)) revert ZeroGovernance();
+        if (_metaVifi == address(0)) revert Errors.Vault__ZeroMetaVifi();
+        if (_usdc == address(0)) revert Errors.Vault__ZeroAsset();
+        if (_governance == address(0)) revert Errors.Vault__ZeroGovernance();
         _checkEpochTiming(_cooldown, _epochLength);
 
         i_metaVifi = _metaVifi;
@@ -196,10 +192,12 @@ abstract contract VifiUSDCStorage {
     /// @dev The timing bounds, shared by the constructor and setEpochTiming. The cooldown must not exceed the
     /// epoch length, or one epoch's cooldown runs past the next cutoff
     function _checkEpochTiming(uint64 _cooldown, uint64 _epochLength) internal pure {
-        if (_cooldown < MIN_EPOCH_PARAM || _cooldown > MAX_EPOCH_PARAM) revert CooldownOutOfRange(_cooldown);
-        if (_epochLength < MIN_EPOCH_PARAM || _epochLength > MAX_EPOCH_PARAM) {
-            revert EpochLengthOutOfRange(_epochLength);
+        if (_cooldown < MIN_EPOCH_PARAM || _cooldown > MAX_EPOCH_PARAM) {
+            revert Errors.Vault__CooldownOutOfRange(_cooldown);
         }
-        if (_cooldown > _epochLength) revert CooldownExceedsEpochLength(_cooldown, _epochLength);
+        if (_epochLength < MIN_EPOCH_PARAM || _epochLength > MAX_EPOCH_PARAM) {
+            revert Errors.Vault__EpochLengthOutOfRange(_epochLength);
+        }
+        if (_cooldown > _epochLength) revert Errors.Vault__CooldownExceedsEpochLength(_cooldown, _epochLength);
     }
 }

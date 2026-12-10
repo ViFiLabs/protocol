@@ -99,7 +99,7 @@ contract AYCConservationHandler is Test {
             withdrawn += usdc.balanceOf(lp) - balanceBefore;
         } catch (bytes memory reason) {
             // A partial claim worth less than one raw unit is refused by design.
-            if (reason.length < 4 || bytes4(reason) != bytes4(keccak256("ZeroAssets()"))) claimReverts++;
+            if (reason.length < 4 || bytes4(reason) != bytes4(keccak256("Vault__ZeroAssets()"))) claimReverts++;
         }
     }
 

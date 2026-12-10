@@ -7,6 +7,7 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 contract DepthFeeCoreStub {
     function depthNavCapBps() external pure returns (uint256) {
@@ -695,7 +696,9 @@ contract VifiGovernanceTest is Test {
         vm.stopPrank();
 
         vm.prank(deployer);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, deployer, VifiUSDC.setFees.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Vault__NotGovernance.selector, deployer, VifiUSDC.setFees.selector)
+        );
         vault.setFees(50, 25, 0, 0);
 
         vm.prank(owner);
