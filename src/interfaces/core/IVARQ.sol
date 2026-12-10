@@ -27,7 +27,11 @@ interface IVARQ {
     /// it. Set the bound from a quote read before the trade. Reverts, wrapped in the PoolManager's hook
     /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
     /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
-    /// entirely, is not refused
+    /// entirely, is not refused. A recipient that is the PoolManager is paid by a sync of the FT and a transfer,
+    /// which leaves the FT in the PoolManager as a synced balance: the next settle in the lock claims it for
+    /// whoever calls settle. A direct caller that passes the PoolManager must call settle itself straight after
+    /// this call, before anything else syncs or settles the FT, or the FT can be claimed by another account or
+    /// stay unclaimed in the PoolManager
     /// @param id The currency to expand
     /// @param amount Negative for an exact USDC input, positive for an exact FT output
     /// @param recipient The address that receives the FT
@@ -53,7 +57,11 @@ interface IVARQ {
     /// Core__FrictionExceedsFloat when the Vault's books cannot bear it. Reverts, wrapped in the PoolManager's hook
     /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
     /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
-    /// entirely, is not refused
+    /// entirely, is not refused. A recipient that is the PoolManager is paid by a sync of USDC and a transfer,
+    /// which leaves the USDC in the PoolManager as a synced balance: the next settle in the lock claims it for
+    /// whoever calls settle. A direct caller that passes the PoolManager must call settle itself straight after
+    /// this call, before anything else syncs or settles USDC, or the USDC can be claimed by another account or
+    /// stay unclaimed in the PoolManager
     /// @param id The currency to contract
     /// @param amount Negative for an exact FT input, positive for an exact USDC output
     /// @param recipient The address that receives the USDC
