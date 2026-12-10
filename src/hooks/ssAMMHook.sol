@@ -62,38 +62,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     using CurrencySettler for V4Currency;
     using SafeCast for uint256;
 
-    error ZeroAmplification();
-    /// @notice A pool naming this hook was initialized by an address other than the core's bound factory
-    error NotFactory();
-    error NoLiquidityToAdd();
-    error InsufficientShares();
-    error UnsupportedDecimals(address token, uint8 tokenDecimals);
-    /// @notice bindCurrency was called a second time
-    error AlreadyBound();
-    /// @notice bindCurrency was called by an address other than the one that initialized this hook's pool
-    error NotInitializer();
-    /// @notice A function only the core may call was called by someone else. An unbound hook refuses every
-    /// caller, since its core is still zero
-    error NotMetaVifi();
-    /// @notice The hook was asked to run a PoolManager callback; it never opens a lock of its own
-    error NoUnlock();
-    /// @notice removeLiquidity was called before the owner's commitment lock ran out
-    /// @param unlockAt The first timestamp at which the owner's pending shares can be withdrawn
-    error CommitmentLocked(uint256 unlockAt);
-    error InsufficientReserves();
-    error SwapAmountTooLarge();
-    error SwapAmountTooSmall();
-    error InvariantNotRestored();
-    error InsufficientInitialLiquidity();
-    error ShareRecipientNotAnAddress(bytes32 userInputSalt);
-
     /// @dev The largest amount either leg of a swap may carry, in token units and in WAD. v4 settles in
     /// int128, and scaling a 6 dp leg up to WAD must not overflow, so a larger trade reverts
-    /// SwapAmountTooLarge instead of panicking.
+    /// ssAMM__SwapAmountTooLarge instead of panicking.
     // forge-lint: disable-next-line(unsafe-typecast) , type(int128).max is a compile-time constant (2**127-1) that fits uint128 and uint256 exactly
     uint256 internal constant MAX_SWAP_AMOUNT = uint256(uint128(type(int128).max));
 
-    /// @dev The most wei _solveReserve may add to a solved reserve before it reverts InvariantNotRestored.
+    /// @dev The most wei _solveReserve may add to a solved reserve before it reverts ssAMM__InvariantNotRestored.
     /// A gas cap and a backstop: past it the swap fails rather than settling on an invariant it did not
     /// restore.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
@@ -174,13 +149,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     uint128 internal escrowTotal0;
     uint128 internal escrowTotal1;
 
-    /// @dev BaseHook first checks that this address encodes getHookPermissions, so ZeroAmplification can
+    /// @dev BaseHook first checks that this address encodes getHookPermissions, so ssAMM__ZeroAmplification can
     /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
     /// SSAMM_MIN_COMMITMENT_LOCK and SSAMM_MAX_COMMITMENT_LOCK at registration.
     constructor(IPoolManager _poolManager, address _metaVifi, uint256 _a, uint256 _commitmentLock)
         BaseHook(_poolManager)
     {
-        if (_a == 0) revert ZeroAmplification();
+        if (_a == 0) revert Errors.ssAMM__ZeroAmplification();
         i_metaVifi = _metaVifi;
         amplification = _a;
         commitmentLock = _commitmentLock;
@@ -197,7 +172,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         override
         returns (bytes4)
     {
-        if (sender != IBindings(i_metaVifi).factory()) revert NotFactory();
+        if (sender != IBindings(i_metaVifi).factory()) revert Errors.ssAMM__NotFactory();
         uint256 scale0 = wadScale(key.currency0);
         uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
@@ -223,7 +198,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     {
         amount0 = params.amount0Desired;
         amount1 = params.amount1Desired;
-        if (amount0 == 0 || amount1 == 0) revert NoLiquidityToAdd();
+        if (amount0 == 0 || amount1 == 0) revert Errors.ssAMM__NoLiquidityToAdd();
 
         (uint256 r0, uint256 r1) = (reserve0, reserve1);
         uint256 a = amplification;
@@ -232,15 +207,15 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         // active shares alone; otherwise the joiner would take a slice of the pending owners' reserves.
         uint256 supply = totalShares + totalPending;
         if (supply == 0) {
-            if (dAfter <= SSAMM_MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
+            if (dAfter <= SSAMM_MINIMUM_LIQUIDITY) revert Errors.ssAMM__InsufficientInitialLiquidity();
             sharesMinted = dAfter - SSAMM_MINIMUM_LIQUIDITY;
         } else {
             uint256 dBefore = ssAMMMath.d(_toWad(true, r0), _toWad(false, r1), a);
-            // A deposit too small to raise D mints nothing and reverts NoLiquidityToAdd below,
+            // A deposit too small to raise D mints nothing and reverts ssAMM__NoLiquidityToAdd below,
             // rather than underflowing here.
             sharesMinted = dAfter > dBefore ? Math.mulDiv(supply, dAfter - dBefore, dBefore) : 0;
         }
-        if (sharesMinted == 0) revert NoLiquidityToAdd();
+        if (sharesMinted == 0) revert Errors.ssAMM__NoLiquidityToAdd();
 
         reserve0 = (r0 + amount0).toUint128();
         reserve1 = (r1 + amount1).toUint128();
@@ -281,8 +256,8 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @param metaVifi_ The MetaVifi this pool's currency lives in
     /// @param id The currency id, keccak256(bytes(currencyName))
     function bindCurrency(address metaVifi_, bytes32 id) external {
-        if (metaVifi != address(0)) revert AlreadyBound();
-        if (msg.sender != initializer) revert NotInitializer();
+        if (metaVifi != address(0)) revert Errors.ssAMM__AlreadyBound();
+        if (msg.sender != initializer) revert Errors.ssAMM__NotInitializer();
         if (metaVifi_ == address(0)) revert Errors.ssAMM__ZeroMetaVifi();
         metaVifi = metaVifi_;
         currencyId = id;
@@ -294,7 +269,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @param holder The Guarantor being paid
     /// @return owed The dollars the core owes the holder, USDC 6 dp
     function settleRent(address holder) external returns (uint256 owed) {
-        if (msg.sender != metaVifi) revert NotMetaVifi();
+        if (msg.sender != metaVifi) revert Errors.ssAMM__NotMetaVifi();
 
         uint256 index = _rentIndex();
         uint256 owedWad = rentPendingOf[holder] + _earnedSince(holder, index);
@@ -338,7 +313,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @dev The gate on every liquidity function. The core admits these only from its bound VifiKeeper,
     /// which names its own caller as the owner, except at genesis, where it names the Issuer.
     function _onlyMetaVifi() internal view {
-        if (msg.sender != metaVifi) revert NotMetaVifi();
+        if (msg.sender != metaVifi) revert Errors.ssAMM__NotMetaVifi();
     }
 
     /// @dev Refuses a swap while the protocol or this pool's currency is paused, the protocol first, as the core
@@ -377,7 +352,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @return unlocksAt When the owner's pending shares become withdrawable
     function requestRemoveLiquidity(address owner, uint256 sharesOut) external returns (uint256 unlocksAt) {
         _onlyMetaVifi();
-        if (sharesOut == 0 || sharesOut > shares[owner]) revert InsufficientShares();
+        if (sharesOut == 0 || sharesOut > shares[owner]) revert Errors.ssAMM__InsufficientShares();
 
         uint256 index = _checkpointRent(owner);
         shares[owner] -= sharesOut;
@@ -407,9 +382,9 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         _onlyMetaVifi();
         address owner = _shareRecipient(params.userInputSalt);
         uint256 sharesOut = pendingShares[owner];
-        if (sharesOut == 0) revert InsufficientShares();
+        if (sharesOut == 0) revert Errors.ssAMM__InsufficientShares();
         uint256 unlocksAt = unlockAt[owner];
-        if (block.timestamp < unlocksAt) revert CommitmentLocked(unlocksAt);
+        if (block.timestamp < unlocksAt) revert Errors.ssAMM__CommitmentLocked(unlocksAt);
 
         RemoveLiquidityParams memory burn = params;
         burn.liquidity = sharesOut;
@@ -471,7 +446,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         _onlyMetaVifi();
         uint256 active = shares[owner];
         uint256 pending = pendingShares[owner];
-        if (active + pending == 0) revert InsufficientShares();
+        if (active + pending == 0) revert Errors.ssAMM__InsufficientShares();
 
         _checkpointRent(owner);
         RemoveLiquidityParams memory params;
@@ -632,9 +607,9 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         }
     }
 
-    /// @notice Always reverts NoUnlock: this hook never opens a lock
+    /// @notice Always reverts ssAMM__NoUnlock: this hook never opens a lock
     function unlockCallback(bytes calldata) public pure override returns (bytes memory) {
-        revert NoUnlock();
+        revert Errors.ssAMM__NoUnlock();
     }
 
     /// @dev BaseCustomCurve's swap settlement, with HookSwap signed as IHookEvents defines it: the input leg
@@ -709,7 +684,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         _whenNotPaused();
         bool zeroForOne = params.zeroForOne;
         (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
-        if (rIn == 0 || rOut == 0) revert InsufficientReserves();
+        if (rIn == 0 || rOut == 0) revert Errors.ssAMM__InsufficientReserves();
 
         (uint256 amountIn, uint256 amountOut) = _quote(zeroForOne, rIn, rOut, params.amountSpecified);
 
@@ -743,7 +718,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     {
         // forge-lint: disable-next-line(unsafe-typecast) , MAX_SWAP_AMOUNT is bounded by type(int128).max, well within int256's positive range
         if (amountSpecified > int256(MAX_SWAP_AMOUNT) || amountSpecified < -int256(MAX_SWAP_AMOUNT)) {
-            revert SwapAmountTooLarge();
+            revert Errors.ssAMM__SwapAmountTooLarge();
         }
         bool exactInput = amountSpecified < 0;
         // The specified leg is the input on an exact-input swap and the output on an exact-output
@@ -751,7 +726,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         uint256 specifiedWad =
         // forge-lint: disable-next-line(unsafe-typecast) , both ternary arms are non-negative by construction: exactInput means amountSpecified < 0, so -amountSpecified > 0; otherwise amountSpecified >= 0 already, and both are bounded by MAX_SWAP_AMOUNT above
         _toWad(exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
-        if (specifiedWad > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
+        if (specifiedWad > MAX_SWAP_AMOUNT) revert Errors.ssAMM__SwapAmountTooLarge();
 
         uint256 a = amplification;
         uint256 rInWad = _toWad(zeroForOne, rIn);
@@ -766,23 +741,23 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
             // output to zero instead of underflowing if it ever did.
             amountOut = _fromWad(!zeroForOne, newOutWad < rOutWad ? rOutWad - newOutWad : 0, false);
             // A trade that would empty the output leg is refused: D cannot be solved with a leg at zero.
-            if (amountOut >= rOut) revert InsufficientReserves();
+            if (amountOut >= rOut) revert Errors.ssAMM__InsufficientReserves();
         } else {
             // forge-lint: disable-next-line(unsafe-typecast) , the else arm of exactInput = amountSpecified < 0, so amountSpecified >= 0 here
             amountOut = uint256(amountSpecified);
             // Checked before the curve, which cannot price taking the whole leg.
-            if (amountOut >= rOut) revert InsufficientReserves();
+            if (amountOut >= rOut) revert Errors.ssAMM__InsufficientReserves();
             uint256 newInWad = _solveReserve(rOutWad - specifiedWad, dInvariant, a);
             amountIn = _fromWad(zeroForOne, newInWad > rInWad ? newInWad - rInWad : 0, true);
             // An output too small to charge for would otherwise be handed over free.
-            if (amountIn == 0) revert SwapAmountTooSmall();
-            if (amountIn > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
+            if (amountIn == 0) revert Errors.ssAMM__SwapAmountTooSmall();
+            if (amountIn > MAX_SWAP_AMOUNT) revert Errors.ssAMM__SwapAmountTooLarge();
         }
     }
 
     /// @dev Solves the other reserve on the curve, then raises it a wei at a time until the pool's D is
     /// restored, so rounding stays in the pool's favour and a solve that already restored D is charged
-    /// nothing. Past MAX_RESERVE_CORRECTION it reverts InvariantNotRestored rather than settle a swap that
+    /// nothing. Past MAX_RESERVE_CORRECTION it reverts ssAMM__InvariantNotRestored rather than settle a swap that
     /// lowers D. Works for either leg, since d is symmetric in its two reserves.
     function _solveReserve(uint256 known, uint256 dInvariant, uint256 a) private pure returns (uint256 solved) {
         solved = ssAMMMath.y(known, dInvariant, a);
@@ -794,7 +769,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
             if (ssAMMMath.d(known, solved, a) >= dInvariant) return solved;
             solved++;
         }
-        revert InvariantNotRestored();
+        revert Errors.ssAMM__InvariantNotRestored();
     }
 
     /// @dev The owner a liquidity call acts for, carried in userInputSalt: who _mint credits and whose
@@ -804,7 +779,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// credited to the wrong address could never be spent.
     function _shareRecipient(bytes32 userInputSalt) private pure returns (address) {
         if (userInputSalt == bytes32(0) || uint256(userInputSalt) > type(uint160).max) {
-            revert ShareRecipientNotAnAddress(userInputSalt);
+            revert Errors.ssAMM__ShareRecipientNotAnAddress(userInputSalt);
         }
         return address(uint160(uint256(userInputSalt)));
     }
@@ -839,13 +814,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     }
 
     /// @notice Returns 10 ** (18 - decimals) for a token, read live from its decimals(). Reverts
-    /// UnsupportedDecimals above 18 decimals
+    /// ssAMM__UnsupportedDecimals above 18 decimals
     /// @dev Public because ViFiFactory needs a leg's scale before the pool exists, to compute the parity
     /// price initialize takes; the frozen wadScales pair is still zero then
     function wadScale(V4Currency currency) public view returns (uint256) {
         address token = V4Currency.unwrap(currency);
         uint8 dec = IERC20Metadata(token).decimals();
-        if (dec > 18) revert UnsupportedDecimals(token, dec);
+        if (dec > 18) revert Errors.ssAMM__UnsupportedDecimals(token, dec);
         return 10 ** (18 - dec);
     }
 

@@ -174,7 +174,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         uint256 shares = _join(bob, JOIN);
         vm.recordLogs();
         vm.prank(bob);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, shares + 1);
         assertEq(_count(vm.getRecordedLogs(), COOLDOWN_INITIATED), 0, "a reverted request leaves no event");
     }
@@ -227,7 +227,7 @@ contract GuarantorLibEventsTest is ssAMMLiquidityFixture {
         vm.warp(unlockAt - 1);
         vm.recordLogs();
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, unlockAt));
         keeper.removeLiquidity(id, 0, 0);
         assertEq(_count(vm.getRecordedLogs(), LIQUIDITY_MODIFIED), 0, "a reverted payout leaves no event");
     }

@@ -870,7 +870,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         address fiat24 = address(new Token24());
         ViFiFactory.CurrencyParams memory p = _paramsWithFiat("F24", fiat24, h);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.UnsupportedDecimals.selector, fiat24, uint8(24)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__UnsupportedDecimals.selector, fiat24, uint8(24)));
         _admit(p);
     }
 
@@ -891,7 +891,7 @@ contract FactoryTest is ForkFixture {
 
     /// @dev A = 0 is the sharper of the two refusals: `ssAMMMath.d` computes `Ann - 1` with
     /// `Ann = 4A`, so a zero underflows to an anonymous panic rather than to a named error.
-    /// The hook refuses it too (`ZeroAmplification`), but the factory is where the
+    /// The hook refuses it too (`ssAMM__ZeroAmplification`), but the factory is where the
     /// operator's value enters and the refusal has to name the parameter it refused.
     function test_createCurrency_refusesAZeroAmplification() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
@@ -1079,7 +1079,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A hook serves ONE pool. `BaseCustomAccounting` binds its `PoolKey` one-shot and
-    /// reverts `AlreadyInitialized` on any second key (`BaseCustomAccounting.sol:320`), so a
+    /// reverts `VARQ__AlreadyInitialized` on any second key (`BaseCustomAccounting.sol:320`), so a
     /// hook that is already someone else's cannot be re-used here -- and the refusal has to
     /// reach the caller rather than being swallowed. v4 re-throws a reverting hook inside
     /// `WrappedError`, so the inner selector is named: an unrelated failure inside the
@@ -1124,7 +1124,7 @@ contract FactoryTest is ForkFixture {
                 CustomRevert.WrappedError.selector,
                 address(mined),
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(ssAMMHook.NotFactory.selector),
+                abi.encodeWithSelector(Errors.ssAMM__NotFactory.selector),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );

@@ -344,14 +344,14 @@ contract ssAMMHookTest is ForkFixture {
         // base's own validation cannot be what fires.
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(rentStub), uint256(0), SSAMM_TAU);
         (, bytes32 salt) = HookMiner.find(address(this), _ssammHookFlags(), type(ssAMMHook).creationCode, args);
-        vm.expectRevert(ssAMMHook.ZeroAmplification.selector);
+        vm.expectRevert(Errors.ssAMM__ZeroAmplification.selector);
         new ssAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(rentStub), 0, SSAMM_TAU);
     }
 
     /// @dev The permission bits live in the address, so a hook deployed at an unmined one is
     /// refused at construction rather than by never being called. `BaseHook`'s constructor is
     /// what enforces it, and it runs BEFORE this contract's own body -- which is why
-    /// `ZeroAmplification` above needs a mined salt to be reachable at all.
+    /// `ssAMM__ZeroAmplification` above needs a mined salt to be reachable at all.
     function test_constructor_revertsAtAnUnminedAddress() public {
         // Plain CREATE, so the address is this contract's next nonce -- read rather than
         // guessed, since setUp has already deployed both a hook and an FT from here.
@@ -437,7 +437,9 @@ contract ssAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             _wrapped(
-                address(fresh), IHooks.beforeInitialize.selector, abi.encodeWithSelector(ssAMMHook.NotFactory.selector)
+                address(fresh),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(Errors.ssAMM__NotFactory.selector)
             )
         );
         vm.prank(stranger);
@@ -524,7 +526,7 @@ contract ssAMMHookTest is ForkFixture {
             _wrapped(
                 address(wideHook),
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(ssAMMHook.UnsupportedDecimals.selector, address(wide), uint8(24))
+                abi.encodeWithSelector(Errors.ssAMM__UnsupportedDecimals.selector, address(wide), uint8(24))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(wideKey, _parityPriceX96(ftFirst));
@@ -686,7 +688,7 @@ contract ssAMMHookTest is ForkFixture {
         BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, lp);
         p.userInputSalt = dirty;
 
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.ShareRecipientNotAnAddress.selector, dirty));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__ShareRecipientNotAnAddress.selector, dirty));
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (p)));
     }
 
@@ -697,24 +699,24 @@ contract ssAMMHookTest is ForkFixture {
         BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, lp);
         p.userInputSalt = bytes32(0);
 
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.ShareRecipientNotAnAddress.selector, bytes32(0)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__ShareRecipientNotAnAddress.selector, bytes32(0)));
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (p)));
     }
 
     function test_addLiquidity_revertsOnAZeroLeg() public {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
-        vm.expectRevert(ssAMMHook.NoLiquidityToAdd.selector);
+        vm.expectRevert(Errors.ssAMM__NoLiquidityToAdd.selector);
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(0, a1, lp))));
 
-        vm.expectRevert(ssAMMHook.NoLiquidityToAdd.selector);
+        vm.expectRevert(Errors.ssAMM__NoLiquidityToAdd.selector);
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, 0, lp))));
     }
 
     /// @dev Binding is anchored to the address that initialized the hook's pool, recorded by the
     /// hook's own `beforeInitialize`, and never to anything the caller names. A stranger with a
-    /// fake core that reports the stranger as its factory cannot bind (`NotInitializer`); the
-    /// initializer can, once (`AlreadyBound` after).
+    /// fake core that reports the stranger as its factory cannot bind (`ssAMM__NotInitializer`); the
+    /// initializer can, once (`ssAMM__AlreadyBound` after).
     function test_bindCurrency_admitsOnlyThePoolsInitializer() public {
         ssAMMHook fresh = _deployHookFor(SSAMM_A);
         (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
@@ -724,14 +726,14 @@ contract ssAMMHookTest is ForkFixture {
         address stranger = makeAddr("stranger");
         FakeCore fake = new FakeCore(stranger);
         vm.prank(stranger);
-        vm.expectRevert(ssAMMHook.NotInitializer.selector);
+        vm.expectRevert(Errors.ssAMM__NotInitializer.selector);
         fresh.bindCurrency(address(fake), bytes32(0));
         assertEq(fresh.metaVifi(), address(0), "the stranger bound nothing");
 
         fresh.bindCurrency(address(rentStub), bytes32(0));
         assertEq(fresh.metaVifi(), address(rentStub), "the initializer binds");
 
-        vm.expectRevert(ssAMMHook.AlreadyBound.selector);
+        vm.expectRevert(Errors.ssAMM__AlreadyBound.selector);
         fresh.bindCurrency(address(rentStub), bytes32(0));
     }
 
@@ -753,7 +755,7 @@ contract ssAMMHookTest is ForkFixture {
     /// @dev A mined hook whose pool nobody has opened has no initializer, so nobody can bind it.
     function test_bindCurrency_refusesAHookWhosePoolIsNotOpen() public {
         ssAMMHook unopened = _deployHookFor(SSAMM_A);
-        vm.expectRevert(ssAMMHook.NotInitializer.selector);
+        vm.expectRevert(Errors.ssAMM__NotInitializer.selector);
         unopened.bindCurrency(address(rentStub), bytes32(0));
     }
 
@@ -764,7 +766,7 @@ contract ssAMMHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         vm.prank(lp);
-        vm.expectRevert(ssAMMHook.NotMetaVifi.selector);
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         unbound.addLiquidity(_addParams(a0, a1, lp));
     }
 
@@ -798,7 +800,7 @@ contract ssAMMHookTest is ForkFixture {
 
         // Not attributable to any WITHDRAWABLE holder: lp can withdraw at most what it was
         // credited, never the pool's whole totalShares.
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, minted + 1)));
     }
 
@@ -835,7 +837,7 @@ contract ssAMMHookTest is ForkFixture {
         // closed form, see `_getAmountIn`'s NatSpec): 500 + 500 == SSAMM_MINIMUM_LIQUIDITY exactly,
         // which pins the `<=` in the guard rather than only its strictly-below neighbour. The
         // refusal is in the quote, before either leg is pulled, so nothing needs funding.
-        vm.expectRevert(ssAMMHook.InsufficientInitialLiquidity.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientInitialLiquidity.selector);
         _viaCore(tinyHook, abi.encodeCall(tinyHook.addLiquidity, (_addParams(500, 500, lp))));
     }
 
@@ -901,13 +903,13 @@ contract ssAMMHookTest is ForkFixture {
     function test_requestRemoveLiquidity_revertsOnMoreSharesThanHeld() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
 
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (issuer, 1)));
 
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, FIRST_DEPOSIT_SHARES + 1)));
 
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, 0)));
     }
 
@@ -915,7 +917,7 @@ contract ssAMMHookTest is ForkFixture {
     function test_removeLiquidity_revertsWithNothingPending() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
 
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.removeLiquidity, (_removeParams(lp))));
     }
 
@@ -928,7 +930,7 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(unlockAt, block.timestamp + SSAMM_TAU, "tau is the hook's own immutable");
 
         vm.warp(unlockAt - 1);
-        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, unlockAt));
         _viaCore(hook, abi.encodeCall(hook.removeLiquidity, (_removeParams(lp))));
 
         vm.warp(unlockAt);
@@ -1002,7 +1004,7 @@ contract ssAMMHookTest is ForkFixture {
     function test_claimBook_refusesAnOwnerWithNothing() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
 
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientShares.selector);
         _viaCore(hook, abi.encodeCall(hook.claimBook, (issuer)));
     }
 
@@ -1316,10 +1318,10 @@ contract ssAMMHookTest is ForkFixture {
         ft.mint(address(router), SWAP_IN_FT);
         fundCNGN(address(router), SWAP_IN_FIAT);
 
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__InsufficientReserves.selector)));
         _swapExactIn(router, key, ftIsCurrency0, SWAP_IN_FT);
 
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__InsufficientReserves.selector)));
         _swapExactIn(router, key, !ftIsCurrency0, SWAP_IN_FIAT);
     }
 
@@ -1351,18 +1353,18 @@ contract ssAMMHookTest is ForkFixture {
 
         // v4 settles in int128, so an amount past that cannot be paid whatever the curve
         // says.
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.SwapAmountTooLarge.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__SwapAmountTooLarge.selector)));
         _swapExactIn(router, key, ftIsCurrency0, uint256(uint128(type(int128).max)) + 1);
 
         // And the same bound in WAD, which is the half that does the work: 1e27 fiat units
         // clear the int128 bar in TOKEN units and blow past it once scaled by the 1e12, which
         // is where the scaling itself overflows into a panic rather than into a price.
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.SwapAmountTooLarge.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__SwapAmountTooLarge.selector)));
         _swapExactIn(router, key, !ftIsCurrency0, 1e27);
 
         // The whole fiat leg has no finite price on this curve -- `y` goes to zero only as
         // `x` goes to infinity -- so it is refused rather than solved for.
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__InsufficientReserves.selector)));
         _swapExactOut(router, key, ftIsCurrency0, FIAT_LEG);
     }
 
@@ -1380,7 +1382,7 @@ contract ssAMMHookTest is ForkFixture {
         _deposit(lp, FT_LEG, FIAT_LEG);
         ssAMMSwapRouter router = _router();
 
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__InsufficientReserves.selector)));
         _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT);
 
         vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector)));
@@ -1485,7 +1487,7 @@ contract ssAMMHookTest is ForkFixture {
         // refused by the curve instead, on a pool nobody has funded. It reaches a REVERT
         // rather than a settlement, so this arm is not a live swap outside a lock.
         vm.prank(Addresses.POOL_MANAGER);
-        vm.expectRevert(ssAMMHook.InsufficientReserves.selector);
+        vm.expectRevert(Errors.ssAMM__InsufficientReserves.selector);
         hook.beforeSwap(address(this), key, swap, "");
     }
 
@@ -1506,8 +1508,8 @@ contract ssAMMHookTest is ForkFixture {
 
         // The attacker holds the lock, so the reserves really are spendable here and the
         // payload really would settle: burn the hook's claims, take the pair, net to zero
-        // deltas. `NoUnlock` is what stands between it and the whole pool.
-        vm.expectRevert(ssAMMHook.NoUnlock.selector);
+        // deltas. `ssAMM__NoUnlock` is what stands between it and the whole pool.
+        vm.expectRevert(Errors.ssAMM__NoUnlock.selector);
         attacker.steal(payload);
 
         assertEq(ft.balanceOf(address(attacker)), 0, "no FT left the hook");

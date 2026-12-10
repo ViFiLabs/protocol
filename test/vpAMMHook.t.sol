@@ -233,7 +233,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMSwap.selector, address(outsider))
             )
         );
         outsider.swap(key, true, -1e18);
@@ -263,7 +263,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMLiquidity.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMLiquidity.selector, address(outsider))
             )
         );
         outsider.addLiquidity(key, 1e18);
@@ -276,7 +276,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeDonate.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMDonation.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMDonation.selector, address(outsider))
             )
         );
         outsider.donate(key, 1e15, 1e15);
@@ -356,7 +356,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMInitialize.selector, address(this))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMInitialize.selector, address(this))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
@@ -380,7 +380,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMInitialize.selector, address(this))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMInitialize.selector, address(this))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(next, SQRT_PRICE_1_1);
@@ -427,7 +427,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMLiquidity.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMLiquidity.selector, address(outsider))
             )
         );
         outsider.addLiquidity(rival, 1e18);
@@ -435,7 +435,7 @@ contract vpAMMHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(outsider))
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMSwap.selector, address(outsider))
             )
         );
         outsider.swap(rival, true, -1e15);

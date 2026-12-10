@@ -193,14 +193,59 @@ library Errors {
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
     error Factory__CommitmentLockTooLong(uint256 commitmentLock);
 
+    /// @notice varqCallback was called by an address other than the core
+    error VARQ__NotMetaVifi();
+    /// @notice bind or a pool initialization came from an address other than the core's bound factory
+    error VARQ__NotFactory();
+    /// @notice bind was called a second time
+    error VARQ__AlreadyBound();
+    /// @notice A second pool key named this hook
+    error VARQ__AlreadyInitialized();
+    /// @notice Someone tried to add liquidity; the hook prices every swap itself
+    error VARQ__LiquidityNotAllowed();
+    /// @notice The key has no USDC leg or charges a pool fee
+    error VARQ__KeyNotVARQ();
+
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
     error ssAMM__ZeroMetaVifi();
     error ssAMM__NotKeeper();
     error ssAMM__NothingEscrowed();
     error ssAMM__EscrowRefused();
+    error ssAMM__ZeroAmplification();
+    /// @notice A pool naming this hook was initialized by an address other than the core's bound factory
+    error ssAMM__NotFactory();
+    error ssAMM__NoLiquidityToAdd();
+    error ssAMM__InsufficientShares();
+    error ssAMM__UnsupportedDecimals(address token, uint8 tokenDecimals);
+    /// @notice bindCurrency was called a second time
+    error ssAMM__AlreadyBound();
+    /// @notice bindCurrency was called by an address other than the one that initialized this hook's pool
+    error ssAMM__NotInitializer();
+    /// @notice A function only the core may call was called by someone else. An unbound hook refuses every
+    /// caller, since its core is still zero
+    error ssAMM__NotMetaVifi();
+    /// @notice The hook was asked to run a PoolManager callback; it never opens a lock of its own
+    error ssAMM__NoUnlock();
+    /// @notice removeLiquidity was called before the owner's commitment lock ran out
+    /// @param unlockAt The first timestamp at which the owner's pending shares can be withdrawn
+    error ssAMM__CommitmentLocked(uint256 unlockAt);
+    error ssAMM__InsufficientReserves();
+    error ssAMM__SwapAmountTooLarge();
+    error ssAMM__SwapAmountTooSmall();
+    error ssAMM__InvariantNotRestored();
+    error ssAMM__InsufficientInitialLiquidity();
+    error ssAMM__ShareRecipientNotAnAddress(bytes32 userInputSalt);
 
     error vpAMM__ProtocolFeeSet(uint24 protocolFee);
+    /// @notice An address other than the core's bound factory tried to initialize a pool naming this hook
+    error vpAMM__UnauthorizedvpAMMInitialize(address sender);
+    /// @notice An address other than the core tried to swap the vpAMM
+    error vpAMM__UnauthorizedvpAMMSwap(address sender);
+    /// @notice An address other than the core tried to add liquidity to the vpAMM
+    error vpAMM__UnauthorizedvpAMMLiquidity(address sender);
+    /// @notice Someone tried to donate to the vpAMM; every sender is refused
+    error vpAMM__UnauthorizedvpAMMDonation(address sender);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */

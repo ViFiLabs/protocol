@@ -560,7 +560,7 @@ abstract contract ForkFixture is Test {
     /// address was mined rather than assumed.
     /// @dev IT LEAVES THE HOOK UNBOUND, which is what every caller that goes on to call
     /// `createCurrency` needs: the factory binds the hook itself, and a second binding reverts
-    /// `AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
+    /// `ssAMM__AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
     /// `_bindToRentStub` — the hook refuses a share change while unbound, deliberately.
     function _deployHookFor(uint256 a) internal virtual returns (ssAMMHook fresh) {
         return _deployHookFor(a, hookTau);

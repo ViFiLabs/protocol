@@ -502,7 +502,7 @@ contract HolderExitWindowTest is HolderCutFixture {
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
         assertEq(unlockAt, block.timestamp + GUARANTOR_LOCK, "the lock starts at the request");
 
-        bytes memory locked = abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt);
+        bytes memory locked = abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, unlockAt);
         vm.prank(issuer);
         vm.expectRevert(locked);
         keeper.removeLiquidity(id, 0, 0);

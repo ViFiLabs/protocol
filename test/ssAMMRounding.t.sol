@@ -261,7 +261,7 @@ contract ssAMMRoundingTest is ForkFixture {
     /// ceils, and the two zero cliffs never pay out for free: an exact-input trade whose
     /// WAD output floors below one native unit settles at zero output and the pool keeps
     /// the input, and an exact-output trade the leg cannot charge for reverts
-    /// `SwapAmountTooSmall`.
+    /// `ssAMM__SwapAmountTooSmall`.
     /// @dev THE ZERO-DECIMAL LEG IS THE SHARPEST CASE AND IS IN DOMAIN: at 0 decimals
     /// the scale is 1e18, one native unit is a whole WAD, and any output below 1e18 WAD
     /// is a zero cliff.
