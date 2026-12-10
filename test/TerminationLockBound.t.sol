@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -94,6 +95,7 @@ contract TerminationLockBoundTest is ForkFixture {
     uint256 internal constant TIGHT_PCT = 90;
 
     MetaVifiHarness internal meta;
+    ViFiLens internal lens;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     TestSwapper internal router;
@@ -120,6 +122,8 @@ contract TerminationLockBoundTest is ForkFixture {
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        // last, so the fixture deploys every other contract at the address it did before the lens existed
+        lens = _deployLens(meta);
     }
 
     /*  fixture, `Realization.t.sol`'s with the provision and gamma as variables  */
@@ -192,7 +196,7 @@ contract TerminationLockBoundTest is ForkFixture {
 
     // The venue loses value until the loss passes the vault claim by the liquid capacity, and the raise realizes it
     function _coveringRaise(bytes32[] memory ids) internal {
-        uint256 residual = _vaultClaim(ids) + meta.liquidCapacityTotal() * 95 / 100;
+        uint256 residual = _vaultClaim(ids) + lens.liquidCapacityTotal() * 95 / 100;
         vm.mockCall(
             address(adapter.vault()),
             abi.encodeWithSelector(IERC4626.previewRedeem.selector),

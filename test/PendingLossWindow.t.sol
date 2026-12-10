@@ -141,7 +141,7 @@ contract PendingLossWindowTest is PendingLossFixture {
 
     // A loss the pools raise in full is booked by the raise: no remainder, so no record
     function test_record_aRaiseThatPlacesTheWholeLossOpensNone() public {
-        _impair(_vaultClaim() + meta.liquidCapacityTotal() / 2);
+        _impair(_vaultClaim() + lens.liquidCapacityTotal() / 2);
         keeper.markYield();
         _assertBooked("the honest raise booked the loss");
         assertEq(meta.pendingLossSince(), 0, "no record opened");
@@ -506,7 +506,7 @@ contract PendingLossWindowTest is PendingLossFixture {
     function test_fuzz_pendingLoss_noCloseBeforeTheWindowEnds(uint256 lossSeed, uint256 volumeSeed, uint256 waitSeed)
         public
     {
-        uint256 lo = _vaultClaim() + meta.liquidCapacityTotal();
+        uint256 lo = _vaultClaim() + lens.liquidCapacityTotal();
         uint256 hi = _lossCeiling() - _lossCeiling() / 1_000;
         if (hi <= lo + 1) return;
         _impair(bound(lossSeed, lo + 1, hi));
@@ -576,7 +576,7 @@ contract PendingLossWindowTwoCurrenciesTest is PendingLossFixture {
     // A loss both equities cover and the pools cannot raise stays pending inside the window, and past it the first
     // currency in the registry closes; its take covers the loss, so the second stays live
     function test_window_closesInRegistryOrderUntilTheLossIsCovered() public {
-        uint256 loss = _vaultClaimAll() + meta.liquidCapacityTotal() + ROOM;
+        uint256 loss = _vaultClaimAll() + lens.liquidCapacityTotal() + ROOM;
         assertLt(loss, _lossCeiling(), "both equities cover it");
         _impair(loss);
         keeper.markYield();

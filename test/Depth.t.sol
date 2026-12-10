@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -41,6 +42,7 @@ import {TestSwapper} from "test/TestSwapper.sol";
 ///      relocation shows up as a supply delta that does not match its row.
 contract DepthTest is ForkFixture {
     MetaVifiHarness internal meta;
+    ViFiLens internal lens;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
     address internal rateSource;
@@ -81,6 +83,7 @@ contract DepthTest is ForkFixture {
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
+        lens = _deployLens(meta);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -270,7 +273,7 @@ contract DepthTest is ForkFixture {
         uint256 exitBefore = meta.exposed_fullExitR(id);
         assertEq(exitBefore, _fullExitR(id), "production full-exit math matches independent balances");
         uint256 navBefore = meta.nav();
-        uint256 capacity = meta.liquidCapacity(id);
+        uint256 capacity = lens.liquidCapacity(id);
         uint256 snapshot = vm.snapshotState();
         meta.exposed_forcedRemoveDepth(id, capacity * 1e12);
         uint256 exitAfter = meta.exposed_fullExitR(id);
@@ -386,7 +389,7 @@ contract DepthTest is ForkFixture {
         fundUSDC(address(holder), expansionAmount);
         holder.expansion(id, expansionAmount, address(holder));
 
-        uint256 capacity = meta.liquidCapacity(id);
+        uint256 capacity = lens.liquidCapacity(id);
         uint256 rOut = bound(depthSeed, 1, capacity * 1e12 / 100);
         uint256 navBefore = meta.nav();
         uint256 exitBefore = _fullExitR(id);
@@ -410,7 +413,7 @@ contract DepthTest is ForkFixture {
         holder.expansion(id, 60_000e6, address(holder));
 
         uint256 exitBefore = _fullExitR(id);
-        uint256 capacity = meta.liquidCapacity(id);
+        uint256 capacity = lens.liquidCapacity(id);
         uint256 previousImpact;
         uint256[6] memory shares = [uint256(1), 5, 10, 25, 50, 100];
         for (uint256 i = 0; i < shares.length; i++) {
@@ -774,7 +777,7 @@ contract DepthTest is ForkFixture {
             rStar = Math.min(rStar, Math.mulDiv(budget, 1e18, pr - poolRate));
         }
         uint256 exactCapacity = zStar + rStar; // redemption tokens, WAD
-        assertEq(exactCapacity / 1e12, meta.liquidCapacity(id), "the same capacity the core publishes");
+        assertEq(exactCapacity / 1e12, lens.liquidCapacity(id), "the same capacity the lens publishes");
         vm.assume(exactCapacity != 0);
 
         // Half the runs take the edge itself, the rest any amount below it.
@@ -934,7 +937,7 @@ contract DepthTest is ForkFixture {
     /// `[(P_R - rho)*x(W_F) - W_F]/(P_R - rho)`, independent of `Z_R`, and Lemma 3 makes that
     /// strictly negative for every `W_F > 0`; they coincide only at `W_F = 0`, which is
     /// canon's own "P8 drains `X_R` flat" boundary (`:406`). Full derivation in
-    /// `MetaVifi.residualDepth`'s docblock. The consequence for the source is the ORDER of
+    /// `residualDepth`'s docblock. The consequence for the source is the ORDER of
     /// the two checks: the senior claim is named first, so a caller reaching past the reserve
     /// is told it is the reserve.
     function test_theParkedFiatCeilingBindsBeforeTheResidual() public {

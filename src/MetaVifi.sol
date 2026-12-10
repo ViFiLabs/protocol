@@ -1232,29 +1232,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         aU = free + reserved;
     }
 
-    /// @dev The pro-rata share of the loss past the vault claim asked of a currency with the given liquid
-    /// capacity, USDC 6 dp. realizeForLoss computes the same split inline, so it sweeps the registry once
-    /// rather than once per currency
-    function _realizationShare(uint256 capacity) internal view returns (uint256) {
-        (uint256 need, uint256 total,) = _realizationNeed();
-        return Math.mulDiv(need, capacity, total);
-    }
-
-    /// @dev Returns the loss past the vault claim (need), the live currencies' total liquid capacity it is split
-    /// by (total), and the gross residual, USDC 6 dp. Reverts ForcedRealizationNotRequired while the vault
-    /// claim still covers the loss, and NoLiquidCapacity when no live currency has depth left
-    /// @dev need is not capped at total, so when the registry cannot cover the loss every share reads above its
-    /// capacity; realizeForLoss stops at the loss through its own per-currency cap
-    function _realizationNeed() internal view returns (uint256 need, uint256 total, uint256 residual) {
-        uint256 vaultClaim;
-        (residual, vaultClaim) = _impairmentResidual();
-        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
-
-        need = residual - vaultClaim;
-        total = liquidCapacityTotal();
-        if (total == 0) revert NoLiquidCapacity(need);
-    }
-
     /// @dev The per-currency stages of the vault claim, in the order they absorb a loss. The Guarantors' rent book
     /// is not one of them, since the Guarantors stand behind the vault. One enum, so the split in proportion to
     /// escrow is written once for all three
@@ -1380,24 +1357,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return AirlockLib.residualDepth(currencies, poolManager, id);
     }
 
-    /// @inheritdoc IDepth
-    function liquidCapacity(bytes32 id) public view returns (uint256) {
-        return AirlockLib.liquidCapacity(currencies, poolManager, id);
-    }
-
-    /// @inheritdoc IDepth
-    function liquidCapacityTotal() public view returns (uint256 total) {
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
-            total += liquidCapacity(currencyIds[i]);
-        }
-    }
-
-    /// @inheritdoc IRealizer
-    function realizationShare(bytes32 id) public view returns (uint256) {
-        return _realizationShare(liquidCapacity(id));
-    }
-
     /// @dev Returns id's registry entry, and reverts UnknownCurrency for an id never registered. Body in
     /// CoreLib.currency, shared with the libraries
     function _currency(bytes32 id) internal view returns (DataTypes.Currency storage c) {
@@ -1407,6 +1366,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IRegistry
     function currency(bytes32 id) external view returns (DataTypes.Currency memory) {
         return _currency(id);
+    }
+
+    /// @inheritdoc IRegistry
+    function currencyCount() external view returns (uint256) {
+        return currencyIds.length;
     }
 
     /// @inheritdoc ICircuitBreaker

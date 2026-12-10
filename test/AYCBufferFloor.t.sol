@@ -37,7 +37,7 @@ contract AycBufferFloorTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         metaVifi = _deployGovernedCore(RR_MAX);
-        lens = new ViFiLens(metaVifi);
+        lens = _deployLens(metaVifi);
         capped = new FaultyAYCAdapter(address(metaVifi), Addresses.USDC);
         wide = new FaultyAYCAdapter(address(metaVifi), Addresses.USDC);
         _listAboveTheRamp(
