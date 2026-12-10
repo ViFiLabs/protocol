@@ -131,9 +131,54 @@ currency file's `[currency.84532]` table. Each script also writes a report under
 `mocks.chain_84532.json` for the first and `fiat.<symbol>.chain_84532.json` for each currency. Live on Base Sepolia today: `MockUSDC`
 `0x7b0517D2fef353BeD26Dbe012cd7b0F089C48563`, `MockERC4626` `0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5`,
 and 6-dp cNGN `0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2`.
-The mock USDC has an open mint. Give the LP account enough mock USDC before `fund-float`;
-the old rehearsal minted its balance to the deploy key. Set each currency file's `issuer`
-to the Issuer account address before the release tag.
+Step 0 is the only place that mints, and it mints to the deploy key (`Deploy.sepoliaUsdcStarter`,
+`Deploy.sepoliaFiatStarter`):
+
+- `prepare-sepolia-mocks` mints 1,643,500 USDC: the float's 580,000 (step 4), the four Issuers' stakes of
+  63,500 (10% of the four provisions, 635,000) and 1,000,000 for the PoolManager, the USDC that a
+  swap-first USDC buy in the smoke test takes out of it.
+- `prepare-sepolia-fiat` mints the Issuer's seed for that currency, sized at the largest premium genesis
+  accepts, so it covers any premium the file may carry. It reads only `[currency.rwaFiat].decimals`,
+  `[currency.genesis]` `provision` and `buffer`, and `[zk_oracle].genesis_rate`, so it also runs from the
+  bootstrap release below, before the `[currency.84532]` table exists. The mint for the shipped files:
+  22,150,000 cNGN, 101,935,000 cCOP, about 283,333.33 cTTD and about 25,666,666.67 cARS. The surplus over
+  each currency's exact seed (table above) stays with the deploy key.
+
+No later step mints. The deploy key then moves each balance to its holder by plain transfer.
+
+### Fund the LP account and the Issuer by transfer
+
+Run this after step 0 and before step 4 (the float) and step 5 (the Issuer's approvals). Each line is an
+ordinary ERC-20 `transfer` signed by the deploy key's keystore account. These are commands for the
+operator to run by hand: no recipe wraps them, and nothing here broadcasts for you.
+
+| To | Token | Raw amount | What it is for |
+|---|---|---|---|
+| LP account | mock USDC | `580000000000` (580,000) | `FLOAT_AMOUNT` in step 4 |
+| Issuer | mock USDC | the stake, `GenesisMath.issuerUsdc`: NGN `10000000000`, COP `18500000000`, TTD `25000000000`, ARS `10000000000` | step 5, one stake per currency |
+| Issuer | the currency's mock fiat | the seed, the last column of the table above: NGN `13954500000000`, COP `64219050000000`, TTD `207500000000000000000000`, ARS `16000000000000000000000000` | step 5 |
+| PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` | mock USDC | `1000000000000` (1,000,000) | the smoke test below, before its first swap-first USDC buy |
+
+```
+cast send <MockUSDC> "transfer(address,uint256)" <LP account address> 580000000000 \
+  --account <deploy keystore name> --rpc-url <Base Sepolia RPC> --chain 84532
+cast send <MockUSDC> "transfer(address,uint256)" <Issuer address> 10000000000 \
+  --account <deploy keystore name> --rpc-url <Base Sepolia RPC> --chain 84532
+cast send <cNGN> "transfer(address,uint256)" <Issuer address> 13954500000000 \
+  --account <deploy keystore name> --rpc-url <Base Sepolia RPC> --chain 84532
+cast call <MockUSDC> "balanceOf(address)(uint256)" <Issuer address> --rpc-url <Base Sepolia RPC>
+```
+
+The three sends are the LP's float, then NGN's stake and seed. For each further currency, send that
+currency's stake and seed the same way, and read the balances back before step 5. The Issuer's USDC balance
+must cover a stake when it approves for that currency, and the stakes of all four add up to 63,500 USDC.
+
+- The Issuer must be an account other than the deploy key, as on mainnet, where the Issuer funds its own legs.
+- Every `config/*.config.toml` still names the deploy account as `issuer`. That is a placeholder. Until each file names
+  the Issuer account, the recipient above does not exist and `approve-issuer` is refused for any other key
+  (`script broadcaster is not issuer`). Set `issuer` in each currency file before the release tag.
+- The deploy key pays the gas of the transfers. The Issuer account needs its own Base Sepolia ETH for the two
+  approvals in step 5.
 
 **A genuinely new testnet, or a mock currency's first address, needs a bootstrap release**
 (vifi#248): "Deploy only from a release tag" (**Deployments**, AGENTS.md) has no exception for
@@ -141,8 +186,10 @@ step 0, so step 0 never runs from untagged `main` either. Existing Base Sepolia 
 dodge this only because their mock addresses are already committed from an earlier bootstrap.
 For a chain or currency with none yet:
 
-1. Cut a release whose currency file has no `rwa`/`oracle` for the new chain yet - step 0 does
-   not read them, so their absence does not block tagging. Deploy step 0 from that tag.
+1. Cut a release whose currency file has no `rwa` or `premium` for the new chain yet - step 0 does
+   not read them, so their absence does not block tagging. The file must already carry
+   `[zk_oracle].genesis_rate`, `provision` and `buffer`, which `prepare-sepolia-fiat` reads to size its
+   mint. Deploy step 0 from that tag.
 2. Commit the printed addresses in a PR into `main`, the same way `deployments/<chainId>.md` is
    committed after a real deploy (**Deployments**, AGENTS.md): on a branch cut from the tag, not
    on the tag itself.
@@ -495,7 +542,8 @@ left 100,727. `test/CurrencyAdmission.t.sol` funds 700,000 USDC for the four cur
 
 `FundFloat.s.sol` checks the LP balance and `maxDeposit`, approves the strategy for the exact
 amount, and deposits. It gives the shares to the LP. The simulate form
-sends no transaction. Each admission draws 90% of its provision's USDC from this float (`U_vifi`).
+sends no transaction. On Base Sepolia the LP account holds the float's USDC from the transfer in step 0
+("Fund the LP account and the Issuer by transfer"); nothing here mints. Each admission draws 90% of its provision's USDC from this float (`U_vifi`).
 The float must also stay above the buffer floor (`navL() / 100`) and the vault takes its entry fee
 (`entry_bps` in `config.toml`, 25 bps) out of the deposit, so the four shipped currencies need at
 least 571,500 / 0.99 / 0.9975 = 578,720 USDC. `580000000000` is the figure above, and
@@ -512,15 +560,17 @@ Signed by the file's `issuer`; anyone else is refused. It approves Uniswap's can
 (`0x000000000022D473030F116dDEE9F6B43aC78BA3`) for two exact amounts: the USDC stake
 (`GenesisMath.issuerUsdc`, 10% of the provision) and the rwaFiat seed at `genesis_rate`
 (`Deploy.seedAmountAtGenesis`). Both are exact because the admission batch registers the gate and
-creates the currency in one transaction. On a chain whose network config maps no USDC (the testnet
-mocks) a short balance of either token is minted first, and `USDC=` names the mock; anywhere else
-a short balance is refused and `USDC=` is refused. It needs no hooks, so it can run any time before
-admission.
+creates the currency in one transaction. It mints nothing, on any chain: a balance of either token
+below its amount is refused (`issuer balance`) before anything is sent or written, Base Sepolia
+included. On Base Sepolia the Issuer holds both from the transfers after step 0 ("Fund the LP account
+and the Issuer by transfer"). `USDC=` names the mock on a chain whose network config maps no USDC, and
+is refused where one is mapped. It needs no hooks, so it can run any time before admission.
 
 **A Safe Issuer** runs the same command with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The
-script sends nothing. It writes the same calls (the mock top-ups when short, then the two exact
-approvals) to `output/safe/<chainId>/<currency>-approve-permit2.issuer.json`. The Safe's owners
-import that batch in the Transaction Builder and execute it before the proposal runs.
+script sends nothing. It writes the two exact approvals to
+`output/safe/<chainId>/<currency>-approve-permit2.issuer.json`, after the same balance check on the
+Safe's own balances. The Safe's owners import that batch in the Transaction Builder and execute it
+before the proposal runs.
 
 **One USDC allowance serves every currency of an Issuer.** `approve` sets the allowance, it does
 not add to it, so approving a second currency before the first is admitted lowers the first's

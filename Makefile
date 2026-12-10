@@ -341,7 +341,9 @@ check-issuer-sender:
 
 # Step 0, BASE SEPOLIA ONLY. Deploy mock USDC and an AYC venue, once per chain. They do not
 # depend on a currency, so this takes no CURRENCY. The script prints USDC= for deploy-vifi.
-# Each currency's fiat leg is prepare-sepolia-fiat, below.
+# It mints the float, the Issuers' stakes and the PoolManager's USDC to the deploy key
+# (1,643,500 USDC); the runbook moves them on by transfer. Each currency's fiat leg is
+# prepare-sepolia-fiat, below.
 #   make prepare-sepolia-mocks CHAIN_ID=84532
 prepare-sepolia-mocks-simulate: check-password check-sender check-rpc
 	@$(SIGN_VIFI) $(FORGE) script script/prepare/PrepareSepoliaMocks.s.sol:PrepareSepoliaMocks \
@@ -602,8 +604,9 @@ propose-set-alpha-bps: check-rpc check-core
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).
-# The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
-# into [currency.<chainId>] before currency creation.
+# The fiat metadata comes from the CURRENCY file, and so does the mint: the Issuer's seed,
+# sized at the largest premium genesis accepts, goes to the deploy key. Copy the printed rwa
+# address into [currency.<chainId>] before currency creation.
 #   make prepare-sepolia-fiat-simulate CHAIN_ID=84532 CURRENCY=cop
 #   make prepare-sepolia-fiat          CHAIN_ID=84532 CURRENCY=cop
 prepare-sepolia-fiat-simulate: check-password check-sender check-rpc
@@ -620,9 +623,10 @@ prepare-sepolia-fiat: check-release check-password check-sender check-rpc
 		--broadcast
 
 # The Issuer approves Permit2 for exactly the genesis USDC stake (10% of the provision, issue #336) and
-# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`; on a
-# mock chain (no USDC mapped) a short balance is minted from the open-mint MockUSDC and MockFiat
-# first, and `USDC=` names that mock. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
+# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`. It mints
+# nothing on any chain: a short balance of either token is refused, so on Base Sepolia the deploy key
+# transfers the stake and the seed to the Issuer first (script/README.md, step 0). `USDC=` names the
+# mock where no USDC is mapped. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
 # (sign-issuer-permit, #235). It needs no hooks, so it can run any time before admission. A Safe
 # Issuer runs it with ISSUER_PASSWORD unset: it sends nothing and writes
 # output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.

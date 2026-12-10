@@ -69,10 +69,6 @@ contract NetworkConfigWrapper {
     function seedAmountAtGenesis(string memory toml, uint256 chainId) external view returns (uint256) {
         return Deploy.seedAmountAtGenesis(toml, chainId);
     }
-
-    function mockMintChain(uint256 chainId) external pure returns (bool) {
-        return Deploy.mockMintChain(chainId);
-    }
 }
 
 /// @notice The per-network config, the one rule every chain-varying protocol address resolves
@@ -289,16 +285,6 @@ contract NetworkConfigTest is Test {
         // The `setUp` wrapper lives on the pre-fork chain; this one lives on the fork.
         NetworkConfigWrapper forked = new NetworkConfigWrapper();
         assertEq(forked.seedAmountAtGenesis(currencyToml, Addresses.BASE_SEPOLIA), 13_954_500e6, "NGN");
-    }
-
-    /// @dev `approve-issuer` tops a short Issuer up with `mint` only where the rwaFiat is known to be
-    /// an open-mint mock. An allow-list, not "no USDC mapped": an unlisted chain maps nothing, and a
-    /// real Issuer there may hold mint rights on its own token.
-    function test_mockMintChain_isBaseSepoliaOnly() public view {
-        assertTrue(wrapper.mockMintChain(Addresses.BASE_SEPOLIA), "base sepolia runs the mocks");
-        assertFalse(wrapper.mockMintChain(Addresses.BASE), "base mainnet");
-        assertFalse(wrapper.mockMintChain(1), "an unlisted chain");
-        assertFalse(wrapper.mockMintChain(31_337), "a bare anvil");
     }
 
     function test_resolveCurrency_threeCurrenciesCarryTheirProvisions() public view {

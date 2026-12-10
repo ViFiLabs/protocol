@@ -11,6 +11,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @dev TESTNET-ONLY BY CONSTRUCTION, for `PrepareSepoliaMocks`' reason: the mint is open. It
 /// refuses any chain whose `Deploy.networkConfig` rents a real USDC or AYC venue, so Base mainnet
 /// cannot run it.
+/// @dev IT MINTS THE ISSUER'S SEED TO THE DEPLOYER, sized from the currency file
+/// (`Deploy.sepoliaFiatStarter`). The deployer then transfers the seed to the Issuer, and
+/// `approve-issuer` mints nothing.
 /// @dev What it prints goes straight into the currency's `[currency.<chainId>]` table, which is
 /// what `approve-issuer` and `propose-currency-admission` read. Nothing here writes that
 /// file: it is hand-edited and read-only to scripts.
@@ -18,10 +21,6 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///   make prepare-sepolia-fiat-simulate CHAIN_ID=84532 CURRENCY=cop
 ///   make prepare-sepolia-fiat          CHAIN_ID=84532 CURRENCY=cop
 contract PrepareSepoliaFiat is ScriptUtils {
-    /// @dev One million whole fiat units to the deployer, at the token's own decimals. The mint is
-    /// open, so this is a convenience, not a cap; `approve-issuer` mints the exact genesis seed.
-    uint256 internal constant FIAT_STARTER_UNITS = 1_000_000;
-
     function run(string memory currencyConfigPath) public returns (address fiat) {
         address deployer = msg.sender;
         string memory currencyToml = _currencyConfig(currencyConfigPath);
@@ -37,9 +36,12 @@ contract PrepareSepoliaFiat is ScriptUtils {
         console.log("currency file:    %s", currencyConfigPath);
         console.log("fiat:             %s (%s), %s dp", name, symbol, decimals);
 
+        uint256 starter = Deploy.sepoliaFiatStarter(currencyToml);
+        console.log("deployer mint:    %s (raw)", starter);
+
         vm.startBroadcast(deployer);
         fiat = address(new MockFiat(name, symbol, decimals));
-        MockFiat(fiat).mint(deployer, FIAT_STARTER_UNITS * 10 ** decimals);
+        MockFiat(fiat).mint(deployer, starter);
         vm.stopBroadcast();
 
         console.log("MockFiat:         %s", fiat);

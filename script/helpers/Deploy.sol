@@ -184,6 +184,16 @@ library Deploy {
     /// @dev The allowance an sUSDS adapter's PSM3 approvals stay above however much it has spent: half the maximum.
     uint256 internal constant SUSDS_ALLOWANCE_FLOOR = type(uint256).max / 2;
 
+    /// @dev What the Base Sepolia deployer holds in mock USDC after step 0, in three parts, 6 dp. The float:
+    /// 580,000, the least that admits the four shipped currencies, which draw 571,500 from it
+    /// (90% of 635,000), after the vault's entry fee and the core's 1% buffer floor. The Issuers' stakes:
+    /// 63,500, the other 10% of the four provisions. The PoolManager's USDC: 1,000,000, so a swap that takes
+    /// its USDC input out of the PoolManager has balance to take. All three reach their holders by plain
+    /// transfer; no later step mints.
+    uint256 internal constant SEPOLIA_FLOAT_USDC = 580_000e6;
+    uint256 internal constant SEPOLIA_ISSUER_STAKES_USDC = 63_500e6;
+    uint256 internal constant SEPOLIA_POOL_MANAGER_USDC = 1_000_000e6;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -586,13 +596,44 @@ library Deploy {
         return previewSeedRwaAmount(p, resolveZkOracle(toml).genesisRate);
     }
 
-    /// @notice Whether `approve-issuer` may top a short Issuer up with `mint`: only on a chain whose
-    /// rwaFiat legs are known to be open-mint `MockFiat`s.
-    /// @dev AN ALLOW-LIST, NOT "NO USDC MAPPED". `networkConfig` returns an empty struct for any
-    /// unlisted chain, and a real Issuer there may hold mint rights on its own token, so inferring
-    /// "mock" from an absent mapping would mint real supply.
-    function mockMintChain(uint256 chainId) internal pure returns (bool) {
-        return chainId == Addresses.BASE_SEPOLIA;
+    /// @notice The mock USDC `PrepareSepoliaMocks` mints to the deployer: the float, the four shipped
+    /// Issuers' stakes and the PoolManager's USDC.
+    function sepoliaUsdcStarter() internal pure returns (uint256) {
+        return SEPOLIA_FLOAT_USDC + SEPOLIA_ISSUER_STAKES_USDC + SEPOLIA_POOL_MANAGER_USDC;
+    }
+
+    /// @notice The rwaFiat `PrepareSepoliaFiat` mints to the deployer for one currency, at the token's own
+    /// decimals: at least the Issuer's genesis seed, read from the currency file.
+    /// @dev ONLY FIELDS THE STEP 0 BOOTSTRAP HAS: `[currency.rwaFiat].decimals`, `provision`, `buffer` and
+    /// `genesis_rate`. The premium lives in `[currency.<chainId>]` and may not exist yet, so the seed is
+    /// sized at the largest premium genesis accepts (the largest `O_R + I_R` for which the vpAMM seed and
+    /// the Issuer's fiat still fit inside the mint), and so covers any premium the file may later carry.
+    /// The surplus over the seed at the file's own premium stays with the deployer.
+    function sepoliaFiatStarter(string memory toml) internal view returns (uint256) {
+        (,, uint8 decimals) = resolveRwaFiatMeta(toml);
+        uint256 genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
+        require(genesisRate > ORACLE_RATE_FLOOR && genesisRate < ORACLE_RATE_CEILING, "genesis_rate range");
+        uint256 buffer = _tolerantUint(toml, ".currency.genesis.buffer");
+        require(buffer < GenesisMath.WAD, "buffer");
+        uint256 provisionWad = _tolerantUint(toml, ".currency.genesis.provision") * USDC_TO_WAD;
+
+        uint256 oneMinusBuffer = GenesisMath.WAD - buffer;
+        // Solving "vpAMM seed + Issuer fiat <= mint" for `O_R + I_R` gives this factor of two.
+        uint256 twiceRate = 2 * genesisRate;
+        uint256 rateCeiling =
+            Math.mulDiv(twiceRate, oneMinusBuffer, oneMinusBuffer + GenesisMath.IOTA, Math.Rounding.Ceil);
+        uint256 issuerShareWad = Math.mulDiv(GenesisMath.IOTA, provisionWad, GenesisMath.WAD, Math.Rounding.Ceil);
+        uint256 seedWad = Math.mulDiv(issuerShareWad, rateCeiling, GenesisMath.WAD, Math.Rounding.Ceil);
+        return Math.ceilDiv(seedWad, 10 ** (18 - decimals));
+    }
+
+    /// @notice Refuses an Issuer whose `token` balance is short of one genesis leg, and returns the balance.
+    /// @dev ONE RULE ON EVERY CHAIN. `approve-issuer` mints nothing, Base Sepolia included: the Issuer
+    /// already holds its USDC stake and rwaFiat seed, and on the testnet the deploy key transfers them
+    /// from its step 0 mint.
+    function checkIssuerBalance(address token, address issuer, uint256 amount) internal view returns (uint256 balance) {
+        balance = IERC20(token).balanceOf(issuer);
+        require(balance >= amount, "issuer balance");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
