@@ -80,10 +80,10 @@ Source: `script/deploy/DeployVifi.s.sol`, `script/helpers/Deploy.sol`, `src/Meta
 | `permit2` | Permit2 has no code on this chain. | Use a chain that has Permit2. |
 | `ayclib`, `airlocklib`, `waterfalllib`, `terminationlib`, `otclib`, `guarantorlib`, `varqlib`, `mintlib` | A linked library has no code. This happens after a manual `--libraries` pin. | Run the recipe with no `--libraries` flag. |
 | `entry fee floor`, `exit fee floor` | `[vault_fees].entry_bps` or `exit_bps` is below the depth floor. | Raise the fee in `config.toml`. |
-| `PauseMaxOutOfRange(uint256 pauseMax)` | `[governance.windows].pause_max` is zero or above the compiled ceiling. | Fix the value in `config.toml`. |
+| `Core__PauseMaxOutOfRange(uint256 pauseMax)` | `[governance.windows].pause_max` is zero or above the compiled ceiling. | Fix the value in `config.toml`. |
 | `AYC__RampOutOfRange(uint256 initialBps, uint256 stepBps, uint256 ceilingBps, uint256 window)` | A `[ayc.ramp]` key is missing (it reads as 0) or out of range. | Set all four keys. |
-| `ExpirationOutOfRange(uint32 expiration)` | `[governance.windows].admission_execution` is zero or above 7 days. | Fix the value. |
-| `ZeroAppointment()` | A role holder is the zero address at the constructor. | Fill in the table. The script label `governance: zero holder` usually stops it first. |
+| `Governance__ExpirationOutOfRange(uint32 expiration)` | `[governance.windows].admission_execution` is zero or above 7 days. | Fix the value. |
+| `Governance__ZeroAppointment()` | A role holder is the zero address at the constructor. | Fill in the table. The script label `governance: zero holder` usually stops it first. |
 
 ## `verify-genesis`
 
@@ -193,14 +193,14 @@ Source: `src/oracle/OracleGate.sol`, `src/ViFiFactory.sol`, `src/VifiKeeper.sol`
 | `AccessManagerExpired(bytes32 operationId)` | The execute batch ran after the execution window. | Schedule it again with a new proposal. |
 | `AccessManagerNotScheduled(bytes32 operationId)` | The schedule batch did not run, was cancelled by the Guardian, or already executed. | Run the proposal and the schedule batch again. |
 | `AccessManagerAlreadyScheduled(bytes32 operationId)` | The schedule batch ran twice. | Go to the execute batch. |
-| `Oracle__NotAuthorized(address caller, bytes4 selector)` (the gate), `NotAuthorized(address caller, bytes4 selector)` (`VifiKeeper`), `AccessManagerUnauthorizedCall(address caller, address target, bytes4 selector)` (`VifiGovernance`) | The sender is not the Curator Safe, or the Curator has a delay and called the target directly. | Send from the configured Curator Safe. When the Curator has a delay, use the schedule and execute pair. |
+| `Oracle__NotAuthorized(address caller, bytes4 selector)` (the gate), `Keeper__NotAuthorized(address caller, bytes4 selector)` (`VifiKeeper`), `AccessManagerUnauthorizedCall(address caller, address target, bytes4 selector)` (`VifiGovernance`) | The sender is not the Curator Safe, or the Curator has a delay and called the target directly. | Send from the configured Curator Safe. When the Curator has a delay, use the schedule and execute pair. |
 | `OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId)` | The gate already has this currency. | The admission ran, or half of it did. Read `OracleGate` before you go on. |
 | `OracleGate__BadGenesisRate()` | `genesis_rate` is outside 1e18 to 100000e18, both ends excluded. | Fix the currency file and propose again. |
 | `Factory__OracleGateRequired()` | The rate is zero or stale when `createCurrency` runs, or the rate source is not the factory's gate. | Execute the batch as one transaction. After a long delay, check the rate is not stale and propose again. |
 | `Factory__ProofRequestUnbound()` | The proof request is not bound for the currency. | Execute all three calls in one transaction. |
 | `Factory__AmplificationMismatch(uint256 signed, uint256 hook)`, `Factory__CommitmentLockTooLong(uint256 commitmentLock)` | A hook's amplification differs from the signed one, or its commitment lock is above the 90-day ceiling. | Deploy the hooks again from the current currency file. |
-| `IssuerStakeShort(uint256 expected, uint256 received)` | Permit2 moved less USDC than the stake (a fee on transfer). | Check the USDC token. |
-| `GenesisDilutesVault(uint256 navBefore, uint256 navAfter)` | The genesis would lower the vault's NAV. | Do not execute. Check the currency file's `premium` and `buffer`. |
+| `Keeper__IssuerStakeShort(uint256 expected, uint256 received)` | Permit2 moved less USDC than the stake (a fee on transfer). | Check the USDC token. |
+| `Keeper__GenesisDilutesVault(uint256 navBefore, uint256 navAfter)` | The genesis would lower the vault's NAV. | Do not execute. Check the currency file's `premium` and `buffer`. |
 | `SignatureExpired(uint256 signatureDeadline)` | Permit2 saw the permit after its deadline. | Sign a permit with a later `PERMIT_DEADLINE` and propose again. |
 | `InvalidNonce()` | Permit2 already spent the permit's nonce. Another version of the permit was redeemed, or the nonce was invalidated by hand. | Check whether the currency is admitted. |
 | `InvalidSigner()`, `InvalidContractSignature()` | The signature does not match the signer (EOA), or the Safe Issuer's EIP-1271 check failed. | Sign again with the right account, or have the Safe approve the digest. |
