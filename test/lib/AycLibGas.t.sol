@@ -631,29 +631,29 @@ contract AycLibGasTest is Test {
         assertEq(metaVifi.aycMarked(address(venues[0])), HELD, "the burner is silent and keeps its mark");
     }
 
-    /// @dev Five venues at the caps of the lightest launch venue. The first four burn every read, so each burns its
+    /// @dev Four venues at the caps of the lightest launch venue. The first three burn every read, so each burns its
     /// valuation and its principal in both passes of the write-down, and the last, which loses 30, carries the whole
     /// write-down of 20 because the others are silent. The two passes read every venue and still fit one transaction
     /// at 2^24 gas, and the least gas the floor admits is the floor of two passes
-    function test_lowerWatermarksForRaise_fourBurningVenuesBesideOneFitOneTransaction() public {
-        GasScriptedVenue[] memory five = _fiveLaunchVenues();
-        for (uint256 i = 0; i < 4; i++) {
-            five[i].scriptReads(GasScriptedVenue.Mode.Burn, 0);
+    function test_lowerWatermarksForRaise_threeBurningVenuesBesideOneFitOneTransaction() public {
+        GasScriptedVenue[] memory four = _fourLaunchVenues();
+        for (uint256 i = 0; i < 3; i++) {
+            four[i].scriptReads(GasScriptedVenue.Mode.Burn, 0);
         }
-        five[4].lose(30e6);
+        four[3].lose(30e6);
         bytes memory data = abi.encodeCall(metaVifi.lowerWatermarksForRaise, (20e6));
-        _assertFloor(data, (5 * 6 * LAUNCH_SUSDS_READ * 64 + 62) / 63);
+        _assertFloor(data, (4 * 6 * LAUNCH_SUSDS_READ * 64 + 62) / 63);
 
         uint256 before_ = gasleft();
         (bool ok,) = _call(address(metaVifi), data, TX_GAS);
         uint256 used = before_ - gasleft();
-        assertTrue(ok, "four burning venues complete at the transaction gas cap");
+        assertTrue(ok, "three burning venues complete at the transaction gas cap");
         assertLt(used, TX_GAS, "inside one transaction");
         // Each burner burns two caps in each of the two passes: its valuation, then its principal
-        assertGe(used, 4 * 2 * 2 * LAUNCH_SUSDS_READ, "both passes read every burner");
-        assertEq(metaVifi.aycMarked(address(five[4])), HELD - 20e6, "the honest venue carries the write-down");
-        for (uint256 i = 0; i < 4; i++) {
-            assertEq(metaVifi.aycMarked(address(five[i])), HELD, "a silent venue keeps its mark");
+        assertGe(used, 3 * 2 * 2 * LAUNCH_SUSDS_READ, "both passes read every burner");
+        assertEq(metaVifi.aycMarked(address(four[3])), HELD - 20e6, "the honest venue carries the write-down");
+        for (uint256 i = 0; i < 3; i++) {
+            assertEq(metaVifi.aycMarked(address(four[i])), HELD, "a silent venue keeps its mark");
         }
     }
 
@@ -682,20 +682,20 @@ contract AycLibGasTest is Test {
         assertEq(residual, 0, "the heavy venue counted at its value and the burner at its mark");
     }
 
-    /// @dev Five burning venues at the launch caps: one read of the residual fits one transaction and uses at least
+    /// @dev Four burning venues at the launch caps: one read of the residual fits one transaction and uses at least
     /// the two burnt caps of each venue
-    function test_residualRead_fiveBurningVenuesAtTheLaunchCapsFitOneTransaction() public {
-        GasScriptedVenue[] memory five = _fiveLaunchVenues();
-        for (uint256 i = 0; i < five.length; i++) {
-            five[i].scriptReads(GasScriptedVenue.Mode.Burn, 0);
+    function test_residualRead_fourBurningVenuesAtTheLaunchCapsFitOneTransaction() public {
+        GasScriptedVenue[] memory four = _fourLaunchVenues();
+        for (uint256 i = 0; i < four.length; i++) {
+            four[i].scriptReads(GasScriptedVenue.Mode.Burn, 0);
         }
-        bytes memory data = abi.encodeCall(metaVifi.residualRead, (5 * HELD));
+        bytes memory data = abi.encodeCall(metaVifi.residualRead, (4 * HELD));
         uint256 before_ = gasleft();
         (bool ok,) = _call(address(metaVifi), data, TX_GAS);
         uint256 used = before_ - gasleft();
-        assertTrue(ok, "five burning venues complete at the transaction gas cap");
+        assertTrue(ok, "four burning venues complete at the transaction gas cap");
         assertLt(used, TX_GAS);
-        assertGe(used, 5 * 2 * LAUNCH_SUSDS_READ, "one read of every venue");
+        assertGe(used, 4 * 2 * LAUNCH_SUSDS_READ, "one read of every venue");
     }
 
     /// @dev Below the floor the read is refused before it makes a venue call
@@ -710,19 +710,19 @@ contract AycLibGasTest is Test {
     uint256 internal constant LAUNCH_SUSDS_READ = 70_000;
     uint256 internal constant LAUNCH_SUSDS_WRITE = 260_000;
 
-    function _fiveLaunchVenues() internal returns (GasScriptedVenue[] memory five) {
-        five = new GasScriptedVenue[](5);
-        for (uint256 i = 0; i < five.length; i++) {
-            five[i] = new GasScriptedVenue(address(metaVifi), address(asset));
+    function _fourLaunchVenues() internal returns (GasScriptedVenue[] memory four) {
+        four = new GasScriptedVenue[](4);
+        for (uint256 i = 0; i < four.length; i++) {
+            four[i] = new GasScriptedVenue(address(metaVifi), address(asset));
             asset.mint(address(metaVifi), HELD);
             metaVifi.listAdapter(
-                address(five[i]),
+                address(four[i]),
                 DataTypes.AdmissionParams(
                     HELD, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, LAUNCH_SUSDS_READ, LAUNCH_SUSDS_WRITE
                 )
             );
-            venues.push(five[i]);
-            metaVifi.deployIdle(address(five[i]), HELD);
+            venues.push(four[i]);
+            metaVifi.deployIdle(address(four[i]), HELD);
         }
     }
 

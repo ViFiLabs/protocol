@@ -599,8 +599,9 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
     }
 }
 
-/// @notice The vault's tolerance for the rounding the venues withhold from a claim. The venue cap is five and an
-/// adapter's part pull loses at most two raw units, so five coarse venues lose exactly the vault's cap of ten
+/// @notice The vault's tolerance for the rounding the venues withhold from a claim. The venue cap is four and an
+/// adapter's part pull loses at most two raw units, so four coarse venues lose at most eight, inside the vault's cap
+/// of ten
 contract VifiUSDCClaimFrictionTest is VifiUSDCFixture {
     uint256 internal constant MAX_FRICTION = 10;
 

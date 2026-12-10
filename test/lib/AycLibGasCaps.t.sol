@@ -44,7 +44,7 @@ contract AycLibGasCapsTest is Test {
     uint256 internal constant HELD = 100e6;
     uint256 internal constant PAY = 50e6;
     // The most venues the registry holds
-    uint256 internal constant MAX_VENUES = 5;
+    uint256 internal constant MAX_VENUES = 4;
     // The factor a listing leaves room to raise each venue's caps by, one venue at a time
     uint256 internal constant ROOM_FACTOR = 2;
 
@@ -418,7 +418,7 @@ contract AycLibGasCapsTest is Test {
 
     /// @dev Two suite-cap venues are listed and the third is refused for want of room, with the model's figure. The
     /// third fits the plain bound (15,379,721 gas), so the refusal is the room rule's. A delisting frees the place.
-    /// The registry's limit of five is above what the bound ever admits, so no listing meets it
+    /// The registry's limit of four is above what the bound admits at the suite caps, so no listing here meets it
     function test_room_twoSuiteCapVenuesAreListedAndTheThirdIsRefusedForRoom() public {
         for (uint256 i = 0; i < 2; i++) {
             _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
@@ -579,25 +579,25 @@ contract AycLibGasCapsTest is Test {
         }
     }
 
-    /// @dev Three more venues at the sUSDS caps are listed after the pair, five in all, each with room to double;
-    /// the sixth is refused by the venue limit before the bound is asked. The limit of five is what binds, and the
-    /// fifth venue is listed through the real listing path
-    function test_launch_threeLightVenuesFollowAndTheSixthIsRefusedForTheLimit() public {
+    /// @dev Two more venues at the sUSDS caps are listed after the pair, four in all, each with room to double;
+    /// the fifth is refused by the venue limit before the bound is asked. The limit of four is what binds, and the
+    /// fourth venue is listed through the real listing path
+    function test_launch_twoLightVenuesFollowAndTheFifthIsRefusedForTheLimit() public {
         _prime();
         _susds();
-        for (uint256 i = 0; i < 3; i++) {
+        for (uint256 i = 0; i < 2; i++) {
             _venue(0, SUSDS_READ, SUSDS_WRITE);
         }
-        assertEq(metaVifi.adapterCount(), 5);
-        assertEq(_needed(reads, writes), 9_760_409, "five venues");
-        assertEq(_roomNeeded(reads, writes), 14_457_146, "five venues, the heaviest one doubled");
+        assertEq(metaVifi.adapterCount(), 4);
+        assertEq(_needed(reads, writes), 8_544_290, "four venues");
+        assertEq(_roomNeeded(reads, writes), 13_241_028, "four venues, the heaviest one doubled");
         assertLe(_roomNeeded(reads, writes), TX_GAS);
-        GasScriptedVenue sixth = new GasScriptedVenue(address(metaVifi), address(asset));
+        GasScriptedVenue fifth = new GasScriptedVenue(address(metaVifi), address(asset));
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
-        metaVifi.listAdapter(address(sixth), _params(0, SUSDS_READ, SUSDS_WRITE));
-        metaVifi.delistAdapter(address(venues[4]));
-        metaVifi.listAdapter(address(sixth), _params(0, SUSDS_READ, SUSDS_WRITE));
-        assertEq(metaVifi.adapterCount(), 5, "a delisting frees the place");
+        metaVifi.listAdapter(address(fifth), _params(0, SUSDS_READ, SUSDS_WRITE));
+        metaVifi.delistAdapter(address(venues[3]));
+        metaVifi.listAdapter(address(fifth), _params(0, SUSDS_READ, SUSDS_WRITE));
+        assertEq(metaVifi.adapterCount(), 4, "a delisting frees the place");
     }
 
     /// @dev A second venue at Prime's caps is listed beside the pair, with room to double (10,850,723 gas plain,
@@ -692,7 +692,7 @@ contract AycLibGasCapsTest is Test {
     /// @dev For any venue count and any caps in the range, every floor equals the model's sum. A venue the bound
     /// or the room rule refuses is left out, so the set the library holds is the set the model sees
     function test_fuzz_everyFloorEqualsTheModelSum(uint256 seed, uint8 count) public {
-        uint256 n = bound(count, 1, 5);
+        uint256 n = bound(count, 1, MAX_VENUES);
         for (uint256 i = 0; i < n; i++) {
             uint256 r = bound(uint256(keccak256(abi.encode(seed, i, "r"))), AYC_READ_GAS_MIN, AYC_READ_GAS_MAX);
             uint256 w = bound(uint256(keccak256(abi.encode(seed, i, "w"))), AYC_WRITE_GAS_MIN, AYC_WRITE_GAS_MAX);

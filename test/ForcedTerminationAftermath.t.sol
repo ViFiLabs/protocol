@@ -9,17 +9,13 @@ import {USDC_TO_WAD} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
-/// @notice What stands after a forced close of every currency over the five-venue launch set: the loss still
+/// @notice What stands after a forced close of every currency over the four-venue launch set: the loss still
 /// unbooked, the vault's share price before and after one more mark, and what each vault door does in between.
 /// The figures are logged as `AFTER` lines
 contract ForcedTerminationAftermathTest is ForcedTerminationGasBase {
     uint256 internal constant DEPOSIT_ASSETS = 1_000e6;
     uint256 internal constant BUYER_FUNDS = 1_000_000e6;
     address internal buyer = makeAddr("aftermathBuyer");
-
-    function _registryMax() internal pure override returns (uint256) {
-        return 10;
-    }
 
     function setUp() public override {
         super.setUp();
@@ -119,12 +115,12 @@ contract ForcedTerminationAftermathTest is ForcedTerminationGasBase {
         vm.revertToState(outer);
     }
 
-    function test_aftermath_fiveLaunchVenues() public {
-        _listRest(4);
-        for (uint256 n = 1; n <= 10; n++) {
+    function test_aftermath_fourLaunchVenues() public {
+        _listRest(VENUE_LIMIT - 1);
+        for (uint256 n = 1; n <= LIVE_CURRENCY_LIMIT; n++) {
             _open(string.concat("C", vm.toString(n)));
             if (n == 1) id = ids[0];
-            if (n == 6 || n == 10) _aftermath(n);
+            if (n == 4 || n == LIVE_CURRENCY_LIMIT) _aftermath(n);
         }
     }
 }
@@ -151,7 +147,7 @@ contract ForcedTerminationRecoveryTest is ForcedTerminationGasBurningBase {
     }
 
     function test_recovery_whenTheSweepDoesNotFit() public {
-        _listRest(4);
+        _listRest(VENUE_LIMIT - 1);
         uint256 n = 4;
         for (uint256 i = 1; i <= n; i++) {
             _open(string.concat("C", vm.toString(i)));

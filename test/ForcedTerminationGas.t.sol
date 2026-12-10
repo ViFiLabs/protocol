@@ -17,10 +17,11 @@ import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
-/// @notice The gas of the raise that closes every live currency, against the number of currencies in the
+/// @notice The gas of the raise that closes every live currency, against the number of live currencies in the
 /// registry, with the launch venue set at the gas caps of its rows in config.toml: Morpho Prime first, then
 /// sUSDS-weight venues. A loss that takes the venues down to one USDC each passes every currency's equity, so one
-/// markYield closes them all. The figures are logged as `SWEEP` lines
+/// markYield closes them all. The registry admits at most eight live currencies and four venues. The figures are
+/// logged as `SWEEP` lines
 abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
     // The most gas one transaction can use (2^24)
     uint256 internal constant TX_GAS = 16_777_216;
@@ -49,8 +50,15 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
     uint256 internal constant VENUE_REMAINDER = 1e6;
     // What goes to each sUSDS-weight venue when it is listed, USDC (6 decimals)
     uint256 internal constant SUSDS_DEPOSIT = 50_000e6;
+    // The registry admits at most this many live currencies and this many venues
+    uint256 internal constant LIVE_CURRENCY_LIMIT = 8;
+    uint256 internal constant VENUE_LIMIT = 4;
     // The registry sizes up to which the sweep must fit one transaction at the launch venues' caps
-    uint256 internal constant MUST_FIT_UP_TO = 8;
+    uint256 internal constant MUST_FIT_UP_TO = LIVE_CURRENCY_LIMIT;
+    // The share of the transaction's gas, in percent, that a full registry of honest venues must leave unused: the
+    // gap between the gas the transaction can use and the least limit under which the sweep still closes every
+    // currency
+    uint256 internal constant MIN_HEADROOM_PERCENT = 10;
     // The gas a scripted venue read leaves unspent of its cap
     uint256 internal constant READ_MARGIN = 20_000;
 
@@ -81,14 +89,14 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
         return _cap(SUSDS_WRITE_GAS, SUSDS_WRITE_USED);
     }
 
-    // The largest registry the sweep is measured at
+    // The largest registry the sweep is measured at: the most live currencies the registry admits
     function _registryMax() internal pure virtual returns (uint256) {
-        return 16;
+        return LIVE_CURRENCY_LIMIT;
     }
 
-    // The registry sizes the sweep is measured at: the powers of two up to eight, then every size above nine
+    // The registry sizes the sweep is measured at
     function _measured(uint256 n) internal pure virtual returns (bool) {
-        return n == 1 || n == 2 || n == 4 || n == 8 || n >= 10;
+        return n == 1 || n == 2 || n == 4 || n == 6 || n == 8;
     }
 
     // Not the parent's: it lists the venue at the suite's caps, which the registry only raises
@@ -237,7 +245,7 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
         }
     }
 
-    function _measure(uint256 venues, uint256 n) internal returns (bool fits) {
+    function _measure(uint256 venues, uint256 n) internal returns (bool fits, uint256 least) {
         uint256 outer = vm.snapshotState();
         _deployVenues();
         _loseVenues();
@@ -247,7 +255,7 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
         uint256 inner = vm.snapshotState();
         Run memory capped = _markUnder(TX_GAS - TX_BASE_GAS);
         vm.revertToState(inner);
-        uint256 least = _wantLeast(venues) && capped.ok && capped.closed == n ? _leastGas(n, capped.used) : 0;
+        least = _wantLeast(venues) && capped.ok && capped.closed == n ? _leastGas(n, capped.used) : 0;
         Run memory free = _markUnder(200_000_000);
         vm.revertToState(outer);
 
@@ -268,6 +276,8 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
                 vm.toString(free.txGas),
                 " leastGas=",
                 vm.toString(least),
+                " headroom=",
+                vm.toString(least == 0 ? 0 : TX_GAS - TX_BASE_GAS - least),
                 " cappedGas=",
                 vm.toString(capped.used)
             )
@@ -284,15 +294,31 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
             _open(string.concat("C", vm.toString(n)));
             if (n == 1) id = ids[0];
             if (!_measured(n)) continue;
-            bool fits = _measure(venues, n);
-            if (n <= MUST_FIT_UP_TO && venues <= 2) assertTrue(fits, "the sweep fits one transaction");
+            (bool fits, uint256 least) = _measure(venues, n);
+            if (_mustFit(venues, n)) {
+                assertTrue(fits, "the sweep fits one transaction");
+                if (least != 0) {
+                    uint256 headroom = TX_GAS - TX_BASE_GAS - least;
+                    assertGe(
+                        headroom * 100 / TX_GAS,
+                        MIN_HEADROOM_PERCENT,
+                        "the sweep leaves headroom under the transaction's gas"
+                    );
+                }
+            }
             if (stopAtFailure && !fits) return;
         }
     }
 
+    // Whether the sweep must close every currency of this registry inside one transaction: honest venues, up to the
+    // limits the registry admits
+    function _mustFit(uint256 venues, uint256 n) internal pure virtual returns (bool) {
+        return venues <= VENUE_LIMIT && n <= MUST_FIT_UP_TO;
+    }
+
     // Whether the least gas that still closes every currency is looked for at a size that fits
     function _wantLeast(uint256 venues) internal pure virtual returns (bool) {
-        return venues == 5;
+        return venues == VENUE_LIMIT;
     }
 
     // Lists the venues after the first, for a caller that must catch a refused listing
@@ -315,7 +341,8 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
         for (uint256 n = 1; n <= _registryMax() && misses < 2; n++) {
             _open(string.concat("C", vm.toString(n)));
             if (n == 1) id = ids[0];
-            if (_measure(venues, n)) {
+            (bool fits,) = _measure(venues, n);
+            if (fits) {
                 largest = n;
                 misses = 0;
             } else {
@@ -337,34 +364,28 @@ contract ForcedTerminationGasTest is ForcedTerminationGasBase {
     }
 }
 
-/// @notice The largest set the listing bound admits, Morpho Prime and four more sUSDS-weight venues, each its own
-/// real adapter on sUSDS, at the registry sizes of a launch registry
-contract ForcedTerminationGasFiveVenuesTest is ForcedTerminationGasBase {
-    function test_forcedCloseSweep_fiveLaunchVenues_gas() public {
-        _sweep(5, false);
-    }
-
-    function _registryMax() internal pure override returns (uint256) {
-        return 12;
-    }
-
-    function _measured(uint256 n) internal pure override returns (bool) {
-        return n == 1 || n == 2 || n == 4 || n == 6 || n == 8 || n == 9 || n == 10 || n == 11 || n == 12;
+/// @notice The largest set the registry admits, Morpho Prime and three more sUSDS-weight venues, each its own real
+/// adapter on sUSDS, closing the largest registry it admits: eight live currencies in one transaction, with honest
+/// venues and room to spare
+contract ForcedTerminationGasFourVenuesTest is ForcedTerminationGasBase {
+    function test_forcedCloseSweep_fourLaunchVenues_gas() public {
+        _sweep(VENUE_LIMIT, false);
     }
 }
 
-/// @notice The five-venue launch set with every venue spending its full read caps in every read: the valuation, the
+/// @notice The four-venue launch set with every venue spending its full read caps in every read: the valuation, the
 /// price time and the principal each answer after almost their cap. The venues are scripted cash venues at the
-/// launch caps, since the real adapters cannot be made to burn gas
+/// launch caps, since the real adapters cannot be made to burn gas. Burning venues are not an honest set, so the
+/// sweep is not required to fit
 abstract contract ForcedTerminationGasBurningBase is ForcedTerminationGasBase {
     GasScriptedVenue[] internal burners;
 
-    function _registryMax() internal pure virtual override returns (uint256) {
-        return 12;
+    function _mustFit(uint256, uint256) internal pure virtual override returns (bool) {
+        return false;
     }
 
     function _measured(uint256 n) internal pure virtual override returns (bool) {
-        return n == 1 || n == 2 || n == 3 || n == 4 || n == 6 || n == 8 || n == 9 || n == 10 || n == 12;
+        return n == 1 || n == 2 || n == 3 || n == 4 || n == 6 || n == 8;
     }
 
     function _listFirst() internal override {
@@ -412,7 +433,7 @@ abstract contract ForcedTerminationGasBurningBase is ForcedTerminationGasBase {
 }
 
 contract ForcedTerminationGasBurningTest is ForcedTerminationGasBurningBase {
-    function test_forcedCloseSweep_fiveBurningVenues_gas() public {
-        _sweep(5, false);
+    function test_forcedCloseSweep_fourBurningVenues_gas() public {
+        _sweep(VENUE_LIMIT, false);
     }
 }

@@ -9,14 +9,10 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 
-/// @notice The largest registry the forced-close sweep fits one transaction at, for one to five venues, with the
-/// venue caps set to the heaviest real call times a factor. Honest venues use their real adapters. The figures are
-/// logged as `SWEEP` and `CAP` lines
+/// @notice The largest registry the forced-close sweep fits one transaction at, for one to four venues, up to the
+/// eight live currencies the registry admits, with the venue caps set to the heaviest real call times a factor.
+/// Honest venues use their real adapters. The figures are logged as `SWEEP` and `CAP` lines
 abstract contract ForcedTerminationCapHonest is ForcedTerminationGasBase {
-    function _registryMax() internal pure override returns (uint256) {
-        return 24;
-    }
-
     function _wantLeast(uint256) internal pure override returns (bool) {
         return false;
     }
@@ -36,18 +32,10 @@ abstract contract ForcedTerminationCapHonest is ForcedTerminationGasBase {
     function test_cap_honest_4venues() public {
         _sweepAll(4);
     }
-
-    function test_cap_honest_5venues() public {
-        _sweepAll(5);
-    }
 }
 
 /// @notice The same with every venue spending its full read cap in every read
 abstract contract ForcedTerminationCapBurning is ForcedTerminationGasBurningBase {
-    function _registryMax() internal pure override returns (uint256) {
-        return 24;
-    }
-
     function _wantLeast(uint256) internal pure override returns (bool) {
         return false;
     }
@@ -66,10 +54,6 @@ abstract contract ForcedTerminationCapBurning is ForcedTerminationGasBurningBase
 
     function test_cap_burning_4venues() public {
         _sweepAll(4);
-    }
-
-    function test_cap_burning_5venues() public {
-        _sweepAll(5);
     }
 }
 
@@ -226,8 +210,8 @@ contract ForcedTerminationCallCountTest is ForcedTerminationGasBurningBase {
         _countSizes(2);
     }
 
-    function test_calls_5venues() public {
-        _countSizes(5);
+    function test_calls_4venues() public {
+        _countSizes(4);
     }
 }
 
@@ -237,10 +221,6 @@ contract ForcedTerminationCallCountTest is ForcedTerminationGasBurningBase {
 /// capped calls to each of those venues in every read
 contract ForcedTerminationCapMixedTest is ForcedTerminationGasBurningBase {
     uint256 internal constant SMALL_DEPOSIT = 1_000e6;
-
-    function _registryMax() internal pure override returns (uint256) {
-        return 24;
-    }
 
     function _wantLeast(uint256) internal pure override returns (bool) {
         return false;
@@ -283,9 +263,5 @@ contract ForcedTerminationCapMixedTest is ForcedTerminationGasBurningBase {
 
     function test_cap_mixed_4venues() public {
         _sweepAll(4);
-    }
-
-    function test_cap_mixed_5venues() public {
-        _sweepAll(5);
     }
 }

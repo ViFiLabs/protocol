@@ -21,12 +21,12 @@ interface IRetiredVenueViews {
     function recoverRetiredVenue(address venue) external returns (uint256 redeemed);
 }
 
-/// @notice The real core with five venues that lost everything: each closed row answers zero with its basis left, and
+/// @notice The real core with four venues that lost everything: each closed row answers zero with its basis left, and
 /// the Curator frees every place by delisting it
 contract AYCRetireVenueTest is Test {
     uint256 internal constant VENUE_DEPOSIT = 1e6;
-    uint256 internal constant MAX_VENUES = 5;
-    // Light caps, so that five venues fit the one-transaction gas bound.
+    uint256 internal constant MAX_VENUES = 4;
+    // Light caps, so that four venues fit the one-transaction gas bound.
     uint256 internal constant READ_GAS = 100_000;
     uint256 internal constant WRITE_GAS = 150_000;
     // The compiled slots of the two core variables that follow the AYC registry.
@@ -124,13 +124,13 @@ contract AYCRetireVenueTest is Test {
         assertEq(metaVifi.aycMarked(address(adapter)), 0);
     }
 
-    function test_delistAdapter_fiveDeadRowsRetireAndASixthVenueLists() public {
+    function test_delistAdapter_fourDeadRowsRetireAndAFifthVenueLists() public {
         _fund(MAX_VENUES);
         for (uint256 i = 0; i < MAX_VENUES; i++) {
             _wipe(i);
         }
         metaVifi.markYield();
-        assertEq(metaVifi.adapterCount(), MAX_VENUES, "all five dead rows hold a place");
+        assertEq(metaVifi.adapterCount(), MAX_VENUES, "all four dead rows hold a place");
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
         _list(MAX_VENUES);
 

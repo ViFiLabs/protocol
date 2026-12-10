@@ -16,7 +16,7 @@ import {deployableIdleOf} from "test/utils/AycViews.sol";
 /// whole mark floor again, so the count is set by the floor and the gas the closes use
 contract AYCForcedCloseLimitTest is ForcedTerminationFixture {
     uint256 internal constant TX_GAS = 16_777_216;
-    uint256 internal constant CURRENCIES = 12;
+    uint256 internal constant CURRENCIES = 8; // the most live currencies the registry admits
 
     GasScriptedVenue internal big;
 
