@@ -1,6 +1,6 @@
 ---
 name: deploy-release
-description: Use when running an official ViFi deployment from a release tag - deploying a vX.Y.Z to a chain, handing currency admissions to the Curator Safe, or recording a deployment in broadcast/ and deployments/.
+description: Use when running an official ViFi deployment from a release tag - deploying a vX.Y.Z to a chain (or a vX.Y.Z-rc.N to Base Sepolia), handing currency admissions to the Curator Safe, or recording a deployment in broadcast/ and deployments/.
 ---
 
 # Deploying a release
@@ -12,6 +12,7 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 - `git fetch --tags`, and confirm `vX.Y.Z` exists and is on `main`: `git merge-base --is-ancestor vX.Y.Z origin/main`.
 - `git switch -c deploy/vX.Y.Z-<chainId> vX.Y.Z`, then `git submodule update --init --recursive`.
 - `make check-release` (every broadcast recipe runs it) stops on anything but this: HEAD on `vX.Y.Z` (or on later commits that change only the deploy records), `origin/main` fetched, a clean tree (dirty submodules and CRLF `.sol` files count), and the forge version `buildspecs` pin. For Base mainnet pass `RELEASE_COMMIT=<hash>`, copied from the release PR and not read from this checkout, and `BUILD_DIGEST=<hex>`, the `build digest:` line from the merge gate log of that commit. Base mainnet also needs `CHECK_RPC_URL_8453` in `.env`, a second RPC from another provider. `make check-inputs` refuses any pasted address or name that is not the shape it claims.
+- **Rehearsing unmerged code (Base Sepolia only).** Cut a release-candidate tag `vX.Y.Z-rc.N` from the PR branch and deploy from it, so the deploy still comes from a tag. Use the branch `deploy/vX.Y.Z-rc.N-84532` for its record. Never run an rc tag on Base mainnet. An rc tag is not on `main`, and on Base Sepolia `make check-release` only warns `no vX.Y.Z release tag is reachable from HEAD` for it. Check by hand that `git describe --tags --exact-match` prints the rc tag and the tree is clean. On Base mainnet the same message is an error.
 - **Stop** if the tagged config is missing what the deploy reads: `[governance.<chainId>]` in `config.toml`, and each currency's `[currency.<chainId>]` with a real `rwa` (a zero address means its testnet mock was never recorded). That needs a new release, not an edit here.
 
 ## 2. Phase 1: genesis (deployer, any key)
@@ -48,5 +49,5 @@ Both commands read the `OracleGate` from the keeper's factory, so they take no `
 ## 4. Record
 
 - Update `deployments/<id>.md`: addresses, currency ids, Safe transaction hashes.
-- Commit `broadcast/**/<id>/run-latest.json`, every `broadcast/DeployCurrencyHooks.s.sol/<id>/<currency>.json` archive, and `deployments/<id>.md`: `chore: record vX.Y.Z deployment on <id>`.
+- Commit `broadcast/**/<id>/run-latest.json`, every `broadcast/DeployCurrencyHooks.s.sol/<id>/<currency>.json` archive, and `deployments/<id>.md`: `chore: record vX.Y.Z deployment on <id>` (`vX.Y.Z-rc.N` for a rehearsal).
 - Open the PR with the `create-pr` skill, base `main`. It is merged, not squashed, so the record's parent is the tag.

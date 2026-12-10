@@ -33,7 +33,7 @@ Source: `tooling/check_release.py`, `tooling/build_digest.py`. Every broadcast r
 
 | Message | Cause | Fix |
 |---|---|---|
-| `no vX.Y.Z release tag is reachable from HEAD` | HEAD has no `vX.Y.Z` tag behind it. | Check out the release tag. |
+| `no vX.Y.Z release tag is reachable from HEAD` | HEAD has no `vX.Y.Z` tag behind it. A release-candidate tag `vX.Y.Z-rc.N` gives this message too: a warning on Base Sepolia, an error on Base mainnet. | Check out the release tag. For an rc rehearsal on Base Sepolia, check by hand that `git describe --tags --exact-match` prints the rc tag. |
 | `HEAD differs from <tag> outside the deploy records` | HEAD has a change in a path other than `broadcast`, `deployments` or `output`. | Deploy from the tag, or from a record commit on top of it. |
 | `<tag> is not on origin/main` | The tag is not an ancestor of `origin/main`. | Deploy a tag that release-please cut on `main`. |
 | `origin/main is not available to check the tag against: run `git fetch origin --tags`` | The checkout has no `origin/main`. | Run `git fetch origin --tags`. |
