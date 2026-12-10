@@ -173,7 +173,7 @@ contract IssuerStakeTest is ForkFixture {
     /// forge-config: nightly.fuzz.runs = 2000
     function testFuzz_genesis_neverLowersNavL(uint256 provision, uint256 buffer, uint256 premium) public {
         provision = bound(provision, 10_000e6, 400_000e6);
-        // Past a buffer of about 0.75 the premium ceiling falls under `O_R + I_R` (`Infeasible`).
+        // Past a buffer of about 0.75 the premium ceiling falls under `O_R + I_R` (`GenesisMath__Infeasible`).
         buffer = bound(buffer, 0, 0.5e18);
         premium = bound(premium, NGN_GENESIS_RATE / 100, NGN_GENESIS_RATE / 10);
         uint256 navBefore = metaVifi.navL();

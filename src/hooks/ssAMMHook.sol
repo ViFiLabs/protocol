@@ -677,7 +677,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @dev An exact input too small to price settles with zero output rather than reverting, so the
     /// router's minimum output is the swapper's guard. An exact output too small to charge for is refused.
     /// @dev A trade the curve cannot price, or that would leave reserves whose invariant cannot be solved,
-    /// reverts with ssAMMMath's own error, DidNotConverge or OutOfDomain, inside v4's WrappedError. The hook
+    /// reverts with ssAMMMath's own error, ssAMMMath__DidNotConverge or ssAMMMath__OutOfDomain, inside v4's WrappedError. The hook
     /// itself refuses an empty pool, a trade that would empty a leg, an amount above v4's int128 settlement,
     /// and a swap on a terminated currency.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {

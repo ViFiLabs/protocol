@@ -214,7 +214,7 @@ contract ThetaSwapDrainTest is ForkFixture {
                 CustomRevert.WrappedError.selector,
                 address(hook),
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector),
+                abi.encodeWithSelector(Errors.ssAMMMath__DidNotConverge.selector),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );

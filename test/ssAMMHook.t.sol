@@ -1374,7 +1374,7 @@ contract ssAMMHookTest is ForkFixture {
     /// `d(known, 0)` and the trade dies on `Panic(0x12)`, division by zero, one layer above
     /// the anonymous panics this hook already refuses.
     /// @dev The neighbour a wei below is asserted too, and it is the sharper half: it does NOT
-    /// reach the zero, and it still fails -- as `ssAMMMath.DidNotConverge`, because the curve
+    /// reach the zero, and it still fails -- as `ssAMMMath__DidNotConverge`, because the curve
     /// cannot be solved that far out. Two adjacent inputs, two DIFFERENT named refusals, no
     /// panic between them. That is the distinction the named refusals exist to keep: a trade
     /// with no route says which kind of no route it is.
@@ -1385,7 +1385,7 @@ contract ssAMMHookTest is ForkFixture {
         vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMM__InsufficientReserves.selector)));
         _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT);
 
-        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(Errors.ssAMMMath__DidNotConverge.selector)));
         _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT - 1);
     }
 

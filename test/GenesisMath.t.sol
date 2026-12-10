@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice CM section 5.8 Example 5 is the acceptance test: canon states the expected
 /// construction, so this suite checks our arithmetic against the document that defines it.
@@ -49,20 +50,20 @@ contract GenesisMathTest is Test {
     }
 
     function test_construct_revertsOnZeroPremium() public {
-        vm.expectRevert(GenesisMath.ZeroPremium.selector);
+        vm.expectRevert(Errors.GenesisMath__ZeroPremium.selector);
         this.constructExternal(D, OR, 0, 0);
     }
 
     /// @dev Errata E-10's other door: `I_R > 0` does not by itself guarantee `Y_F > 0` —
     /// `Y_F = I_R * X_R / 1e18` floors, so a 1-wei premium against a dust `X_R` (1e12 wad,
     /// createCurrency's scaling for a 1-unit USDC provision) floors `Y_F` to zero too,
-    /// through a door `ZeroPremium` does not guard. The construction is otherwise feasible
+    /// through a door `GenesisMath__ZeroPremium` does not guard. The construction is otherwise feasible
     /// (claims = wF only, well under f0), so nothing else refuses it — verified by mutation:
     /// deleting the guard makes `construct` return normally instead of reverting, which is
     /// exactly the gap `createCurrency` used to fall through before dying deep inside a v4
     /// callback on `Position.CannotUpdateEmptyPosition`.
     function test_construct_refusesAZeroPoolLeg() public {
-        vm.expectRevert(GenesisMath.ZeroPoolLeg.selector);
+        vm.expectRevert(Errors.GenesisMath__ZeroPoolLeg.selector);
         this.constructExternal(1e12, OR, 1, 0);
     }
 
@@ -71,10 +72,10 @@ contract GenesisMathTest is Test {
     /// A bare `vm.expectRevert()` would also pass if the explicit feasibility check were
     /// deleted entirely and `zF = f0 - claims` underflowed instead (verified by mutation:
     /// deleting the check still reverts, via Panic(0x11), not this error) — so this pins
-    /// the selector to prove the refusal is the deliberate Infeasible check, not an
+    /// the selector to prove the refusal is the deliberate GenesisMath__Infeasible check, not an
     /// accidental arithmetic revert.
     function test_construct_refusesAnInfeasiblePremium() public {
-        vm.expectPartialRevert(GenesisMath.Infeasible.selector);
+        vm.expectPartialRevert(Errors.GenesisMath__Infeasible.selector);
         this.constructExternal(D, OR, 20e18, 0);
     }
 
@@ -126,7 +127,7 @@ contract GenesisMathTest is Test {
         _assertMatchesReference(100e18, OR, lastFeasibleIR, 0);
 
         // The first wei the floors refuse.
-        vm.expectPartialRevert(GenesisMath.Infeasible.selector);
+        vm.expectPartialRevert(Errors.GenesisMath__Infeasible.selector);
         this.constructExternal(100e18, OR, firstInfeasibleIR, 0);
         _assertMatchesReference(100e18, OR, firstInfeasibleIR, 0);
     }
@@ -148,13 +149,13 @@ contract GenesisMathTest is Test {
             assertFalse(want[6] == 0, "the construction refused an input the reference admits");
             if (want[6] == 1) {
                 assertTrue(
-                    bytes4(reason) == GenesisMath.ZeroPoolLeg.selector,
-                    "the reference's dust door is the contract's ZeroPoolLeg"
+                    bytes4(reason) == Errors.GenesisMath__ZeroPoolLeg.selector,
+                    "the reference's dust door is the contract's GenesisMath__ZeroPoolLeg"
                 );
             } else {
                 assertTrue(
-                    bytes4(reason) == GenesisMath.Infeasible.selector,
-                    "the reference's infeasibility door is the contract's Infeasible"
+                    bytes4(reason) == Errors.GenesisMath__Infeasible.selector,
+                    "the reference's infeasibility door is the contract's GenesisMath__Infeasible"
                 );
             }
         }

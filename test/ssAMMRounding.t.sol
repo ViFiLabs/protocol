@@ -159,7 +159,7 @@ contract ssAMMRoundingTest is ForkFixture {
 
         // Deterministic bookends, best-effort: most runs land one priced swap and one
         // priced withdrawal here whatever the dice rolled above, but neither is REQUIRED
-        // to. `ssAMMMath`'s `DidNotConverge` is a deliberate fail-closed refusal at
+        // to. `ssAMMMath`'s `ssAMMMath__DidNotConverge` is a deliberate fail-closed refusal at
         // extreme reserve skew (the same limit Curve's own solver shares, per
         // `ssAMMHook.sol:652`), and the random steps already walked the pool there can
         // legitimately leave it skewed enough that even this bookend's modest size hits

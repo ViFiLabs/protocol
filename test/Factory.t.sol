@@ -1172,7 +1172,7 @@ contract FactoryTest is ForkFixture {
     /// values the currency at less than half its official rate is a currency genesis rightly
     /// refuses." At zeta = 0 the ceiling is 2*O_R/1.1 = 2423 NGN/USD; I_R = 20*O_R puts FMR
     /// at 21*O_R = 27993, far past it.
-    /// @dev `expectPartialRevert`, not a bare `expectRevert`: `Infeasible` carries two
+    /// @dev `expectPartialRevert`, not a bare `expectRevert`: `GenesisMath__Infeasible` carries two
     /// arguments, and a bare expectRevert here would also be satisfied by any unrelated
     /// arithmetic revert reached before the guard.
     /// @dev The rate is read BEFORE the expectation is armed. Inline, the `rate()` call is
@@ -1182,7 +1182,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesAnInfeasiblePremium() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint256 infeasiblePremium = 20 * IRateSource(rateSource).rate(keccak256("NGN"));
-        vm.expectPartialRevert(GenesisMath.Infeasible.selector);
+        vm.expectPartialRevert(Errors.GenesisMath__Infeasible.selector);
         _create(PROVISION, infeasiblePremium, 0, h);
     }
 
@@ -1190,7 +1190,7 @@ contract FactoryTest is ForkFixture {
     /// pool cannot quote.
     function test_createCurrency_refusesAZeroPremium() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
-        vm.expectRevert(GenesisMath.ZeroPremium.selector);
+        vm.expectRevert(Errors.GenesisMath__ZeroPremium.selector);
         _create(PROVISION, 0, BUFFER, h);
     }
 
@@ -1401,9 +1401,9 @@ contract FactoryTest is ForkFixture {
         meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
-    /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
+    /// @dev `GenesisMath__ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
     /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
-    /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath.ZeroPoolLeg`
+    /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath__ZeroPoolLeg`
     /// closes that door, refusing at `construct` before
     /// `createCurrency` deploys anything.
     ///
@@ -1412,7 +1412,7 @@ contract FactoryTest is ForkFixture {
     /// `Position.CannotUpdateEmptyPosition` — see the task-5 report for the earlier trace.
     function test_createCurrency_refusesAGenesisThatWouldMintNoLiquidity() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
-        vm.expectRevert(GenesisMath.ZeroPoolLeg.selector);
+        vm.expectRevert(Errors.GenesisMath__ZeroPoolLeg.selector);
         _create(1, 1, BUFFER, h);
     }
 
@@ -1427,7 +1427,7 @@ contract FactoryTest is ForkFixture {
     /// is CREATEd at a nonce-dependent address, so `amount0` is whichever leg sorts lower,
     /// and an implementation that passed `(wF, rwaAmount)` positionally would put `W_F` in
     /// the fiat slot. Measured: at this fixture's ordering the hook refuses that deposit
-    /// first, `DidNotConverge()` out of the D solve, because the transposed pair is skewed
+    /// first, `ssAMMMath__DidNotConverge()` out of the D solve, because the transposed pair is skewed
     /// by the whole 1e12 decimal gap once scaled. The FT-side equality below is the
     /// statement of intent — it names the leg rather than leaving the curve to notice.
     function test_createCurrency_givesTheIssuerGenesisGuarantorShares() public {

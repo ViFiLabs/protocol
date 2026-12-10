@@ -323,7 +323,7 @@ contract SepoliaDeploymentTest is Test {
         assertTrue(p.issuer != address(0), "issuer placeholder is set");
         uint256 genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
         assertEq(p.premium, genesisRate / 20, "premium is 5% of the configured genesis rate");
-        // GenesisMath reverts `Infeasible` past (2/3)*O_R at this zeta, so the construction IS
+        // GenesisMath reverts `GenesisMath__Infeasible` past (2/3)*O_R at this zeta, so the construction IS
         // the feasibility check `prepare-currency-simulate` performs before a broadcast.
         GenesisMath.construct(p.provision * 1e12, genesisRate, p.premium, p.buffer);
     }

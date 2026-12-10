@@ -59,7 +59,7 @@ fee = 0
 tick_spacing = 60
 
 # Base Sepolia: the existing 6-dp open-mint cCOP `MockFiat` (`PrepareSepoliaFiat`). The premium is 5% of
-# the planned gate genesis rate. `GenesisMath.Infeasible`
+# the planned gate genesis rate. `GenesisMath__Infeasible`
 # bounds `I_R <= (2/3) * O_R` at zeta = 0.5.
 [currency.84532]
 rwa = "0x6EB607629BB014C5E00ef620FA33f1B1347B9739"

@@ -261,6 +261,8 @@ library Errors {
 
     error Lens__ZeroMetaVifi();
 
+    error Token__NotMetaVifi();
+
     /// @notice varqCallback was called by an address other than the core
     error VARQ__NotMetaVifi();
     /// @notice bind or a pool initialization came from an address other than the core's bound factory
@@ -314,6 +316,26 @@ library Errors {
     error vpAMM__UnauthorizedvpAMMLiquidity(address sender);
     /// @notice Someone tried to donate to the vpAMM; every sender is refused
     error vpAMM__UnauthorizedvpAMMDonation(address sender);
+
+    /// @notice The protocol rate is zero, so the exit cannot be sized
+    error ExitMath__ZeroRate();
+
+    /// @notice The premium is zero, so the vpAMM would open with no fiat and could not quote
+    error GenesisMath__ZeroPremium();
+    /// @notice The vpAMM's fiat seed rounds to zero, so the pool could not quote
+    /// @dev Caught here so the factory refuses the currency before it deploys anything
+    error GenesisMath__ZeroPoolLeg();
+    /// @notice The premium is too large for the fiat mint to cover the vpAMM seed and the Issuer's share
+    /// @param fmr The reference rate plus the premium, WAD
+    /// @param ceiling The most that sum may be, WAD
+    error GenesisMath__Infeasible(uint256 fmr, uint256 ceiling);
+
+    /// @notice Newton's method did not settle to within 1 wei in MAX_ITERATIONS steps
+    /// @dev Reverts rather than return an unsettled value
+    error ssAMMMath__DidNotConverge();
+    /// @notice The inputs to y are too large to compute with: an intermediate value would overflow
+    /// @dev y takes the invariant as a free input, so this is how it refuses a pair that no reserves produce
+    error ssAMMMath__OutOfDomain();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */

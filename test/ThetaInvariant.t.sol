@@ -14,6 +14,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @dev A keeper that admits a currency and stops before the seed, so the core can be read in the state the
 /// Issuer's seed deposit closes inside the same lock: registered, with an empty ssAMM pool and no genesis
@@ -405,7 +406,7 @@ contract ThetaInvariantTest is ForkFixture {
         vm.startPrank(issuer);
         IERC20(address(meta.currency(id).ft)).approve(address(keeper), ftOut);
         IERC20(Addresses.CNGN).approve(address(keeper), fiatOut);
-        vm.expectRevert(ssAMMMath.DidNotConverge.selector);
+        vm.expectRevert(Errors.ssAMMMath__DidNotConverge.selector);
         keeper.addLiquidity(id, ftOut, fiatOut, 1);
         vm.stopPrank();
 

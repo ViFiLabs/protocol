@@ -21,6 +21,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Drives one currency's ssAMM and theta clock through swaps, deposits, withdrawals, floor changes, time and
 /// the rule door, in any order, and keeps the time theta spent under the floor. A close may only fall due after a
@@ -69,7 +70,7 @@ contract ThetaHandler is Test {
     bool public nonSwapOp;
     bool public closedEarly;
     uint256 public reverts;
-    /// @dev Swaps the hook refused with DidNotConverge, which is its answer to a swap that would leave a state its
+    /// @dev Swaps the hook refused with ssAMMMath__DidNotConverge, which is its answer to a swap that would leave a state its
     /// invariant cannot be solved on. Counted apart from reverts, and any other failure is a revert
     uint256 public refusals;
     /// @dev Accepted swaps after which theta read zero
@@ -369,8 +370,8 @@ contract ThetaHandler is Test {
     }
 
     /// @dev False when the curve cannot price the swap at all: the reserve the swap solves the other leg from is so
-    /// small against D that the first Newton step of the solve leaves uint128, and the hook answers OutOfDomain
-    /// before it moves anything. Those swaps are skipped, so the only refusal left to count is DidNotConverge
+    /// small against D that the first Newton step of the solve leaves uint128, and the hook answers ssAMMMath__OutOfDomain
+    /// before it moves anything. Those swaps are skipped, so the only refusal left to count is ssAMMMath__DidNotConverge
     function _inCurveDomain(bool rwaIn, bool exactOut, uint256 amount) internal view returns (bool) {
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 s0, uint256 s1) = hook.wadScales();
@@ -395,13 +396,13 @@ contract ThetaHandler is Test {
         }
     }
 
-    /// @dev v4's wrapping of the hook's DidNotConverge, which is what a swap that would leave an unsolvable state meets
+    /// @dev v4's wrapping of the hook's ssAMMMath__DidNotConverge, which is what a swap that would leave an unsolvable state meets
     function _unsettledRefusal() internal view returns (bytes memory) {
         return abi.encodeWithSelector(
             CustomRevert.WrappedError.selector,
             address(hook),
             IHooks.beforeSwap.selector,
-            abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector),
+            abi.encodeWithSelector(Errors.ssAMMMath__DidNotConverge.selector),
             abi.encodeWithSelector(Hooks.HookCallFailed.selector)
         );
     }
