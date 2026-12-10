@@ -1,0 +1,66 @@
+// A live currency answers theta, no revert. Own file: it runs on the termination library's theta harness alone.
+
+import "../../shared/math.spec";
+import "../../shared/bitops.spec";
+import "../../shared/libraries/FullMath.spec";
+import "../../shared/libraries/TickMath.spec";
+import "../../shared/libraries/ExitMath.spec";
+import "../../shared/libraries/ssAMMMath.spec";
+import "../../shared/tokens/SplitLeg_cvl.spec";
+import "../../shared/models/PoolManager_cvl.spec";
+import "../setup/depth/MetaVifi_depth_slice_removal_tie.spec";
+
+// The termination gate's theta arm, TerminationLib.theta over the real library, against a revert: a live currency,
+// its ssAMM hook answering its views as the bare reads they are.
+
+// The shipped tie reads the harness through this alias; this spec names the harness it runs on.
+using TerminationLibThetaDepthHarness as _AirlockDepth;
+
+methods {
+    function _AirlockDepth.theta(bytes32) external returns (uint256) envfree;
+    function _AirlockDepth.fiatTokenOf(bytes32) external returns (address) envfree;
+    function _AirlockDepth.redemptionTokenOf(bytes32) external returns (address) envfree;
+    function _AirlockDepth.poolReserves(bytes32) external returns (uint256, uint256) envfree;
+    function _AirlockDepth.isTerminated(bytes32) external returns (bool) envfree;
+    function _AirlockDepth.parkedFiatOf(bytes32) external returns (uint256) envfree;
+    function _AirlockDepth.poolManagerOf() external returns (address) envfree;
+    // SAFE: the ssAMM hook's reserves view, a bare storage return (ssAMMHook.reserves)
+    function _.reserves() external => thetaHookReservesCVL() expect (uint256, uint256) UNRESOLVED;
+    // SAFE: the ssAMM hook's frozen scales view, a bare storage return (ssAMMHook.wadScales)
+    function _.wadScales() external => thetaHookScalesCVL() expect (uint256, uint256) UNRESOLVED;
+    // SAFE: the ssAMM hook's amplification view, an immutable's bare return (ssAMMHook.amplification), any value
+    function _.amplification() external => NONDET;
+}
+
+// The hook's two reserves in token units, each read from the hook's own 128-bit storage.
+function thetaHookReservesCVL() returns (uint256, uint256) {
+    uint256 reserve0;
+    uint256 reserve1;
+    require(reserve0 <= max_uint128 && reserve1 <= max_uint128,
+        "SAFE: the hook keeps each reserve in uint128 storage (ssAMMHook.reserve0, reserve1)");
+    return (reserve0, reserve1);
+}
+
+// The hook's two frozen decimal scales, each 10 ** (18 - decimals) for a leg of at most 18 decimals.
+function thetaHookScalesCVL() returns (uint256, uint256) {
+    uint256 scale0;
+    uint256 scale1;
+    require(scale0 <= 10 ^ 18 && scale1 <= 10 ^ 18,
+        "SAFE: a frozen scale is 10 ** (18 - decimals), a leg above 18 decimals refused (ssAMMHook.wadScale)");
+    return (scale0, scale1);
+}
+
+// --- reverts ---
+
+// MV-RV-173: a live currency answers its theta read without a revert.
+// NOTE: The theta read takes the hook's reserves, scales and amplification and the currency's genesis D alone; no
+// token balance or supply enters it.
+rule rvMvTheThetaReadAnswersAtALiveCurrency(bytes32 id) {
+    setupERC20();
+    address ft = _AirlockDepth.fiatTokenOf(id);
+    require(ft != 0 && !_AirlockDepth.isTerminated(id), "SCOPE: a registered live currency, as the gate's loop reads");
+
+    _AirlockDepth.theta@withrevert(id);
+
+    assert(!lastReverted, "the theta read answers at a live currency");
+}

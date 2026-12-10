@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1752 582" width="1752" height="582" role="img" aria-labelledby="t d">
+<title id="t">Joint verification scenes: several contracts compiled together</title>
+<desc id="d">2 joint scenes drawn as cards. A filled box is a contract the prover compiles and runs, and a tag PATCHED COPY on it marks the patched copy of that contract under certora/munged, the source itself left untouched, and a tag PATCHED OTCLIB on the core's box, where the core is the primary target, marks the core compiled with the patched copy of its linked library OtcLib, as it is on every core card; a dashed box is a handwritten CVL model, or reads SOLIDITY MODEL where the CVL model reaches compiled Solidity stand-ins by dispatch (BaseAYCAdapter's venues). The first box of a card is the primary target, and a compiled neighbour indents what it reaches one rung further in. A second line beginning with an arrow names the field through which the box calls back a compiled contract already on the card: OracleZk pokes the gate through i_gate, and the ssAMM hook reads and steps the core through core. On MetaVifi_LinkedssAMMHook the core reaches the hook through the per currency key ssammKey.hooks, which no link binds, so the call is resolved onto the one compiled hook. A box is drawn only for a contract the report names in Verification Scope; the other faces a scene carries are the dashed chips at the card's foot. An arrow is drawn only for a call the scene is built for its rules to reach, labelled with the field it goes through. On MetaVifi_LinkedssAMMHook the core's tag adds that two of its libraries are answered by CVL models: WaterfallLib (the NAV, the yield mark, the impairment residual and the loss absorption) and AirlockLib's vpAMM pool, depth and key-check functions; its other six libraries run as code. The chip on a card's title row names the currency ids its setup pins: one symbolic currency.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 8" markerWidth="11" markerHeight="9" refX="9.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 4 L0 8 L2.7 4 Z" fill="#48505A"/></marker>
+<marker id="ahf" viewBox="0 0 10 8" markerWidth="11" markerHeight="9" refX="9.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 4 L0 8 L2.7 4 Z" fill="#8E8880"/></marker>
+</defs>
+<rect x="0.0" y="0.0" width="1752.0" height="582.0" fill="#FBFAF7"/>
+<rect x="40.0" y="24.0" width="1672.0" height="534.0" rx="20" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<rect x="58.0" y="48.0" width="15.0" height="15.0" rx="4" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="84.0" y="61.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="19" fill="#16202B" text-anchor="start" font-weight="700">Joint scenes</text>
+<rect x="1120.4" y="44.0" width="60.0" height="22.0" rx="8" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="1190.4" y="59.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11.5" fill="#16202B" text-anchor="start">real compiled bytecode</text>
+<rect x="1356.1" y="44.0" width="60.0" height="22.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1426.1" y="59.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11.5" fill="#16202B" text-anchor="start">model, not the contract</text>
+<line x1="1598.2" y1="55.0" x2="1658.2" y2="55.0" stroke="#48505A" stroke-width="1.6" stroke-linecap="round" marker-end="url(#ah)"/>
+<text x="1668.2" y="59.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11.5" fill="#16202B" text-anchor="start">call</text>
+<text x="1694.0" y="95.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="11" fill="#5A554E" text-anchor="end">the setup pins one symbolic currency id</text>
+<rect x="1343.9" y="80.0" width="80.7" height="22.0" rx="11" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1"/>
+<text x="1352.9" y="94.5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="start" font-weight="700">1</text>
+<text x="1365.2" y="94.5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="start">currency</text>
+<text x="1333.9" y="94.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#5A554E" text-anchor="end" letter-spacing="1.2">KEYS</text>
+<rect x="58.0" y="120.0" width="528.0" height="250.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="80.0" y="158.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">OracleGate_LinkedOracleZk</text>
+<rect x="483.3" y="142.0" width="80.7" height="22.0" rx="11" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1"/>
+<text x="492.3" y="156.5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="start" font-weight="700">1</text>
+<text x="504.6" y="156.5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="start">currency</text>
+<line x1="80.0" y1="169.0" x2="564.0" y2="169.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="80.0" y="178.0" width="484.0" height="60.0" rx="13" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2.8"/>
+<text x="322.0" y="205.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="15" fill="#16202B" text-anchor="middle" font-weight="700">OracleGate</text>
+<text x="322.0" y="221.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#3C4753" text-anchor="middle" letter-spacing="1.2">REAL BYTECODE · SUBJECT OF THE SCENE</text>
+<rect x="126.0" y="256.0" width="438.0" height="52.0" rx="12" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="141.0" y="279.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="13.5" fill="#16202B" text-anchor="start" font-weight="700">OracleZk</text>
+<text x="141.0" y="295.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#3C4753" text-anchor="start" letter-spacing="1.2">REAL BYTECODE · PATCHED COPY</text>
+<text x="549.0" y="279.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="end">i_zk</text>
+<text x="549.0" y="295.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="end">→ i_gate</text>
+<line x1="100.0" y1="240.0" x2="100.0" y2="282.0" stroke="#48505A" stroke-width="1.6" stroke-linecap="round"/>
+<line x1="100.0" y1="282.0" x2="123.0" y2="282.0" stroke="#48505A" stroke-width="1.6" stroke-linecap="round" marker-end="url(#ah)"/>
+<rect x="80.0" y="324.0" width="114.5" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="137.2" y="340.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">ReclaimVerifier</text>
+<rect x="202.5" y="324.0" width="108.2" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="256.6" y="340.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">VifiGovernance</text>
+<rect x="612.0" y="120.0" width="528.0" height="414.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="634.0" y="158.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">MetaVifi_LinkedssAMMHook</text>
+<rect x="1037.3" y="142.0" width="80.7" height="22.0" rx="11" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1"/>
+<text x="1046.3" y="156.5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="start" font-weight="700">1</text>
+<text x="1058.6" y="156.5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="start">currency</text>
+<line x1="634.0" y1="169.0" x2="1118.0" y2="169.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="634.0" y="178.0" width="484.0" height="60.0" rx="13" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2.8"/>
+<text x="876.0" y="205.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="15" fill="#16202B" text-anchor="middle" font-weight="700">MetaVifi</text>
+<text x="876.0" y="221.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#3C4753" text-anchor="middle" letter-spacing="1.2">REAL BYTECODE · SUBJECT OF THE SCENE · 2 LIBRARIES AS CVL MODELS · PATCHED OTCLIB</text>
+<rect x="680.0" y="256.0" width="438.0" height="52.0" rx="12" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="695.0" y="279.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="13.5" fill="#16202B" text-anchor="start" font-weight="700">ssAMMHook</text>
+<text x="695.0" y="295.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#3C4753" text-anchor="start" letter-spacing="1.2">REAL BYTECODE</text>
+<text x="1103.0" y="279.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="end">ssammKey.hooks</text>
+<text x="1103.0" y="295.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#3C4753" text-anchor="end">→ core</text>
+<rect x="680.0" y="322.0" width="438.0" height="52.0" rx="12" fill="#F2F0EA" stroke="#9A948B" stroke-width="1.7" stroke-dasharray="6 5"/>
+<text x="695.0" y="345.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="13.5" fill="#6A655E" text-anchor="start">OracleGate</text>
+<text x="695.0" y="361.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#6A655E" text-anchor="start" letter-spacing="1.2">CVL MODEL</text>
+<text x="1103.0" y="345.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#6A655E" text-anchor="end">rateSource</text>
+<rect x="680.0" y="388.0" width="438.0" height="52.0" rx="12" fill="#F2F0EA" stroke="#9A948B" stroke-width="1.7" stroke-dasharray="6 5"/>
+<text x="695.0" y="411.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="13.5" fill="#6A655E" text-anchor="start">BaseAYCAdapter</text>
+<text x="695.0" y="427.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#6A655E" text-anchor="start" letter-spacing="1.2">SOLIDITY MODEL</text>
+<text x="1103.0" y="411.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#6A655E" text-anchor="end">ayc.venues</text>
+<line x1="654.0" y1="240.0" x2="654.0" y2="414.0" stroke="#48505A" stroke-width="1.6" stroke-linecap="round"/>
+<line x1="654.0" y1="282.0" x2="677.0" y2="282.0" stroke="#48505A" stroke-width="1.6" stroke-linecap="round" marker-end="url(#ah)"/>
+<line x1="654.0" y1="348.0" x2="677.0" y2="348.0" stroke="#8E8880" stroke-width="1.6" stroke-linecap="round" marker-end="url(#ahf)"/>
+<line x1="654.0" y1="414.0" x2="677.0" y2="414.0" stroke="#8E8880" stroke-width="1.6" stroke-linecap="round" marker-end="url(#ahf)"/>
+<rect x="634.0" y="456.0" width="89.3" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="678.6" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">PoolManager</text>
+<rect x="731.3" y="456.0" width="95.6" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="779.1" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">VARQCallback</text>
+<rect x="834.9" y="456.0" width="108.2" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="889.0" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">VifiGovernance</text>
+<rect x="951.1" y="456.0" width="45.2" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="973.7" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">USDC</text>
+<rect x="1004.3" y="456.0" width="64.1" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="1036.4" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">rwaFiat</text>
+<rect x="1076.4" y="456.0" width="32.6" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="1092.7" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">FT</text>
+<rect x="634.0" y="488.0" width="32.6" height="24.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="650.3" y="504.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#4E4A44" text-anchor="middle">RT</text>
+</svg>

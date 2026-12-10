@@ -1,0 +1,95 @@
+// Yield and loss marks of the waterfall. Own file: these rules run on the WaterfallLib harness alone, not on the whole core.
+
+import "../../shared/env.spec";
+import "../../shared/math.spec";
+import "../setup/waterfall/MetaVifi_waterfall_slice_definitions.spec";
+import "../setup/venues/MetaVifi_ayc_fund_dispatch.spec";
+
+// MV-UT-01: the yield mark never hands back more loss-absorbing float than it was given.
+rule utMvTheMarkNeverRaisesTheFloat(env e, uint256 aU, uint256 tU) {
+    uint256 y;
+    uint256 newAU;
+    uint256 shortfall;
+    y, newAU, shortfall = _WaterfallMark.markYield(e, aU, tU);
+    assert(newAU <= aU, "the mark never raises the loss-absorbing float");
+}
+
+// MV-UT-02: a yield mark never writes down a Guarantors' rent book.
+rule utMvTheMarkNeverWritesDownTheRentBook(env e, uint256 aU, uint256 tU, bytes32 id) {
+    uint256 rentBefore = _WaterfallMark.rentOf(id);
+
+    uint256 y;
+    uint256 newAU;
+    uint256 shortfall;
+    y, newAU, shortfall = _WaterfallMark.markYield(e, aU, tU);
+
+    uint256 rentAfter = _WaterfallMark.rentOf(id);
+
+    assert(rentAfter == rentBefore, "a mark leaves every Guarantors' rent book as it was");
+}
+
+// MV-UT-03: a yield mark writes down a currency's hub only once the vault's loss-absorbing float is spent.
+// NOTE: A sibling states it on the loss step the mark runs per readable venue.
+rule utMvTheMarkSpendsTheFloatBeforeAnyHub(env e, uint256 aU, uint256 tU, bytes32 id) {
+    uint256 hubBefore = _WaterfallMark.hubOf(id);
+
+    uint256 y;
+    uint256 newAU;
+    uint256 shortfall;
+    y, newAU, shortfall = _WaterfallMark.markYield(e, aU, tU);
+
+    uint256 hubAfter = _WaterfallMark.hubOf(id);
+
+    assert(hubAfter < hubBefore => newAU == 0, "a hub falls only once the float is spent");
+}
+
+// MV-UT-06: a yield mark returns a shortfall only once the float, each live hub and each fee share are spent.
+// NOTE: Proved per venue step, the whole mark by the loop's structure, the chain checked on the source by script.
+// PROVED: utMvTheLossStepReturnsAShortfallOnlyPastTheVaultClaim, utMvTheLossStepNeverRaisesAHubAFeeShareOrTheFloat
+// PROVED: utMvTheGainStepMovesOnlyEscrowsUp
+// PROVED: utMvTheLossStepKeepsTheTerminatedFlagsAndBothLists, utMvTheGainStepKeepsTheTerminatedFlagsAndBothLists
+// PROVED: utMvThePendingCreditMovesOnlyLiveEscrowsUp, utMvThePendingCreditKeepsTheFloatAndAddsNoShortfall
+rule utMvTheMarkReturnsAShortfallOnlyPastTheVaultClaim(env e, uint256 aU, uint256 tU, uint256 i) {
+    uint256 countBefore = _WaterfallMark.currencyCount();
+    require(i < countBefore, "SAFE: binds i to a registered currency");
+    bytes32 other = _WaterfallMark.currencyAt(i);
+    bool otherTerminated = _WaterfallMark.isTerminated(other);
+
+    uint256 y;
+    uint256 newAU;
+    uint256 shortfall;
+    y, newAU, shortfall = _WaterfallMark.markYield(e, aU, tU);
+
+    uint256 otherHubAfter = _WaterfallMark.hubOf(other);
+    uint256 otherFeeAfter = _WaterfallMark.vaultFeeOf(other);
+
+    assert(shortfall > 0 => newAU == 0, "a shortfall comes back only once the float is spent");
+    assert(shortfall > 0 && !otherTerminated => otherHubAfter == 0 && otherFeeAfter == 0,
+        "a shortfall comes back only once every live hub and fee share is spent");
+}
+
+// MV-UT-07: a yield mark never moves a terminated currency's hub, vault fee share or escrow.
+// NOTE: Proved per venue step, the whole mark by the loop's structure, the chain checked on the source by script.
+// PROVED: utMvTheLossStepLeavesATerminatedCurrencysBooksAlone, utMvTheGainStepLeavesATerminatedCurrencysBooksAlone
+// PROVED: utMvTheGainStepMovesOnlyEscrowsUp
+// PROVED: utMvTheLossStepKeepsTheTerminatedFlagsAndBothLists, utMvTheGainStepKeepsTheTerminatedFlagsAndBothLists
+// PROVED: utMvThePendingCreditMovesOnlyLiveEscrowsUp
+rule utMvTheMarkLeavesATerminatedCurrencysBooksAlone(env e, uint256 aU, uint256 tU, bytes32 id) {
+    bool terminated = _WaterfallMark.isTerminated(id);
+    uint256 hubBefore = _WaterfallMark.hubOf(id);
+    uint256 feeBefore = _WaterfallMark.vaultFeeOf(id);
+    uint256 escrowBefore = _WaterfallMark.escrowOf(id);
+
+    uint256 y;
+    uint256 newAU;
+    uint256 shortfall;
+    y, newAU, shortfall = _WaterfallMark.markYield(e, aU, tU);
+
+    uint256 hubAfter = _WaterfallMark.hubOf(id);
+    uint256 feeAfter = _WaterfallMark.vaultFeeOf(id);
+    uint256 escrowAfter = _WaterfallMark.escrowOf(id);
+
+    assert(terminated => hubAfter == hubBefore && feeAfter == feeBefore && escrowAfter == escrowBefore,
+        "a mark leaves a terminated currency's books as they were");
+}
+
