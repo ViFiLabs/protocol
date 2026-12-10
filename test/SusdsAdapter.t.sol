@@ -298,7 +298,7 @@ contract SusdsAdapterTest is ForkFixture {
     /// savings rate will reach in this venue's life, so the value is a typo rather than a
     /// policy and the deploy is refused with the figure in the payload.
     function test_constructor_refusesAPremiumBoundThatIsNotABound() public {
-        vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, 5_001));
+        vm.expectRevert(abi.encodeWithSelector(Errors.SusdsAdapter__PremiumBoundTooLoose.selector, 5_001));
         new SusdsAdapter(metaVifi, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 5_001);
     }
 

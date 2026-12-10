@@ -228,10 +228,14 @@ library Errors {
     error AYCAdapter__DepositFrictionExceeded(uint256 usdcIn, uint256 friction);
     error AYCAdapter__SweepWithBasis(uint256 principal);
 
+    /// @dev The vault's asset is not USDC, so its valuations would not be in USDC
+    error ERC4626Adapter__AssetMismatch(address expected, address actual);
+
     error SusdsAdapter__ZeroSusds();
     error SusdsAdapter__ZeroPsm();
     error SusdsAdapter__PsmUsdcMismatch(address expected, address actual);
     error SusdsAdapter__PsmSusdsMismatch(address expected, address actual);
+    error SusdsAdapter__PremiumBoundTooLoose(uint256 bps);
 
     error Factory__OracleGateRequired();
     error Factory__ProofRequestUnbound();

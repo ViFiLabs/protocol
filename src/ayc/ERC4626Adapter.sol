@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice An AYC venue adapter for an ERC-4626 vault whose asset is USDC and that takes deposits at par: a share
 /// unit worth at most one raw USDC, no deposit or withdrawal fee, and total assets far above the exposure cap
@@ -12,14 +13,11 @@ import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter
 /// Prime USDC. The deploy script refuses a vault whose share unit is worth more
 /// than one raw USDC, and a deposit that the vault credits more than two raw units short reverts
 contract ERC4626Adapter is BaseAYCAdapter {
-    /// @dev The vault's asset is not USDC, so its valuations would not be in USDC
-    error AssetMismatch(address expected, address actual);
-
     IERC4626 public immutable vault;
 
     constructor(address _metaVifi, address _usdc, address _vault) BaseAYCAdapter(_metaVifi, _usdc) {
         address a = IERC4626(_vault).asset();
-        if (a != _usdc) revert AssetMismatch(_usdc, a);
+        if (a != _usdc) revert Errors.ERC4626Adapter__AssetMismatch(_usdc, a);
         vault = IERC4626(_vault);
         i_usdc.approve(_vault, type(uint256).max);
     }

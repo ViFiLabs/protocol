@@ -330,7 +330,7 @@ library Deploy {
     /// honest rate can clear, so every deploy into the venue refuses and the failure would
     /// surface on the first `deployIdle` rather than at the deploy that caused it. A missing key is
     /// refused by the same label as a zero one. The upper end DOES revert in the constructor
-    /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
+    /// (`SusdsAdapter__PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
     /// one place and names the key in the failure. `susdsAdapter` also refuses a bound the live
     /// rate has already passed.
     function resolveSusdsMaxPremiumBps(string memory toml) internal view returns (uint256 bps) {
@@ -1203,7 +1203,7 @@ library Deploy {
 
     /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `venue`.
     /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
-    /// contract that funds it: `AssetMismatch` is what refuses a venue built over anything else.
+    /// contract that funds it: `ERC4626Adapter__AssetMismatch` is what refuses a venue built over anything else.
     function aycAdapter(MetaVifi meta, address venue) internal returns (ERC4626Adapter) {
         return new ERC4626Adapter(address(meta), address(meta.usdc()), venue);
     }

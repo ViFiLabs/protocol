@@ -111,7 +111,9 @@ contract ERC4626AdapterTest is ForkFixture {
     /// `asset()` honestly with a non-USDC address, which is the only way to reach the branch.
     function test_constructor_refusesAVaultThatIsNotUsdcDenominated() public {
         address wrong = address(new AssetStub(Addresses.CNGN));
-        vm.expectRevert(abi.encodeWithSelector(ERC4626Adapter.AssetMismatch.selector, Addresses.USDC, Addresses.CNGN));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.ERC4626Adapter__AssetMismatch.selector, Addresses.USDC, Addresses.CNGN)
+        );
         new ERC4626Adapter(metaVifi, Addresses.USDC, wrong);
     }
 

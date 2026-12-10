@@ -88,7 +88,9 @@ contract SusdsAdapterConstructorTest is Test {
     }
 
     function test_constructor_revertsForAPremiumBoundAboveTheMaximum() public {
-        vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, SUSDS_MAX_PREMIUM_BPS + 1));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.SusdsAdapter__PremiumBoundTooLoose.selector, SUSDS_MAX_PREMIUM_BPS + 1)
+        );
         new SusdsAdapter(metaVifi, usdc, susds, psm, SUSDS_MAX_PREMIUM_BPS + 1);
     }
 }

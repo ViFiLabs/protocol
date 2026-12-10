@@ -27,8 +27,6 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// @dev USDC is 6 dp and sUSDS is 18, so 1e12 sUSDS wei per USDC unit is par
     uint256 internal constant USDC_TO_SUSDS = 1e12;
 
-    error PremiumBoundTooLoose(uint256 bps);
-
     IERC20 internal immutable i_susds;
     IPSM3 internal immutable i_psm;
 
@@ -45,7 +43,7 @@ contract SusdsAdapter is BaseAYCAdapter {
     {
         require(_susds != address(0), Errors.SusdsAdapter__ZeroSusds());
         require(_psm != address(0), Errors.SusdsAdapter__ZeroPsm());
-        if (_maxPremiumBps > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(_maxPremiumBps);
+        if (_maxPremiumBps > SUSDS_MAX_PREMIUM_BPS) revert Errors.SusdsAdapter__PremiumBoundTooLoose(_maxPremiumBps);
         address psmUsdc = address(IPSM3(_psm).usdc());
         require(psmUsdc == _usdc, Errors.SusdsAdapter__PsmUsdcMismatch(_usdc, psmUsdc));
         address psmSusds = address(IPSM3(_psm).susds());
