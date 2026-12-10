@@ -1,0 +1,151 @@
+# Certora formal verification suite (certora/, from the Cyfrin engagement).
+#
+# patched-copies: every PR, and every push to main, that touches src/ or certora/. Three source files are verified through patched copies
+#   in certora/munged/; each check script fails when its source moved, so a stale copy is caught at review time.
+#   No prover run, no key, no prover minutes.
+# prover: manual only (Actions > certora > Run workflow). Submits the chosen configurations to Certora's cloud with
+#   the CERTORAKEY repository secret. The free cloud tier has a monthly minute cap, so runs are deliberate.
+name: certora
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "certora/**"
+      - ".github/workflows/certora.yml"
+  # Two PRs can each pass and still move a source together, so main is checked again after a merge.
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "certora/**"
+      - ".github/workflows/certora.yml"
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Space separated paths under certora/confs/: a .conf file, or a folder whose .conf files all run (certora/confs runs the whole suite)"
+        required: true
+        type: string
+        default: "certora/confs/oracle/OracleZk"
+      low_memory:
+        description: "Run with a 32 GB heap and 2 parallel splits (the cloud machine runs out of memory on the _base.conf profile for some rules)"
+        required: false
+        type: boolean
+        default: true
+      wait:
+        description: "Keep the runner until the results are in (spends Actions minutes); otherwise only submit and print the job links"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  patched-copies:
+    name: certora patched copies
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Check the patched copies against src/
+        run: |
+          for s in check_exit_math.py check_oracle_zk.py check_otc_lib.py; do
+            echo "== $s"
+            python -I "certora/munged/$s"
+          done
+
+  prover:
+    name: certora prover
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install certora-cli and solc 0.8.30
+        run: |
+          python -m pip install --disable-pip-version-check "certora-cli==8.21.0"
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/solc0.8.30" \
+            "https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.30+commit.73712a01"
+          echo "f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7  $HOME/.local/bin/solc0.8.30" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/solc0.8.30"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check the patched copies against src/
+        run: |
+          for s in check_exit_math.py check_oracle_zk.py check_otc_lib.py; do
+            python -I "certora/munged/$s"
+          done
+
+      - name: Run the configurations
+        env:
+          CERTORAKEY: ${{ secrets.CERTORAKEY }}
+          # Inputs pass through env, never interpolated into the script, so they cannot inject shell.
+          TARGETS: ${{ inputs.targets }}
+          LOW_MEMORY: ${{ inputs.low_memory }}
+          WAIT: ${{ inputs.wait }}
+        run: |
+          [ -n "$CERTORAKEY" ] || { echo "::error::the CERTORAKEY repository secret is not set"; exit 1; }
+          extra=()
+          if [ "$WAIT" = "true" ]; then extra+=(--wait_for_results all); else extra+=(--wait_for_results none); fi
+          # Low memory keeps each configuration's own prover_args (or _base.conf's) and only caps the parallel
+          # splits at 2, so flags a configuration sets for itself are never dropped.
+          low_memory_args() {
+            python -I - "$1" <<'PY'
+          import json, re, sys
+          conf = json.load(open(sys.argv[1]))
+          base = json.load(open(conf["override_base_config"])) if "override_base_config" in conf else {}
+          args = " ".join(conf.get("prover_args", base.get("prover_args", [])))
+          args = re.sub(r"-numOfParallelSplits\s+\d+", "", args).strip()
+          print((args + " -numOfParallelSplits 2").strip())
+          PY
+          }
+          rc=0
+          confs=()
+          for t in $TARGETS; do
+            t="${t%/}"
+            if [[ ! "$t" =~ ^certora/confs(/[A-Za-z0-9_.-]+)*$ ]] || [[ "$t" == *..* ]]; then
+              echo "::error::not a path under certora/confs/: $t"; rc=1; continue
+            fi
+            if [ -d "$t" ]; then
+              # _base.conf is the shared profile every configuration overrides, not a scene of its own.
+              while IFS= read -r c; do confs+=("$c"); done < <(find "$t" -name '*.conf' ! -name '_base.conf' | sort)
+            elif [[ "$t" == *.conf ]] && [ -f "$t" ]; then
+              confs+=("$t")
+            else
+              echo "::error::no such configuration or folder: $t"; rc=1
+            fi
+          done
+          echo "${#confs[@]} configurations"
+          for conf in "${confs[@]}"; do
+            echo "::group::$conf"
+            mem=()
+            if [ "$LOW_MEMORY" = "true" ]; then
+              mem=(--java_args "-Xmx32g" --prover_args "$(low_memory_args "$conf")")
+            fi
+            certoraRun "$conf" --server production "${extra[@]}" "${mem[@]}" --msg "ci ${GITHUB_SHA::8} $conf" || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
