@@ -1,6 +1,6 @@
 # Certora formal verification suite (certora/, from the Cyfrin engagement).
 #
-# patched-copies: every PR that touches src/ or certora/. Three source files are verified through patched copies
+# patched-copies: every PR, and every push to main, that touches src/ or certora/. Three source files are verified through patched copies
 #   in certora/munged/; each check script fails when its source moved, so a stale copy is caught at review time.
 #   No prover run, no key, no prover minutes.
 # prover: manual only (Actions > certora > Run workflow). Submits the chosen configurations to Certora's cloud with
@@ -9,6 +9,13 @@ name: certora
 
 on:
   pull_request:
+    paths:
+      - "src/**"
+      - "certora/**"
+      - ".github/workflows/certora.yml"
+  # Two PRs can each pass and still move a source together, so main is checked again after a merge.
+  push:
+    branches: [main]
     paths:
       - "src/**"
       - "certora/**"
@@ -41,7 +48,7 @@ permissions:
 jobs:
   patched-copies:
     name: certora patched copies
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
