@@ -467,7 +467,7 @@ so a venue's cost can grow by about a fifth before the warning, by half before t
 cap bites. Raise the cap with `stepAdapterCap` when the warning shows; the raise waits the Curator delay, and until it
 lands the venue stays silent or refuses. A gas cap never falls, stays inside the compiled range (reads 50,000 to
 1,200,000 gas, withdrawals 150,000 to 3,000,000), and the venue set must still fit one transaction. A listing leaves
-room for that: `listAdapter` refuses a sixth venue, and refuses a venue set whose vault path to a mark does not fit
+room for that: `listAdapter` refuses a fifth venue, and refuses a venue set whose vault path to a mark does not fit
 one transaction with every venue at its full caps, or in which some venue could not have its gas caps doubled inside
 one. At the launch caps the pair is listed with that room and three more venues at the sUSDS caps fit behind it, five
 in all; a second venue at Prime's caps is refused for room. A gas
