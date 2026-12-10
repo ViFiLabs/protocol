@@ -443,7 +443,8 @@ fund-float: check-release check-lp-password check-lp-sender check-float-amount c
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # propose-currency-admission refuses an unfunded float before writing the batch.
 #
-# Each address a recipe takes must be in this chain's genesis record, with the build's code.
+# Each address a recipe takes must be in this chain's genesis record, with the build's code. The rented USDC,
+# PoolManager, Permit2 and Reclaim verifier must also be the constants pinned in script/helpers/Addresses.sol.
 # verify-genesis also replays every governance event from genesis on; a public endpoint takes
 # LOG_QUERY_SIZE=200 at most. The default is set at the use site, because the export above
 # already defines the variable. See tooling/verify_deployment.py.

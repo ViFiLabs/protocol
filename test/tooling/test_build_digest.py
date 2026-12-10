@@ -1,6 +1,7 @@
 """The build digest must change with any deployed bytecode, and Base mainnet must refuse to run without one."""
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tooling"))
 import build_digest as bd
+import verify_deployment as vd
 
 
 class BuildDigestTest(unittest.TestCase):
@@ -43,6 +45,21 @@ class BuildDigestTest(unittest.TestCase):
         before = bd.digest(self.root)
         self.write("MetaVifi", "0x6080" + metadata("22"), "0x6001" + metadata("22"))
         self.assertEqual(bd.digest(self.root), before)
+
+    def test_a_changed_susds_adapter_changes_the_digest(self):
+        before = bd.digest(self.root)
+        self.write("SusdsAdapter", "0x6080", "0x6002")
+        self.assertNotEqual(bd.digest(self.root), before)
+
+    def test_every_venue_adapter_the_verifier_accepts_is_in_the_digest(self):
+        self.assertTrue(set(vd.ADAPTER_BUILDS) <= set(bd.DEPLOYED))
+        self.assertIn("SusdsAdapter", bd.DEPLOYED)
+
+    def test_every_contract_the_deploy_helper_creates_is_in_the_digest(self):
+        deploy = (ROOT / "script" / "helpers" / "Deploy.sol").read_text(encoding="utf-8")
+        created = set(re.findall(r"return new (\w+)[({]", deploy))
+        self.assertGreaterEqual(len(created), 10, created)
+        self.assertEqual(sorted(created - set(bd.DEPLOYED)), [])
 
     def test_the_merge_gate_digest_passes(self):
         result = self.run_tool("--chain-id", "8453", "--expect", bd.digest(self.root))

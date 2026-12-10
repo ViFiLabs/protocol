@@ -11,9 +11,10 @@ import json
 import sys
 from pathlib import Path
 
-from verify_deployment import CONTRACTS, LIBRARIES, MAINNET_CHAIN_ID, find_artifact, masked
+from verify_deployment import ADAPTER_BUILDS, CONTRACTS, LIBRARIES, MAINNET_CHAIN_ID, find_artifact, masked
 
-DEPLOYED = LIBRARIES + CONTRACTS + ("ssAMMHook", "VARQHook", "ERC4626Adapter", "ViFiLens")
+# The adapter builds come from the verifier, so a venue adapter it accepts is always in the digest.
+DEPLOYED = LIBRARIES + CONTRACTS + ADAPTER_BUILDS + ("ssAMMHook", "VARQHook", "ViFiLens")
 
 
 def digest(root):

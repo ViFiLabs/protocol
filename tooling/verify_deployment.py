@@ -1,8 +1,11 @@
-"""Check a deployment against its record: the code on-chain, the wiring and the roles.
+"""Check a deployment against its record: the code on-chain, the wiring, the pinned addresses and the roles.
 
 The trust anchor is this checkout. The tagged source builds the artifacts in out/, and the genesis record
 names what was deployed. An address is accepted only when it is in that record and its code is what the
-artifact says it should be. A look-alike contract at another address fails both tests.
+artifact says it should be. A look-alike contract at another address fails both tests. The third-party
+addresses the contracts were built over (USDC, the PoolManager, Permit2, the Reclaim verifier) must also equal
+the constants this checkout pins in script/helpers/Addresses.sol, so a genesis over look-alikes cannot agree
+with its own record and pass.
 """
 
 import argparse
@@ -28,6 +31,16 @@ ADAPTER_BUILDS = ("ERC4626Adapter", "SusdsAdapter")
 # sUSDS adapter holds its PSM3 and sUSDS as immutables, which the code comparison masks, so each is read back.
 ADDRESSES_SOURCE = "script/helpers/Addresses.sol"
 ADAPTER_PINS = {"SusdsAdapter": (("psm", "PSM3"), ("susds", "SUSDS"))}
+# The Addresses.sol constant each rented dependency must equal, per chain. This mirrors Deploy.networkConfig
+# (USDC, PoolManager), Deploy.keeper (Permit2) and Addresses.reclaimVerifier; a unit test parses those and fails
+# when the two disagree. None is a dependency the chain does not pin: Base Sepolia runs over a mock USDC by design,
+# so only the record vouches for it there. A chain with no row has no pins at all.
+PINNED_DEPENDENCIES = {
+    8453: {"usdc": "USDC", "pool_manager": "POOL_MANAGER", "permit2": "PERMIT2",
+           "reclaim_verifier": "RECLAIM_VERIFIER"},
+    84532: {"usdc": None, "pool_manager": "POOL_MANAGER_BASE_SEPOLIA", "permit2": "PERMIT2",
+            "reclaim_verifier": "RECLAIM_VERIFIER_BASE_SEPOLIA"},
+}
 CONTRACTS = ("VifiGovernance", "MetaVifi", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
 # Role name on VifiGovernance -> key in [governance.<chainId>].
 ROLES = {
@@ -42,6 +55,13 @@ ROLE_GRANTED = "0xf98448b987f1428e0e230e1f3c6e2ce15b5693eaf31827fbd0b1ec4b424ae7
 ROLE_REVOKED = "0xf229baa593af28c41b1d16b748cd7688f0c83aaf92d4be41c44005defe84c166"
 # ExecutionSuccess(bytes32,uint256), which a Safe emits for each transaction its signers executed.
 EXECUTION_SUCCESS = "0x442e715f626346e8c54381002da614f62bee8d27386535b2521ec8540898556e"
+# ProofRequestBound(bytes32,address,string,bytes32,uint8,uint64), which OracleZk emits when the Curator binds a
+# currency's proof request.
+PROOF_REQUEST_BOUND = "0x1cf2ebf3393ae3835412df8ac42cfcff354e5cb7fde36794f08cf29559e08c5a"
+# An immutable word below this is a number (a decimals count, a chain id) and a word at or above 2**160 is a hash or a
+# short string. Only a word between the two can be an address.
+ADDRESS_FLOOR = 2 ** 64
+ADDRESS_CEILING = 2 ** 160
 # The IPFS hash in solc's CBOR metadata ("ipfs", 34 bytes, then "solc"). It covers the compiler settings, and
 # forge puts the checkout's absolute path into the remappings of nested libraries, so the hash differs between
 # two checkouts that compile the same opcodes. It is masked, also inside embedded creation code.
@@ -89,6 +109,9 @@ class Cast:
 
     def block_number(self):
         return int(self._run("block-number"))
+
+    def block_time(self):
+        return int(self._run("block", "latest" if self.block is None else str(self.block), "--field", "timestamp"))
 
     def call(self, to, signature, *args):
         return self._run("call", to, signature, *args, *self._at()).splitlines()
@@ -352,10 +375,152 @@ def check_wiring(cast, root, record, names, errors):
     check_pointer(errors, "keeper.factory()", cast.call(keeper, "factory()(address)")[0], factory)
     check_pointer(errors, "factory.vpammHook()", cast.call(factory, "vpammHook()(address)")[0], names["vpAMMHook"])
     check_pointer(errors, "gate.zk()", cast.call(names["OracleGate"], "zk()(address)")[0], names["OracleZk"])
+    check_pointer(errors, "zk.gate()", cast.call(names["OracleZk"], "gate()(address)")[0], names["OracleGate"])
+    check_pointer(errors, "factory.meta()", cast.call(factory, "meta()(address)")[0], core)
+    check_pointer(errors, "factory.oracleGate()", cast.call(factory, "oracleGate()(address)")[0], names["OracleGate"])
+    check_pointer(errors, "vpAMMHook.metaVifi()", cast.call(names["vpAMMHook"], "metaVifi()(address)")[0], core)
+    pool_manager = cast.call(core, "poolManager()(address)")[0]
+    check_pointer(errors, "keeper.poolManager()", cast.call(keeper, "poolManager()(address)")[0], pool_manager,
+                  "the core's is")
+    check_pointer(errors, "vpAMMHook.poolManager()", cast.call(names["vpAMMHook"], "poolManager()(address)")[0],
+                  pool_manager, "the core's is")
     usdc = constructor_arguments(record, "VifiUSDC")[1]
     check_pointer(errors, "core.usdc()", cast.call(core, "usdc()(address)")[0], usdc)
+    check_pointer(errors, "keeper.usdc()", cast.call(keeper, "usdc()(address)")[0], usdc)
     check_pointer(errors, "vault.asset()", cast.call(names["VifiUSDC"], "asset()(address)")[0], usdc)
     check_gate_doors(cast, root, names, errors)
+
+
+def pinned_dependencies(root, chain):
+    """Key to (constant name, pinned address) for this chain, or None when the chain has no row. A dependency the
+    chain does not pin maps to (None, None)."""
+    table = PINNED_DEPENDENCIES.get(chain)
+    if table is None:
+        return None
+    return {key: (constant, pinned_address(root, constant) if constant else None) for key, constant in table.items()}
+
+
+def check_pins(cast, root, chain, names, errors, notes):
+    """The rented dependencies are the chain's canonical ones, not the record's word for them.
+
+    The record names what the deploy passed to each constructor, so a genesis over a look-alike USDC or PoolManager
+    still agrees with itself. The anchor is Addresses.sol in this checkout, the file the deploy helper takes its
+    addresses from.
+    """
+    pins = pinned_dependencies(root, chain)
+    if pins is None:
+        notes.append(f"chain {chain} has no pinned third-party addresses: USDC, PoolManager, Permit2 and the Reclaim "
+                     "verifier are compared with the record only")
+        return
+    core, keeper = names["MetaVifi"], names["VifiKeeper"]
+    reads = (("usdc", "core.usdc()", core, "usdc()(address)"),
+             ("pool_manager", "core.poolManager()", core, "poolManager()(address)"),
+             ("permit2", "keeper.permit2()", keeper, "permit2()(address)"))
+    for key, label, where, signature in reads:
+        actual = cast.call(where, signature)[0]
+        constant, pinned = pins[key]
+        if pinned is None:
+            notes.append(f"{label} is {actual}: chain {chain} pins no {key}, so only the record vouches for it")
+        else:
+            check_pointer(errors, label, actual, pinned, f"the pinned {constant} in {ADDRESSES_SOURCE} is")
+
+
+def immutable_addresses(onchain_hex, artifact, where):
+    """The address-shaped words in the immutable slots of the code at `where`.
+
+    A slot holds a 32-byte word. A word below 2**64 is a number, one at or above 2**160 is a hash or a short string,
+    and neither can be an address, so a contract that also keeps those still reads cleanly.
+    """
+    code = bytes.fromhex(onchain_hex[2:])
+    found = set()
+    for start, length in immutable_spans(artifact):
+        if start + length > len(code):
+            raise ValueError(f"{where} is shorter than its immutable slots")
+        word = int.from_bytes(code[start:start + length], "big")
+        if ADDRESS_FLOOR <= word < ADDRESS_CEILING:
+            found.add("0x" + format(word, "040x"))
+    return found
+
+
+def check_immutable_addresses(cast, root, name, where, expected, errors):
+    """The addresses a contract holds as immutables are exactly `expected`.
+
+    The code comparison masks immutables and some have no getter (the authority of the gate, the keeper and the
+    vault), so the values are read out of the deployed code. `expected` is built from what the other getters
+    report. All but one immutable of each contract is then pinned by a getter, so the set can only match when the
+    one without a getter holds the address it should.
+    """
+    found = immutable_addresses(cast.code(where), find_artifact(root, name), where)
+    expected = {address(value) for value in expected}
+    for stray in sorted(found - expected):
+        errors.append(f"{name} {where} holds {stray} as an immutable, which the wiring does not give it")
+    for missing in sorted(expected - found):
+        errors.append(f"{name} {where} does not hold {missing} as an immutable")
+
+
+def check_immutables(cast, root, names, errors):
+    """The authority and every other address immutable of the gate, the oracle, the keeper and the vault.
+
+    One pair is not told apart: the vault's core and its governance both have no getter, so two swapped would pass.
+    A vault built that way asks the core for a role and the governance for its books, and reverts on both.
+    """
+    core, governance = names["MetaVifi"], names["VifiGovernance"]
+    usdc = cast.call(core, "usdc()(address)")[0]
+    pool_manager = cast.call(core, "poolManager()(address)")[0]
+    permit2 = cast.call(names["VifiKeeper"], "permit2()(address)")[0]
+    expected = {
+        "OracleGate": {governance, names["OracleZk"]},
+        "OracleZk": {names["OracleGate"]},
+        "VifiKeeper": {pool_manager, core, names["ViFiFactory"], permit2, usdc, governance},
+        # The vault also holds its own address, which the cached EIP-712 domain keeps.
+        "VifiUSDC": {usdc, core, governance, names["VifiUSDC"]},
+    }
+    for name, values in expected.items():
+        section(errors, name, check_immutable_addresses, cast, root, name, names[name], values, errors)
+
+
+def check_proof_requests(cast, root, record, chain, names, errors, notes):
+    """Every bound proof request names the chain's official Reclaim verifier.
+
+    Genesis binds none, so this reads the events the OracleZk has emitted since the gate was created and the
+    live request of each currency they name. The Curator binds a request, and a verifier that is not Reclaim's
+    would accept any rate it signs.
+    """
+    pins = pinned_dependencies(root, chain)
+    if pins is None:
+        return
+    constant, pinned = pins["reclaim_verifier"]
+    zk = names["OracleZk"]
+    created = next(tx["hash"] for tx in record["transactions"]
+                   if tx.get("contractName") == "OracleGate" and tx.get("transactionType") == "CREATE")
+    logs = cast.logs(zk, int(cast.receipt(created, "blockNumber").split()[0], 0))
+    currencies = list(dict.fromkeys(log["topics"][1] for log in logs
+                                    if log["address"] == zk and log["topics"][0] == PROOF_REQUEST_BOUND))
+    for currency in currencies:
+        verifier = cast.call(zk, "proofRequests(bytes32)(address,string,bytes32)", currency)[0]
+        check_pointer(errors, f"OracleZk proof request of {currency}", verifier, pinned,
+                      f"the pinned {constant} in {ADDRESSES_SOURCE} is")
+    notes.append(f"{len(currencies)} proof request(s) bound" + (f", each on the pinned {constant}" if currencies else ""))
+
+
+def report_delays(cast, governance, config_text, chain, notes):
+    """Print the Curator's execution delay and each role's grant delay as the governance reports them now.
+
+    Nothing is compared: no delay lives in config. The operator reads these against the delay they meant to set.
+    """
+    holders = read_table(config_text, f"governance.{chain}")
+    curator = int(cast.call(governance, "CURATOR_ROLE()(uint64)")[0].split()[0])
+    _, current, pending, effect = (int(line.split()[0]) for line in
+                                       cast.call(governance, "getAccess(uint64,address)(uint48,uint32,uint32,uint48)",
+                                                 str(curator), address(holders["curator"].strip('"'))))
+    line = f"Curator execution delay {current} s"
+    if effect > cast.block_time():
+        line += f", changing to {pending} s at unix time {effect}"
+    grants = []
+    for role_name, key in ROLES.items():
+        role = int(cast.call(governance, f"{role_name}()(uint64)")[0].split()[0])
+        grants.append(f"{key} {int(cast.call(governance, 'getRoleGrantDelay(uint64)(uint32)', str(role))[0].split()[0])} s")
+    notes.append(f"{line}; grant delay by role: {', '.join(grants)}")
 
 
 def check_gate_doors(cast, root, names, errors):
@@ -473,9 +638,12 @@ def section(errors, label, function, *args):
 
 
 def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, config_path="config.toml",
-           replay_events=False):
+           replay_events=False, notes=None):
+    """Returns the errors and the names of the recorded contracts. Facts the operator reads, such as the live
+    delays, are appended to `notes` and are never errors."""
     root = Path(root)
     errors = []
+    notes = [] if notes is None else notes
     record = read_record(broadcast or root / "broadcast", chain)
     check_record_source(root, record)
     check_complete(record, chain)
@@ -489,13 +657,18 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
         section(errors, name, check_code, cast, root, name, names[name], libraries, errors)
     section(errors, "receipts", check_receipts, cast, record, errors)
     section(errors, "wiring", check_wiring, cast, root, record, names, errors)
+    section(errors, "pinned addresses", check_pins, cast, root, chain, names, errors, notes)
+    section(errors, "immutables", check_immutables, cast, root, names, errors)
     config_text = (root / config_path).read_text(encoding="utf-8")
     section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors)
     # Reads every log since genesis, so only verify-genesis asks for it. After the role sweep only the Safes can
-    # change governance, so the per-recipe input checks do not repeat it.
+    # change governance, so the per-recipe input checks do not repeat it. The delays are printed there too, for the
+    # operator who has just run genesis.
     if replay_events:
+        section(errors, "delays", report_delays, cast, names["VifiGovernance"], config_text, chain, notes)
         section(errors, "governance events", check_governance_events, cast, record, names["VifiGovernance"],
                 config_text, chain, errors)
+        section(errors, "proof requests", check_proof_requests, cast, root, record, chain, names, errors, notes)
     check_inputs(names, supplied or {}, errors)
     if adapter:
         section(errors, "adapter", check_adapter, cast, root, adapter, names, errors)
@@ -508,7 +681,7 @@ def main():
     parser.add_argument("--cast", default="cast")
     parser.add_argument("--rpc", action="append", required=True, help="repeat to cross-check a second provider")
     parser.add_argument("--log-query-size", type=int, default=LOG_QUERY_SIZE)
-    parser.add_argument("--replay-events", action="store_true", help="also replay every governance event")
+    parser.add_argument("--replay-events", action="store_true", help="also replay every governance and proof-request event, and print the live role delays")
     parser.add_argument("--broadcast-dir", default="")
     for flag in ("core", "keeper", "oracle-gate", "lp-vault", "governance", "adapter"):
         parser.add_argument(f"--{flag}", default="")
@@ -517,15 +690,18 @@ def main():
     supplied = {key: getattr(args, key) for key in ("core", "keeper", "oracle_gate", "lp_vault", "governance")}
     try:
         cast = chain_reader(args.chain, args.cast, args.rpc, args.log_query_size)
+        notes = []
         errors, names = verify(root, args.chain, cast, supplied, args.adapter, args.broadcast_dir or None,
-                               replay_events=args.replay_events)
+                               replay_events=args.replay_events, notes=notes)
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.exit(1, f"error: {error}\n")
+    for note in notes:
+        print(f"note: {note}")
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"verified {len(names)} contracts, the wiring and the roles on chain {args.chain}")
+    print(f"verified {len(names)} contracts, the wiring, the pinned addresses and the roles on chain {args.chain}")
     return 0
 
 
