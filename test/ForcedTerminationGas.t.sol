@@ -7,8 +7,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
+import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
+import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -16,10 +18,10 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The gas of the raise that closes every live currency, against the number of currencies in the
-/// registry, with the launch venue set: Morpho Prime alone, then Morpho Prime and sUSDS, each at the gas caps of
-/// its row in config.toml. A loss that takes the venues down to one USDC each passes every currency's equity, so
-/// one markYield closes them all. The figures are logged as `SWEEP` lines
-contract ForcedTerminationGasTest is ForcedTerminationFixture {
+/// registry, with the launch venue set at the gas caps of its rows in config.toml: Morpho Prime first, then
+/// sUSDS-weight venues. A loss that takes the venues down to one USDC each passes every currency's equity, so one
+/// markYield closes them all. The figures are logged as `SWEEP` lines
+abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
     // The most gas one transaction can use (2^24)
     uint256 internal constant TX_GAS = 16_777_216;
     // The base cost and the calldata of a markYield call, which the transaction pays before the call gets gas
@@ -37,12 +39,14 @@ contract ForcedTerminationGasTest is ForcedTerminationFixture {
     uint256 internal constant SUSDS_FREEZE_WINDOW = 4 days;
     // What each venue keeps after the loss, USDC (6 decimals)
     uint256 internal constant VENUE_REMAINDER = 1e6;
-    // What goes to sUSDS when it is listed, USDC (6 decimals)
+    // What goes to each sUSDS-weight venue when it is listed, USDC (6 decimals)
     uint256 internal constant SUSDS_DEPOSIT = 50_000e6;
     // The registry sizes up to which the sweep must fit one transaction at the launch venues' caps
     uint256 internal constant MUST_FIT_UP_TO = 8;
+    // The gas a scripted venue read leaves unspent of its cap
+    uint256 internal constant READ_MARGIN = 20_000;
 
-    SusdsAdapter internal susds;
+    SusdsAdapter[] internal susdsVenues;
 
     // The largest registry the sweep is measured at
     function _registryMax() internal pure virtual returns (uint256) {
@@ -61,19 +65,7 @@ contract ForcedTerminationGasTest is ForcedTerminationFixture {
         vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(
-            address(adapter),
-            DataTypes.AdmissionParams(
-                type(uint256).max,
-                MAX_GAIN_BPS,
-                TEST_GAIN_RATE_BPS,
-                LAUNCH_MAX_AGE,
-                PRIME_FREEZE_WINDOW,
-                PRIME_READ_GAS,
-                PRIME_WRITE_GAS
-            )
-        );
+        _listFirst();
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -87,22 +79,68 @@ contract ForcedTerminationGasTest is ForcedTerminationFixture {
         vm.stopPrank();
     }
 
-    function _listSusds() internal {
-        susds = new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, SUSDS_MAX_PREMIUM_BPS);
-        _listAboveTheRamp(
-            meta,
-            address(susds),
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The venue set (hooks)                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    // The first venue in the core's life, which the listing ramp does not bound: Morpho Prime
+    function _listFirst() internal virtual {
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(
+            address(adapter),
             DataTypes.AdmissionParams(
-                OPEN_CAP,
+                type(uint256).max,
                 MAX_GAIN_BPS,
                 TEST_GAIN_RATE_BPS,
                 LAUNCH_MAX_AGE,
-                SUSDS_FREEZE_WINDOW,
-                SUSDS_READ_GAS,
-                SUSDS_WRITE_GAS
+                PRIME_FREEZE_WINDOW,
+                PRIME_READ_GAS,
+                PRIME_WRITE_GAS
             )
         );
     }
+
+    // count sUSDS-weight venues after the first, each its own adapter on the same sUSDS and PSM3
+    function _listRest(uint256 count) internal virtual {
+        for (uint256 i = 0; i < count; i++) {
+            SusdsAdapter s =
+                new SusdsAdapter(address(meta), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, SUSDS_MAX_PREMIUM_BPS);
+            _listAboveTheRamp(meta, address(s), _susdsParams());
+            susdsVenues.push(s);
+        }
+    }
+
+    function _susdsParams() internal pure returns (DataTypes.AdmissionParams memory) {
+        return DataTypes.AdmissionParams(
+            OPEN_CAP,
+            MAX_GAIN_BPS,
+            TEST_GAIN_RATE_BPS,
+            LAUNCH_MAX_AGE,
+            SUSDS_FREEZE_WINDOW,
+            SUSDS_READ_GAS,
+            SUSDS_WRITE_GAS
+        );
+    }
+
+    // Puts the float into the venues: a fixed amount in each sUSDS-weight venue, the rest in the first
+    function _deployVenues() internal virtual {
+        for (uint256 i = 0; i < susdsVenues.length; i++) {
+            meta.deployIdle(address(susdsVenues[i]), SUSDS_DEPOSIT);
+        }
+        meta.deployIdle(address(adapter), deployableIdleOf(meta));
+    }
+
+    // The loss: every venue falls to VENUE_REMAINDER
+    function _loseVenues() internal virtual {
+        _lose(address(adapter), address(adapter.vault()), adapter.valuationInUSDC());
+        for (uint256 i = 0; i < susdsVenues.length; i++) {
+            _lose(address(susdsVenues[i]), Addresses.SUSDS, susdsVenues[i].valuationInUSDC());
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Measurement                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _closed() internal view returns (uint256 count) {
         for (uint256 i = 0; i < ids.length; i++) {
@@ -118,11 +156,8 @@ contract ForcedTerminationGasTest is ForcedTerminationFixture {
         IERC20(token).transfer(address(0xdead), burn);
     }
 
-    // The loss: every venue falls to VENUE_REMAINDER
-    function _loseAll(bool withSusds) internal {
-        _lose(address(adapter), address(adapter.vault()), adapter.valuationInUSDC());
-        if (withSusds) _lose(address(susds), Addresses.SUSDS, susds.valuationInUSDC());
-        // The buffer floor is idle USDC no venue loss reaches, so it falls too, to the same remainder
+    // The buffer floor is idle USDC no venue loss reaches, so it falls too, to the same remainder
+    function _loseIdle() internal {
         uint256 idleLoss = _idle() - VENUE_REMAINDER;
         vm.prank(address(meta));
         IERC20(Addresses.USDC).transfer(address(0xdead), idleLoss);
@@ -161,19 +196,35 @@ contract ForcedTerminationGasTest is ForcedTerminationFixture {
         }
     }
 
-    function _measure(uint256 venues, uint256 n) internal {
+    // The least gas limit under which the sweep still closes every currency, by bisection from the gas it used
+    function _leastGas(uint256 n, uint256 used) internal returns (uint256 hi) {
+        uint256 lo = used;
+        hi = TX_GAS - TX_BASE_GAS;
+        while (hi - lo > 1_000) {
+            uint256 mid = (lo + hi) / 2;
+            uint256 s = vm.snapshotState();
+            Run memory r = _markUnder(mid);
+            vm.revertToState(s);
+            if (r.ok && r.closed == n) hi = mid;
+            else lo = mid;
+        }
+    }
+
+    function _measure(uint256 venues, uint256 n) internal returns (bool fits) {
         uint256 outer = vm.snapshotState();
-        if (venues == 2) meta.deployIdle(address(susds), SUSDS_DEPOSIT);
-        meta.deployIdle(address(adapter), deployableIdleOf(meta));
-        _loseAll(venues == 2);
+        _deployVenues();
+        _loseVenues();
+        _loseIdle();
         assertGt(_unbooked(), _lossCeiling(), "the loss passes the equity of every currency");
 
         uint256 inner = vm.snapshotState();
         Run memory capped = _markUnder(TX_GAS - TX_BASE_GAS);
         vm.revertToState(inner);
+        uint256 least = venues == 5 && capped.ok && capped.closed == n ? _leastGas(n, capped.used) : 0;
         Run memory free = _markUnder(200_000_000);
         vm.revertToState(outer);
 
+        fits = capped.ok && capped.closed == n;
         console.log(
             string.concat(
                 "SWEEP venues=",
@@ -181,36 +232,123 @@ contract ForcedTerminationGasTest is ForcedTerminationFixture {
                 " n=",
                 vm.toString(n),
                 " fits=",
-                capped.ok && capped.closed == n ? "1" : "0",
+                fits ? "1" : "0",
                 " closed=",
                 vm.toString(free.closed),
                 " gas=",
                 vm.toString(free.used),
                 " txGas=",
                 vm.toString(free.txGas),
+                " leastGas=",
+                vm.toString(least),
                 " cappedGas=",
                 vm.toString(capped.used)
             )
         );
         if (!capped.ok) _logRefusal(capped.ret);
         assertEq(free.closed, n, "the loss closes every currency");
-        if (n <= MUST_FIT_UP_TO) assertTrue(capped.ok && capped.closed == n, "the sweep fits one transaction");
     }
 
-    function _sweep(uint256 venues) internal {
-        if (venues == 2) _listSusds();
+    // Opens the registry one currency at a time and measures the sweep at the measured sizes. It stops at the first
+    // size that does not fit when stopAtFailure is set
+    function _sweep(uint256 venues, bool stopAtFailure) internal {
+        _listRest(venues - 1);
         for (uint256 n = 1; n <= _registryMax(); n++) {
             _open(string.concat("C", vm.toString(n)));
             if (n == 1) id = ids[0];
-            if (_measured(n)) _measure(venues, n);
+            if (!_measured(n)) continue;
+            bool fits = _measure(venues, n);
+            if (n <= MUST_FIT_UP_TO && venues <= 2) assertTrue(fits, "the sweep fits one transaction");
+            if (stopAtFailure && !fits) return;
         }
     }
+}
 
+/// @notice The launch venues at their real adapters on the pinned fork, every read at its honest cost
+contract ForcedTerminationGasTest is ForcedTerminationGasBase {
     function test_forcedCloseSweep_onePrimeVenue_gas() public {
-        _sweep(1);
+        _sweep(1, false);
     }
 
     function test_forcedCloseSweep_twoLaunchVenues_gas() public {
-        _sweep(2);
+        _sweep(2, false);
+    }
+}
+
+/// @notice The largest set the listing bound admits, Morpho Prime and four more sUSDS-weight venues, each its own
+/// real adapter on sUSDS, at the registry sizes of a launch registry
+contract ForcedTerminationGasFiveVenuesTest is ForcedTerminationGasBase {
+    function test_forcedCloseSweep_fiveLaunchVenues_gas() public {
+        _sweep(5, false);
+    }
+
+    function _registryMax() internal pure override returns (uint256) {
+        return 12;
+    }
+
+    function _measured(uint256 n) internal pure override returns (bool) {
+        return n == 1 || n == 2 || n == 4 || n == 6 || n == 8 || n == 9 || n == 10 || n == 11 || n == 12;
+    }
+}
+
+/// @notice The five-venue launch set with every venue spending its full read caps in every read: the valuation, the
+/// price time and the principal each answer after almost their cap. The venues are scripted cash venues at the
+/// launch caps, since the real adapters cannot be made to burn gas
+contract ForcedTerminationGasBurningTest is ForcedTerminationGasBase {
+    GasScriptedVenue[] internal burners;
+
+    function test_forcedCloseSweep_fiveBurningVenues_gas() public {
+        _sweep(5, false);
+    }
+
+    function _registryMax() internal pure override returns (uint256) {
+        return 12;
+    }
+
+    function _measured(uint256 n) internal pure override returns (bool) {
+        return n == 1 || n == 2 || n == 3 || n == 4 || n == 6 || n == 8 || n == 9 || n == 10 || n == 12;
+    }
+
+    function _listFirst() internal override {
+        GasScriptedVenue v = new GasScriptedVenue(address(meta), Addresses.USDC);
+        meta.listAdapter(
+            address(v),
+            DataTypes.AdmissionParams(
+                type(uint256).max,
+                MAX_GAIN_BPS,
+                TEST_GAIN_RATE_BPS,
+                LAUNCH_MAX_AGE,
+                PRIME_FREEZE_WINDOW,
+                PRIME_READ_GAS,
+                PRIME_WRITE_GAS
+            )
+        );
+        burners.push(v);
+    }
+
+    function _listRest(uint256 count) internal override {
+        for (uint256 i = 0; i < count; i++) {
+            GasScriptedVenue v = new GasScriptedVenue(address(meta), Addresses.USDC);
+            _listAboveTheRamp(meta, address(v), _susdsParams());
+            burners.push(v);
+        }
+    }
+
+    function _deployVenues() internal override {
+        for (uint256 i = 1; i < burners.length; i++) {
+            meta.deployIdle(address(burners[i]), SUSDS_DEPOSIT);
+        }
+        meta.deployIdle(address(burners[0]), deployableIdleOf(meta));
+    }
+
+    function _loseVenues() internal override {
+        for (uint256 i = 0; i < burners.length; i++) {
+            GasScriptedVenue v = burners[i];
+            v.lose(IERC20(Addresses.USDC).balanceOf(address(v)) - VENUE_REMAINDER);
+            uint256 spend = meta.admissionParams(address(v)).readGas - READ_MARGIN;
+            v.script(IBaseAYCAdapter.valuationInUSDC.selector, GasScriptedVenue.Mode.Spend, spend);
+            v.script(IBaseAYCAdapter.priceUpdatedAt.selector, GasScriptedVenue.Mode.Spend, spend);
+            v.script(IBaseAYCAdapter.principal.selector, GasScriptedVenue.Mode.Spend, spend);
+        }
     }
 }
