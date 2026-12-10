@@ -294,14 +294,17 @@ Genesis leaves every role at execution delay 0 and every grant delay at 0, and n
 (owner ruling 2026-12-07). Until the Owner Safe sets the Curator's delay, the Curator acts with no delay and
 the Guardian has nothing to cancel. **Run this step in the same deploy session, after `verify-genesis` and
 before any Curator proposal** (the venue listings of Step 3 and every admission of Steps 6 and 7 are Curator
-calls). Base Sepolia runs at delay 0 and skips it.
+calls). Base Sepolia runs this step too, with the same values as mainnet, so the rehearsal schedules and
+executes its Curator batches as mainnet does.
 
 ```
 make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> GRANT_DELAY=<seconds> CHAIN_ID=<id>
 ```
 
 Both values are arguments. The mainnet Curator delay is 1 day (`CURATOR_DELAY=86400`, the owner's ruling); the
-mainnet grant delay is not ruled yet, so pass the agreed value and do not copy a default. The script sends
+mainnet grant delay is not ruled yet (issue #307), so pass the agreed value and do not copy a default. Base
+Sepolia takes the same two values (owner ruling 2026-12-10): the same grant delay as mainnet, whatever #307
+rules. The recipe refuses an empty `GRANT_DELAY`, so a Sepolia run waits for that ruling. The script sends
 nothing. It simulates each batch as its Safe, reads the result back from the role, and writes up to two
 batches to `output/safe/<chainId>/`:
 
