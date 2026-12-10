@@ -94,6 +94,7 @@ library Errors {
     error Core__FrictionExceedsFloat(uint256 friction, uint256 float);
     error Core__UnknownCurrency(bytes32 id);
     error Core__CurrencyExists(bytes32 id);
+    error Core__LiveCurrencyLimitReached(uint256 max);
     error Core__KeyMismatch(bytes32 id);
     error Core__NoLiquidityMinted(bytes32 id);
     error Core__RLocationInvariantViolated(uint256 supply, uint256 located);

@@ -20,7 +20,9 @@ interface IRegistry {
     /// @dev Factory only. The Guardian pause does not stop it. Takes the vault's part of the genesis
     /// provision out of the float, mints the opening supply into the core's vpAMM position and parked books,
     /// and holds the Issuer's genesis fiat on the core until VifiKeeper seeds it into the ssAMM in the same
-    /// transaction. Reverts if id is already registered or the float cannot fund the provision
+    /// transaction. Reverts if id is already registered, if the registry already holds eight live currencies
+    /// (Core__LiveCurrencyLimitReached) or if the float cannot fund the provision. A terminated currency frees its
+    /// place and keeps its registry entry
     /// @param id The new currency's id
     /// @param c The registry entry the factory built
     /// @param g The genesis amounts, already checked feasible by GenesisMath

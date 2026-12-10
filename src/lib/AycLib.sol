@@ -44,10 +44,11 @@ uint256 constant AYC_GAS_FORWARD_NUM = 63;
 uint256 constant AYC_GAS_FORWARD_DEN = 64;
 // The most gas one transaction can use.
 uint256 constant AYC_TX_GAS_CAP = 1 << 24;
-// The most venues the registry holds. The mark, a termination and the raise's write-down read every venue and
-// cannot skip one, and the vault reads every venue around its own mark, so the venue set must also fit the gas
-// bound below, which admits fewer venues than this when their caps are high.
-uint256 constant AYC_MAX_VENUES = 5;
+// The most venues the registry holds, sized with the live currency limit so that one forced close of every live
+// currency fits one transaction with honest venues at the launch caps. The mark, a termination and the raise's
+// write-down read every venue and cannot skip one, and the vault reads every venue around its own mark, so the venue
+// set must also fit the gas bound below, which admits fewer venues than this when their caps are high.
+uint256 constant AYC_MAX_VENUES = 4;
 // The frames between the vault's entry and the floor check of the mark, each of which keeps 1/64 of the gas it
 // forwards: vault, keeper, PoolManager.unlock, keeper callback, core, WaterfallLib, AycLib. The keeper's own
 // entries are one frame fewer. A termination's final mark and the raise's write-down run one frame deeper, through

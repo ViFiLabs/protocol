@@ -15,7 +15,7 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 
 /// @notice The loss raise and a holder's claim with the largest launch venue mix the listing bound admits, one
-/// venue at the Prime adapter's suite caps and four at the caps of the lightest launch venue, three of which burn
+/// venue at the Prime adapter's suite caps and three at the caps of the lightest launch venue, two of which burn
 /// every read. The raise cuts the rent and the claim reads the venues for the holders' share, so both read every
 /// venue and refuse below their floor
 contract AYCRaiseBurningVenuesTest is ForcedTerminationFixture {
@@ -27,7 +27,7 @@ contract AYCRaiseBurningVenuesTest is ForcedTerminationFixture {
     // The Prime adapter's read cap in this fixture
     uint256 internal constant ADAPTER_READ = 300_000;
     uint256 internal constant HOLDER_MINT = 10_000e6;
-    uint256 internal constant BURNERS = 3;
+    uint256 internal constant BURNERS = 2;
     // The calls of one read of a venue's value, and the frames below the floor check of the residual read
     uint256 internal constant VALUE_READS = 3;
     // The vault's share of a fee, so that the Guarantors keep the rest
@@ -95,19 +95,19 @@ contract AYCRaiseBurningVenuesTest is ForcedTerminationFixture {
         vm.revertToState(snap);
     }
 
-    /// @dev The raise that every honest venue gets through is the reference: with three burners it uses more gas, and
+    /// @dev The raise that every honest venue gets through is the reference: with two burners it uses more gas, and
     /// it still closes every currency and cuts the rent inside one transaction at 2^24 gas
-    function test_realizeForLoss_threeBurningVenuesBesideTwoCompleteInOneTransaction() public {
+    function test_realizeForLoss_twoBurningVenuesBesideTwoCompleteInOneTransaction() public {
         (bool okHonest, uint256 usedHonest, uint256 closedHonest) = _raise(TX_GAS);
         assertTrue(okHonest, "the raise completes with honest venues");
         assertEq(closedHonest, CURRENCIES, "and closes every currency");
 
         _burn();
         (bool ok, uint256 used, uint256 closed) = _raise(TX_GAS);
-        assertTrue(ok, "the raise completes with three burning venues at the transaction gas cap");
+        assertTrue(ok, "the raise completes with two burning venues at the transaction gas cap");
         assertEq(closed, CURRENCIES, "and closes every currency");
         console.log("the raise closes every currency; gas used with honest venues", usedHonest);
-        console.log("the raise closes every currency; gas used with three burners", used);
+        console.log("the raise closes every currency; gas used with two burners", used);
         assertLt(used, TX_GAS, "inside one transaction");
         assertGt(used, usedHonest, "the burners cost gas");
         // Each burner burns two caps in every read of the venues: its valuation, then its principal

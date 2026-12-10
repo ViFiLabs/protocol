@@ -69,9 +69,15 @@ abstract contract AYCMarkPathBase is ForkFixture {
     /// @dev The largest read cap the first venue can be raised to with the others at their caps
     function _largestRaise() internal pure virtual returns (uint256);
 
-    /// @dev The index of the venue whose doubling is refused after the venues before it were doubled, one by one
+    /// @dev The index of the venue whose doubling is refused after the venues before it were doubled, one by one. The
+    /// venue count when every venue can be doubled
     function _refusedDoubling() internal pure virtual returns (uint256) {
         return 1;
+    }
+
+    /// @dev When every venue can be doubled, the read cap above the first venue's doubled cap that is refused
+    function _readCapPastAllDoubled() internal pure virtual returns (uint256) {
+        return 0;
     }
 
     function setUp() public virtual override {
@@ -310,6 +316,14 @@ abstract contract AYCMarkPathBase is ForkFixture {
         for (uint256 i = 0; i < refused; i++) {
             meta.stepAdapterCap(address(venues[i]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(i), 2 * _writeCap(i));
         }
+        if (refused == _venueCount()) {
+            // Every venue doubled and fits: the set has no refused doubling, and the first venue's cap cannot go higher
+            vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
+            meta.stepAdapterCap(
+                address(venues[0]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(0) + _readCapPastAllDoubled(), AYC_KEEP_GAS_CAP
+            );
+            return;
+        }
         vm.expectPartialRevert(Errors.AYC__GasBudgetTooLarge.selector);
         meta.stepAdapterCap(
             address(venues[refused]), AYC_KEEP_EXPOSURE_CAP, 2 * _readCap(refused), 2 * _writeCap(refused)
@@ -317,11 +331,11 @@ abstract contract AYCMarkPathBase is ForkFixture {
     }
 }
 
-/// @notice The launch set: Morpho Prime and sUSDS at the caps of `config.toml` and three more venues at the sUSDS
-/// caps, five venues, the registry's limit
+/// @notice The launch set: Morpho Prime and sUSDS at the caps of `config.toml` and two more venues at the sUSDS
+/// caps, four venues, the registry's limit
 contract AYCMarkPathLaunchSetTest is AYCMarkPathBase {
     function _venueCount() internal pure override returns (uint256) {
-        return 5;
+        return 4;
     }
 
     function _readCap(uint256 i) internal pure override returns (uint256) {
@@ -333,13 +347,17 @@ contract AYCMarkPathLaunchSetTest is AYCMarkPathBase {
     }
 
     function _largestRaise() internal pure override returns (uint256) {
-        return 698_313;
+        return 770_813;
     }
 
-    /// @dev At the launch caps Prime and the first sUSDS-weight venue can both be doubled; the third doubling does
-    /// not fit
+    /// @dev At the launch caps all four venues can be doubled, one after another, and the set then needs 16,763,580
+    /// gas. A read cap of 814 gas more on the first venue does not fit
     function _refusedDoubling() internal pure override returns (uint256) {
-        return 2;
+        return 4;
+    }
+
+    function _readCapPastAllDoubled() internal pure override returns (uint256) {
+        return 814;
     }
 }
 

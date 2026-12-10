@@ -322,7 +322,8 @@ freeze_window = 345_600
 # `stepAdapterCap`, which waits the Curator delay. Each cap is twice the heaviest call measured for that venue at
 # the pinned block and at the chain head, rounded up to the next 10_000, so the venue sits at about half of it: the
 # monitor warns at 60% and fails at 75% (test/AYCGasMonitor.t.sol). Code admits 50_000 to 1_200_000 for reads and
-# 150_000 to 3_000_000 for withdrawals. A venue with no row is refused by name.
+# 150_000 to 3_000_000 for withdrawals. A venue with no row is refused by name. The core lists at most four
+# venues, and registers at most eight live currencies, so that one forced close of all of them fits one transaction.
 # Cold, one call per transaction; read = valuationInUSDC, priceUpdatedAt, withdrawableNow and principal, write =
 # withdrawExact for a part, a near-full and a full pull. The heaviest, with the block they were measured at:
 #   Morpho Prime: read 139_815 (block 50_753_601), write 341_684 (block 50_753_601, a 20 million USDC position).

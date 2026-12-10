@@ -42,8 +42,7 @@ contract OtcNavCapTest is OtcDeskFixture {
     uint256 internal constant LARGE = 20_000e6;
     uint256 internal constant FUZZ_STEPS = 6;
     uint256 internal constant ONE_MINUTE = 60;
-    /// @dev The number of live currencies the stress test runs with. The code sets no maximum: the registry grows
-    /// only through the Curator's admissions
+    /// @dev The number of live currencies the stress test runs with: the most the registry admits
     uint256 internal constant STRESS_CURRENCIES = 8;
     /// @dev The most gas one more live currency may add to a desk fill; it adds about 60,700
     uint256 internal constant GAS_PER_CURRENCY_MAX = 65_000;

@@ -78,22 +78,24 @@ contract AycLibLaunchAdmissionTest is Test {
         assertEq(count, 2, "in either listing order");
     }
 
-    /// @dev Five sUSDS-weight venues are admitted and the sixth is refused for the venue limit
-    function test_launch_fiveLightVenuesAreAdmittedAndASixthIsRefusedForTheLimit() public {
-        (uint256[] memory r, uint256[] memory w) = _caps(0, 6, true);
-        (uint256 count, bytes4 refusal,) = _admitted(r, w);
+    /// @dev Four sUSDS-weight venues are admitted and the fifth is refused for the venue limit, which names the limit
+    function test_launch_fourLightVenuesAreAdmittedAndAFifthIsRefusedForTheLimit() public {
+        (uint256[] memory r, uint256[] memory w) = _caps(0, 5, true);
+        (uint256 count, bytes4 refusal, uint256 limit) = _admitted(r, w);
         console.log("sUSDS venues admitted", count);
-        assertEq(count, 5);
+        assertEq(count, 4);
         assertEq(refusal, Errors.AYC__VenueLimitReached.selector);
+        assertEq(limit, 4, "the refusal names the limit");
     }
 
-    /// @dev Prime beside four sUSDS-weight venues fills the five places: the venue limit is what stops a sixth
-    function test_launch_oneHeavyBesideFourLightFillsTheFivePlaces() public {
-        (uint256[] memory r, uint256[] memory w) = _caps(1, 5, true);
-        (uint256 count, bytes4 refusal,) = _admitted(r, w);
+    /// @dev Prime beside three sUSDS-weight venues fills the four places: the venue limit is what stops a fifth
+    function test_launch_oneHeavyBesideThreeLightFillsTheFourPlaces() public {
+        (uint256[] memory r, uint256[] memory w) = _caps(1, 4, true);
+        (uint256 count, bytes4 refusal, uint256 limit) = _admitted(r, w);
         console.log("one Prime then sUSDS venues admitted", count);
-        assertEq(count, 5);
+        assertEq(count, 4);
         assertEq(refusal, Errors.AYC__VenueLimitReached.selector);
+        assertEq(limit, 4, "the refusal names the limit");
     }
 
     /// @dev Two Prime-weight venues are admitted and a third is refused for the room to double one of them. A light
