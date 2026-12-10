@@ -9,6 +9,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Issuer pays the 10% genesis USDC leg and the float pays the other 90% (vificore section 7.1: `U_vifi = (1 - iota) * Delta^gen_U`, `U_issuer = iota * Delta^gen_U`).
 contract IssuerStakeTest is ForkFixture {
@@ -108,7 +109,7 @@ contract IssuerStakeTest is ForkFixture {
         reads[1] = abi.encode(uint256(1_000e6 - 2));
         vm.mockCalls(address(metaVifi), abi.encodeCall(MetaVifi.navL, ()), reads);
 
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.GenesisDilutesVault.selector, 1_000e6, 1_000e6 - 2));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__GenesisDilutesVault.selector, 1_000e6, 1_000e6 - 2));
         keeper.createCurrency(p, permit);
     }
 
@@ -134,7 +135,7 @@ contract IssuerStakeTest is ForkFixture {
         );
 
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.IssuerStakeShort.selector, GenesisMath.issuerUsdc(PROVISION), 0)
+            abi.encodeWithSelector(Errors.Keeper__IssuerStakeShort.selector, GenesisMath.issuerUsdc(PROVISION), 0)
         );
         keeper.createCurrency(p, permit);
     }

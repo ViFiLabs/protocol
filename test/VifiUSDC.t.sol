@@ -1068,7 +1068,7 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
 
     function test_bindVault_runsOnce() public {
         (VifiUSDC v, VifiGovernance g) = _split(0);
-        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        vm.expectRevert(Errors.Governance__AlreadyBound.selector);
         g.bindVault(address(v));
     }
 

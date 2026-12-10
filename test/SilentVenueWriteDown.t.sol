@@ -2,24 +2,40 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {DeployPermit2} from "v4-periphery/lib/permit2/test/utils/DeployPermit2.sol";
+
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
+
 import {MAX_CURATOR_DELAY} from "src/interfaces/core/IAYCRegistry.sol";
+
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
+
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+
 import {ForkFixture} from "test/ForkFixture.sol";
+
 import {BackingBound} from "test/BackingBound.sol";
+
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Errors} from "src/utils/Errors.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {MockFiat} from "src/mocks/MockFiat.sol";
+
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The keeper door this suite drives, written as an interface so that the suite compiles against the code
 /// before it
@@ -471,7 +487,7 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
 
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, IKeeperWriteDown.writeDown.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, curator, IKeeperWriteDown.writeDown.selector)
         );
         IKeeperWriteDown(address(keeper)).writeDown(address(venue), 0, EVIDENCE);
     }

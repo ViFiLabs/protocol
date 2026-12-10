@@ -140,7 +140,7 @@ contract vpAMMHookTest is ForkFixture {
         );
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
+                Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate));
@@ -153,7 +153,7 @@ contract vpAMMHookTest is ForkFixture {
                 | Hooks.BEFORE_DONATE_FLAG
         );
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), expected)
+            abi.encodeWithSelector(Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), expected)
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, address(0), address(oracleGate));
     }
@@ -169,7 +169,7 @@ contract vpAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
+                Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
             )
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, address(orphan), address(oracleGate));
@@ -198,7 +198,7 @@ contract vpAMMHookTest is ForkFixture {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
+                Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
             )
         );
         new ViFiFactory(metaVifi, MAX_GAMMA, address(foreign), address(oracleGate));

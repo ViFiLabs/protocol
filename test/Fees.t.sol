@@ -10,6 +10,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Canon's fee on BOTH paths: one rate `gamma`, split `alpha`/`beta` between two
 /// claimants (`core-maths.md:107`, `alpha + beta = 1`) and booked into `Q_U` and `B_U`.
@@ -554,7 +555,7 @@ contract FeesTest is RouteTest {
         uint256 tooLarge = 10_001;
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AlphaShareOutOfRange.selector, tooLarge));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__AlphaShareOutOfRange.selector, tooLarge));
         _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
@@ -591,7 +592,7 @@ contract FeesTest is RouteTest {
         uint256 tooLarge = MAX_GAMMA + 1;
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.FeeRateOutOfRange.selector, tooLarge));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__FeeRateOutOfRange.selector, tooLarge));
         _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",

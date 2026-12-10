@@ -1457,7 +1457,7 @@ contract ssAMMHookTest is ForkFixture {
     }
 
     /// @dev Every callback is the PoolManager's to make. The pairing is the point: the same
-    /// call reverts `NotPoolManager` for anyone else and something else entirely for the
+    /// call reverts `Keeper__NotPoolManager` for anyone else and something else entirely for the
     /// PoolManager, so a guard that had been deleted would show up as the wrong reason rather
     /// than as a still-green test.
     function test_callbacks_revertForAnyoneButThePoolManager() public {

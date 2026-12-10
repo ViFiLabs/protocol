@@ -2,13 +2,12 @@
 pragma solidity 0.8.30;
 
 import {MetaVifi} from "src/MetaVifi.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Immutable state of the read lens: the one core it reads.
 /// @dev The constructor lives here because it assigns the immutable, so the zero check runs before any derived
 /// constructor body.
 abstract contract ViFiLensStorage {
-    error ZeroMetaVifi();
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Storage Variables                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -21,7 +20,7 @@ abstract contract ViFiLensStorage {
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     constructor(MetaVifi _metaVifi) {
-        require(address(_metaVifi) != address(0), ZeroMetaVifi());
+        require(address(_metaVifi) != address(0), Errors.Lens__ZeroMetaVifi());
         i_metaVifi = _metaVifi;
     }
 }

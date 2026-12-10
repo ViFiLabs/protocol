@@ -588,7 +588,7 @@ contract DepthTest is ForkFixture {
     /// @dev Pinned by selector: a bare `expectRevert` would pass on a downstream currency read.
     function test_addDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, lp, VifiKeeper.addDepth.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, lp, VifiKeeper.addDepth.selector));
         vm.prank(lp);
         keeper.addDepth(id, 1e6, 1, type(uint160).max);
     }
@@ -815,7 +815,9 @@ contract DepthTest is ForkFixture {
 
     function test_removeDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, lp, MetaVifi.removeDepth.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, lp, MetaVifi.removeDepth.selector)
+        );
         vm.prank(lp);
         keeper.removeDepth(id, 1e18);
     }

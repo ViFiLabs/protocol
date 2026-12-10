@@ -410,11 +410,11 @@ contract GovernanceGatesTest is ForkFixture {
         );
         metaVifi.pullFromHub(id, 1);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.addDepth.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, curator, VifiKeeper.addDepth.selector)
         );
         keeper.addDepth(id, 1, 1, type(uint160).max);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.removeDepth.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, curator, VifiKeeper.removeDepth.selector)
         );
         keeper.removeDepth(id, 1);
         vm.expectRevert(
@@ -501,7 +501,7 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_refusesAnUnappointedCallerAtTheFactoryAdmission() public {
         ViFiFactory.CurrencyParams memory p;
         vm.prank(stranger);
-        vm.expectRevert(ViFiFactory.NotKeeper.selector);
+        vm.expectRevert(Errors.Factory__NotKeeper.selector);
         factory.createCurrency(p);
     }
 
@@ -509,11 +509,11 @@ contract GovernanceGatesTest is ForkFixture {
     /// unappointed caller handing in a deliberately invalid amplification still learns about the
     /// role, not the parameter. That ordering is canon's -- who is asking comes before what they
     /// asked for -- and an empty `CurrencyParams` is exactly the input that would otherwise trip
-    /// `AmplificationOutOfRange` first.
+    /// `Factory__AmplificationOutOfRange` first.
     function test_gate_answersAuthorityBeforeParameterValidity() public {
         ViFiFactory.CurrencyParams memory p; // ssammA == 0, which `createCurrency` refuses
         vm.prank(stranger);
-        vm.expectRevert(ViFiFactory.NotKeeper.selector);
+        vm.expectRevert(Errors.Factory__NotKeeper.selector);
         factory.createCurrency(p);
     }
 
@@ -631,11 +631,11 @@ contract GovernanceGatesTest is ForkFixture {
         vm.startPrank(admin);
         vm.expectRevert(Errors.Core__NotKeeper.selector);
         metaVifi.declareTermination(id);
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, admin));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotCurator.selector, admin));
         keeper.declareTermination(id);
         vm.expectRevert(Errors.Core__NotKeeper.selector);
         IWriteDownDoor(address(metaVifi)).writeDown(address(1), 0, bytes32(0));
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, admin, WRITE_DOWN));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, admin, WRITE_DOWN));
         IWriteDownDoor(address(keeper)).writeDown(address(1), 0, bytes32(0));
         vm.stopPrank();
     }
@@ -743,13 +743,13 @@ contract GovernanceGatesTest is ForkFixture {
     /// a re-run clobbering the table, not a seal on the table.
     function test_bindMetaVifi_refusesASecondBind() public {
         vm.prank(admin);
-        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        vm.expectRevert(Errors.Governance__AlreadyBound.selector);
         governance.bindMetaVifi(address(metaVifi));
     }
 
     function test_bindVault_refusesASecondBind() public {
         vm.prank(admin);
-        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        vm.expectRevert(Errors.Governance__AlreadyBound.selector);
         governance.bindVault(address(vault));
     }
 
@@ -766,7 +766,7 @@ contract GovernanceGatesTest is ForkFixture {
 
     function test_bindKeeper_refusesASecondBind() public {
         vm.prank(admin);
-        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        vm.expectRevert(Errors.Governance__AlreadyBound.selector);
         governance.bindKeeper(address(keeper));
     }
 
@@ -775,7 +775,7 @@ contract GovernanceGatesTest is ForkFixture {
         address notAContract = makeAddr("notAContract");
 
         vm.prank(admin);
-        vm.expectRevert(abi.encodeWithSelector(VifiGovernance.TargetHasNoCode.selector, notAContract));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Governance__TargetHasNoCode.selector, notAContract));
         fresh.bindKeeper(notAContract);
     }
 
@@ -796,7 +796,7 @@ contract GovernanceGatesTest is ForkFixture {
         address notAContract = makeAddr("notAContract");
 
         vm.prank(admin);
-        vm.expectRevert(abi.encodeWithSelector(VifiGovernance.TargetHasNoCode.selector, notAContract));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Governance__TargetHasNoCode.selector, notAContract));
         fresh.bindMetaVifi(notAContract);
     }
 

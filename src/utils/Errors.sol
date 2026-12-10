@@ -150,9 +150,32 @@ library Errors {
     error Core__AmountSpecifiedOutOfRange();
 
     error Governance__CuratorDelayAboveMax(uint256 executionDelay, uint256 max);
+    /// @notice The execution window is zero or above MAX_EXECUTION_WINDOW.
+    /// @dev Zero is what a missing config key parses to, and at zero a scheduled operation expires as it
+    /// becomes valid, so nothing the Curator scheduled could execute.
+    error Governance__ExpirationOutOfRange(uint32 expiration);
+    /// @notice One of the four roles below the Admin is appointed to the zero address.
+    /// @dev AccessManager grants a role to address(0) without complaint, so a zero Guardian would mean no
+    /// pause and no veto, and a zero Owner no way to appoint a Curator. The Admin needs no check here:
+    /// AccessManager's own constructor refuses a zero initial admin.
+    error Governance__ZeroAppointment();
+    /// @notice A binder called a second time for the same target class.
+    error Governance__AlreadyBound();
+    /// @notice A target handed to one of the binders carries no code.
+    error Governance__TargetHasNoCode(address target);
 
     error Keeper__PoolPriceOutOfBand(uint160 sqrtPriceX96, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96);
     error Keeper__ZeroGovernance();
+    /// @notice unlockCallback was called by something other than the PoolManager.
+    error Keeper__NotPoolManager();
+    /// @notice VifiGovernance does not admit caller at selector right now.
+    error Keeper__NotAuthorized(address caller, bytes4 selector);
+    /// @notice declareTermination was called by an address that is not a Curator.
+    error Keeper__NotCurator(address caller);
+    /// @notice A genesis lowered navL by more than the rounding allows.
+    error Keeper__GenesisDilutesVault(uint256 navBefore, uint256 navAfter);
+    /// @notice The core's USDC rose by less than the Issuer's stake.
+    error Keeper__IssuerStakeShort(uint256 expected, uint256 received);
 
     error AYC__ZeroAdapter();
     error AYC__AdapterHasNoCode(address venue);
@@ -214,6 +237,29 @@ library Errors {
     error Factory__ProofRequestUnbound();
     error Factory__AmplificationMismatch(uint256 signed, uint256 hook);
     error Factory__CommitmentLockTooLong(uint256 commitmentLock);
+    /// @notice createCurrency was called by an address other than the core's bound keeper.
+    error Factory__NotKeeper();
+    /// @notice The ssAMM hook's commitment lock is under the one-day minimum.
+    error Factory__CommitmentLockTooShort(uint256 commitmentLock);
+    error Factory__HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
+    error Factory__AmplificationOutOfRange(uint256 a);
+    error Factory__ssAMMFeeUnsupported(uint256 fee);
+    error Factory__vpAMMFeeUnsupported(uint24 fee);
+    error Factory__FeeRateOutOfRange(uint256 gamma);
+    /// @notice The maxGamma_ constructor argument is zero or above MAX_GAMMA.
+    /// @dev A currency may charge no fee, but a factory with a zero ceiling could never admit one that does,
+    /// and zero is what a missing config key parses to.
+    error Factory__FeeCeilingOutOfRange(uint256 maxGamma);
+    error Factory__AlphaShareOutOfRange(uint256 alphaBps);
+    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
+    /// genesis depth and every vpAMM swap.
+    error Factory__vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
+    /// @notice The VARQ hook was built for a core other than this factory's.
+    error Factory__VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
+    /// @notice The VARQ hook was built for a USDC other than the core's.
+    error Factory__VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
+
+    error Lens__ZeroMetaVifi();
 
     /// @notice varqCallback was called by an address other than the core
     error VARQ__NotMetaVifi();

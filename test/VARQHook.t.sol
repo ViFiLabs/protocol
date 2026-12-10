@@ -390,7 +390,7 @@ contract VARQHookTest is ForkFixture {
         });
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
+                Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
         _admit(p);
@@ -435,7 +435,9 @@ contract VARQHookTest is ForkFixture {
         assertEq(address(VARQHook(foreign).metaVifi()), otherCore, "not vacuous: it names the other core");
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.VARQHookMetaVifiMismatch.selector, foreign, otherCore, address(metaVifi))
+            abi.encodeWithSelector(
+                Errors.Factory__VARQHookMetaVifiMismatch.selector, foreign, otherCore, address(metaVifi)
+            )
         );
         _admit(p);
     }
@@ -448,7 +450,7 @@ contract VARQHookTest is ForkFixture {
         assertEq(address(VARQHook(foreign).usdc()), otherUsdc, "not vacuous: it names the other USDC");
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
+            abi.encodeWithSelector(Errors.Factory__VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
         );
         _admit(p);
     }

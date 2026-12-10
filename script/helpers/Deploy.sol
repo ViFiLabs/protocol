@@ -343,7 +343,7 @@ library Deploy {
     /// end of genesis. Keyed by chain because the holders are contracts deployed per chain: a Safe on
     /// Base Sepolia has no code on Base. A chain with no table is refused by name.
     /// @dev ZERO IS REFUSED HERE BECAUSE NOTHING DOWNSTREAM SEES IT. `VifiGovernance` is constructed
-    /// with the deploy key in every seat (`soloAppointment`), so its `ZeroAppointment` refusal never
+    /// with the deploy key in every seat (`soloAppointment`), so its `Governance__ZeroAppointment` refusal never
     /// reads these; the sweep would grant a role to the zero address and strand it.
     /// @dev A chain whose Safes are not created yet keeps the zero address in its table as the placeholder,
     /// and a holder key left out is refused by name too. Either way the deploy stops before it broadcasts.
@@ -391,7 +391,7 @@ library Deploy {
 
     /// @dev Canon's execution window, `expiration()`. Not guarded here: the constructor
     /// refuses both zero and anything past its compiled 7-day ceiling by name
-    /// (`ExpirationOutOfRange`), and forge runs that constructor in simulation before it
+    /// (`Governance__ExpirationOutOfRange`), and forge runs that constructor in simulation before it
     /// broadcasts. The same reasoning as `rr_max`.
     function resolveExecutionWindow(string memory toml) internal pure returns (uint32) {
         return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.admission_execution"));
@@ -418,7 +418,7 @@ library Deploy {
     }
 
     /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
-    /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
+    /// anything past the compiled `MAX_GAMMA` by name (`Factory__FeeCeilingOutOfRange`).
     /// @notice `[termination]`'s protocol-level settings: the cure window, and the ranges a
     /// deployment's theta floors and cure window must sit inside.
     /// @dev IT IS A STRUCT BECAUSE THEY ARE ONE BLOCK AND ONE ARGUMENT LIST. Five loose `uint256`s
@@ -542,7 +542,7 @@ library Deploy {
     /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
     /// not a registration parameter: the mine needs it before the hook exists.
     /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
-    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) and above the
+    /// does refuse a hook under canon's one-day floor by name (`Factory__CommitmentLockTooShort`) and above the
     /// 90-day ceiling (`Factory__CommitmentLockTooLong`) -- but only
     /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
     /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.

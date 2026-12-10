@@ -4470,7 +4470,7 @@ contract TerminationTest is ForkFixture {
 
         // The depth pair is asked on the core, whose own order is still closure first. At
         // `VifiKeeper` the Allocator gate is the entry's first statement, so a stranger there hears
-        // `NotAuthorized` before the lock opens (D112).
+        // `Keeper__NotAuthorized` before the lock opens (D112).
         vm.expectRevert(closed);
         meta.addDepth(id, 1e6);
 
@@ -4816,7 +4816,7 @@ contract TerminationTest is ForkFixture {
         address stranger = makeAddr("stranger");
 
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, stranger));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotCurator.selector, stranger));
         keeper.declareTermination(id);
     }
 

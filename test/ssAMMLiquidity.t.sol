@@ -563,7 +563,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
     function test_factoryRefusesAHookWithTauUnderOneDay() public {
         uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, floor - 1));
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, floor - 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__CommitmentLockTooShort.selector, floor - 1));
         _admit(p);
     }
 

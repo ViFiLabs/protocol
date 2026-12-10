@@ -2,19 +2,31 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {MetaVifi} from "src/MetaVifi.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {ViFiLens} from "src/ViFiLens.sol";
-import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
+
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Differential suite for the read lens: every getter is asserted
@@ -281,7 +293,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_lens_zeroCoreRefusesAtConstruction() public {
-        vm.expectRevert(ViFiLensStorage.ZeroMetaVifi.selector);
+        vm.expectRevert(Errors.Lens__ZeroMetaVifi.selector);
         new ViFiLens(MetaVifi(address(0)));
     }
 

@@ -85,14 +85,14 @@ contract VifiGovernanceTest is Test {
     /// the one value that must never reach `expiration()`: a scheduled operation would expire in
     /// the same block it became valid, so the Curator could never execute anything it scheduled.
     function test_constructor_refusesZeroExpiration() public {
-        vm.expectRevert(abi.encodeWithSelector(VifiGovernance.ExpirationOutOfRange.selector, uint32(0)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Governance__ExpirationOutOfRange.selector, uint32(0)));
         _deploy(_appointment(), _delays(), 0);
     }
 
     /// @dev Config may tighten the compiled ceiling, never loosen it (D77).
     function test_constructor_refusesExpirationPastTheCompiledCeiling() public {
         uint32 tooLong = uint32(7 days) + 1;
-        vm.expectRevert(abi.encodeWithSelector(VifiGovernance.ExpirationOutOfRange.selector, tooLong));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Governance__ExpirationOutOfRange.selector, tooLong));
         _deploy(_appointment(), _delays(), tooLong);
     }
 
@@ -104,7 +104,7 @@ contract VifiGovernanceTest is Test {
 
     /// @dev The Admin arm of the zero-appointment guard lives in the RENTED constructor, not
     /// ours: `AccessManager` runs first and refuses a zero initial admin by its own name, so a
-    /// `ZeroAppointment` clause for the Admin could never fire and there is none.
+    /// `Governance__ZeroAppointment` clause for the Admin could never fire and there is none.
     function test_constructor_refusesAZeroAdminThroughTheRentedGuard() public {
         VifiGovernance.Appointment memory a = _appointment();
         a.admin = address(0);
@@ -118,22 +118,22 @@ contract VifiGovernanceTest is Test {
     function test_constructor_refusesAnyZeroAppointmentBelowTheAdmin() public {
         VifiGovernance.Appointment memory a = _appointment();
         a.owner = address(0);
-        vm.expectRevert(VifiGovernance.ZeroAppointment.selector);
+        vm.expectRevert(Errors.Governance__ZeroAppointment.selector);
         _deploy(a, _delays(), EXPIRATION);
 
         a = _appointment();
         a.curator = address(0);
-        vm.expectRevert(VifiGovernance.ZeroAppointment.selector);
+        vm.expectRevert(Errors.Governance__ZeroAppointment.selector);
         _deploy(a, _delays(), EXPIRATION);
 
         a = _appointment();
         a.allocator = address(0);
-        vm.expectRevert(VifiGovernance.ZeroAppointment.selector);
+        vm.expectRevert(Errors.Governance__ZeroAppointment.selector);
         _deploy(a, _delays(), EXPIRATION);
 
         a = _appointment();
         a.guardian = address(0);
-        vm.expectRevert(VifiGovernance.ZeroAppointment.selector);
+        vm.expectRevert(Errors.Governance__ZeroAppointment.selector);
         _deploy(a, _delays(), EXPIRATION);
     }
 

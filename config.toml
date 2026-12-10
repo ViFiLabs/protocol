@@ -397,7 +397,7 @@ window      = 604_800
 #
 # Deploy.resolveMaxGamma does not guard either end - ViFiFactory's constructor
 # refuses zero and anything past the compiled ceiling by name
-# (FeeCeilingOutOfRange), and forge runs that constructor in simulation before
+# (Factory__FeeCeilingOutOfRange), and forge runs that constructor in simulation before
 # broadcasting. Zero is what a missing or misspelled key parses to, and it would
 # produce a factory that can never admit a fee-bearing currency at all. Note that
 # a CURRENCY at gamma = 0 is legal and is what most of the test suite registers;

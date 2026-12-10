@@ -127,7 +127,7 @@ amplification = 1_000
 # An `ssAMMHook` constructor argument, so the mine reads it.
 commitment_lock = 604_800
 
-# `f^ss`. MUST BE ZERO — `createCurrency` reverts `ssAMMFeeUnsupported` on
+# `f^ss`. MUST BE ZERO — `createCurrency` reverts `Factory__ssAMMFeeUnsupported` on
 # anything else. It is registration-fixed at zero (D17) because the rented
 # `BaseCustomCurve` computes a swap fee and then uses it ONLY in an event, never
 # in settlement, so a nonzero value would register a currency whose declared fee
@@ -136,7 +136,7 @@ commitment_lock = 604_800
 fee = 0
 
 [currency.vpamm]
-# MUST BE ZERO — `createCurrency` reverts `vpAMMFeeUnsupported` on anything else,
+# MUST BE ZERO — `createCurrency` reverts `Factory__vpAMMFeeUnsupported` on anything else,
 # and for a sharper reason than `f^ss`: `ExitMath.optimalR` solves the exit
 # quadratic against a FEE-FREE constant product, so a fee-bearing pool makes the
 # exercise leg come up short of what the root predicted. Measured at 30 bps in

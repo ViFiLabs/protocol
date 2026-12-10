@@ -77,23 +77,6 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         uint32 grant; // before a new holder of any role takes effect; applies 5 days after it is set
     }
 
-    /// @notice The execution window is zero or above MAX_EXECUTION_WINDOW.
-    /// @dev Zero is what a missing config key parses to, and at zero a scheduled operation expires as it
-    /// becomes valid, so nothing the Curator scheduled could execute.
-    error ExpirationOutOfRange(uint32 expiration);
-
-    /// @notice One of the four roles below the Admin is appointed to the zero address.
-    /// @dev AccessManager grants a role to address(0) without complaint, so a zero Guardian would mean no
-    /// pause and no veto, and a zero Owner no way to appoint a Curator. The Admin needs no check here:
-    /// AccessManager's own constructor refuses a zero initial admin.
-    error ZeroAppointment();
-
-    /// @notice A binder called a second time for the same target class.
-    error AlreadyBound();
-
-    /// @notice A target handed to one of the binders carries no code.
-    error TargetHasNoCode(address target);
-
     /// @notice The Owner: appoints and revokes the Curator and the Allocator. It is not ADMIN_ROLE; the
     /// Admin is a separate tier above it.
     /// @dev A role id never changes meaning, so the Owner takes the next free id.
@@ -127,12 +110,12 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @dev Every role admin is set explicitly, including the two that equal AccessManager's default, so the
     /// whole tree is readable from the deployment's event log.
     constructor(Appointment memory a, Delays memory d, uint32 executionWindow_) AccessManager(a.admin) {
-        // a.admin is absent deliberately; see ZeroAppointment.
+        // a.admin is absent deliberately; see Governance__ZeroAppointment.
         if (a.owner == address(0) || a.curator == address(0) || a.allocator == address(0) || a.guardian == address(0)) {
-            revert ZeroAppointment();
+            revert Errors.Governance__ZeroAppointment();
         }
         if (executionWindow_ == 0 || executionWindow_ > MAX_EXECUTION_WINDOW) {
-            revert ExpirationOutOfRange(executionWindow_);
+            revert Errors.Governance__ExpirationOutOfRange(executionWindow_);
         }
 
         i_executionWindow = executionWindow_;
@@ -171,8 +154,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// exists, and a deployment may have no keeper.
     /// @param metaVifi The core, which holds custody and the gated operations.
     function bindMetaVifi(address metaVifi) external onlyAuthorized {
-        if (metaVifiBound) revert AlreadyBound();
-        if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
+        if (metaVifiBound) revert Errors.Governance__AlreadyBound();
+        if (metaVifi.code.length == 0) revert Errors.Governance__TargetHasNoCode(metaVifi);
         metaVifiBound = true;
 
         // The three one-shot pointer setters are structural wiring, so they are the Admin's.
@@ -241,8 +224,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// a timelocked action.
     /// @param keeper The VifiKeeper.
     function bindKeeper(address keeper) external onlyAuthorized {
-        if (keeperBound) revert AlreadyBound();
-        if (keeper.code.length == 0) revert TargetHasNoCode(keeper);
+        if (keeperBound) revert Errors.Governance__AlreadyBound();
+        if (keeper.code.length == 0) revert Errors.Governance__TargetHasNoCode(keeper);
         keeperBound = true;
 
         // writeDown takes the Curator's delay, so the Guardian can cancel it. It sits on the keeper and not on the
@@ -264,8 +247,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// Curator's delay applies to setEpochTiming as to every other Curator function.
     /// @param vault vifiUSDC, constructed against this contract.
     function bindVault(address vault) external onlyAuthorized {
-        if (vaultBound) revert AlreadyBound();
-        if (vault.code.length == 0) revert TargetHasNoCode(vault);
+        if (vaultBound) revert Errors.Governance__AlreadyBound();
+        if (vault.code.length == 0) revert Errors.Governance__TargetHasNoCode(vault);
         vaultBound = true;
 
         bytes4[] memory ownerSelectors = new bytes4[](1);

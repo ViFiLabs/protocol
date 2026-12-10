@@ -111,7 +111,7 @@ contract VifiKeeperTest is ForkFixture {
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, stranger, VifiKeeper.createCurrency.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, stranger, VifiKeeper.createCurrency.selector)
         );
         _admit(p);
     }
@@ -120,7 +120,7 @@ contract VifiKeeperTest is ForkFixture {
     /// the Curator and the Admin included, and is refused there.
     function test_factoryAdmissionRefusesAnyoneButTheKeeper() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        vm.expectRevert(ViFiFactory.NotKeeper.selector);
+        vm.expectRevert(Errors.Factory__NotKeeper.selector);
         factory.createCurrency(p);
     }
 
@@ -171,7 +171,7 @@ contract VifiKeeperTest is ForkFixture {
     }
 
     function test_unlockCallback_refusesAnyoneButThePoolManager() public {
-        vm.expectRevert(VifiKeeper.NotPoolManager.selector);
+        vm.expectRevert(Errors.Keeper__NotPoolManager.selector);
         keeper.unlockCallback(abi.encode(uint8(0), bytes("")));
     }
 
@@ -212,7 +212,7 @@ contract VifiKeeperTest is ForkFixture {
         metaVifi.cosignTermination(id);
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, stranger));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Keeper__NotCurator.selector, stranger));
         keeper.declareTermination(id);
     }
 
@@ -243,7 +243,7 @@ contract VifiKeeperTest is ForkFixture {
         _exitGenesisBook(metaVifi, id);
 
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
         );
         keeper.addDepth(id, 1e6, 1, type(uint160).max);
 

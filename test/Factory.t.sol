@@ -896,14 +896,14 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesAZeroAmplification() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         _gateFor("ZER");
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, uint256(0)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__AmplificationOutOfRange.selector, uint256(0)));
         _createWithA("ZER", 0, h);
     }
 
     function test_createCurrency_refusesAnAmplificationAtCurvesCeiling() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         _gateFor("BIG");
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__AmplificationOutOfRange.selector, SSAMM_A_CEILING));
         _createWithA("BIG", SSAMM_A_CEILING, h);
     }
 
@@ -950,7 +950,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_namesTheRangeBeforeTheMismatch() public {
         ssAMMHook h = _deployHookFor(7);
         _gateFor("RNG");
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__AmplificationOutOfRange.selector, SSAMM_A_CEILING));
         _createWithA("RNG", SSAMM_A_CEILING, h);
     }
 
@@ -961,7 +961,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesANonZerossAMMFee() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint256 fee = 1_000_000; // 1 bps in Curve's 1e10 denomination
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.ssAMMFeeUnsupported.selector, fee));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__ssAMMFeeUnsupported.selector, fee));
         _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "FEE",
@@ -999,7 +999,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesANonZerovpAMMFee() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint24 fee = 3000; // 30 bps, the size FeeParityTest measured the shortfall at
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, fee));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__vpAMMFeeUnsupported.selector, fee));
         _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "VPF",
@@ -1042,7 +1042,7 @@ contract FactoryTest is ForkFixture {
         address cleared = address(uint160(mined) & ~uint160(Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG));
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector,
+                Errors.Factory__HookPermissionsMismatch.selector,
                 cleared,
                 uint160(cleared) & Hooks.ALL_HOOK_MASK,
                 _ssammHookFlags()
@@ -1054,7 +1054,7 @@ contract FactoryTest is ForkFixture {
         _stashVARQHook();
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector,
+                Errors.Factory__HookPermissionsMismatch.selector,
                 added,
                 uint160(added) & Hooks.ALL_HOOK_MASK,
                 _ssammHookFlags()
@@ -1072,7 +1072,7 @@ contract FactoryTest is ForkFixture {
         _stashVARQHook();
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), _ssammHookFlags()
+                Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), _ssammHookFlags()
             )
         );
         _createOnHook("NIL", address(0));
@@ -1201,7 +1201,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         vm.prank(issuer);
         vm.expectRevert(
-            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, issuer, VifiKeeper.createCurrency.selector)
+            abi.encodeWithSelector(Errors.Keeper__NotAuthorized.selector, issuer, VifiKeeper.createCurrency.selector)
         );
         _create(PROVISION, PREMIUM, BUFFER, h);
     }
