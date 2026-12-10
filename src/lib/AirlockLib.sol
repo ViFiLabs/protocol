@@ -26,6 +26,10 @@ import {Errors} from "src/utils/Errors.sol";
 /// fiat one redemption-token wei costs, rounded up
 uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
 
+/// @dev The most live currencies the registry holds at once. Sized so that one forced close of every live currency
+/// fits one transaction with honest venues. A terminated currency frees its place and keeps its registry entry
+uint256 constant MAX_LIVE_CURRENCIES = 8;
+
 /// @notice The core's airlock: moves dollars between the float, each currency's hub and its headroom, and
 /// adds and removes the core's vpAMM liquidity. Run by delegatecall from MetaVifi
 /// @dev External library functions, so their code stays out of MetaVifi, which sits near the contract size
@@ -51,11 +55,11 @@ library AirlockLib {
         uint256 max;
     }
 
-    /// @dev MetaVifi.registerCurrency's genesis, after the core has computed the ceiling: refuses a known id,
-    /// checks the theta floor against its bounds, records the floor, debits the float, mints both legs, opens
-    /// the vpAMM position, publishes the entry and emits CurrencyRegistered. p.max is the lower of
-    /// MetaVifi.maxDraw and MetaVifi.deployableFloat, which the caller computes. Returns the new float for the
-    /// caller to write back
+    /// @dev MetaVifi.registerCurrency's genesis, after the core has computed the ceiling: refuses a known id and a
+    /// registry that already holds MAX_LIVE_CURRENCIES live entries, checks the theta floor against its bounds,
+    /// records the floor, debits the float, mints both legs, opens the vpAMM position, publishes the entry and
+    /// emits CurrencyRegistered. p.max is the lower of MetaVifi.maxDraw and MetaVifi.deployableFloat, which the
+    /// caller computes. Returns the new float for the caller to write back
     function registerCurrency(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -68,6 +72,10 @@ library AirlockLib {
         // The inverse of CoreLib.currency(id): re-registering would orphan the first entry's pools and list
         // id twice in currencyIds, which navL() would then double-count.
         if (address(currencies[p.id].ft) != address(0)) revert Errors.Core__CurrencyExists(p.id);
+        // Terminated entries stay in currencyIds for their claims, so only the live ones count against the cap.
+        if (_liveCurrencies(currencies, currencyIds) >= MAX_LIVE_CURRENCIES) {
+            revert Errors.Core__LiveCurrencyLimitReached(MAX_LIVE_CURRENCIES);
+        }
         // The theta floor is kept outside the Currency struct, which every swap copies and none needs
         // it for. It must sit inside the configured bounds.
         if (p.thetaMin < p.thetaMinFloor || p.thetaMin > p.thetaMinCeiling) {
@@ -120,6 +128,17 @@ library AirlockLib {
         CoreLib.assertLocations(currencies[p.id]);
 
         emit IRegistry.CurrencyRegistered(p.id, address(c.ft), address(c.rt), p.thetaMin, p.aU - newAU);
+    }
+
+    /// @dev The registry entries that are not terminated. Reads one flag per entry and nothing else
+    function _liveCurrencies(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32[] storage currencyIds)
+        private
+        view
+        returns (uint256 live)
+    {
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            if (!currencies[currencyIds[i]].terminated) live++;
+        }
     }
 
     /// @dev registerCurrency's mint: mints both legs to the core, opens the vpAMM position and writes the
