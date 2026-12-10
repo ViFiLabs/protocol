@@ -2,6 +2,20 @@
 
 What it would take to deploy this POC to Base Sepolia (chain `84532`).
 
+> **Historical.** This recon is from 2026-09-09, before the first-party `VifiUSDC` vault and the mock USDC. It is not the current list of Sepolia dependencies. The current list is `script/helpers/Addresses.sol`, `Deploy.networkConfig` and "Rented against mocked" in [`script/README.md`](../script/README.md). The body below is kept as the record of the method and of what each address was on 2026-09-09. What changed since:
+>
+> | In this recon | Now |
+> |---|---|
+> | Circle USDC at `0x036CbD53…CF7e`, "use as-is" (row 1) | Base Sepolia maps no USDC. The testnet runs over the `MockUSDC` of `prepare-sepolia-mocks`, and a run that passes no `USDC=` is refused. |
+> | cNGN and a 6-dp mock (row 2, section 2) | One `MockFiat` per currency from `prepare-sepolia-fiat`, with its width from the currency file. |
+> | `MORPHO_PRIME_USDC` dropped for a plain ERC-4626 (row 6, section 4) | Still true: `MockERC4626` over the mock USDC. |
+> | `SusdsAdapter` dropped (rows 3 to 5, section 3) | Still true: `deploy-susds-adapter` refuses any chain but Base mainnet. |
+> | `POSITION_MANAGER`, `YEARN_FACTORY`, the Yearn `TokenizedStrategy` and `MetaVifiFloatStrategy` (rows 8 and 9, section 5) | Gone. `Addresses.sol` has no such constants, and the LP vault is the first-party `VifiUSDC`. |
+> | The `libraries` pin in `foundry.toml` (section 6) | Forbidden. `check-release` refuses a `libraries` or `create2_deployer` key. |
+> | No Reclaim verifier | `Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA`, pinned and compared by `verify-genesis`. |
+>
+> Rows 7 (PoolManager) and 10 (CREATE2 proxy) still match `Addresses.sol`. A read of 2026-12-10 against `https://sepolia.base.org` at block 69,855,732 found code at the PoolManager, the CREATE2 proxy, Permit2, Circle's USDC and the Reclaim verifier. That read compared no bytecode.
+
 The POC's thesis is that it **rents** infrastructure rather than building it. Rented
 infrastructure only works where it exists, so the deployment question reduces to: which of
 the ten addresses in `script/helpers/Addresses.sol` exist on Base Sepolia, and what replaces each that

@@ -17,7 +17,7 @@ else; operator parameters come from `config.toml` and the currency files.
 Two kinds of address differ between chains, and each has one home.
 
 **The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `script/helpers/Addresses.sol`
-(`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
+(`docs/sepolia-recon.md` is the historical recon of 2026-09-09 and lists what has changed since). `Deploy.networkConfig(chainId)` names the USDC,
 PoolManager and AYC venue a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to the USDC argument a step takes:
 
@@ -68,6 +68,8 @@ for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, t
 | `check-core`, `check-keeper`, `check-oracle-gate`, `check-governance`, `check-lp-vault`, `check-adapter` | each recipe that takes that address | an address that is not in this chain's genesis record, or whose code is not the build's. Each recorded creation must be a successful transaction that created that address. An adapter is proved by its code, with `metaVifi()` and `usdc()` read back. Each of these runs also compares the core's USDC (Base only), the core's PoolManager and the keeper's Permit2 with the constants pinned in `script/helpers/Addresses.sol`. |
 | `verify-genesis` | `fund-float` (run it by hand right after genesis) | the checks above for every recorded contract and library, the pointers, the five roles, and a deploy key that kept a role. It also refuses a USDC (Base only), PoolManager or Permit2 that is not the constant pinned in `script/helpers/Addresses.sol`, a keeper, hook or factory wired to another core, gate, PoolManager or USDC, and a gate, oracle, keeper or vault whose immutable governance or peer is another address (read out of the deployed code, because no getter exposes it). It replays every governance event: each must come from genesis or from a configured Safe's execution, and no account may hold a role the config does not give it. It replays the oracle's proof-request events too, and every bound request must name the pinned Reclaim verifier (genesis binds none, so on a fresh genesis it prints `0 proof request(s) bound`). |
 
+[Deploy and admission refusals](../docs/runbooks/operators/deploy-refusals.md) lists every refusal of the steps below, with its message, cause and fix.
+
 `CHECK_RPC_URL_<chainId>` in `.env` adds a second provider from another company: each read goes through both
 at one block, and a disagreement is refused. Base mainnet requires it. The event replay reads logs from genesis
 on, and a public endpoint takes `LOG_QUERY_SIZE=200` at most, so use a paid provider.
@@ -110,7 +112,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
    file. A later change of the delay by the Owner needs no edit to the config or the scripts. An immediate
    Curator uses one direct admission batch. A delayed Curator schedules, waits, and then executes a second
    batch from the same Safe. Genesis seats the deploy key without a delay before handoff. AYC venue
-   enrollment (`enroll-ayc`) is the same Curator door and follows the same rule.
+   listing (`propose-list-adapter`) is the same Curator door and follows the same rule.
 5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
@@ -136,7 +138,7 @@ Step 0 is the only place that mints, and it mints to the deploy key (`Deploy.sep
 
 - `prepare-sepolia-mocks` mints 1,643,500 USDC: the float's 580,000 (step 4), the four Issuers' stakes of
   63,500 (10% of the four provisions, 635,000) and 1,000,000 for the PoolManager, the USDC that a
-  swap-first USDC buy in the smoke test takes out of it.
+  swap-first USDC buy takes out of it (the [smoke test](interactions/SMOKE.md) settles first and needs none).
 - `prepare-sepolia-fiat` mints the Issuer's seed for that currency, sized at the largest premium genesis
   accepts, so it covers any premium the file may carry. It reads only `[currency.rwaFiat].decimals`,
   `[currency.genesis]` `provision` and `buffer`, and `[zk_oracle].genesis_rate`, so it also runs from the
@@ -157,7 +159,7 @@ operator to run by hand: no recipe wraps them, and nothing here broadcasts for y
 | LP account | mock USDC | `580000000000` (580,000) | `FLOAT_AMOUNT` in step 4 |
 | Issuer | mock USDC | the stake, `GenesisMath.issuerUsdc`: NGN `10000000000`, COP `18500000000`, TTD `25000000000`, ARS `10000000000` | step 5, one stake per currency |
 | Issuer | the currency's mock fiat | the seed, the last column of the table above: NGN `13954500000000`, COP `64219050000000`, TTD `207500000000000000000000`, ARS `16000000000000000000000000` | step 5 |
-| PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` | mock USDC | `1000000000000` (1,000,000) | the smoke test below, before its first swap-first USDC buy |
+| PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` | mock USDC | `1000000000000` (1,000,000) | the [smoke test](interactions/SMOKE.md), for a swap-first USDC buy |
 
 ```
 cast send <MockUSDC> "transfer(address,uint256)" <LP account address> 580000000000 \
@@ -292,14 +294,17 @@ Genesis leaves every role at execution delay 0 and every grant delay at 0, and n
 (owner ruling 2026-12-07). Until the Owner Safe sets the Curator's delay, the Curator acts with no delay and
 the Guardian has nothing to cancel. **Run this step in the same deploy session, after `verify-genesis` and
 before any Curator proposal** (the venue listings of Step 3 and every admission of Steps 6 and 7 are Curator
-calls). Base Sepolia runs at delay 0 and skips it.
+calls). Base Sepolia runs this step too, with the same values as mainnet, so the rehearsal schedules and
+executes its Curator batches as mainnet does.
 
 ```
 make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> GRANT_DELAY=<seconds> CHAIN_ID=<id>
 ```
 
 Both values are arguments. The mainnet Curator delay is 1 day (`CURATOR_DELAY=86400`, the owner's ruling); the
-mainnet grant delay is not ruled yet, so pass the agreed value and do not copy a default. The script sends
+mainnet grant delay is not ruled yet (issue #307), so pass the agreed value and do not copy a default. Base
+Sepolia takes the same two values (owner ruling 2026-12-10): the same grant delay as mainnet, whatever #307
+rules. The recipe refuses an empty `GRANT_DELAY`, so a Sepolia run waits for that ruling. The script sends
 nothing. It simulates each batch as its Safe, reads the result back from the role, and writes up to two
 batches to `output/safe/<chainId>/`:
 
@@ -332,7 +337,7 @@ the old one. `CORE` is the only input, refused if codeless. It needs no currency
 every getter reads the core live, so currencies admitted later appear in it as they land, and it
 goes out straight after genesis.
 
-## Step 3, enroll each AYC venue
+## Step 3, list each AYC venue
 
 Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, `[ayc].max_gain_rate_bps`, and `[ayc].max_age` and
 `[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
@@ -870,35 +875,12 @@ on a fork. `test/RwaFiat.t.sol` runs these checks for cNGN and is the template. 
 
 ## Post-deployment smoke test
 
-There is no ViFi router. A trade is a two-hop v4 path in one unlock, and any v4 router can walk
-it: USDC to fiat is the VARQ pool (`MetaVifi.currency(id).varqKey`, USDC to FT) then the ssAMM
-(`ssammKey`, FT to rwaFiat); fiat to USDC is the reverse. After a currency's book is seeded, send
-one small trade each way through the chain's stock Universal Router and record the result in
-`deployments/<chainId>.md`'s round-trip table. It proves the VARQ pool, the vpAMM and the ssAMM
-are wired for that currency, end to end.
-
-- Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
-- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, off-chain, before you sign.
-  Set `amountOutMinimum` to that quote less a slippage limit you set first. Never quote inside the
-  trading transaction: a quote read from a pool that someone moved earlier in the block approves its
-  own price. Never derive the minimum from the oracle rate. A buy pays the mint at the oracle rate
-  plus a vpAMM leg at spot. A sell pays at the supply ratio plus the vpAMM price, not at the oracle
-  rate. So an oracle-rate bound does not protect a buy and can revert an honest sell.
-- `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
-  TAKE_ALL]`. The swap-first order `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]` is not safe for a USDC buy
-  or for a direct vFiat sale: settle first for both (see the integrator notes below).
-  `test/UniversalRouter.t.sol` has the exact encoding, including the four-field `ExactInputParams` the
-  deployed router decodes.
-
-Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: set
-`amountInMaximum` to the pre-trade quote plus your slippage limit, never from the oracle rate. The
-output is exact and the input is rounded up, at most a few raw units over the least (D120). A USDC buy
-settles `amountInMaximum` first, then takes back the unused USDC (see the integrator notes below).
+After a currency's book is seeded, send one small trade each way through the chain's stock Universal Router and record the round trip. The steps, the expected result of each, and the router and quoter addresses are in [`script/interactions/SMOKE.md`](interactions/SMOKE.md).
 
 ## Integrator notes
 
 - Set a trade's minimum output, or maximum input, from a quote read before you sign, never from the
-  oracle rate. See the smoke test above.
+  oracle rate. See the [smoke test](interactions/SMOKE.md).
 - Settle first for a direct vFiat to USDC swap and for a USDC buy. `VARQHook` takes the swap's input
   out of the PoolManager inside `beforeSwap`, before a swap-first router settles it.
   - For vFiat the PoolManager holds only the vpAMM's `Y_F` plus the ssAMM's vFiat, so a swap-first
@@ -931,7 +913,7 @@ settles `amountInMaximum` first, then takes back the unused USDC (see the integr
 | Reclaim verifier | canonical Base verifier | canonical Base Sepolia verifier |
 | USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (`deploy-susds-adapter`) | absent, dropped |
 
-`docs/sepolia-recon.md` records the evidence for every row and the reasons for each substitution.
+`docs/sepolia-recon.md` records the evidence of 2026-09-09 and the reasons for the substitutions. Its banner lists what has changed since. `Deploy.networkConfig` is the current rule.
 
 ## Where a deployed address lives
 

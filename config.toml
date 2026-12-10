@@ -108,7 +108,7 @@ guardian  = "0x0000000000000000000000000000000000000000"
 # `make propose-set-role-delays` with the values passed as arguments (mainnet
 # Curator: 1 day). Every tool that needs a delay afterwards (the propose scripts,
 # the runbooks) reads it from the live role: VifiGovernance.getAccess(1, curator)
-# or canCall. Base Sepolia runs at delay 0 and needs no step.
+# or canCall. Base Sepolia runs the same step with the mainnet values.
 #
 # ONLY THE CURATOR HAS AN EXECUTION DELAY. admin, owner, allocator and guardian
 # all act with zero: the Guardian because a scheduled stop arrives after the
@@ -227,7 +227,7 @@ defend_cap_bps = 2_500
 [core]
 rr_max = "1500000000000000000"
 
-# The AYC venue's admission parameters, read by script/02_EnrollAYC.s.sol.
+# The AYC venue's admission parameters, read by script/helpers/Deploy.sol.
 #
 # max_gain_bps is BaseAYCAdapter's plausibility ceiling on a venue's reported
 # gain over its cost basis: valuationInUSDC clamps at principal * (1 +
@@ -237,7 +237,7 @@ rr_max = "1500000000000000000"
 #
 # Each row is set at listing, except exposure_cap, which the Curator later changes with
 # stepAdapterCap inside the [ayc.ramp] bounds. exposure_cap limits remaining principal in USDC6.
-# Set it for each venue before enrollment. The default zero admits the venue with
+# Set it for each venue before listing. The default zero admits the venue with
 # deposits disabled. max_gain_bps accepts 0..10_000 bps; zero disables gain recognition.
 # Above 10_000 the "plausibility" ceiling would admit a position worth more than
 # twice its basis. Since gross valuation is necessarily balance-fed (anyone may
