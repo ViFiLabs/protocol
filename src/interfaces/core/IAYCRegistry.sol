@@ -118,7 +118,7 @@ interface IAYCRegistry {
     /// unit of valuation rounding; the Curator verifies that bound against the venue implementation.
     /// The core forwards at most readGas to each read of the venue and writeGas to its exact withdrawal. A
     /// venue that needs more gas than its cap reads as silent or refuses; raising the cap is the remedy. The
-    /// listing reverts when a cap is outside its compiled range, when five venues are already listed, or when
+    /// listing reverts when a cap is outside its compiled range, when four venues are already listed, or when
     /// the deepest path to a mark, with this venue in the set, could not run inside one transaction's gas with
     /// every venue spending its full caps. The mark, a termination and the raise's write-down read every venue
     /// and cannot skip one, and the vault reads every venue before and after its own mark. It also reverts unless
