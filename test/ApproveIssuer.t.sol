@@ -196,9 +196,12 @@ contract ApproveIssuerTest is Test {
     }
 
     /// @dev NGN's file for `chainId` with this test's Issuer, fiat and currency name, written under `output/`
-    /// and returned by path. One file per `name`, so parallel tests never share one.
+    /// and returned by path. One file per `name`, so parallel tests never share one. A batch an earlier run
+    /// left under this name is removed, so a test that expects none cannot read a stale one.
     function _writeConfig(string memory name, address issuer_, uint256 chainId) internal returns (string memory path) {
         vm.createDir("output", true);
+        string memory batch = _batchPath(vm.toLowercase(name), chainId);
+        if (vm.exists(batch)) vm.removeFile(batch);
         path = string.concat("output/test-approve-issuer-", name, ".toml");
         vm.writeFile(path, _config(name, issuer_, chainId));
     }
