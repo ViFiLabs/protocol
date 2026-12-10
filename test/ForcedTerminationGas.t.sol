@@ -294,18 +294,14 @@ contract ForcedTerminationGasFiveVenuesTest is ForcedTerminationGasBase {
 /// @notice The five-venue launch set with every venue spending its full read caps in every read: the valuation, the
 /// price time and the principal each answer after almost their cap. The venues are scripted cash venues at the
 /// launch caps, since the real adapters cannot be made to burn gas
-contract ForcedTerminationGasBurningTest is ForcedTerminationGasBase {
+abstract contract ForcedTerminationGasBurningBase is ForcedTerminationGasBase {
     GasScriptedVenue[] internal burners;
 
-    function test_forcedCloseSweep_fiveBurningVenues_gas() public {
-        _sweep(5, false);
-    }
-
-    function _registryMax() internal pure override returns (uint256) {
+    function _registryMax() internal pure virtual override returns (uint256) {
         return 12;
     }
 
-    function _measured(uint256 n) internal pure override returns (bool) {
+    function _measured(uint256 n) internal pure virtual override returns (bool) {
         return n == 1 || n == 2 || n == 3 || n == 4 || n == 6 || n == 8 || n == 9 || n == 10 || n == 12;
     }
 
@@ -350,5 +346,11 @@ contract ForcedTerminationGasBurningTest is ForcedTerminationGasBase {
             v.script(IBaseAYCAdapter.priceUpdatedAt.selector, GasScriptedVenue.Mode.Spend, spend);
             v.script(IBaseAYCAdapter.principal.selector, GasScriptedVenue.Mode.Spend, spend);
         }
+    }
+}
+
+contract ForcedTerminationGasBurningTest is ForcedTerminationGasBurningBase {
+    function test_forcedCloseSweep_fiveBurningVenues_gas() public {
+        _sweep(5, false);
     }
 }
