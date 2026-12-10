@@ -15,11 +15,6 @@
 # `keccak256("ARS")`, derive from it.
 currency_name = "ARS"
 
-# The Issuer, which funds the genesis USDC stake and rwaFiat leg and owns the genesis Guarantor shares
-# (D116). The deployer's address for now; it approves Permit2 for the exact stake and seed with
-# `approve-issuer` and signs one permit for both with `sign-issuer-permit`.
-issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
-
 # `theta_min`, this currency's initial theta floor, WAD, a fraction of the genesis invariant;
 # `config/ngn.config.toml` documents it in full. 10%, the default, inside `config.toml`'s
 # `[termination]` band.
@@ -61,9 +56,13 @@ tick_spacing = 60
 # CURRENCY=ars` (2026-09-29).
 # The premium is `I_R` = parallel - official = 1,600 - 1,540 = 60 ARS per USD (2026-09-29), so the
 # vpAMM opens at 1,600. Inside `GenesisMath.Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
+# The Issuer on this chain, which funds the genesis USDC stake and rwaFiat leg and owns the genesis
+# Guarantor shares (D116). The deployer's address for now; it approves Permit2 for the exact stake and
+# seed with `approve-issuer` and signs one permit for both with `sign-issuer-permit`.
 [currency.84532]
 rwa = "0xdfF116b476bbc3590f3C950458CBf434bC95909C"
 premium = "60000000000000000000"
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch
 # (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request

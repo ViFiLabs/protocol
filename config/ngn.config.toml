@@ -4,7 +4,7 @@
 # prepared by the same `ProposeCurrencyAdmission` script, never a flag on this one.
 #
 # CHAIN ID IS A KEY IN HERE. What a currency pairs against differs by chain — the
-# rwaFiat leg and the selected premium — so those live
+# rwaFiat leg, the selected premium and the Issuer — so those live
 # in a `[currency.<chainId>]` table and `ProposeCurrencyAdmission` reads the one for
 # `block.chainid`. Everything outside those tables is the same currency everywhere.
 # A chain with no table is refused before anything deploys.
@@ -46,18 +46,6 @@
 # second currency at the same one. Two currencies over the same fiat therefore
 # need two names, not one name and two symbols.
 currency_name = "NGN"
-
-# The Issuer (canon's `W_F` holder, D15). Its `W_F`, a tenth of the provision as
-# fiat, is seeded into the ssAMM at genesis with rwaFiat the Issuer signed for through
-# Permit2, so it owns the genesis Guarantor shares (D116). The Issuer also pays a tenth
-# of the provision in USDC (`U_issuer`), under the same signature. There is no
-# re-assignment: `MetaVifi.Currency.issuer` is written once by
-# `registerCurrency`. Nothing downstream refuses the zero address by name, so the
-# reader refuses it here instead.
-#
-# PLACEHOLDER — the deployer's own address, so a run against a local fork works
-# out of the box. Replace it with the real Issuer before any broadcast.
-issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # `theta_min`, THIS currency's initial theta floor, WAD, as a fraction of the genesis
 # invariant D of its ssAMM pool: a close falls due when the pool's D stays below
@@ -157,19 +145,34 @@ tick_spacing = 60
 #   premium      `I_R`, the parallel premium, WAD, strictly > 0, in `O_R`'s units and
 #                applied to THIS chain's live `O_R`; the vpAMM opens at `O_R + I_R`.
 #                Re-derive it against the registered gate before broadcasting.
+#   issuer       the Issuer on THIS chain (canon's `W_F` holder, D15). Its `W_F`, a tenth
+#                of the provision as fiat, is seeded into the ssAMM at genesis with
+#                rwaFiat the Issuer signed for through Permit2, so it owns the genesis
+#                Guarantor shares (D116). The Issuer also pays a tenth of the provision in
+#                USDC (`U_issuer`), under the same signature. There is no re-assignment:
+#                `MetaVifi.Currency.issuer` is written once by `registerCurrency`. Any
+#                non-zero address is accepted on any chain, an account or a Safe. Nothing
+#                downstream refuses the zero address by name, so the reader refuses it
+#                here instead, and refuses a chain table that has no `issuer`.
 # ------------------------------------------------------------------------------
 
 # Base mainnet. `rwa` is `script/helpers/Addresses.sol`'s `CNGN`. The premium is 5% of
 # the planned gate genesis rate; check it against the registered gate.
+#
+# PLACEHOLDER `issuer` — the deployer's own address. Replace it with the real Issuer
+# before any broadcast.
 [currency.8453]
 rwa = "0x46C85152bFe9f96829aA94755D9f915F9B10EF5F"
 premium = "66450000000000000000"
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # Base Sepolia uses the `MockFiat` from `PrepareSepoliaFiat`.
-# Its premium is 5% of the planned gate genesis rate.
+# Its premium is 5% of the planned gate genesis rate. Its `issuer` is the deployer's own
+# address, so a run against a local fork works out of the box.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"
 premium = "66450000000000000000"
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch
 # (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request

@@ -1,5 +1,5 @@
 # BRL: oracle values only, not yet deployed. The currency's VFE tables ([currency] provision,
-# issuer, rwaFiat, pools, per-chain premium) are added when BRL is configured, following
+# rwaFiat, pools, per-chain issuer and premium) are added when BRL is configured, following
 # `config/ttd.config.toml`; `prepare-currency` refuses this file until then. The oracle tests
 # read it today.
 

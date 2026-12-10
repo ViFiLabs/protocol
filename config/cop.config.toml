@@ -15,10 +15,6 @@
 # `RT-COP`/`rCOPV`) and the registry key, `keccak256(bytes(currencyName))`.
 currency_name = "COP"
 
-# The Issuer (canon's `W_F` holder, D15): funds the genesis USDC stake and rwaFiat leg and owns the
-# genesis Guarantor shares (D116). PLACEHOLDER - the deployer's own address; replace it before a broadcast.
-issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
-
 # `theta_min`, this currency's initial theta floor, WAD, a fraction of the genesis invariant;
 # `config/ngn.config.toml` documents it in full. 10%, the default, inside `config.toml`'s
 # `[termination]` band.
@@ -61,9 +57,13 @@ tick_spacing = 60
 # Base Sepolia: the existing 6-dp open-mint cCOP `MockFiat` (`PrepareSepoliaFiat`). The premium is 5% of
 # the planned gate genesis rate. `GenesisMath.Infeasible`
 # bounds `I_R <= (2/3) * O_R` at zeta = 0.5.
+# The Issuer on this chain (canon's `W_F` holder, D15): funds the genesis USDC stake and rwaFiat leg and
+# owns the genesis Guarantor shares (D116). PLACEHOLDER - the deployer's own address; replace it before a
+# broadcast.
 [currency.84532]
 rwa = "0x6EB607629BB014C5E00ef620FA33f1B1347B9739"
 premium = "165300000000000000000"
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch
 # (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request

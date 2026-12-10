@@ -498,8 +498,8 @@ library Deploy {
     /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
     /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
     /// @dev `rateSource` is a registered OracleGate, and `ssammHook` and `varqHook` are each
-    /// deployed at a mined salt. The rwaFiat leg and premium come from the `[currency.<chainId>]`
-    /// table.
+    /// deployed at a mined salt. The rwaFiat leg, the premium and the Issuer come from the
+    /// `[currency.<chainId>]` table, so each chain names its own Issuer.
     function resolveCurrency(
         string memory toml,
         uint256 chainId,
@@ -511,7 +511,7 @@ library Deploy {
         p.currencyName = toml.readString(".currency.currency_name");
         p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
         p.rateSource = rateSource_;
-        p.issuer = toml.readAddress(".currency.issuer");
+        p.issuer = _chainIssuer(toml, chain);
         p.provision = _tolerantUint(toml, ".currency.genesis.provision");
         p.premium = _tolerantUint(toml, string.concat(chain, ".premium"));
         p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
@@ -533,7 +533,16 @@ library Deploy {
 
         // The issuer is the only free input here that nothing downstream checks by name: it
         // funds the genesis USDC stake and rwaFiat leg and owns the genesis Guarantor shares (D116).
+        // Any non-zero address is accepted on every chain, an EOA included.
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @dev The Issuer named by the `[currency.<chainId>]` table at `chain`, refused by name when the
+    /// table has no `issuer` key rather than surfacing as a parse error.
+    function _chainIssuer(string memory toml, string memory chain) private view returns (address) {
+        string memory key = string.concat(chain, ".issuer");
+        require(StdConstants.VM.keyExistsToml(toml, key), "issuer: not set for this chain");
+        return toml.readAddress(key);
     }
 
     /// @notice Build admission or issuer-permit params using the core's pinned OracleGate.

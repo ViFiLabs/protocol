@@ -27,6 +27,12 @@ contract ApproveIssuerTest is Test {
     /// @dev The NGN file's Base Sepolia `rwa`, replaced by this test's fiat mock.
     string internal constant NGN_SEPOLIA_RWA = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2";
     string internal constant NGN_ISSUER = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a";
+    /// @dev The NGN file's `[currency.8453]` table up to its `issuer` value, which a test points at another
+    /// Issuer to show the run reads its own chain's table.
+    string internal constant NGN_BASE_TABLE_HEAD =
+        "[currency.8453]\nrwa = \"0x46C85152bFe9f96829aA94755D9f915F9B10EF5F\"\npremium = \"66450000000000000000\"\nissuer = \"";
+    string internal constant NGN_BASE_TABLE =
+        "[currency.8453]\nrwa = \"0x46C85152bFe9f96829aA94755D9f915F9B10EF5F\"\npremium = \"66450000000000000000\"\nissuer = \"0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a\"";
     uint256 internal constant UNLISTED_CHAIN = 31_337;
 
     /// @dev The NGN provision's Issuer stake: 10% of 100,000 USDC.
@@ -171,6 +177,24 @@ contract ApproveIssuerTest is Test {
         assertEq(fiat.totalSupply(), seed, "no fiat minted");
     }
 
+    /// @dev The file names a different Issuer on Base mainnet. The run on another chain acts for its own chain's
+    /// Issuer: the funded Safe gets its batch, and the unfunded account named for Base mainnet is never read.
+    function test_run_actsForTheIssuerOfTheRunChainOnly() public {
+        vm.chainId(UNLISTED_CHAIN);
+        address safe = _safeIssuer();
+        address mainnetIssuer = makeAddr("mainnet issuer");
+        _fundIssuerAt(safe, STAKE, seed);
+        string memory path = _writeConfig("APPROVETEST8", safe, mainnetIssuer, UNLISTED_CHAIN);
+        string memory toml = vm.readFile(path);
+        assertEq(vm.parseTomlAddress(toml, ".currency.8453.issuer"), mainnetIssuer, "mainnet table names its own");
+        assertEq(vm.parseTomlAddress(toml, string.concat(".currency.", vm.toString(UNLISTED_CHAIN), ".issuer")), safe);
+
+        approve.run(path, address(usdc));
+
+        string memory json = vm.readFile(_batchPath("approvetest8", UNLISTED_CHAIN));
+        assertEq(vm.parseJsonAddress(json, ".meta.createdFromSafeAddress"), safe, "the batch is the run chain's Issuer");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Helpers                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -199,19 +223,32 @@ contract ApproveIssuerTest is Test {
     /// and returned by path. One file per `name`, so parallel tests never share one. A batch an earlier run
     /// left under this name is removed, so a test that expects none cannot read a stale one.
     function _writeConfig(string memory name, address issuer_, uint256 chainId) internal returns (string memory path) {
+        path = _writeConfig(name, issuer_, issuer_, chainId);
+    }
+
+    /// @dev As above, with `mainnetIssuer` named in the file's `[currency.8453]` table.
+    function _writeConfig(string memory name, address issuer_, address mainnetIssuer, uint256 chainId)
+        internal
+        returns (string memory path)
+    {
         vm.createDir("output", true);
         string memory batch = _batchPath(vm.toLowercase(name), chainId);
         if (vm.exists(batch)) vm.removeFile(batch);
         path = string.concat("output/test-approve-issuer-", name, ".toml");
-        vm.writeFile(path, _config(name, issuer_, chainId));
+        vm.writeFile(path, _config(name, issuer_, mainnetIssuer, chainId));
     }
 
     function _config(string memory name, uint256 chainId) internal view returns (string memory) {
-        return _config(name, issuer, chainId);
+        return _config(name, issuer, issuer, chainId);
     }
 
-    function _config(string memory name, address issuer_, uint256 chainId) internal view returns (string memory text) {
+    function _config(string memory name, address issuer_, address mainnetIssuer, uint256 chainId)
+        internal
+        view
+        returns (string memory text)
+    {
         text = vm.readFile("config/ngn.config.toml");
+        text = vm.replace(text, NGN_BASE_TABLE, string.concat(NGN_BASE_TABLE_HEAD, vm.toString(mainnetIssuer), "\""));
         text = vm.replace(text, NGN_SEPOLIA_RWA, vm.toString(address(fiat)));
         text = vm.replace(text, NGN_ISSUER, vm.toString(issuer_));
         text = vm.replace(text, "currency_name = \"NGN\"", string.concat("currency_name = \"", name, "\""));
