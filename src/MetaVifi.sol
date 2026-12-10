@@ -1044,8 +1044,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Pays a VARQ output to its recipient. The PoolManager is synced on the token right before the transfer,
-    /// so its settle credits the transfer to the account that calls settle. The two are adjacent on purpose: any
-    /// sync, settle or take of the token in between would make that credit wrong
+    /// so its settle credits the transfer to the account that calls settle. The window from this sync to the
+    /// caller's settle must stay clean: nothing in it, including the rest of expansion and contraction after this
+    /// call, may sync, settle or take on the PoolManager or call code outside the protocol
     function _payOut(IERC20 token, address recipient, uint256 amount) internal {
         if (recipient == address(poolManager)) poolManager.sync(V4Currency.wrap(address(token)));
         token.safeTransfer(recipient, amount);
