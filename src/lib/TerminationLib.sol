@@ -501,6 +501,8 @@ library TerminationLib {
         for (uint256 pass = 0; pass < 2 && total != 0; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
                 bytes32 id = currencyIds[i];
+                // A terminated currency has no capacity: skipped before the library call that would return zero.
+                if (currencies[id].terminated) continue;
                 uint256 capacity = AirlockLib.liquidCapacity(currencies, poolManager, id);
                 // The same split ViFiLens.realizationShare reports.
                 uint256 want = pass == 0 ? Math.mulDiv(need, capacity, total) : remaining;
@@ -509,7 +511,7 @@ library TerminationLib {
                 if (want == 0) continue;
 
                 // liquidCapacity is in USDC 6 dp at par, so scaling by USDC_TO_WAD gives redemption
-                // tokens. A terminated currency has zero capacity, so it never gets here.
+                // tokens.
                 (, uint256 raised) = AirlockLib.removeDepth(currencies, poolManager, id, want * USDC_TO_WAD);
                 remaining -= raised;
             }
@@ -578,7 +580,10 @@ library TerminationLib {
         IPoolManager poolManager
     ) private view returns (uint256 total) {
         for (uint256 i = 0; i < currencyIds.length; i++) {
-            total += AirlockLib.liquidCapacity(currencies, poolManager, currencyIds[i]);
+            bytes32 id = currencyIds[i];
+            // A terminated currency has no capacity: skipped before the library call that would return zero.
+            if (currencies[id].terminated) continue;
+            total += AirlockLib.liquidCapacity(currencies, poolManager, id);
         }
     }
 
