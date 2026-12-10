@@ -114,7 +114,8 @@ VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
-# OracleGate (it deploys the chain's OracleZk) and is required for every currency.
+# OracleGate (it deploys the chain's OracleZk). Only the rebind and retune recipes take it:
+# the admission and the permit read the gate from the keeper's factory.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 # The unix time the Issuer's seed permit expires (sign-issuer-permit). No default: it must
 # outlast the Curator's delay, which only the operator knows the schedule of.

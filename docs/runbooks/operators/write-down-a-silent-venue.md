@@ -44,7 +44,7 @@ Do not schedule with the default timing. An operation scheduled with the default
 4. Build the call: `VifiKeeper.writeDown(venue, w, evidence)`. On a chain with a Curator delay, a direct simulation as the Curator Safe reverts `NotAuthorized` before the core runs, because the call is not immediate, and a simulation from the `VifiGovernance` address fails for the same reason outside `execute`. The getters in steps 1 to 3 give the timing instead. Simulate the `execute` transaction in Safe{Wallet} once it can run.
 5. Post the schedule transaction through `VifiGovernance.schedule(keeper, data, opensAt)`, with the signers' request message, as for every delayed Curator action. The third argument is `when`, not zero: `opensAt`, or now plus `currentDelay` when that is later.
 6. Execute it between `opensAt` and `endsAt`. Before `opensAt` the call reverts `AccessManagerNotReady`.
-7. When `currentDelay` is 0, as on Base Sepolia, `schedule` reverts. Call `VifiKeeper.writeDown` directly from the Curator Safe between `opensAt` and `endsAt`.
+7. When `currentDelay` is 0 (a chain whose Owner Safe has not set the Curator delay yet), `schedule` reverts. Call `VifiKeeper.writeDown` directly from the Curator Safe between `opensAt` and `endsAt`.
 
 The write-down books `watermark - w` through the same stages as a mark: unrecognized gain, then the float, then each currency's hub, fee share and headroom. A loss past that escalates into the forced realization. The watermark becomes `w` and the venue stays listed. A later write-down can go lower, never higher.
 
