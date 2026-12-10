@@ -17,14 +17,14 @@ import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IViFiFactory} from "src/interfaces/IViFiFactory.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
-/// @notice Builds a currency: deploys its two token legs, opens and prices its pools, then hands it to
-/// MetaVifi, which keeps custody. Nothing here ever holds a token.
+/// @notice Builds a currency and registers it in the core.
 /// @dev v4-core's Currency is aliased to V4Currency because DataTypes.Currency, the registry entry this
 /// file builds, shares the name.
-contract ViFiFactory {
+contract ViFiFactory is IViFiFactory {
     /// @notice The three genesis inputs (provision, premium, buffer) plus the per-currency wiring. The
     /// Issuer's share of the provision is fixed in GenesisMath.
     struct CurrencyParams {
@@ -92,8 +92,7 @@ contract ViFiFactory {
     uint24 internal constant VARQ_POOL_FEE = 0;
     int24 internal constant VARQ_TICK_SPACING = 1;
 
-    /// @notice The core this factory registers into. Public so a deploy script can mine a VARQHook, whose
-    /// constructor names the core, from the factory address alone.
+    /// @inheritdoc IViFiFactory
     MetaVifi public immutable meta;
     IPoolManager internal immutable poolManager;
 
@@ -101,8 +100,7 @@ contract ViFiFactory {
     /// @dev Fixed at construction. Retuning it means a new factory, which holds no custody or state to strand.
     uint256 internal immutable i_maxGamma;
 
-    /// @notice The vpAMM hook every currency's vpAMM names. One hook serves every currency, since it holds
-    /// no per-pool state. MetaVifi.registerCurrency reads it here and refuses a vpAMM key naming any other.
+    /// @inheritdoc IViFiFactory
     address public immutable vpammHook;
 
     address internal immutable i_oracleGate;
@@ -128,21 +126,10 @@ contract ViFiFactory {
         i_oracleGate = _oracleGate;
     }
 
-    /// @notice Builds one currency and registers it in the core.
-    /// @dev Only the core's bound keeper may call, because genesis mints the core's vpAMM position inside a
-    /// PoolManager lock; VifiKeeper.createCurrency opens that lock and carries the Curator gate. Not
-    /// once-only: MetaVifi.registerCurrency refuses a reused id.
-    /// @dev Both legs' token names and symbols come from currencyName: for "NGN" the fiat leg is FT-NGN /
-    /// NGNV and the reserve leg RT-NGN / rNGNV. The registry id is the hash of currencyName, so a successor
-    /// currency over the same fiat needs a new name.
-    /// @dev Every parameter and hook is checked, and the genesis computed, before any token or pool is
-    /// created. ssammFee and vpammFee must be zero: the ssAMM hook never collects a curve fee, and the
-    /// exit maths assumes a fee-free vpAMM. The protocol's fee is gamma, split with alphaBps; their bounds
-    /// keep the fee arithmetic from underflowing. alphaBps may be anywhere from 0 to 10_000.
-    /// @dev The ssAMM hook's amplification must equal ssammA, the value the Issuer signs, because the curve
-    /// runs on the hook's own.
-    /// @dev The hook's commitment lock must lie between one day and 90 days, both inclusive.
-    /// @dev rwaFiat is not checked against USDC on purpose: USDC is never a currency's rwaFiat.
+    /// @inheritdoc IViFiFactory
+    /// @dev ssammFee and vpammFee are zero because the ssAMM hook never collects a curve fee and the exit maths
+    /// assumes a fee-free vpAMM. The gamma and alphaBps bounds keep the fee arithmetic from underflowing. The
+    /// amplification must match the hook's because the curve runs on the hook's own.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert Errors.Factory__NotKeeper();
         require(p.rateSource == i_oracleGate, Errors.Factory__OracleGateRequired());
@@ -208,21 +195,14 @@ contract ViFiFactory {
         meta.registerCurrency(id, c, g, thetaMin);
     }
 
-    /// @notice The OracleGate pinned for every currency admitted by this factory.
+    /// @inheritdoc IViFiFactory
     function oracleGate() public view returns (address) {
         return i_oracleGate;
     }
 
-    /// @notice The genesis seed of the currency's ssAMM: the Issuer's genesis fiat and the rwaFiat that pairs
-    /// it 1:1 by value. VifiKeeper.createCurrency reads it inside the lock that registered the currency and
-    /// deposits both into the ssAMM as the Issuer's genesis Guarantor shares.
-    /// @dev Computed from the registered params and the oracle rate recorded at genesis, not the live rate, so
-    /// it matches what registerCurrency minted. The rwaFiat scale is the one the hook froze at initialize and
-    /// scales its reserves by, not a fresh decimals() read. The rwaFiat leg rounds up, so the Issuer never
-    /// pairs the fiat with less rwaFiat than its value.
-    /// @param id The registered currency.
-    /// @return wF The Issuer's genesis fiat, WAD, held by the core until the seed.
-    /// @return rwaAmount The rwaFiat that pairs it, in the token's own decimals.
+    /// @inheritdoc IViFiFactory
+    /// @dev The rwaFiat scale is the one the hook froze at initialize and scales its reserves by, not a fresh
+    /// decimals() read.
     function seedAmounts(bytes32 id) external view returns (uint256 wF, uint256 rwaAmount) {
         DataTypes.Currency memory c = meta.currency(id);
         wF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).wF;

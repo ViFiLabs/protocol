@@ -8,9 +8,9 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
+import {IVifiKeeper} from "src/interfaces/IVifiKeeper.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IssAMMEscrow} from "src/interfaces/IssAMMEscrow.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -31,20 +31,8 @@ __      ___  __ _ _  __
                                |_|
 */
 
-/// @notice The one contract that opens PoolManager locks for ViFi's non-swap work: genesis, depth,
-/// realization and termination. Each entry opens one lock for its work, so MetaVifi and the hooks never
-/// unlock. Swaps are opened by the swapper's own router.
-/// @dev Holds no funds and no state. The core settles its own PoolManager deltas inside the lock, and the
-/// Issuer's seed and Guarantor deposits move straight from the owner to the core.
-/// @dev The Issuer consents by a Permit2 signature over the currency's parameters and genesis rate, so naming
-/// an address as Issuer moves nothing it did not sign for. The only allowance this contract spends is a
-/// Guarantor's, from that Guarantor's own addLiquidity call.
-/// @dev The Guarantor entries carry no role gate, only the Guardian pause, and pass msg.sender to the core as
-/// the owner, so an account can move only its own shares.
-/// @dev The core admits this contract by the address MetaVifi.setKeeper binds once, not by a role, and the
-/// factory's createCurrency admits that address alone. VifiGovernance.bindKeeper gives createCurrency and
-/// writeDown to the Curator and addDepth and removeDepth to the Allocator.
-contract VifiKeeper is IUnlockCallback {
+/// @notice Opens the PoolManager locks for ViFi's non-swap work.
+contract VifiKeeper is IVifiKeeper {
     using SafeERC20 for IERC20;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -108,12 +96,15 @@ contract VifiKeeper is IUnlockCallback {
     /*                     State variables                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @inheritdoc IVifiKeeper
     IPoolManager public immutable poolManager;
+    /// @inheritdoc IVifiKeeper
     MetaVifi public immutable metaVifi;
+    /// @inheritdoc IVifiKeeper
     ViFiFactory public immutable factory;
-    /// @notice Uniswap's canonical Permit2, through which the Issuer's stake and seed are pulled.
+    /// @inheritdoc IVifiKeeper
     ISignatureTransfer public immutable permit2;
-    /// @notice The core's USDC, the Issuer's genesis stake.
+    /// @inheritdoc IVifiKeeper
     address public immutable usdc;
     address internal immutable i_governance;
 
@@ -152,15 +143,7 @@ contract VifiKeeper is IUnlockCallback {
     /*                    External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Registers a currency through the factory and seeds its ssAMM with the Issuer's funds, inside one
-    /// lock. Curator only.
-    /// @dev The Issuer consents by signature, never by allowance: permit funds this currency, with these
-    /// parameters, at this genesis rate, once, before its deadline. Permit2 refuses an Issuer that did not
-    /// sign, a changed field or another rate, and checks an Issuer with code through EIP-1271.
-    /// @dev The Issuer also pays a USDC stake of 10% of the provision. Reverts with Keeper__IssuerStakeShort if the
-    /// core's USDC rose by less, and Keeper__GenesisDilutesVault if navL fell across the genesis.
-    /// @dev The seed enters as ordinary Guarantor shares owned by the Issuer, under the same cooldown as any
-    /// other. A scheduled admission's permit deadline must fall after the Curator's execution delay.
+    /// @inheritdoc IVifiKeeper
     function createCurrency(ViFiFactory.CurrencyParams calldata p, IssuerPermit calldata permit)
         external
         onlyGovernance
@@ -169,9 +152,7 @@ contract VifiKeeper is IUnlockCallback {
         id = abi.decode(_run(Op.CreateCurrency, abi.encode(p, permit)), (bytes32));
     }
 
-    /// @notice Runs MetaVifi.addDepth inside one lock. Allocator only.
-    /// @dev The Allocator supplies an inclusive band around the intended live vpAMM sqrt price, in Q64.96.
-    /// The current price is checked in this transaction before the lock opens.
+    /// @inheritdoc IVifiKeeper
     function addDepth(bytes32 id, uint256 usdcFromHub, uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96)
         external
         onlyGovernance
@@ -186,7 +167,7 @@ contract VifiKeeper is IUnlockCallback {
         (rPooled, fPooled) = abi.decode(_run(Op.AddDepth, abi.encode(id, usdcFromHub)), (uint256, uint256));
     }
 
-    /// @notice Runs MetaVifi.removeDepth inside one lock. Allocator only.
+    /// @inheritdoc IVifiKeeper
     function removeDepth(bytes32 id, uint256 rOut)
         external
         onlyGovernance
@@ -195,52 +176,38 @@ contract VifiKeeper is IUnlockCallback {
         (rExercised, usdcToHub) = abi.decode(_run(Op.RemoveDepth, abi.encode(id, rOut)), (uint256, uint256));
     }
 
-    /// @notice Runs MetaVifi.realizeForLoss inside a fresh lock. Permissionless.
-    /// @dev The core admits it only from this contract, for the same reason as markYield.
+    /// @inheritdoc IVifiKeeper
     function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
         (realized, unmet) = abi.decode(_run(Op.RealizeForLoss, ""), (uint256, uint256));
     }
 
-    /// @notice Runs MetaVifi.markYield inside a fresh lock. Permissionless.
-    /// @dev A mark can unwind depth and read live pool reserves, so the core admits it only from this
-    /// contract, in a fresh lock: nothing can move the vpAMM ahead of its reads in the same lock.
+    /// @inheritdoc IVifiKeeper
     function markYield() external returns (uint256 y) {
         y = abi.decode(_run(Op.MarkYield, ""), (uint256));
     }
 
-    /// @notice Runs MetaVifi.writeDown inside a fresh lock. Curator only, so it waits the Curator delay and the
-    /// Guardian can cancel it.
+    /// @inheritdoc IVifiKeeper
     /// @dev A write-down past the vault's claim escalates into the raise, which unwinds depth, so it runs in a
     /// lock as markYield does.
     function writeDown(address venue, uint256 w, bytes32 evidence) external onlyGovernance {
         _run(Op.WriteDown, abi.encode(venue, w, evidence));
     }
 
-    /// @notice The Curator terminates a currency the Guardian has co-signed. The core requires this contract
-    /// and the co-sign; this entry requires a Curator and emits its address, so the chain shows both roles.
-    /// @dev Checks isCurator rather than canCall: termination is not a timelocked action, so the
-    /// Curator's execution delay does not apply.
+    /// @inheritdoc IVifiKeeper
+    /// @dev Checks isCurator rather than canCall.
     function declareTermination(bytes32 id) external returns (uint256 vaultTake) {
         if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert Errors.Keeper__NotCurator(msg.sender);
         emit ITerminator.TerminationDeclared(id, msg.sender);
         vaultTake = abi.decode(_run(Op.DeclareTermination, abi.encode(id)), (uint256));
     }
 
-    /// @notice Runs the termination rule for id. Permissionless. It opens a fresh lock for the one
-    /// call, and PoolManager.unlock refuses to open inside another lock, so nothing can swap the
-    /// vpAMM ahead of the rate a close locks in the same lock.
+    /// @inheritdoc IVifiKeeper
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake) {
         (outcome, vaultTake) =
             abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (DataTypes.ThetaOutcome, uint256));
     }
 
-    /// @notice A Guarantor deposit into id's ssAMM for shares owned by the caller. Pulls both legs from the
-    /// caller onto the core, then makes the deposit inside one lock. The caller approves this contract for
-    /// ftAmount FT and fiatAmount rwaFiat beforehand. Permissionless.
-    /// @dev The legs go straight to the core before the lock opens, so this contract never holds them.
-    /// @dev Reverts ssAMM__ProtocolPaused or ssAMM__CurrencyPaused while the protocol or id is paused, before any
-    /// leg moves. The genesis deposit of createCurrency does not come through here, so a pause does not stop it.
-    /// @return shares The shares minted to the caller.
+    /// @inheritdoc IVifiKeeper
     function addLiquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
         external
         whenNotPaused(id)
@@ -253,21 +220,12 @@ contract VifiKeeper is IUnlockCallback {
             abi.decode(_run(Op.AddLiquidity, abi.encode(id, msg.sender, ftAmount, fiatAmount, minShares)), (uint256));
     }
 
-    /// @notice Starts the caller's exit: settles their rent and moves shares to pending, which starts the
-    /// cooldown. Permissionless.
-    /// @dev Reverts while the protocol or id is paused, as addLiquidity does.
-    /// @return unlockAt When removeLiquidity can pay the caller's pending shares.
+    /// @inheritdoc IVifiKeeper
     function requestRemoveLiquidity(bytes32 id, uint256 shares) external whenNotPaused(id) returns (uint256 unlockAt) {
         unlockAt = abi.decode(_run(Op.RequestRemoveLiquidity, abi.encode(id, msg.sender, shares)), (uint256));
     }
 
-    /// @notice Pays the caller their pro-rata share of both ssAMM reserves for their pending shares, once the
-    /// cooldown has run. The hook pays the caller directly. Permissionless.
-    /// @dev Reverts while the protocol or id is paused. A request made before the pause keeps its unlock time:
-    /// the pause does not move it, and the caller is paid once the pause has ended and the cooldown has run. A leg
-    /// whose token refuses the transfer is held for the caller, and claimEscrow pays it later.
-    /// @return ftOut The FT paid now, WAD; zero if it was held back.
-    /// @return fiatOut The rwaFiat paid now; zero if it was held back.
+    /// @inheritdoc IVifiKeeper
     function removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)
         external
         whenNotPaused(id)
@@ -278,40 +236,22 @@ contract VifiKeeper is IUnlockCallback {
         );
     }
 
-    /// @notice Pays the caller their pro-rata share of a terminated currency's ssAMM reserves, for all their
-    /// shares, active and pending, with no cooldown. Permissionless.
-    /// @dev Reverts while the protocol or id is paused. The pause itself does not change the claim. A leg whose
-    /// token refuses the transfer is held for the caller, and claimEscrow pays it later.
-    /// @return ftOut The FT paid now, WAD; zero if it was held back.
-    /// @return fiatOut The rwaFiat paid now; zero if it was held back.
+    /// @inheritdoc IVifiKeeper
     function claimBook(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
-    /// @notice Pays the caller each leg an exit could not pay because its token refused the transfer: a frozen
-    /// or blocklisted rwaFiat, for instance. A leg the token still refuses stays held for a later claim.
-    /// Permissionless.
-    /// @dev Reverts while the protocol or id is paused, with ssAMM__NothingEscrowed when nothing is held for the
-    /// caller, and with ssAMM__EscrowRefused, changing nothing, when no leg could be paid. The hook forwards all
-    /// the gas it is given to the token.
-    /// @return ftOut The FT paid, WAD; zero if held or not owed.
-    /// @return fiatOut The rwaFiat paid; zero if held or not owed.
+    /// @inheritdoc IVifiKeeper
     function claimEscrow(bytes32 id) external whenNotPaused(id) returns (uint256 ftOut, uint256 fiatOut) {
         (ftOut, fiatOut) = abi.decode(_run(Op.ClaimEscrow, abi.encode(id, msg.sender)), (uint256, uint256));
     }
 
-    /// @notice Sweeps a currency's ssAMM of the value no Guarantor share owns: the FT into the core's parked
-    /// FT book, the rwaFiat to the Issuer. Permissionless.
-    /// @dev Reverts while the protocol or id is paused.
-    /// @return ftToZF The FT credited to the parked FT book, WAD.
-    /// @return fiatToIssuer The rwaFiat paid to the Issuer.
+    /// @inheritdoc IVifiKeeper
     function sweepssAMM(bytes32 id) external whenNotPaused(id) returns (uint256 ftToZF, uint256 fiatToIssuer) {
         (ftToZF, fiatToIssuer) = abi.decode(_run(Op.SweepssAMM, abi.encode(id)), (uint256, uint256));
     }
 
-    /// @notice The PoolManager's callback: makes the one call the entry asked for, inside the lock.
-    /// @dev Only the PoolManager may call it, and it calls back only the address that called unlock, so the
-    /// payload is always one this contract encoded.
+    /// @inheritdoc IVifiKeeper
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert Errors.Keeper__NotPoolManager();
         (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
