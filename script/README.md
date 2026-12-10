@@ -17,7 +17,7 @@ else; operator parameters come from `config.toml` and the currency files.
 Two kinds of address differ between chains, and each has one home.
 
 **The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `script/helpers/Addresses.sol`
-(`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
+(`docs/sepolia-recon.md` is the historical recon of 2026-09-09 and lists what has changed since). `Deploy.networkConfig(chainId)` names the USDC,
 PoolManager and AYC venue a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to the USDC argument a step takes:
 
@@ -112,7 +112,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
    file. A later change of the delay by the Owner needs no edit to the config or the scripts. An immediate
    Curator uses one direct admission batch. A delayed Curator schedules, waits, and then executes a second
    batch from the same Safe. Genesis seats the deploy key without a delay before handoff. AYC venue
-   enrollment (`enroll-ayc`) is the same Curator door and follows the same rule.
+   listing (`propose-list-adapter`) is the same Curator door and follows the same rule.
 5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
@@ -334,7 +334,7 @@ the old one. `CORE` is the only input, refused if codeless. It needs no currency
 every getter reads the core live, so currencies admitted later appear in it as they land, and it
 goes out straight after genesis.
 
-## Step 3, enroll each AYC venue
+## Step 3, list each AYC venue
 
 Set `[ayc].exposure_cap` in USDC6, `[ayc].max_gain_bps`, `[ayc].max_gain_rate_bps`, and `[ayc].max_age` and
 `[ayc].freeze_window` in seconds for this venue before the run, and give the venue its gas row
@@ -910,7 +910,7 @@ After a currency's book is seeded, send one small trade each way through the cha
 | Reclaim verifier | canonical Base verifier | canonical Base Sepolia verifier |
 | USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (`deploy-susds-adapter`) | absent, dropped |
 
-`docs/sepolia-recon.md` records the evidence for every row and the reasons for each substitution.
+`docs/sepolia-recon.md` records the evidence of 2026-09-09 and the reasons for the substitutions. Its banner lists what has changed since. `Deploy.networkConfig` is the current rule.
 
 ## Where a deployed address lives
 
