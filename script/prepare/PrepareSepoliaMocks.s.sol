@@ -13,8 +13,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// `PrepareSepoliaFiat`'s, one run per currency.
 /// @dev TESTNET-ONLY BY CONSTRUCTION: it refuses any chain whose `Deploy.networkConfig` rents a
 /// real USDC or AYC venue, and every mint is open. The vault holds no strategy, so its yield is
-/// donated USDC. It mints starter USDC to the deployer, so the float can be funded at the
-/// mainnet-sized provision.
+/// donated USDC. It mints `Deploy.sepoliaUsdcStarter()` USDC to the deployer: the float, the Issuers'
+/// stakes and the PoolManager's USDC for the smoke test. The deployer moves each share on by a plain
+/// transfer, and no later step mints.
 ///
 ///   make prepare-sepolia-mocks-simulate CHAIN_ID=84532
 ///   make prepare-sepolia-mocks          CHAIN_ID=84532
@@ -27,10 +28,6 @@ contract PrepareSepoliaMocks is ScriptUtils {
         MockERC4626 vault;
         uint256 chainId;
     }
-
-    /// @dev One million USDC to the deployer, so the float can be funded at the mainnet-sized
-    /// provision. Open mint, so this is a convenience and not a cap.
-    uint256 internal constant USDC_STARTER = 1_000_000e6;
 
     function run() public returns (Deployment memory deployment) {
         address deployer = msg.sender;
@@ -48,7 +45,7 @@ contract PrepareSepoliaMocks is ScriptUtils {
 
         MockUSDC usdc = new MockUSDC();
         MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
-        usdc.mint(deployer, USDC_STARTER);
+        usdc.mint(deployer, Deploy.sepoliaUsdcStarter());
         vm.stopBroadcast();
 
         console.log("MockUSDC:         %s", address(usdc));

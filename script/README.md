@@ -131,9 +131,21 @@ currency file's `[currency.84532]` table. Each script also writes a report under
 `mocks.chain_84532.json` for the first and `fiat.<symbol>.chain_84532.json` for each currency. Live on Base Sepolia today: `MockUSDC`
 `0x7b0517D2fef353BeD26Dbe012cd7b0F089C48563`, `MockERC4626` `0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5`,
 and 6-dp cNGN `0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2`.
-The mock USDC has an open mint. Give the LP account enough mock USDC before `fund-float`;
-the old rehearsal minted its balance to the deploy key. Set each currency file's `issuer`
-to the Issuer account address before the release tag.
+Step 0 is the only place that mints, and it mints to the deploy key (`Deploy.sepoliaUsdcStarter`,
+`Deploy.sepoliaFiatStarter`):
+
+- `prepare-sepolia-mocks` mints 1,643,500 USDC: the float's 580,000 (step 4), the four Issuers' stakes of
+  63,500 (10% of the four provisions, 635,000) and 1,000,000 for the PoolManager, the USDC that a
+  swap-first USDC buy in the smoke test takes out of it.
+- `prepare-sepolia-fiat` mints the Issuer's seed for that currency, sized at the largest premium genesis
+  accepts, so it covers any premium the file may carry. It reads only `[currency.rwaFiat].decimals`,
+  `[currency.genesis]` `provision` and `buffer`, and `[zk_oracle].genesis_rate`, so it also runs from the
+  bootstrap release below, before the `[currency.84532]` table exists. The mint for the shipped files:
+  22,150,000 cNGN, 101,935,000 cCOP, about 283,333.33 cTTD and about 25,666,666.67 cARS. The surplus over
+  each currency's exact seed (table above) stays with the deploy key.
+
+No later step mints: the funding steps below move these balances by transfer. Set each currency
+file's `issuer` to the Issuer account address before the release tag.
 
 **A genuinely new testnet, or a mock currency's first address, needs a bootstrap release**
 (vifi#248): "Deploy only from a release tag" (**Deployments**, AGENTS.md) has no exception for
