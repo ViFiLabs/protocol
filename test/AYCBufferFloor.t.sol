@@ -25,7 +25,7 @@ contract AycBufferFloorTest is ForkFixture {
     uint256 internal constant CAP = 6_000e6;
     uint256 internal constant FLOOR_DIVISOR = 100;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiLens internal lens;
     VifiUSDC internal vault;
     /// @dev Capped at CAP, so the cap binds before the floor.
@@ -36,27 +36,27 @@ contract AycBufferFloorTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        core = _deployGovernedCore(RR_MAX);
-        lens = new ViFiLens(core);
-        capped = new FaultyAYCAdapter(address(core), Addresses.USDC);
-        wide = new FaultyAYCAdapter(address(core), Addresses.USDC);
+        metaVifi = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(metaVifi);
+        capped = new FaultyAYCAdapter(address(metaVifi), Addresses.USDC);
+        wide = new FaultyAYCAdapter(address(metaVifi), Addresses.USDC);
         _listAboveTheRamp(
-            core,
+            metaVifi,
             address(capped),
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         _listAboveTheRamp(
-            core,
+            metaVifi,
             address(wide),
             DataTypes.AdmissionParams(
                 OPEN_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        ViFiFactory factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
-        vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
-        core.setVault(address(vault));
+        ViFiFactory factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
+        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        metaVifi.setVault(address(vault));
 
         fundUSDC(lp, DEPOSIT);
         vm.startPrank(lp);
@@ -66,7 +66,7 @@ contract AycBufferFloorTest is ForkFixture {
     }
 
     function _idle() internal view returns (uint256) {
-        return IERC20(Addresses.USDC).balanceOf(address(core));
+        return IERC20(Addresses.USDC).balanceOf(address(metaVifi));
     }
 
     /// @dev Queues `part` of the shares and prices the epoch, which reserves the matching dollars.
@@ -95,7 +95,7 @@ contract AycBufferFloorTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_setUp_floorIsOnePercentOfTheFloat() public view {
-        assertEq(core.aU(), DEPOSIT, "the vault's dollars are the float");
+        assertEq(metaVifi.aU(), DEPOSIT, "the vault's dollars are the float");
         assertEq(lens.floatBufferFloor(), DEPOSIT / FLOOR_DIVISOR, "and the floor is one percent of the NAV");
         assertEq(_idle(), DEPOSIT, "all of it is idle");
     }
@@ -104,30 +104,30 @@ contract AycBufferFloorTest is ForkFixture {
     /// floor.
     function test_deployIdle_deploysUpToTheCapWhileAnEpochIsOpen() public {
         _reserve(shares * 4 / 10);
-        assertEq(core.aResU(), 4_000e6, "fixture: a fulfilled epoch holds 4,000");
+        assertEq(metaVifi.aResU(), 4_000e6, "fixture: a fulfilled epoch holds 4,000");
         uint256 floor_ = lens.floatBufferFloor();
 
-        core.deployIdle(address(capped), CAP);
+        metaVifi.deployIdle(address(capped), CAP);
 
         assertEq(capped.principal(), CAP, "the venue took the whole cap");
         assertEq(_idle(), DEPOSIT - CAP, "and the rest is idle");
         assertGe(_idle(), floor_, "above the floor");
-        assertEq(core.aResU(), 4_000e6, "the reservation is unchanged");
+        assertEq(metaVifi.aResU(), 4_000e6, "the reservation is unchanged");
     }
 
     /// @dev The ruled bound: with an open reservation, a deposit may take idle USDC down to the floor and no lower.
     /// 9,500 are reserved, only 500 are unreserved, and 9,900 still deploy: the reserved dollars are not held back.
     function test_deployIdle_takesIdleDownToTheFloorExactly() public {
         _reserve(shares * 95 / 100);
-        assertEq(core.aResU(), 9_500e6, "fixture: a fulfilled epoch holds 9,500");
+        assertEq(metaVifi.aResU(), 9_500e6, "fixture: a fulfilled epoch holds 9,500");
         uint256 floor_ = lens.floatBufferFloor();
         uint256 idle = _idle();
 
-        core.deployIdle(address(wide), idle - floor_);
+        metaVifi.deployIdle(address(wide), idle - floor_);
 
         assertEq(_idle(), floor_, "idle USDC sits exactly on the floor");
-        assertEq(core.aResU(), 9_500e6, "and the reservation stayed whole");
-        assertGe(core.maxDraw(), core.aResU(), "the float still covers it");
+        assertEq(metaVifi.aResU(), 9_500e6, "and the reservation stayed whole");
+        assertGe(metaVifi.maxDraw(), metaVifi.aResU(), "the float still covers it");
     }
 
     /// @dev One raw unit past the bound is refused with the idle balance, the amount and the floor.
@@ -135,40 +135,40 @@ contract AycBufferFloorTest is ForkFixture {
         _reserve(shares * 95 / 100);
         uint256 floor_ = lens.floatBufferFloor();
         uint256 idle = _idle();
-        uint256 aUBefore = core.aU();
+        uint256 aUBefore = metaVifi.aU();
 
         _expectFloorRefusal(idle, idle - floor_ + 1, floor_);
-        core.deployIdle(address(wide), idle - floor_ + 1);
+        metaVifi.deployIdle(address(wide), idle - floor_ + 1);
 
         assertEq(_idle(), idle, "no USDC moved");
-        assertEq(core.aU(), aUBefore, "and the float is untouched");
+        assertEq(metaVifi.aU(), aUBefore, "and the float is untouched");
         assertEq(wide.principal(), 0);
     }
 
     /// @dev A second deployment cannot spend the floor the first one left.
     function test_deployIdle_aSecondDeploymentCannotSpendTheFloor() public {
         uint256 floor_ = lens.floatBufferFloor();
-        core.deployIdle(address(wide), DEPOSIT - floor_ - 1e6);
+        metaVifi.deployIdle(address(wide), DEPOSIT - floor_ - 1e6);
 
         _expectFloorRefusal(floor_ + 1e6, 1e6 + 1, floor_);
-        core.deployIdle(address(wide), 1e6 + 1);
+        metaVifi.deployIdle(address(wide), 1e6 + 1);
 
-        core.deployIdle(address(wide), 1e6);
+        metaVifi.deployIdle(address(wide), 1e6);
         assertEq(_idle(), floor_, "the last deposit stops on the floor");
     }
 
     /// @dev Without a reservation the same bound holds.
     function test_deployIdle_refusesTheWholeFloatWithNoReservation() public {
         _expectFloorRefusal(DEPOSIT, DEPOSIT, lens.floatBufferFloor());
-        core.deployIdle(address(wide), DEPOSIT);
+        metaVifi.deployIdle(address(wide), DEPOSIT);
     }
 
     /// @dev A donation to the core adds room by exactly its amount.
     function test_deployIdle_aDonationRaisesTheRoomByItsAmount() public {
         uint256 floor_ = lens.floatBufferFloor();
-        deal(Addresses.USDC, address(core), DEPOSIT + 7e6);
+        deal(Addresses.USDC, address(metaVifi), DEPOSIT + 7e6);
 
-        core.deployIdle(address(wide), DEPOSIT + 7e6 - floor_);
+        metaVifi.deployIdle(address(wide), DEPOSIT + 7e6 - floor_);
 
         assertEq(_idle(), floor_);
     }
@@ -180,26 +180,26 @@ contract AycBufferFloorTest is ForkFixture {
     /// @dev One unit over the cap is refused by the cap while the floor still has room.
     function test_deployIdle_capStillRefusesOneUnitOver() public {
         _expectCapRefusal(capped, CAP + 1, CAP);
-        core.deployIdle(address(capped), CAP + 1);
+        metaVifi.deployIdle(address(capped), CAP + 1);
 
-        core.deployIdle(address(capped), CAP - 1);
+        metaVifi.deployIdle(address(capped), CAP - 1);
         _expectCapRefusal(capped, 2, CAP);
-        core.deployIdle(address(capped), 2);
-        core.deployIdle(address(capped), 1);
+        metaVifi.deployIdle(address(capped), 2);
+        metaVifi.deployIdle(address(capped), 1);
         assertEq(capped.principal(), CAP);
     }
 
     /// @dev A deposit that breaks both bounds is refused by the cap, so the cap check fires first.
     function test_deployIdle_theCapIsCheckedBeforeTheFloor() public {
         _expectCapRefusal(capped, DEPOSIT, CAP);
-        core.deployIdle(address(capped), DEPOSIT);
+        metaVifi.deployIdle(address(capped), DEPOSIT);
     }
 
     /// @dev The hub push bound is still the unreserved float less the floor.
     function test_deployableFloat_isStillTheUnreservedFloatLessTheFloor() public {
         _reserve(shares * 4 / 10);
-        assertEq(core.deployableFloat(), lens.unreservedFloat() - lens.floatBufferFloor());
-        assertEq(core.deployableFloat(), DEPOSIT - 4_000e6 - DEPOSIT / FLOOR_DIVISOR);
+        assertEq(metaVifi.deployableFloat(), lens.unreservedFloat() - lens.floatBufferFloor());
+        assertEq(metaVifi.deployableFloat(), DEPOSIT - 4_000e6 - DEPOSIT / FLOOR_DIVISOR);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -233,6 +233,6 @@ contract AycBufferFloorTest is ForkFixture {
         } else if (idle < amount || idle - amount < floor_) {
             _expectFloorRefusal(idle, amount, floor_);
         }
-        core.deployIdle(address(venue), amount);
+        metaVifi.deployIdle(address(venue), amount);
     }
 }

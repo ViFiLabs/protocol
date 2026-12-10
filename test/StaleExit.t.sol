@@ -26,22 +26,22 @@ contract SsammOnlySwapper is IUnlockCallback {
     using TransientStateLibrary for IPoolManager;
 
     IPoolManager internal immutable poolManager;
-    MetaVifi internal immutable core;
+    MetaVifi internal immutable metaVifi;
 
-    constructor(address _poolManager, address _core) {
+    constructor(address _poolManager, address _metaVifi) {
         poolManager = IPoolManager(_poolManager);
-        core = MetaVifi(_core);
+        metaVifi = MetaVifi(_metaVifi);
     }
 
     function fiatToVfiat(bytes32 id, uint256 fiatIn, address to) external returns (uint256) {
-        IERC20(core.currency(id).rwaFiat).safeTransferFrom(msg.sender, address(this), fiatIn);
+        IERC20(metaVifi.currency(id).rwaFiat).safeTransferFrom(msg.sender, address(this), fiatIn);
         return abi.decode(poolManager.unlock(abi.encode(id, fiatIn, to)), (uint256));
     }
 
     function unlockCallback(bytes calldata payload) external returns (bytes memory) {
         require(msg.sender == address(poolManager), "SsammOnlySwapper: not the PoolManager");
         (bytes32 id, uint256 fiatIn, address to) = abi.decode(payload, (bytes32, uint256, address));
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         address vfiat = address(c.ft);
         poolManager.sync(V4Currency.wrap(c.rwaFiat));
         IERC20(c.rwaFiat).safeTransfer(address(poolManager), fiatIn);

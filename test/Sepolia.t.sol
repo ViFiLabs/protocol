@@ -65,14 +65,14 @@ contract SepoliaAddressesTest is Test {
 contract SepoliaDeploymentTest is Test {
     /// @dev P_R and rho, restated here because this suite is plain `Test` (no `ForkFixture`) and
     /// the core no longer exposes the two ratios: the read layer owns them.
-    function _pRAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(ccy);
+    function _pRAt(MetaVifi metaVifi, bytes32 ccy) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
-    function _rhoAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(ccy);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), PoolIdLibrary.toId(c.vpammKey));
+    function _rhoAt(MetaVifi metaVifi, bytes32 ccy) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(metaVifi.poolManager(), PoolIdLibrary.toId(c.vpammKey));
         if (c.ftIsCurrency0) {
             // the reciprocal of the price, from the sqrt price directly, rounded up
             return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
@@ -396,8 +396,8 @@ contract SepoliaDeploymentTest is Test {
     /// @dev C_U = S_U - S_R, USDC 6 dp. The core no longer exposes `cU(id)`; the read layer owns
     /// it, so this standalone suite restates the identity. `ForkFixture` carries the same helper
     /// for the fork suites.
-    function _cU(MetaVifi core, bytes32 id_) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id_);
+    function _cU(MetaVifi metaVifi, bytes32 id_) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id_);
         uint256 sR = c.rt.totalSupply() / 1e12;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;

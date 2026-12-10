@@ -16,44 +16,44 @@ contract AycLibSweepTest is Test {
     uint256 internal constant CAP = 100e6;
 
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), 200e6);
-        core.listAdapter(
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 200e6);
+        metaVifi.listAdapter(
             address(first),
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
-        core.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(first), CAP);
     }
 
     /// @dev Pulls the whole counted value at the ceiling, which leaves 30e6 in the venue
     function _emptyAtTheCeiling() internal {
         asset.mint(address(first), 50e6);
-        core.fund(220e6);
+        metaVifi.fund(220e6);
         assertEq(first.principal(), 0);
         assertEq(asset.balanceOf(address(first)), 30e6);
     }
 
     function test_delistAdapter_emitsTheAmountTheSweepPaid() public {
         _emptyAtTheCeiling();
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterSwept(address(first), 30e6);
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
     }
 
     function test_delistAdapter_emitsZeroForAVenueThatHoldsNothing() public {
-        core.fund(200e6);
+        metaVifi.fund(200e6);
         assertEq(asset.balanceOf(address(first)), 0);
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterSwept(address(first), 0);
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
     }
 
     /// @dev The amount is the core's own balance change, so a venue that pays less than it holds is
@@ -61,21 +61,21 @@ contract AycLibSweepTest is Test {
     function test_delistAdapter_emitsWhatTheCoreReceivedFromAShortVenue() public {
         _emptyAtTheCeiling();
         first.setSweepShortBy(2);
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit IAYCRegistry.AdapterSwept(address(first), 30e6 - 2);
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
     }
 
     function test_delistAdapter_emitsTheSweepAfterTheDelisting() public {
         _emptyAtTheCeiling();
         vm.recordLogs();
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         bytes32[] memory fromCore = new bytes32[](logs.length);
         uint256 count;
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(core)) fromCore[count++] = logs[i].topics[0];
+            if (logs[i].emitter == address(metaVifi)) fromCore[count++] = logs[i].topics[0];
         }
         assertEq(count, 2, "the core emits the delisting and the sweep");
         assertEq(fromCore[0], IAYCRegistry.AdapterDelisted.selector);
@@ -91,12 +91,12 @@ contract AycLibSweepTest is Test {
     /// @dev The core's events of one delisting, in order, and the reason the one failed sweep carried
     function _delistAndRead(address venue) internal returns (bytes32[] memory topics, bytes4 reason) {
         vm.recordLogs();
-        core.delistAdapter(venue);
+        metaVifi.delistAdapter(venue);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         topics = new bytes32[](logs.length);
         uint256 count;
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter != address(core)) continue;
+            if (logs[i].emitter != address(metaVifi)) continue;
             topics[count++] = logs[i].topics[0];
             if (logs[i].topics[0] == SWEEP_FAILED_TOPIC) {
                 assertEq(address(uint160(uint256(logs[i].topics[1]))), venue, "the event names the venue");
@@ -118,9 +118,9 @@ contract AycLibSweepTest is Test {
         assertEq(topics[0], IAYCRegistry.AdapterDelisted.selector);
         assertEq(topics[1], SWEEP_FAILED_TOPIC, "and no payment is reported");
         assertEq(reason, bytes4(keccak256("Error(string)")), "the reason is the selector of the revert");
-        assertEq(core.adapterCount(), 0, "the venue is gone");
+        assertEq(metaVifi.adapterCount(), 0, "the venue is gone");
         assertEq(asset.balanceOf(address(first)), 30e6, "what it held stays in it");
-        assertEq(asset.balanceOf(address(core)), 220e6, "and the core received nothing");
+        assertEq(asset.balanceOf(address(metaVifi)), 220e6, "and the core received nothing");
     }
 
     function test_delistAdapter_aSweepThatRevertsWithACustomErrorCarriesItsSelector() public {
@@ -130,7 +130,7 @@ contract AycLibSweepTest is Test {
         (, bytes4 reason) = _delistAndRead(address(first));
 
         assertEq(reason, bytes4(0xdeadbeef));
-        assertEq(core.adapterCount(), 0);
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     /// @dev Revert data shorter than a selector is still data: the reason is the bytes it has, padded with zeros
@@ -141,7 +141,7 @@ contract AycLibSweepTest is Test {
         (, bytes4 reason) = _delistAndRead(address(first));
 
         assertEq(reason, bytes4(0xabcd0000));
-        assertEq(core.adapterCount(), 0);
+        assertEq(metaVifi.adapterCount(), 0);
     }
 
     /// @dev No revert data is what an out-of-gas call and a bare revert both return, so it says nothing about the
@@ -151,10 +151,10 @@ contract AycLibSweepTest is Test {
         first.setSweepRevertData("");
 
         vm.expectRevert(abi.encodeWithSelector(SWEEP_FAILED_SILENTLY, address(first)));
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
 
-        assertEq(core.adapterCount(), 1, "the venue is still listed");
-        assertEq(core.admissionParams(address(first)).exposureCap, CAP, "with its row");
+        assertEq(metaVifi.adapterCount(), 1, "the venue is still listed");
+        assertEq(metaVifi.admissionParams(address(first)).exposureCap, CAP, "with its row");
         assertEq(asset.balanceOf(address(first)), 30e6);
     }
 
@@ -164,27 +164,27 @@ contract AycLibSweepTest is Test {
         first.setSweepBurn(type(uint64).max);
 
         vm.expectRevert(abi.encodeWithSelector(SWEEP_FAILED_SILENTLY, address(first)));
-        core.delistAdapter{gas: 2_000_000}(address(first));
+        metaVifi.delistAdapter{gas: 2_000_000}(address(first));
 
-        assertEq(core.adapterCount(), 1, "the venue is still listed");
+        assertEq(metaVifi.adapterCount(), 1, "the venue is still listed");
     }
 
     /// @dev The registry is cleaned before the sweep is asked, so a caught failure leaves the same registry as a
     /// sweep that paid: the other venue keeps its place, and the removed one carries no row, watermark or flag
     function test_delistAdapter_aCaughtFailureLeavesTheRegistryAsAPaidSweepDoes() public {
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(second),
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
         _emptyAtTheCeiling();
         first.setSweepFails(true);
 
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
 
-        assertEq(core.adapterCount(), 1);
-        assertEq(core.adapters(0), address(second), "the other venue moved up");
-        assertEq(core.admissionParams(address(first)).exposureCap, 0, "the row is gone");
-        assertEq(core.aycMarked(address(first)), 0, "and the watermark");
+        assertEq(metaVifi.adapterCount(), 1);
+        assertEq(metaVifi.adapters(0), address(second), "the other venue moved up");
+        assertEq(metaVifi.admissionParams(address(first)).exposureCap, 0, "the row is gone");
+        assertEq(metaVifi.aycMarked(address(first)), 0, "and the watermark");
     }
 
     /// @dev A venue that failed to sweep is listed again and delisted again once it can pay. The first delisting
@@ -192,10 +192,10 @@ contract AycLibSweepTest is Test {
     function test_delistAdapter_aRelistingAndASecondDelistingSweepWhatAFailedSweepLeft() public {
         _emptyAtTheCeiling();
         first.setSweepFails(true);
-        core.delistAdapter(address(first));
+        metaVifi.delistAdapter(address(first));
         first.setSweepFails(false);
 
-        core.listAdapter(
+        metaVifi.listAdapter(
             address(first),
             DataTypes.AdmissionParams(0, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         );
@@ -203,6 +203,6 @@ contract AycLibSweepTest is Test {
 
         assertEq(topics[1], IAYCRegistry.AdapterSwept.selector);
         assertEq(asset.balanceOf(address(first)), 0, "the venue holds nothing");
-        assertEq(asset.balanceOf(address(core)), 250e6, "and the core holds what it held");
+        assertEq(asset.balanceOf(address(metaVifi)), 250e6, "and the core holds what it held");
     }
 }

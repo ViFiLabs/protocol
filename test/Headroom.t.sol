@@ -794,8 +794,8 @@ contract HeadroomTest is ForkFixture {
     /// @dev The ceiling itself is admitted, so canon's own 25% is a legal deployment and not one
     /// wei under it.
     function test_constructor_admitsTheCompiledCeiling() public {
-        MetaVifi core = _coreAtDefendCap(address(_deployGovernance(address(this))), DEFEND_CAP_BPS);
-        assertEq(core.defendCapBps(), DEFEND_CAP_BPS, "canon's 25% is deployable");
+        MetaVifi metaVifi = _coreAtDefendCap(address(_deployGovernance(address(this))), DEFEND_CAP_BPS);
+        assertEq(metaVifi.defendCapBps(), DEFEND_CAP_BPS, "canon's 25% is deployable");
     }
 
     /// @dev AND THE TIGHTENED VALUE ACTUALLY BINDS, which is the whole point of the knob: a core
@@ -866,24 +866,24 @@ contract HeadroomTest is ForkFixture {
     }
 
     /// @dev A whole protocol at a chosen defend cap: core, governance, float strategy, factory.
-    function _deployAtDefendCap(uint256 capBps) internal returns (MetaVifi core, ViFiFactory f) {
+    function _deployAtDefendCap(uint256 capBps) internal returns (MetaVifi metaVifi, ViFiFactory f) {
         governance = _deployGovernance(address(this));
-        core = _coreAtDefendCap(address(governance), capBps);
-        governance.bindMetaVifi(address(core));
-        core.setVault(lp);
-        f = _deployFactory(core);
-        core.setFactory(address(f));
-        keeperOf[address(f)] = _deployKeeper(core, f);
+        metaVifi = _coreAtDefendCap(address(governance), capBps);
+        governance.bindMetaVifi(address(metaVifi));
+        metaVifi.setVault(lp);
+        f = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(f));
+        keeperOf[address(f)] = _deployKeeper(metaVifi, f);
     }
 
-    function _genesisOn(MetaVifi core, ViFiFactory f) internal returns (bytes32 id) {
-        _fillFloat(core, GENESIS_FLOAT);
+    function _genesisOn(MetaVifi metaVifi, ViFiFactory f) internal returns (bytes32 id) {
+        _fillFloat(metaVifi, GENESIS_FLOAT);
         id = _createCurrency(f, "NGN", PROVISION);
     }
 
     /// @dev The cap on a NAMED core, since the tightened one is not `meta`.
-    function _defendCapOn(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        DataTypes.Currency memory c = core.currency(id);
-        return ((c.sU + c.qU + c.bU + c.hU) * core.defendCapBps()) / 10_000;
+    function _defendCapOn(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        return ((c.sU + c.qU + c.bU + c.hU) * metaVifi.defendCapBps()) / 10_000;
     }
 }

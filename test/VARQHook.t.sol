@@ -38,7 +38,7 @@ contract VARQHookTest is ForkFixture {
     /// @dev `sqrt(1) * 2^96`, a valid opening price for a key the test builds by hand.
     uint160 internal constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     VARQHook internal varqHook;
     TestSwapper internal swapper;
@@ -49,25 +49,25 @@ contract VARQHookTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         address rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        core.listAdapter(
-            address(new ERC4626Adapter(address(core), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        metaVifi.listAdapter(
+            address(new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC)),
             DataTypes.AdmissionParams(
                 type(uint256).max, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        varqHook = _deployVARQHookFor(core);
+        varqHook = _deployVARQHookFor(metaVifi);
         id = _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
@@ -89,14 +89,14 @@ contract VARQHookTest is ForkFixture {
             })
         );
 
-        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(core));
-        direct = new CoreCaller(Addresses.POOL_MANAGER, address(core));
+        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
+        direct = new CoreCaller(Addresses.POOL_MANAGER, address(metaVifi));
         fundUSDC(address(swapper), 1_000_000e6);
         fundUSDC(address(direct), 1_000_000e6);
     }
 
     function _ft() internal view returns (IERC20) {
-        return IERC20(address(core.currency(id).ft));
+        return IERC20(address(metaVifi.currency(id).ft));
     }
 
     function _usdc(address who) internal view returns (uint256) {
@@ -191,7 +191,7 @@ contract VARQHookTest is ForkFixture {
     function _hookSwap(Vm.Log[] memory logs) internal view returns (int128 usdcAmt, int128 ftAmt, address sender) {
         bytes32 topic = keccak256("HookSwap(bytes32,address,int128,int128,uint128,uint128)");
         uint256 found;
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].emitter != address(varqHook) || logs[i].topics[0] != topic) continue;
             found++;
@@ -236,7 +236,7 @@ contract VARQHookTest is ForkFixture {
     /// @notice Nobody can put tick liquidity in the VARQ pool: the hook prices every swap.
     function test_addLiquidity_reverts() public {
         LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
-        PoolKey memory key = core.currency(id).varqKey;
+        PoolKey memory key = metaVifi.currency(id).varqKey;
         vm.expectRevert(
             _wrapped(IHooks.beforeAddLiquidity.selector, abi.encodeWithSelector(VARQHook.LiquidityNotAllowed.selector))
         );
@@ -252,7 +252,7 @@ contract VARQHookTest is ForkFixture {
     /// @notice Genesis binds the hook to the registered key and the currency id; a second key
     /// naming the same hook is refused.
     function test_initialize_bindsOnceAndRefusesARivalKey() public {
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         assertEq(
             PoolId.unwrap(varqHook.poolKey().toId()), PoolId.unwrap(c.varqKey.toId()), "the hook's key is the entry's"
         );
@@ -277,7 +277,7 @@ contract VARQHookTest is ForkFixture {
     /// @notice Only the core's bound factory may initialize a key naming the hook, so a stranger
     /// cannot take a mined hook before the factory opens its pool.
     function test_initialize_refusesAnyoneButTheFactory() public {
-        varqHook = _deployVARQHookFor(core);
+        varqHook = _deployVARQHookFor(metaVifi);
         PoolKey memory key = PoolKey({
             currency0: V4Currency.wrap(Addresses.CNGN),
             currency1: V4Currency.wrap(Addresses.USDC),
@@ -293,8 +293,8 @@ contract VARQHookTest is ForkFixture {
 
     /// @notice An unbound hook refuses a key with no USDC leg, and one that charges a pool fee.
     function test_initialize_refusesAKeyWithoutUsdcOrWithAFee() public {
-        varqHook = _deployVARQHookFor(core);
-        address other = address(core.currency(id).ft);
+        varqHook = _deployVARQHookFor(metaVifi);
+        address other = address(metaVifi.currency(id).ft);
         (address lo, address hi) = other < Addresses.CNGN ? (other, Addresses.CNGN) : (Addresses.CNGN, other);
         PoolKey memory noUsdc = PoolKey({
             currency0: V4Currency.wrap(lo),
@@ -327,17 +327,18 @@ contract VARQHookTest is ForkFixture {
     /// proxy, then deploy through the real proxy on the fork, and land on the mined address.
     function test_hookDeploysThroughTheCanonicalCreate2Proxy() public {
         (address mined, uint256 salt) =
-            Deploy.mineVARQHook(Addresses.CREATE2_PROXY, Addresses.POOL_MANAGER, address(core), Addresses.USDC, 0);
-        VARQHook fresh = Deploy.varqHookViaProxy(Addresses.POOL_MANAGER, address(core), Addresses.USDC, bytes32(salt));
+            Deploy.mineVARQHook(Addresses.CREATE2_PROXY, Addresses.POOL_MANAGER, address(metaVifi), Addresses.USDC, 0);
+        VARQHook fresh =
+            Deploy.varqHookViaProxy(Addresses.POOL_MANAGER, address(metaVifi), Addresses.USDC, bytes32(salt));
         assertEq(address(fresh), mined, "at the mined address");
-        assertEq(address(fresh.metaVifi()), address(core), "naming the core it was mined for");
+        assertEq(address(fresh.metaVifi()), address(metaVifi), "naming the core it was mined for");
         assertEq(address(fresh.usdc()), Addresses.USDC, "and the USDC");
         assertEq(fresh.currencyId(), bytes32(0), "and bound to no currency yet");
     }
 
     /// @notice `bind` is the core's bound factory's, and once.
     function test_bind_isTheFactorysAndOnlyOnce() public {
-        VARQHook fresh = _deployVARQHookFor(core);
+        VARQHook fresh = _deployVARQHookFor(metaVifi);
         vm.expectRevert(VARQHook.NotFactory.selector);
         fresh.bind(id);
 
@@ -351,7 +352,7 @@ contract VARQHookTest is ForkFixture {
 
     /// @notice Only the core may ask the hook to pay: the callback takes from the PoolManager.
     function test_varqCallback_refusesAnyoneButTheCore() public {
-        vm.expectRevert(VARQHook.NotCore.selector);
+        vm.expectRevert(VARQHook.NotMetaVifi.selector);
         varqHook.varqCallback(id, Addresses.USDC, 1e6, "");
     }
 
@@ -414,12 +415,12 @@ contract VARQHookTest is ForkFixture {
         });
     }
 
-    /// @dev A `VARQHook` with the right bits, mined for `core_` and `usdc_`.
-    function _foreignVARQHook(address core_, address usdc_) internal returns (address hook_) {
+    /// @dev A `VARQHook` with the right bits, mined for `metaVifi_` and `usdc_`.
+    function _foreignVARQHook(address metaVifi_, address usdc_) internal returns (address hook_) {
         (address mined, uint256 salt) =
-            Deploy.mineVARQHook(address(this), Addresses.POOL_MANAGER, core_, usdc_, hookSalt);
+            Deploy.mineVARQHook(address(this), Addresses.POOL_MANAGER, metaVifi_, usdc_, hookSalt);
         hookSalt = salt + 1;
-        hook_ = address(Deploy.varqHook(Addresses.POOL_MANAGER, core_, usdc_, bytes32(salt)));
+        hook_ = address(Deploy.varqHook(Addresses.POOL_MANAGER, metaVifi_, usdc_, bytes32(salt)));
         assertEq(hook_, mined, "the foreign hook deployed at the mined salt");
     }
 
@@ -431,7 +432,7 @@ contract VARQHookTest is ForkFixture {
         assertEq(address(VARQHook(foreign).metaVifi()), otherCore, "not vacuous: it names the other core");
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.VARQHookCoreMismatch.selector, foreign, otherCore, address(core))
+            abi.encodeWithSelector(ViFiFactory.VARQHookMetaVifiMismatch.selector, foreign, otherCore, address(metaVifi))
         );
         _admit(p);
     }
@@ -440,7 +441,7 @@ contract VARQHookTest is ForkFixture {
     /// as a contraction and never find its pool's dollar leg.
     function test_createCurrency_refusesAVARQHookBuiltForAnotherUsdc() public {
         address otherUsdc = makeAddr("otherUsdc");
-        address foreign = _foreignVARQHook(address(core), otherUsdc);
+        address foreign = _foreignVARQHook(address(metaVifi), otherUsdc);
         assertEq(address(VARQHook(foreign).usdc()), otherUsdc, "not vacuous: it names the other USDC");
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
         vm.expectRevert(

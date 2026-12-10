@@ -184,6 +184,16 @@ library Deploy {
     /// @dev The allowance an sUSDS adapter's PSM3 approvals stay above however much it has spent: half the maximum.
     uint256 internal constant SUSDS_ALLOWANCE_FLOOR = type(uint256).max / 2;
 
+    /// @dev What the Base Sepolia deployer holds in mock USDC after step 0, in three parts, 6 dp. The float:
+    /// 580,000, the least that admits the four shipped currencies, which draw 571,500 from it
+    /// (90% of 635,000), after the vault's entry fee and the core's 1% buffer floor. The Issuers' stakes:
+    /// 63,500, the other 10% of the four provisions. The PoolManager's USDC: 1,000,000, so a swap that takes
+    /// its USDC input out of the PoolManager has balance to take. All three reach their holders by plain
+    /// transfer; no later step mints.
+    uint256 internal constant SEPOLIA_FLOAT_USDC = 580_000e6;
+    uint256 internal constant SEPOLIA_ISSUER_STAKES_USDC = 63_500e6;
+    uint256 internal constant SEPOLIA_POOL_MANAGER_USDC = 1_000_000e6;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -530,11 +540,11 @@ library Deploy {
     function resolveAdmissionCurrency(
         string memory toml,
         uint256 chainId,
-        MetaVifi core,
+        MetaVifi _metaVifi,
         address ssammHook_,
         address varqHook_
     ) internal view returns (ViFiFactory.CurrencyParams memory) {
-        return resolveCurrency(toml, chainId, address(_factoryOracleGate(core)), ssammHook_, varqHook_);
+        return resolveCurrency(toml, chainId, address(_factoryOracleGate(_metaVifi)), ssammHook_, varqHook_);
     }
 
     /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
@@ -586,13 +596,44 @@ library Deploy {
         return previewSeedRwaAmount(p, resolveZkOracle(toml).genesisRate);
     }
 
-    /// @notice Whether `approve-issuer` may top a short Issuer up with `mint`: only on a chain whose
-    /// rwaFiat legs are known to be open-mint `MockFiat`s.
-    /// @dev AN ALLOW-LIST, NOT "NO USDC MAPPED". `networkConfig` returns an empty struct for any
-    /// unlisted chain, and a real Issuer there may hold mint rights on its own token, so inferring
-    /// "mock" from an absent mapping would mint real supply.
-    function mockMintChain(uint256 chainId) internal pure returns (bool) {
-        return chainId == Addresses.BASE_SEPOLIA;
+    /// @notice The mock USDC `PrepareSepoliaMocks` mints to the deployer: the float, the four shipped
+    /// Issuers' stakes and the PoolManager's USDC.
+    function sepoliaUsdcStarter() internal pure returns (uint256) {
+        return SEPOLIA_FLOAT_USDC + SEPOLIA_ISSUER_STAKES_USDC + SEPOLIA_POOL_MANAGER_USDC;
+    }
+
+    /// @notice The rwaFiat `PrepareSepoliaFiat` mints to the deployer for one currency, at the token's own
+    /// decimals: at least the Issuer's genesis seed, read from the currency file.
+    /// @dev ONLY FIELDS THE STEP 0 BOOTSTRAP HAS: `[currency.rwaFiat].decimals`, `provision`, `buffer` and
+    /// `genesis_rate`. The premium lives in `[currency.<chainId>]` and may not exist yet, so the seed is
+    /// sized at the largest premium genesis accepts (the largest `O_R + I_R` for which the vpAMM seed and
+    /// the Issuer's fiat still fit inside the mint), and so covers any premium the file may later carry.
+    /// The surplus over the seed at the file's own premium stays with the deployer.
+    function sepoliaFiatStarter(string memory toml) internal view returns (uint256) {
+        (,, uint8 decimals) = resolveRwaFiatMeta(toml);
+        uint256 genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
+        require(genesisRate > ORACLE_RATE_FLOOR && genesisRate < ORACLE_RATE_CEILING, "genesis_rate range");
+        uint256 buffer = _tolerantUint(toml, ".currency.genesis.buffer");
+        require(buffer < GenesisMath.WAD, "buffer");
+        uint256 provisionWad = _tolerantUint(toml, ".currency.genesis.provision") * USDC_TO_WAD;
+
+        uint256 oneMinusBuffer = GenesisMath.WAD - buffer;
+        // Solving "vpAMM seed + Issuer fiat <= mint" for `O_R + I_R` gives this factor of two.
+        uint256 twiceRate = 2 * genesisRate;
+        uint256 rateCeiling =
+            Math.mulDiv(twiceRate, oneMinusBuffer, oneMinusBuffer + GenesisMath.IOTA, Math.Rounding.Ceil);
+        uint256 issuerShareWad = Math.mulDiv(GenesisMath.IOTA, provisionWad, GenesisMath.WAD, Math.Rounding.Ceil);
+        uint256 seedWad = Math.mulDiv(issuerShareWad, rateCeiling, GenesisMath.WAD, Math.Rounding.Ceil);
+        return Math.ceilDiv(seedWad, 10 ** (18 - decimals));
+    }
+
+    /// @notice Refuses an Issuer whose `token` balance is short of one genesis leg, and returns the balance.
+    /// @dev ONE RULE ON EVERY CHAIN. `approve-issuer` mints nothing, Base Sepolia included: the Issuer
+    /// already holds its USDC stake and rwaFiat seed, and on the testnet the deploy key transfers them
+    /// from its step 0 mint.
+    function checkIssuerBalance(address token, address issuer, uint256 amount) internal view returns (uint256 balance) {
+        balance = IERC20(token).balanceOf(issuer);
+        require(balance >= amount, "issuer balance");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1392,7 +1433,7 @@ library Deploy {
     /// `test/ssAMMHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
-    /// @dev `core`, `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
+    /// @dev `_metaVifi`, `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
     /// different core, amplification or commitment lock search different address streams and a
     /// salt found for one is worthless for the other.
     /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
@@ -1403,12 +1444,13 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function minessAMMHook(address deployer, address core, uint256 a, uint256 tau, uint256 startSalt)
+    function minessAMMHook(address deployer, address _metaVifi, uint256 a, uint256 tau, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), core, a, tau));
+        bytes memory initcode =
+            abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), _metaVifi, a, tau));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -1425,8 +1467,8 @@ library Deploy {
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(address core, uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
-        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), core, a, tau);
+    function ssammHook(address _metaVifi, uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), _metaVifi, a, tau);
     }
 
     /// @notice Deploys the ssAMM hook through `Addresses.CREATE2_PROXY` at a salt mined against it.
@@ -1439,8 +1481,12 @@ library Deploy {
     /// A hook the factory has already bound to a currency serves that pool alone, so reusing its
     /// salt for a second currency would hand the caller a hook they can never bind. A
     /// freshly-deployed hook is always unbound, so this only ever fires on reuse.
-    function ssammHookViaProxy(address core, uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook hook) {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), core, a, tau));
+    function ssammHookViaProxy(address _metaVifi, uint256 a, uint256 tau, bytes32 salt)
+        internal
+        returns (ssAMMHook hook)
+    {
+        bytes memory initcode =
+            abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), _metaVifi, a, tau));
         hook = ssAMMHook(_deployOrReuse(initcode, salt));
         require(hook.currencyId() == bytes32(0) && address(hook.poolKey().hooks) == address(0), "hook already bound");
     }
@@ -1451,12 +1497,12 @@ library Deploy {
     /// and `startSalt` resumes a previous mine so repeated mines stay linear. The three constructor
     /// arguments are part of the hashed initcode, so a salt mined for one core is worthless for
     /// another.
-    function mineVARQHook(address deployer, address poolManager, address core, address usdc, uint256 startSalt)
+    function mineVARQHook(address deployer, address poolManager, address _metaVifi, address usdc, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
+        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, _metaVifi, usdc));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -1470,8 +1516,8 @@ library Deploy {
 
     /// @notice Deploys a currency's VARQ hook at a salt `mineVARQHook` found for the same three
     /// arguments. `BaseHook`'s constructor refuses an address whose bits do not match.
-    function varqHook(address poolManager, address core, address usdc, bytes32 salt) internal returns (VARQHook) {
-        return new VARQHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
+    function varqHook(address poolManager, address _metaVifi, address usdc, bytes32 salt) internal returns (VARQHook) {
+        return new VARQHook{salt: salt}(IPoolManager(poolManager), MetaVifi(_metaVifi), IERC20(usdc));
     }
 
     /// @notice Deploys a currency's VARQ hook through `Addresses.CREATE2_PROXY` at a salt
@@ -1482,11 +1528,11 @@ library Deploy {
     /// refuses any sender but `i_metaVifi.factory()` (`VARQHook.sol:118-119`), so nobody who is not
     /// the core's own factory can bind it. A front-runner can copy this call's salt and initcode to
     /// deploy the same hook first, but cannot also bind it, so a reused address is always unbound.
-    function varqHookViaProxy(address poolManager, address core, address usdc, bytes32 salt)
+    function varqHookViaProxy(address poolManager, address _metaVifi, address usdc, bytes32 salt)
         internal
         returns (VARQHook)
     {
-        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
+        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, _metaVifi, usdc));
         return VARQHook(_deployOrReuse(initcode, salt));
     }
 
@@ -1497,12 +1543,12 @@ library Deploy {
     /// of the hashed initcode, so a salt mined for one core is worthless for another. The door is
     /// mined once per core, after the core is deployed and before the factory, which takes the
     /// door's address.
-    function minevpAMMHook(address deployer, address poolManager, address core, uint256 startSalt)
+    function minevpAMMHook(address deployer, address poolManager, address _metaVifi, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, _metaVifi));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -1516,8 +1562,8 @@ library Deploy {
 
     /// @notice Deploys the vpAMM door at a salt `minevpAMMHook` found for the same two arguments.
     /// `BaseHook`'s constructor refuses an address whose bits do not match.
-    function getvpAMMHook(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
-        return new vpAMMHook{salt: salt}(IPoolManager(poolManager), core);
+    function getvpAMMHook(address poolManager, address _metaVifi, bytes32 salt) internal returns (vpAMMHook) {
+        return new vpAMMHook{salt: salt}(IPoolManager(poolManager), _metaVifi);
     }
 
     /// @notice Deploys the vpAMM door through `Addresses.CREATE2_PROXY` at a salt `minevpAMMHook`
@@ -1528,8 +1574,8 @@ library Deploy {
     /// refuses any sender but the core's own `factory()` (`vpAMMHook.sol:73`), which is unset until
     /// genesis calls `setFactory` well after this deploy. Nobody can bind it before then, so a
     /// reused address is always unbound.
-    function getvpAMMHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
-        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+    function getvpAMMHookViaProxy(address poolManager, address _metaVifi, bytes32 salt) internal returns (vpAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, _metaVifi));
         return vpAMMHook(_deployOrReuse(initcode, salt));
     }
 
@@ -1675,8 +1721,8 @@ library Deploy {
     }
 
     /// @dev A currency may be created only once the pinned gate has a fresh rate and a bound proof request.
-    function currencyRateSource(string memory toml, MetaVifi core) internal view returns (IRateSource source) {
-        OracleGate gate = _factoryOracleGate(core);
+    function currencyRateSource(string memory toml, MetaVifi _metaVifi) internal view returns (IRateSource source) {
+        OracleGate gate = _factoryOracleGate(_metaVifi);
         bytes32 id = _currencyId(toml);
         require(gate.rate(id) != 0, "oracle registration");
         require(!gate.isStale(id), "oracle stale at admission");
@@ -1684,8 +1730,8 @@ library Deploy {
         return IRateSource(address(gate));
     }
 
-    function _factoryOracleGate(MetaVifi core) private view returns (OracleGate) {
-        address boundFactory = core.factory();
+    function _factoryOracleGate(MetaVifi _metaVifi) private view returns (OracleGate) {
+        address boundFactory = _metaVifi.factory();
         require(boundFactory.code.length != 0, "factory");
         return OracleGate(ViFiFactory(boundFactory).oracleGate());
     }
@@ -1879,9 +1925,9 @@ library Deploy {
         uint256 tau,
         uint256 ssammSalt,
         uint256 varqSalt,
-        MetaVifi core
+        MetaVifi _metaVifi
     ) internal view {
-        checkHookAddresses(ssamm, varq, a, tau, ssammSalt, varqSalt, core);
+        checkHookAddresses(ssamm, varq, a, tau, ssammSalt, varqSalt, _metaVifi);
         require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
         require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
         PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();
@@ -1893,15 +1939,15 @@ library Deploy {
     /// @notice `checkHookAddresses` for the currency `toml` describes: the amplification and the commitment
     /// lock the hooks were built with come from the currency's own file.
     function checkCurrencyHooks(
-        MetaVifi core,
+        MetaVifi _metaVifi,
         string memory toml,
         address ssamm,
         address varq,
         uint256 ssammSalt,
         uint256 varqSalt
     ) internal view {
-        uint256 a = resolveAdmissionCurrency(toml, block.chainid, core, ssamm, varq).ssammA;
-        checkHookAddresses(ssamm, varq, a, resolveCommitmentLock(toml), ssammSalt, varqSalt, core);
+        uint256 a = resolveAdmissionCurrency(toml, block.chainid, _metaVifi, ssamm, varq).ssammA;
+        checkHookAddresses(ssamm, varq, a, resolveCommitmentLock(toml), ssammSalt, varqSalt, _metaVifi);
     }
 
     /// @notice Check that two addresses are the first-party hooks, built for this core and currency.
@@ -1926,7 +1972,7 @@ library Deploy {
         uint256 tau,
         uint256 ssammSalt,
         uint256 varqSalt,
-        MetaVifi core
+        MetaVifi _metaVifi
     ) internal view {
         require(ssamm.code.length != 0, "ssamm hook has no code");
         require(varq.code.length != 0, "varq hook has no code");
@@ -1934,14 +1980,14 @@ library Deploy {
         require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
         bytes32 ssammInitcodeHash = keccak256(
             abi.encodePacked(
-                type(ssAMMHook).creationCode, abi.encode(address(core.poolManager()), address(core), a, tau)
+                type(ssAMMHook).creationCode, abi.encode(address(_metaVifi.poolManager()), address(_metaVifi), a, tau)
             )
         );
         require(ssamm == _create2Address(Addresses.CREATE2_PROXY, ssammSalt, ssammInitcodeHash), "ssamm hook address");
         bytes32 varqInitcodeHash = keccak256(
             abi.encodePacked(
                 type(VARQHook).creationCode,
-                abi.encode(address(core.poolManager()), address(core), address(core.usdc()))
+                abi.encode(address(_metaVifi.poolManager()), address(_metaVifi), address(_metaVifi.usdc()))
             )
         );
         require(varq == _create2Address(Addresses.CREATE2_PROXY, varqSalt, varqInitcodeHash), "varq hook address");

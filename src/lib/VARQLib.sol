@@ -212,7 +212,7 @@ library VARQLib {
         (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, poolManager, id, ftIn);
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         // The rest, `ftIn - filled`, runs the ordinary exit
-        if (filled < ftIn) usdcOut = _exit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
+        if (filled < ftIn) usdcOut = _vpammExit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
         else _collect(IERC20(address(c.ft)), id, ftIn, data);
         usdcOut += otcUsdc;
     }
@@ -232,7 +232,7 @@ library VARQLib {
             OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, poolManager, id, usdcOut);
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
         if (otcUsdc < usdcOut) {
-            ftIn = _exitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);
+            ftIn = _vpammExitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);
         } else {
             ftIn = filled;
             _collect(IERC20(address(c.ft)), id, ftIn, data);
@@ -260,7 +260,7 @@ library VARQLib {
     /// @dev The swap runs first because the fiat it leaves sets how much is exercised, and so what is booked
     /// and paid. The redemption is booked before the callback, which collects the whole ftIn, the OTC leg
     /// included, before the core pays the PoolManager with it
-    function _exit(
+    function _vpammExit(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,
         DataTypes.Currency storage c,
@@ -321,7 +321,7 @@ library VARQLib {
     /// otcFiat included
     /// @dev The swap runs before the callback, since the FT input is what the swap charges. The
     /// redemption is still booked before either interaction
-    function _exitExactOut(
+    function _vpammExitExactOut(
         IPoolManager poolManager,
         mapping(bytes32 => uint256) storage rentPerShare,
         DataTypes.Currency storage c,

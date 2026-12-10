@@ -17,22 +17,22 @@ contract AYCSweepHandler is Test {
     uint256 internal constant MAX_PULL_ABOVE_IDLE = 400e6;
 
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     FaultyAYCAdapter[2] internal venues;
 
     uint256 public minted;
     uint256 public delistings;
     uint256 public sweptTotal;
 
-    constructor(AdapterAssetMock _asset, AycLibHarness _core, FaultyAYCAdapter[2] memory _venues, uint256 _minted) {
+    constructor(AdapterAssetMock _asset, AycLibHarness _metaVifi, FaultyAYCAdapter[2] memory _venues, uint256 _minted) {
         asset = _asset;
-        core = _core;
+        metaVifi = _metaVifi;
         venues = _venues;
         minted = _minted;
     }
 
     function isListed(address venue) public view returns (bool) {
-        return core.admissionParams(venue).maxAge != 0;
+        return metaVifi.admissionParams(venue).maxAge != 0;
     }
 
     function venueAt(uint256 index) external view returns (address) {
@@ -41,10 +41,10 @@ contract AYCSweepHandler is Test {
 
     function deploy(uint256 venueSeed, uint256 amountSeed) external {
         address venue = address(venues[venueSeed % 2]);
-        uint256 idle = asset.balanceOf(address(core));
+        uint256 idle = asset.balanceOf(address(metaVifi));
         if (!isListed(venue) || idle == 0) return;
         uint256 amount = bound(amountSeed, 1, idle > CAP ? CAP : idle);
-        try core.deployIdle(venue, amount) {} catch {}
+        try metaVifi.deployIdle(venue, amount) {} catch {}
     }
 
     /// @dev Only a listed venue is donated to: a transfer to a venue after its delisting is out of reach
@@ -58,24 +58,24 @@ contract AYCSweepHandler is Test {
 
     /// @dev A pull of any size, so some pulls take a venue's whole counted value at its ceiling
     function pull(uint256 amountSeed) external {
-        uint256 target = asset.balanceOf(address(core)) + bound(amountSeed, 1, MAX_PULL_ABOVE_IDLE);
-        try core.fund(target) {} catch {}
+        uint256 target = asset.balanceOf(address(metaVifi)) + bound(amountSeed, 1, MAX_PULL_ABOVE_IDLE);
+        try metaVifi.fund(target) {} catch {}
     }
 
     function delist(uint256 venueSeed) external {
         address venue = address(venues[venueSeed % 2]);
         if (!isListed(venue)) return;
-        uint256 before = asset.balanceOf(address(core));
-        try core.delistAdapter(venue) {
+        uint256 before = asset.balanceOf(address(metaVifi));
+        try metaVifi.delistAdapter(venue) {
             delistings++;
-            sweptTotal += asset.balanceOf(address(core)) - before;
+            sweptTotal += asset.balanceOf(address(metaVifi)) - before;
         } catch {}
     }
 
     function relist(uint256 venueSeed) external {
         address venue = address(venues[venueSeed % 2]);
         if (isListed(venue)) return;
-        try core.listAdapter(
+        try metaVifi.listAdapter(
             venue,
             DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
         ) {}
@@ -94,25 +94,25 @@ contract AYCSweepInvariantTest is Test {
     uint256 internal constant CORE_SEED = 200e6;
 
     AdapterAssetMock internal asset;
-    AycLibHarness internal core;
+    AycLibHarness internal metaVifi;
     AYCSweepHandler internal handler;
     FaultyAYCAdapter[2] internal venues;
 
     function setUp() public {
         asset = new AdapterAssetMock();
         // An open ramp: this campaign is about delisting, not the cap ramp
-        core = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
-        asset.mint(address(core), CORE_SEED);
+        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        asset.mint(address(metaVifi), CORE_SEED);
         for (uint256 i = 0; i < venues.length; i++) {
-            venues[i] = new FaultyAYCAdapter(address(core), address(asset));
-            core.listAdapter(
+            venues[i] = new FaultyAYCAdapter(address(metaVifi), address(asset));
+            metaVifi.listAdapter(
                 address(venues[i]),
                 DataTypes.AdmissionParams(
                     100e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
                 )
             );
         }
-        handler = new AYCSweepHandler(asset, core, venues, CORE_SEED);
+        handler = new AYCSweepHandler(asset, metaVifi, venues, CORE_SEED);
         targetContract(address(handler));
     }
 
@@ -137,14 +137,14 @@ contract AYCSweepInvariantTest is Test {
 
         handler.relist(0);
         assertTrue(handler.isListed(address(venues[0])));
-        assertEq(core.aycMarked(address(venues[0])), 0);
+        assertEq(metaVifi.aycMarked(address(venues[0])), 0);
         assertEq(venues[0].valuationInUSDC(), 0, "the relisted venue starts with no allowance");
         _checkConservation();
         _checkDelistedVenuesHoldNothing();
     }
 
     function _checkConservation() internal view {
-        uint256 total = asset.balanceOf(address(core));
+        uint256 total = asset.balanceOf(address(metaVifi));
         for (uint256 i = 0; i < venues.length; i++) {
             total += asset.balanceOf(address(venues[i]));
         }
@@ -157,7 +157,7 @@ contract AYCSweepInvariantTest is Test {
             if (handler.isListed(venue)) continue;
             assertEq(asset.balanceOf(venue), 0, "a delisted venue holds USDC");
             assertEq(venues[i].principal(), 0, "a delisted venue keeps a basis");
-            assertEq(core.aycMarked(venue), 0, "a delisted venue keeps a watermark");
+            assertEq(metaVifi.aycMarked(venue), 0, "a delisted venue keeps a watermark");
         }
     }
 

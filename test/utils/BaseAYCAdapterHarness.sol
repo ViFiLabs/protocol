@@ -19,7 +19,7 @@ contract AdapterAssetMock is ERC20 {
 
 /// @notice Cash venue that exposes the shared adapter accounting without fork dependencies.
 contract BaseAYCAdapterHarness is BaseAYCAdapter {
-    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
+    constructor(address _metaVifi, address _usdc) BaseAYCAdapter(_metaVifi, _usdc) {}
 
     function _deploy(uint256) internal override {}
 

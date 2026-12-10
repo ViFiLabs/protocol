@@ -21,7 +21,7 @@ contract GainRateHandler is Test {
     uint256 internal constant MAX_BALANCE = 190e6;
 
     AdapterAssetMock internal asset;
-    GainRateHarness internal core;
+    GainRateHarness internal metaVifi;
     BaseAYCAdapterHarness internal venue;
 
     /// @dev Value that reached the venue as gain, the gain the marks booked, and the loss not yet marked
@@ -30,19 +30,19 @@ contract GainRateHandler is Test {
     uint256 public marks;
     uint256 internal unmarkedLoss;
 
-    constructor(AdapterAssetMock _asset, GainRateHarness _core, BaseAYCAdapterHarness _venue) {
+    constructor(AdapterAssetMock _asset, GainRateHarness _metaVifi, BaseAYCAdapterHarness _venue) {
         asset = _asset;
-        core = _core;
+        metaVifi = _metaVifi;
         venue = _venue;
     }
 
     function escrowBooked() public view returns (uint256) {
-        return core.escrow() - ESCROW;
+        return metaVifi.escrow() - ESCROW;
     }
 
     /// @dev What the venue reads above its watermark
     function gap() public view returns (uint256) {
-        return core.valueGap(address(venue));
+        return metaVifi.valueGap(address(venue));
     }
 
     function earn(uint256 seed) external {
@@ -56,7 +56,7 @@ contract GainRateHandler is Test {
     /// reaches a shortfall
     function lose(uint256 seed) external {
         uint256 amount = bound(seed, 0, MAX_LOSS);
-        if (unmarkedLoss + amount > core.aU() || amount > asset.balanceOf(address(venue))) return;
+        if (unmarkedLoss + amount > metaVifi.aU() || amount > asset.balanceOf(address(venue))) return;
         asset.burn(address(venue), amount);
         unmarkedLoss += amount;
     }
@@ -66,12 +66,12 @@ contract GainRateHandler is Test {
     }
 
     function mark() external {
-        uint256 base = Math.max(core.markedOf(address(venue)), venue.principal());
-        uint256 elapsed = vm.getBlockTimestamp() - core.markedAtOf(address(venue));
+        uint256 base = Math.max(metaVifi.markedOf(address(venue)), venue.principal());
+        uint256 elapsed = vm.getBlockTimestamp() - metaVifi.markedAtOf(address(venue));
         uint256 bound_ = Math.mulDiv(base, RATE * Math.min(elapsed, AYC_GAIN_ELAPSED_CAP), AYC_GAIN_BPS * AYC_GAIN_YEAR);
-        uint256 y = core.mark();
+        uint256 y = metaVifi.mark();
         assertLe(y, bound_, "a mark booked past its bound");
-        assertEq(core.residual(), 0, "a claim is unbacked after the mark");
+        assertEq(metaVifi.residual(), 0, "a claim is unbacked after the mark");
         booked += y;
         marks++;
         unmarkedLoss = 0;
@@ -83,7 +83,7 @@ contract GainRateHandler is Test {
         for (uint256 i = 0; i < 1_000; i++) {
             if (gap() == 0) return true;
             vm.warp(vm.getBlockTimestamp() + AYC_GAIN_ELAPSED_CAP);
-            uint256 y = core.mark();
+            uint256 y = metaVifi.mark();
             booked += y;
             marks++;
         }
@@ -101,19 +101,19 @@ contract AYCGainRateInvariantTest is Test {
     uint256 internal constant PRINCIPAL = 100e6;
 
     AdapterAssetMock internal asset;
-    GainRateHarness internal core;
+    GainRateHarness internal metaVifi;
     BaseAYCAdapterHarness internal venue;
     GainRateHandler internal handler;
 
     function setUp() public {
         vm.warp(START);
         asset = new AdapterAssetMock();
-        core = new GainRateHarness(IERC20(address(asset)));
-        venue = new BaseAYCAdapterHarness(address(core), address(asset));
-        asset.mint(address(core), PRINCIPAL);
-        core.listWithRate(address(venue), PRINCIPAL, 10_000, 2_000);
-        core.deploy(address(venue), PRINCIPAL);
-        handler = new GainRateHandler(asset, core, venue);
+        metaVifi = new GainRateHarness(IERC20(address(asset)));
+        venue = new BaseAYCAdapterHarness(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), PRINCIPAL);
+        metaVifi.listWithRate(address(venue), PRINCIPAL, 10_000, 2_000);
+        metaVifi.deploy(address(venue), PRINCIPAL);
+        handler = new GainRateHandler(asset, metaVifi, venue);
         targetContract(address(handler));
         bytes4[] memory skipped = new bytes4[](1);
         skipped[0] = GainRateHandler.drain.selector;
@@ -157,11 +157,11 @@ contract AYCGainRateInvariantTest is Test {
         handler.mark();
         handler.lose(1e6);
         handler.mark();
-        assertEq(core.aU(), 10e6, "the deferred gain absorbed the loss: no bucket moved");
+        assertEq(metaVifi.aU(), 10e6, "the deferred gain absorbed the loss: no bucket moved");
         handler.lose(2e6);
         handler.lose(2e6);
         handler.mark();
-        assertLt(core.aU(), 10e6, "a fall past the deferred gain books at once, in the float");
+        assertLt(metaVifi.aU(), 10e6, "a fall past the deferred gain books at once, in the float");
         assertTrue(handler.drain());
     }
 }

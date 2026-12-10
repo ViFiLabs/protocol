@@ -192,8 +192,8 @@ library AycLib {
         require(params.freezeWindow <= pauseMax, Errors.AYC__FreezeWindowOutOfRange(params.freezeWindow, pauseMax));
         _requireGasCaps(params.readGas, params.writeGas);
         BaseAYCAdapter candidate = BaseAYCAdapter(venue);
-        address core = candidate.metaVifi{gas: params.readGas}();
-        require(core == address(this), Errors.AYC__WrongCore(address(this), core));
+        address metaVifi = candidate.metaVifi{gas: params.readGas}();
+        require(metaVifi == address(this), Errors.AYC__WrongMetaVifi(address(this), metaVifi));
         address asset = address(candidate.usdc{gas: params.readGas}());
         require(asset == address(usdc), Errors.AYC__WrongUsdc(address(usdc), asset));
         require(candidate.isSynchronous{gas: params.readGas}(), Errors.AYC__AsynchronousAdapter(venue));

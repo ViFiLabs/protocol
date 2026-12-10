@@ -14,9 +14,9 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// shapes match `ProposeListAdapter`. The value is the vault's share of the fee in bps and the Guarantors' rent takes
 /// the rest. Only fees booked after the call use the new split.
 contract ProposeSetAlphaBps is ScriptUtils {
-    function run(address core, string calldata currencyName, uint256 alphaBps) external {
-        _requireCode(core, "core");
-        MetaVifi meta = MetaVifi(core);
+    function run(address metaVifi, string calldata currencyName, uint256 alphaBps) external {
+        _requireCode(metaVifi, "core");
+        MetaVifi meta = MetaVifi(metaVifi);
         VifiGovernance gov = VifiGovernance(address(meta.governance()));
         address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
         bytes32 id = keccak256(bytes(currencyName));
@@ -52,7 +52,7 @@ contract ProposeSetAlphaBps is ScriptUtils {
         }
         console.log("safe:           %s", curator);
         console.log("chain:          %s", block.chainid);
-        console.log("MetaVifi:       %s", core);
+        console.log("MetaVifi:       %s", metaVifi);
         console.log("currency:       %s", currencyName);
         console.log("old vault bps:  %s", oldAlphaBps);
         console.log("new vault bps:  %s", alphaBps);

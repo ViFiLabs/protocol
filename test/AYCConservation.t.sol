@@ -25,7 +25,7 @@ contract AYCConservationHandler is Test {
     // One raw USDC unit of shares in an 18 decimal vault, below which a partial claim is refused.
     uint256 internal constant SHARES_PER_UNIT = 1e12;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     VifiUSDC internal vault;
     VifiKeeper internal keeper;
     MockUSDC internal usdc;
@@ -41,7 +41,7 @@ contract AYCConservationHandler is Test {
     uint256 public lossNotMarkedReverts;
 
     constructor(
-        MetaVifi _core,
+        MetaVifi _metaVifi,
         VifiUSDC _vault,
         VifiKeeper _keeper,
         MockUSDC _usdc,
@@ -49,7 +49,7 @@ contract AYCConservationHandler is Test {
         address _lp,
         FractionalQuoteAYCAdapter[2] memory _venues
     ) {
-        core = _core;
+        metaVifi = _metaVifi;
         vault = _vault;
         keeper = _keeper;
         usdc = _usdc;
@@ -59,9 +59,9 @@ contract AYCConservationHandler is Test {
     }
 
     function residualNow() public view returns (uint256) {
-        uint256 booked = core.aU() + core.tU();
-        (uint256 total,,) = core.aycStatus();
-        uint256 backing = usdc.balanceOf(address(core)) + total;
+        uint256 booked = metaVifi.aU() + metaVifi.tU();
+        (uint256 total,,) = metaVifi.aycStatus();
+        uint256 backing = usdc.balanceOf(address(metaVifi)) + total;
         return booked > backing ? booked - backing : 0;
     }
 
@@ -105,13 +105,13 @@ contract AYCConservationHandler is Test {
 
     function deploy(uint256 venueSeed, uint256 amountSeed) external {
         // A deposit may take idle USDC down to the buffer floor and no lower.
-        uint256 idle = usdc.balanceOf(address(core));
-        uint256 floor_ = core.navL() / BUFFER_FLOOR_DIVISOR;
+        uint256 idle = usdc.balanceOf(address(metaVifi));
+        uint256 floor_ = metaVifi.navL() / BUFFER_FLOOR_DIVISOR;
         if (idle <= floor_) return;
         uint256 room = idle - floor_;
         uint256 amount = bound(amountSeed, 1, room > 40e6 ? 40e6 : room);
         vm.prank(admin);
-        try core.deployIdle(address(venues[venueSeed % 2]), amount) {} catch {}
+        try metaVifi.deployIdle(address(venues[venueSeed % 2]), amount) {} catch {}
     }
 
     function wobble(uint256 venueSeed, uint256 dropSeed) external {
@@ -121,7 +121,7 @@ contract AYCConservationHandler is Test {
     function mark() external {
         // A mark books a loss against the unreserved float only. With none left it cannot clear the one unit
         // that drawFloat tolerates, so that state is bounded by the dust instead of required to be zero.
-        bool noFreeFloat = core.aU() <= core.aResU();
+        bool noFreeFloat = metaVifi.aU() <= metaVifi.aResU();
         try keeper.markYield() {
             uint256 residual = residualNow();
             if (noFreeFloat) {
@@ -144,7 +144,7 @@ contract AYCConservationTest is Test {
     uint256 internal constant LP_SEED = 3_000e6;
 
     MockUSDC internal usdc;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     VifiUSDC internal vault;
     VifiKeeper internal keeper;
     AYCConservationHandler internal handler;
@@ -165,7 +165,7 @@ contract AYCConservationTest is Test {
             1 days
         );
         PoolUnlocker pool = new PoolUnlocker();
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             address(usdc),
             address(pool),
             1.5e18,
@@ -183,23 +183,23 @@ contract AYCConservationTest is Test {
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );
-        governance.bindMetaVifi(address(core));
+        governance.bindMetaVifi(address(metaVifi));
         keeper = new VifiKeeper(
             address(governance),
             IPoolManager(address(pool)),
-            core,
+            metaVifi,
             ViFiFactory(address(0)),
             ISignatureTransfer(address(0))
         );
         governance.bindKeeper(address(keeper));
-        core.setKeeper(address(keeper));
-        vault = new VifiUSDC(address(core), address(usdc), address(governance), 1 days, 2 days);
-        core.setVault(address(vault));
+        metaVifi.setKeeper(address(keeper));
+        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), 1 days, 2 days);
+        metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
 
         FractionalQuoteAYCAdapter[2] memory venues;
         for (uint256 i = 0; i < venues.length; i++) {
-            venues[i] = new FractionalQuoteAYCAdapter(address(core), address(usdc));
+            venues[i] = new FractionalQuoteAYCAdapter(address(metaVifi), address(usdc));
         }
         usdc.mint(lp, LP_SEED);
         vm.startPrank(lp);
@@ -207,7 +207,7 @@ contract AYCConservationTest is Test {
         vault.deposit(LP_SEED, lp);
         vm.stopPrank();
         for (uint256 i = 0; i < venues.length; i++) {
-            core.listAdapter(
+            metaVifi.listAdapter(
                 address(venues[i]),
                 DataTypes.AdmissionParams(
                     100e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
@@ -215,10 +215,10 @@ contract AYCConservationTest is Test {
             );
         }
         for (uint256 i = 0; i < venues.length; i++) {
-            core.deployIdle(address(venues[i]), 90e6);
+            metaVifi.deployIdle(address(venues[i]), 90e6);
         }
 
-        handler = new AYCConservationHandler(core, vault, keeper, usdc, address(this), lp, venues);
+        handler = new AYCConservationHandler(metaVifi, vault, keeper, usdc, address(this), lp, venues);
         targetContract(address(handler));
     }
 
@@ -232,7 +232,7 @@ contract AYCConservationTest is Test {
         handler.fulfill();
         _lossOfOneUnitOnEveryVenue();
 
-        assertGe(core.aU() - core.aResU(), 1, "an unreserved unit is left");
+        assertGe(metaVifi.aU() - metaVifi.aResU(), 1, "an unreserved unit is left");
         assertEq(handler.residualNow(), 1, "every venue lost a unit and the reserve covers one");
         handler.mark();
 
@@ -249,7 +249,7 @@ contract AYCConservationTest is Test {
         _lossOfOneUnitOnEveryVenue();
         handler.mark();
 
-        (uint256 reserved, uint256 backing, bool lossMarked) = core.vaultLiquidity();
+        (uint256 reserved, uint256 backing, bool lossMarked) = metaVifi.vaultLiquidity();
         assertTrue(lossMarked, "vault pricing stays open");
         assertEq(backing, reserved, "the claim backing holds");
 
@@ -273,7 +273,7 @@ contract AYCConservationTest is Test {
     }
 
     function invariant_vaultStaysPricedAndClaimsPayable() public view {
-        (uint256 reserved, uint256 backing, bool lossMarked) = core.vaultLiquidity();
+        (uint256 reserved, uint256 backing, bool lossMarked) = metaVifi.vaultLiquidity();
         assertTrue(lossMarked, "vault pricing closed by rounding");
         assertEq(backing, reserved, "claim backing short by rounding");
     }
@@ -287,7 +287,7 @@ contract AYCConservationTest is Test {
     }
 
     function invariant_reservationNeverExceedsFloat() public view {
-        assertLe(core.aResU(), core.aU(), "aResU above aU");
+        assertLe(metaVifi.aResU(), metaVifi.aU(), "aResU above aU");
     }
 
     function invariant_claimsNeverRevert() public view {

@@ -22,7 +22,7 @@ contract WithdrawGainHandler is Test {
     uint256 internal constant HEADROOM_DEN = 10;
 
     AdapterAssetMock internal asset;
-    WithdrawGainHarness internal core;
+    WithdrawGainHarness internal metaVifi;
     HarvestOnWithdrawAdapter internal venue;
 
     /// @dev Gain the venue recognised that the ledger must book: every gift, and every hidden gain that a pull took in
@@ -31,14 +31,14 @@ contract WithdrawGainHandler is Test {
     uint256 public paid;
     uint256 public marks;
 
-    constructor(AdapterAssetMock _asset, WithdrawGainHarness _core, HarvestOnWithdrawAdapter _venue) {
+    constructor(AdapterAssetMock _asset, WithdrawGainHarness _metaVifi, HarvestOnWithdrawAdapter _venue) {
         asset = _asset;
-        core = _core;
+        metaVifi = _metaVifi;
         venue = _venue;
     }
 
     function booked() public view returns (uint256) {
-        return core.escrow() + paid - ESCROW;
+        return metaVifi.escrow() + paid - ESCROW;
     }
 
     function _underCeiling(uint256 gross) internal view returns (bool) {
@@ -62,14 +62,14 @@ contract WithdrawGainHandler is Test {
         uint256 live = venue.valuationInUSDC();
         uint256 limit = live / MAX_PULL_DIVISOR;
         // The escrow never drains: a gain has no live currency to credit once the escrow is empty
-        if (limit > core.escrow() / MAX_PULL_DIVISOR) limit = core.escrow() / MAX_PULL_DIVISOR;
+        if (limit > metaVifi.escrow() / MAX_PULL_DIVISOR) limit = metaVifi.escrow() / MAX_PULL_DIVISOR;
         if (limit == 0) return;
         uint256 amount = bound(seed, 1, limit);
         uint256 hidden = venue.hiddenGain();
         // The basis after the pull, as the adapter cuts it, and the gross value it then holds
         uint256 principalAfter = venue.principal() * (live - amount) / live;
         if (asset.balanceOf(address(venue)) + hidden - amount > principalAfter * HEADROOM_NUM / HEADROOM_DEN) return;
-        core.pay(amount);
+        metaVifi.pay(amount);
         paid += amount;
         // The pull carries the part of the hidden gain it paid, which is at most its own size. A carried part inside
         // the friction bound stays in the venue's slack, unbooked.
@@ -82,12 +82,12 @@ contract WithdrawGainHandler is Test {
     /// book it, and a second mark in the same block books nothing
     function markAndCheck() external {
         vm.warp(vm.getBlockTimestamp() + 7 days);
-        core.mark();
+        metaVifi.mark();
         marks++;
         assertLe(booked(), expected, "no gain is booked twice");
-        assertEq(core.pendingGain(), 0, "and nothing is left pending");
-        assertGe(core.valueGap(address(venue)), expected - booked(), "what is not booked is still in the venue");
-        assertEq(core.mark(), 0, "a second mark books nothing");
+        assertEq(metaVifi.pendingGain(), 0, "and nothing is left pending");
+        assertGe(metaVifi.valueGap(address(venue)), expected - booked(), "what is not booked is still in the venue");
+        assertEq(metaVifi.mark(), 0, "a second mark books nothing");
     }
 }
 
@@ -98,18 +98,18 @@ contract WithdrawGainHandler is Test {
 /// forge-config: debug.invariant.fail-on-revert = true
 contract AYCWithdrawGainInvariantTest is Test {
     AdapterAssetMock internal asset;
-    WithdrawGainHarness internal core;
+    WithdrawGainHarness internal metaVifi;
     HarvestOnWithdrawAdapter internal venue;
     WithdrawGainHandler internal handler;
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        core = new WithdrawGainHarness(IERC20(address(asset)));
-        venue = new HarvestOnWithdrawAdapter(address(core), address(asset));
-        asset.mint(address(core), 100e6);
-        core.listWithGainBps(address(venue), 100e6, 10_000);
-        core.deploy(address(venue), 100e6);
-        handler = new WithdrawGainHandler(asset, core, venue);
+        metaVifi = new WithdrawGainHarness(IERC20(address(asset)));
+        venue = new HarvestOnWithdrawAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), 100e6);
+        metaVifi.listWithGainBps(address(venue), 100e6, 10_000);
+        metaVifi.deploy(address(venue), 100e6);
+        handler = new WithdrawGainHandler(asset, metaVifi, venue);
         targetContract(address(handler));
     }
 
@@ -120,7 +120,7 @@ contract AYCWithdrawGainInvariantTest is Test {
 
     /// @dev Every booked claim stays backed
     function invariant_theBookedClaimsStayBacked() public view {
-        assertEq(core.residual(), 0, "a claim is unbacked");
+        assertEq(metaVifi.residual(), 0, "a claim is unbacked");
     }
 
     /// @dev The handler walks its paths in a fixed order, so the campaign does not rely on a seed to book a carried

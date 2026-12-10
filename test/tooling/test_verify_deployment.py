@@ -2,11 +2,14 @@
 
 import copy
 import json
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tooling"))
@@ -16,7 +19,8 @@ CHAIN = 84532
 
 
 def addr(n):
-    return "0x" + format(n, "040x")
+    # A fixed high part keeps every address above 2**64, as a real one is, so the immutable readback sees it.
+    return "0x" + format((0xA1B2C3 << 96) | n, "040x")
 
 
 DEPLOYER = addr(0xDE9)
@@ -25,14 +29,26 @@ HOLDERS = {"admin": addr(0xA1), "owner": addr(0xA2), "curator": addr(0xA3), "all
 ROLE_IDS = {"ADMIN_ROLE": 0, "OWNER_ROLE": 4, "CURATOR_ROLE": 1, "ALLOCATOR_ROLE": 2, "GUARDIAN_ROLE": 3}
 NAMES = {name: addr(0x1000 + i) for i, name in enumerate(vd.LIBRARIES + vd.CONTRACTS)}
 VAULT_SLOT, VAULT_OFFSET = 7, 4
-# Stand-ins for the pinned PSM3 and sUSDS, written into the checkout's Addresses.sol so the tool reads them there.
+# Stand-ins for the pinned third-party addresses, written into the checkout's Addresses.sol so the tool reads them
+# there. PM and RECLAIM are Base Sepolia's, MAINNET_* are Base's, and Permit2 is one address on both.
 PSM3, SUSDS = addr(0x95), addr(0x5D5)
+PM, PERMIT2, RECLAIM = addr(0x9A), addr(0x9B), addr(0x9C)
+MAINNET_USDC, MAINNET_PM, MAINNET_RECLAIM = addr(0xC1), addr(0x9D), addr(0x9E)
 ADDRESSES_SOL = (
     "library Addresses {\n"
     f"    address internal constant PSM3 = {PSM3};\n"
     f"    address internal constant SUSDS = {SUSDS};\n"
+    f"    address internal constant USDC = {MAINNET_USDC};\n"
+    f"    address internal constant POOL_MANAGER = {MAINNET_PM};\n"
+    f"    address internal constant PERMIT2 = {PERMIT2};\n"
+    f"    address internal constant RECLAIM_VERIFIER = {MAINNET_RECLAIM};\n"
+    f"    address internal constant POOL_MANAGER_BASE_SEPOLIA = {PM};\n"
+    f"    address internal constant RECLAIM_VERIFIER_BASE_SEPOLIA = {RECLAIM};\n"
     "}\n"
 )
+# Address-valued immutable slots per build. Every other build has one slot, which holds its own address.
+IMMUTABLE_SLOTS = {"OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
+CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
@@ -44,9 +60,27 @@ def git(cwd, *args):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
+def slots(name):
+    return IMMUTABLE_SLOTS.get(name, 1)
+
+
 def build_code(name):
-    """Runtime code: a tag, a 32-byte immutable slot, a 20-byte link slot, a tail."""
-    return bytes([len(name)]) + name.encode().ljust(16, b"\x00") + bytes(32) + bytes(20) + b"\xbb" * 8
+    """Runtime code: a tag, the 32-byte immutable slots, a 20-byte link slot, a tail."""
+    return bytes([len(name)]) + name.encode().ljust(16, b"\x00") + bytes(32 * slots(name)) + bytes(20) + b"\xbb" * 8
+
+
+def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
+    """What each immutable slot of a correctly deployed contract holds."""
+    governance = NAMES["VifiGovernance"]
+    values = {
+        "OracleGate": [governance, NAMES["OracleZk"]],
+        "OracleZk": [NAMES["OracleGate"]],
+        "VifiKeeper": [pm, NAMES["MetaVifi"], NAMES["ViFiFactory"], permit2, usdc, governance],
+        # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the cached EIP-712
+        # address, then a decimals count and a hash, which are not addresses.
+        "VifiUSDC": [usdc, usdc, NAMES["MetaVifi"], governance, where, 6, (1 << 200) | 5],
+    }.get(name, [where])
+    return [int(value, 16) if isinstance(value, str) else value for value in values]
 
 
 def artifact(name):
@@ -59,7 +93,8 @@ def artifact(name):
         text = text[:2 + 2 * start] + placeholder + text[2 + 2 * (start + 20):]
         link = {"src/lib/AycLib.sol": {"AycLib": [{"start": start, "length": 20}]}}
     out = {"deployedBytecode": {"object": text, "linkReferences": link,
-                                "immutableReferences": {"1": [{"start": 17, "length": 32}]}}}
+                                "immutableReferences": {str(i + 1): [{"start": 17 + 32 * i, "length": 32}]
+                                                        for i in range(slots(name))}}}
     if name == "OracleGate":
         doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
         out["methodIdentifiers"] = {f"{door}(bytes32)": format(0x1000 + i, "08x") for i, door in enumerate(doors)}
@@ -70,10 +105,11 @@ def artifact(name):
     return out
 
 
-def onchain_code(name, where):
-    """What the deployed contract holds: the build with its immutable slot filled in and the link patched."""
+def onchain_code(name, where, **pins):
+    """What the deployed contract holds: the build with its immutable slots filled in and the link patched."""
     code = bytearray(build_code(name))
-    code[17:49] = bytes(12) + bytes.fromhex(where[2:])
+    for i, word in enumerate(immutable_words(name, where, **pins)):
+        code[17 + 32 * i:49 + 32 * i] = word.to_bytes(32, "big")
     if name == "MetaVifi":
         code[49:69] = bytes.fromhex(NAMES["AycLib"][2:])
     return "0x" + code.hex()
@@ -88,10 +124,19 @@ class FakeCast:
             ("core", "keeper()(address)"): NAMES["VifiKeeper"],
             ("core", "governance()(address)"): NAMES["VifiGovernance"],
             ("core", "usdc()(address)"): USDC,
+            ("core", "poolManager()(address)"): PM,
             ("keeper", "metaVifi()(address)"): NAMES["MetaVifi"],
             ("keeper", "factory()(address)"): NAMES["ViFiFactory"],
+            ("keeper", "poolManager()(address)"): PM,
+            ("keeper", "permit2()(address)"): PERMIT2,
+            ("keeper", "usdc()(address)"): USDC,
             ("factory", "vpammHook()(address)"): NAMES["vpAMMHook"],
+            ("factory", "meta()(address)"): NAMES["MetaVifi"],
+            ("factory", "oracleGate()(address)"): NAMES["OracleGate"],
             ("gate", "zk()(address)"): NAMES["OracleZk"],
+            ("zk", "gate()(address)"): NAMES["OracleGate"],
+            ("hook", "metaVifi()(address)"): NAMES["MetaVifi"],
+            ("hook", "poolManager()(address)"): PM,
             ("vault", "asset()(address)"): USDC,
         }
         self.vault_word = int(NAMES["VifiUSDC"], 16) << (8 * VAULT_OFFSET)
@@ -100,6 +145,10 @@ class FakeCast:
         self.selector_role = None
         # The Curator role's execution delay as the governance reports it. The config holds none.
         self.curator_delay = 0
+        # A scheduled change of that delay: the value it moves to and the unix time it takes effect (0: none).
+        self.pending_delay, self.pending_effect = 0, 0
+        self.grant_delay = 0
+        self.now = 1_000
         self.guardian_door_role = ROLE_IDS["GUARDIAN_ROLE"]
         self.receipts = {}
         self.block = None
@@ -108,16 +157,32 @@ class FakeCast:
         self.events += [grant(role, HOLDERS[key]) for role, key in zip(ROLE_IDS.values(), HOLDERS)]
         self.events += [revoke(role, DEPLOYER) for role in ROLE_IDS.values()]
         self.receipt_events = {}
+        # ProofRequestBound events, and the verifier each currency's live request names.
+        self.zk_events = []
+        self.verifiers = {}
+
+    def set_pins(self, usdc=USDC, pm=PM, permit2=PERMIT2):
+        """Deploy the contracts that hold these three addresses over them, consistently."""
+        for key, value in ((("core", "usdc()(address)"), usdc), (("keeper", "usdc()(address)"), usdc),
+                           (("vault", "asset()(address)"), usdc), (("core", "poolManager()(address)"), pm),
+                           (("keeper", "poolManager()(address)"), pm), (("hook", "poolManager()(address)"), pm),
+                           (("keeper", "permit2()(address)"), permit2)):
+            self.pointers[key] = value
+        for name in ("VifiKeeper", "VifiUSDC"):
+            self.codes[NAMES[name]] = onchain_code(name, NAMES[name], usdc=usdc, pm=pm, permit2=permit2)
 
     def chain_id(self):
         return self.chain
+
+    def block_time(self):
+        return self.now
 
     def block_number(self):
         return 100
 
     def logs(self, where, from_block):
-        assert where.lower() == NAMES["VifiGovernance"] and from_block == 7
-        return self.events
+        assert from_block == 7
+        return {NAMES["VifiGovernance"]: self.events, NAMES["OracleZk"]: self.zk_events}[where.lower()]
 
     def receipt_logs(self, tx_hash):
         return self.receipt_events.get(tx_hash, [])
@@ -141,6 +206,13 @@ class FakeCast:
         if signature == "hasRole(uint64,address)(bool,uint32)":
             delay = self.curator_delay if int(args[0]) == ROLE_IDS["CURATOR_ROLE"] else 0
             return ["true" if (int(args[0]), args[1].lower()) in self.members else "false", str(delay)]
+        if signature == "getAccess(uint64,address)(uint48,uint32,uint32,uint48)":
+            # cast prints a large number with its scientific form beside it.
+            return ["1", f"{self.curator_delay} [{self.curator_delay:e}]", str(self.pending_delay), str(self.pending_effect)]
+        if signature == "getRoleGrantDelay(uint64)(uint32)":
+            return [str(self.grant_delay)]
+        if signature == "proofRequests(bytes32)(address,string,bytes32)":
+            return [self.verifiers[args[0]], '"https://source.example/"', "0x" + "00" * 32]
         if signature == "getTargetFunctionRole(address,bytes4)(uint64)":
             if self.selector_role is not None:
                 return [str(self.selector_role)]
@@ -150,7 +222,8 @@ class FakeCast:
                 return [str(self.guardian_door_role)]
             return [str(ROLE_IDS["CURATOR_ROLE"])]
         holder = {NAMES["MetaVifi"]: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
-                  NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault"}[to]
+                  NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault", NAMES["OracleZk"]: "zk",
+                  NAMES["vpAMMHook"]: "hook"}[to]
         return [self.pointers[(holder, signature)]]
 
 
@@ -209,19 +282,36 @@ class DeploymentVerifierTest(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(artifact(name)), encoding="utf-8")
         self.record = make_record(self.commit)
+        self.chain = CHAIN
+        self.notes = []
         self.cast = FakeCast()
         self.cast.receipts = {tx["hash"]: {"contractAddress": tx["contractAddress"], "status": "true", "blockNumber": "7"}
                               for tx in self.record["transactions"]}
 
+    def use_mainnet(self):
+        """Move the whole fixture to Base: record, config, chain and the pinned addresses its contracts hold."""
+        self.chain = vd.MAINNET_CHAIN_ID
+        self.cast.chain = self.chain
+        for tx in self.record["transactions"]:
+            tx["transaction"]["chainId"] = "0x2105"
+            if tx.get("contractName") == "VifiUSDC":
+                tx["arguments"][1] = MAINNET_USDC
+        self.cast.set_pins(usdc=MAINNET_USDC, pm=MAINNET_PM)
+        (self.root / "config.toml").write_text(CONFIG.replace(f"governance.{CHAIN}", "governance.8453"), encoding="utf-8")
+
     def write_record(self):
-        path = self.root / "broadcast" / vd.GENESIS / str(CHAIN) / "run-latest.json"
+        path = self.root / "broadcast" / vd.GENESIS / str(self.chain) / "run-latest.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.record), encoding="utf-8")
 
     def run_verify(self, **kwargs):
         self.write_record()
         kwargs.setdefault("replay_events", True)
-        return vd.verify(self.root, CHAIN, self.cast, **kwargs)
+        self.notes = kwargs.setdefault("notes", [])
+        return vd.verify(self.root, self.chain, self.cast, **kwargs)
+
+    def assertNoted(self, text):
+        self.assertTrue(any(text in note for note in self.notes), f"{text!r} not in {self.notes}")
 
     def assertRefused(self, errors, text):
         self.assertTrue(any(text in error for error in errors), f"{text!r} not in {errors}")
@@ -273,7 +363,8 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertRefused(self.run_verify()[0], "has no code")
 
     def test_immutable_values_may_differ(self):
-        where = NAMES["VifiKeeper"]
+        # The code comparison masks every immutable. The ones the wiring knows are read back separately.
+        where = NAMES["VifiGovernance"]
         code = bytearray.fromhex(self.cast.codes[where][2:])
         code[17:49] = b"\x01" * 32
         self.cast.codes[where] = "0x" + code.hex()
@@ -569,6 +660,278 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.write_addresses(f"// address internal constant PSM3 = {addr(0xDEAD)};\n"
                              + ADDRESSES_SOL.replace("PSM3", "PSM3_REAL"))
         self.assertRefused(self.run_verify(adapter=adapter)[0], "must pin exactly one address constant PSM3")
+
+    # Pinned third-party addresses ---------------------------------------------------------------------------
+
+    def pin_error(self, label, actual, constant, pinned):
+        return f"{label} is {actual}, the pinned {constant} in script/helpers/Addresses.sol is {pinned}"
+
+    def test_a_base_deployment_over_the_pinned_addresses_passes(self):
+        self.use_mainnet()
+        self.assertEqual(self.run_verify()[0], [])
+
+    def test_a_look_alike_usdc_that_the_record_also_names_is_refused_on_base(self):
+        self.use_mainnet()
+        self.cast.set_pins(usdc=addr(0xBAD), pm=MAINNET_PM)
+        for tx in self.record["transactions"]:
+            if tx.get("contractName") == "VifiUSDC":
+                tx["arguments"][1] = addr(0xBAD)
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [self.pin_error("core.usdc()", addr(0xBAD), "USDC", MAINNET_USDC)])
+
+    def test_on_sepolia_the_record_is_the_only_reference_for_usdc_and_the_output_says_so(self):
+        self.assertEqual(self.run_verify()[0], [])
+        self.assertNoted(f"core.usdc() is {USDC}: chain {CHAIN} pins no usdc, so only the record vouches for it")
+        self.cast.pointers[("core", "usdc()(address)")] = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], "core.usdc() is")
+
+    def test_a_pool_manager_that_is_not_the_pinned_one_is_refused(self):
+        self.cast.set_pins(pm=addr(0xBAD))
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [self.pin_error("core.poolManager()", addr(0xBAD), "POOL_MANAGER_BASE_SEPOLIA", PM)])
+
+    def test_the_pin_is_the_chains_own(self):
+        self.use_mainnet()
+        self.cast.set_pins(usdc=MAINNET_USDC, pm=PM)
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [self.pin_error("core.poolManager()", PM, "POOL_MANAGER", MAINNET_PM)])
+
+    def test_a_permit2_that_is_not_the_pinned_one_is_refused(self):
+        self.cast.set_pins(permit2=addr(0xBAD))
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [self.pin_error("keeper.permit2()", addr(0xBAD), "PERMIT2", PERMIT2)])
+
+    def test_a_chain_with_no_pins_is_compared_with_the_record_and_says_so(self):
+        notes, errors = [], []
+        self.assertIsNone(vd.pinned_dependencies(self.root, 31_337))
+        vd.check_pins(self.cast, self.root, 31_337, vd.deployed(self.record), errors, notes)
+        self.assertEqual(errors, [])
+        self.assertIn("no pinned third-party addresses", notes[0])
+
+    def test_a_checkout_that_lacks_a_pinned_constant_is_an_error_not_a_pass(self):
+        self.write_addresses(ADDRESSES_SOL.replace("POOL_MANAGER_BASE_SEPOLIA", "POOL_MANAGER_RENAMED"))
+        self.assertRefused(self.run_verify()[0],
+                           "pinned addresses: script/helpers/Addresses.sol must pin exactly one address constant "
+                           "POOL_MANAGER_BASE_SEPOLIA")
+
+    def test_each_pointer_the_wiring_reads_must_agree_with_the_record(self):
+        pointers = dict(self.cast.pointers)
+        for key, label in ((("factory", "meta()(address)"), "factory.meta()"),
+                           (("factory", "oracleGate()(address)"), "factory.oracleGate()"),
+                           (("zk", "gate()(address)"), "zk.gate()"),
+                           (("hook", "metaVifi()(address)"), "vpAMMHook.metaVifi()"),
+                           (("keeper", "usdc()(address)"), "keeper.usdc()")):
+            with self.subTest(label):
+                self.cast.pointers = {**pointers, key: addr(0xBAD)}
+                self.assertRefused(self.run_verify()[0], f"{label} is {addr(0xBAD)}")
+
+    def test_the_keeper_and_the_hook_must_use_the_cores_pool_manager(self):
+        for key, label in ((("keeper", "poolManager()(address)"), "keeper.poolManager()"),
+                           (("hook", "poolManager()(address)"), "vpAMMHook.poolManager()")):
+            with self.subTest(label):
+                self.cast.pointers[key] = addr(0xBAD)
+                self.assertRefused(self.run_verify()[0], f"{label} is {addr(0xBAD)}, the core's is {PM}")
+                self.cast.pointers[key] = PM
+
+    # Immutables with no getter --------------------------------------------------------------------------------
+
+    def set_word(self, name, slot, value):
+        where = NAMES[name]
+        code = bytearray.fromhex(self.cast.codes[where][2:])
+        code[17 + 32 * slot:49 + 32 * slot] = int(value, 16).to_bytes(32, "big")
+        self.cast.codes[where] = "0x" + code.hex()
+
+    def assertForeign(self, name, slot, missing):
+        self.set_word(name, slot, addr(0xBAD))
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [f"{name} {NAMES[name]} holds {addr(0xBAD)} as an immutable, which the wiring does not give it",
+                                  f"{name} {NAMES[name]} does not hold {missing} as an immutable"])
+
+    def test_a_gate_that_obeys_another_governance_is_refused(self):
+        self.assertForeign("OracleGate", 0, NAMES["VifiGovernance"])
+
+    def test_a_keeper_that_obeys_another_governance_is_refused(self):
+        self.assertForeign("VifiKeeper", 5, NAMES["VifiGovernance"])
+
+    def test_a_vault_that_obeys_another_governance_is_refused(self):
+        self.assertForeign("VifiUSDC", 3, NAMES["VifiGovernance"])
+
+    def test_an_oracle_that_accepts_publishes_from_another_gate_is_refused(self):
+        self.assertForeign("OracleZk", 0, NAMES["OracleGate"])
+
+    def test_a_keeper_immutable_that_disagrees_with_its_getter_is_refused(self):
+        self.assertForeign("VifiKeeper", 3, PERMIT2)
+
+    def test_a_governance_slot_that_holds_another_known_address_is_still_refused(self):
+        self.set_word("VifiKeeper", 5, PM)
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [f"VifiKeeper {NAMES['VifiKeeper']} does not hold {NAMES['VifiGovernance']} as an immutable"])
+
+    def test_numbers_and_hashes_among_the_immutables_are_not_addresses(self):
+        artifact_ = {"deployedBytecode": {"immutableReferences": {str(i): [{"start": 32 * i, "length": 32}] for i in range(4)}}}
+        words = [5, (1 << 200) | 5, int(addr(0xAB), 16), (1 << 64) - 1]
+        code = "0x" + b"".join(word.to_bytes(32, "big") for word in words).hex()
+        self.assertEqual(vd.immutable_addresses(code, artifact_, addr(1)), {addr(0xAB)})
+        with self.assertRaisesRegex(ValueError, "shorter than its immutable slots"):
+            vd.immutable_addresses("0x00", artifact_, addr(1))
+
+    # Reclaim verifier -------------------------------------------------------------------------------------------
+
+    def bind(self, verifier=RECLAIM, currency=CURRENCY):
+        self.cast.zk_events.append({"address": NAMES["OracleZk"], "topics": [
+            vd.PROOF_REQUEST_BOUND, currency, "0x" + verifier[2:].rjust(64, "0")], "data": "0x",
+            "transactionHash": tx_hash("OracleGate")})
+        self.cast.verifiers[currency] = verifier
+
+    def test_a_genesis_with_no_proof_request_passes_and_says_none_is_bound(self):
+        self.assertEqual(self.run_verify()[0], [])
+        self.assertNoted("0 proof request(s) bound")
+
+    def test_a_proof_request_on_the_pinned_verifier_passes(self):
+        self.bind()
+        self.assertEqual(self.run_verify()[0], [])
+        self.assertNoted("1 proof request(s) bound, each on the pinned RECLAIM_VERIFIER_BASE_SEPOLIA")
+
+    def test_a_proof_request_on_another_verifier_is_refused(self):
+        self.bind(verifier=addr(0xBAD))
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [self.pin_error(f"OracleZk proof request of {CURRENCY}", addr(0xBAD),
+                                                 "RECLAIM_VERIFIER_BASE_SEPOLIA", RECLAIM)])
+
+    def test_the_live_request_decides_not_an_earlier_bind(self):
+        self.bind(verifier=addr(0xBAD))
+        self.bind(verifier=RECLAIM)
+        self.assertEqual(self.run_verify()[0], [])
+        self.bind(verifier=addr(0xBAD))
+        self.assertEqual(len(self.run_verify()[0]), 1)
+
+    def test_other_oracle_events_are_not_proof_requests(self):
+        self.cast.zk_events.append({"address": NAMES["OracleZk"], "topics": ["0x" + "11" * 32, CURRENCY], "data": "0x",
+                                    "transactionHash": tx_hash("OracleGate")})
+        self.assertEqual(self.run_verify()[0], [])
+        self.assertNoted("0 proof request(s) bound")
+
+    def test_base_takes_its_own_verifier_not_sepolias(self):
+        self.use_mainnet()
+        self.bind(verifier=MAINNET_RECLAIM)
+        self.assertEqual(self.run_verify()[0], [])
+        self.bind(verifier=RECLAIM, currency="0x" + "c2" * 32)
+        errors, _ = self.run_verify()
+        self.assertEqual(errors, [self.pin_error("OracleZk proof request of 0x" + "c2" * 32, RECLAIM,
+                                                 "RECLAIM_VERIFIER", MAINNET_RECLAIM)])
+
+    def test_the_input_checks_do_not_replay_the_oracle_events_either(self):
+        self.bind(verifier=addr(0xBAD))
+        self.cast.logs = None  # a call would raise
+        self.assertEqual(self.run_verify(replay_events=False)[0], [])
+
+    # Live delays --------------------------------------------------------------------------------------------------
+
+    def test_the_live_delays_are_printed_and_never_compared(self):
+        self.cast.curator_delay, self.cast.grant_delay = 86_400, 432_000
+        self.assertEqual(self.run_verify()[0], [])
+        self.assertNoted("Curator execution delay 86400 s;")
+        self.assertNoted("grant delay by role: admin 432000 s, owner 432000 s, curator 432000 s, "
+                         "allocator 432000 s, guardian 432000 s")
+
+    def test_the_per_recipe_checks_do_not_print_the_delays(self):
+        self.assertEqual(self.run_verify(replay_events=False)[0], [])
+        self.assertFalse(any("delay" in note for note in self.notes), self.notes)
+
+    def test_a_scheduled_curator_delay_change_is_printed_and_a_finished_one_is_not(self):
+        self.cast.curator_delay, self.cast.pending_delay = 86_400, 0
+        self.cast.pending_effect = self.cast.now + 5
+        self.run_verify()
+        self.assertNoted("Curator execution delay 86400 s, changing to 0 s at unix time 1005;")
+        self.cast.pending_effect = self.cast.now
+        self.run_verify()
+        self.assertNoted("Curator execution delay 86400 s;")
+        self.assertFalse(any("changing" in note for note in self.notes), self.notes)
+
+    def test_a_failed_delay_read_is_an_error(self):
+        original = self.cast.call
+        def call(to, signature, *args):
+            if signature.startswith("getRoleGrantDelay"):
+                raise ValueError("chain read failed: cast call")
+            return original(to, signature, *args)
+        self.cast.call = call
+        self.assertRefused(self.run_verify()[0], "delays: chain read failed")
+
+
+class PinTableTest(unittest.TestCase):
+    """The tool's table of pinned constants must say what the deploy helper binds, or a pin could drift silently."""
+
+    @staticmethod
+    def source(path):
+        return (ROOT / path).read_text(encoding="utf-8")
+
+    def chain_ids(self):
+        ids = {name: int(value) for name, value in re.findall(r"uint256 internal constant (\w+) = (\d+);",
+                                                              self.source("script/helpers/Addresses.sol"))}
+        self.assertEqual((ids["BASE"], ids["BASE_SEPOLIA"]), (8453, 84532))
+        return ids
+
+    def test_usdc_and_pool_manager_follow_deploy_network_config(self):
+        deploy = self.source("script/helpers/Deploy.sol")
+        start = deploy.index("function networkConfig(")
+        body = deploy[start:deploy.index("\n    }\n", start)]
+        ids = self.chain_ids()
+        branches = re.split(r"chainId == Addresses\.", body)[1:]
+        self.assertEqual({ids[re.match(r"\w+", branch).group()] for branch in branches}, set(vd.PINNED_DEPENDENCIES))
+        for branch in branches:
+            chain = ids[re.match(r"\w+", branch).group()]
+            for key, field in (("usdc", "usdc"), ("pool_manager", "poolManager")):
+                found = re.search(rf"(?:{field}:\s*|network\.{field}\s*=\s*)Addresses\.(\w+)", branch)
+                self.assertEqual(found.group(1) if found else None, vd.PINNED_DEPENDENCIES[chain][key], (chain, key))
+
+    def test_the_reclaim_verifier_follows_the_chain_view(self):
+        addresses = self.source("script/helpers/Addresses.sol")
+        found = re.search(r"isMainnet\(\)\s*\?\s*(\w+)\s*:\s*(\w+)", addresses[addresses.index("function reclaimVerifier()"):])
+        ids = self.chain_ids()
+        self.assertEqual(found.groups(), (vd.PINNED_DEPENDENCIES[ids["BASE"]]["reclaim_verifier"],
+                                          vd.PINNED_DEPENDENCIES[ids["BASE_SEPOLIA"]]["reclaim_verifier"]))
+
+    def test_the_keeper_takes_the_one_permit2_constant_on_every_chain(self):
+        self.assertIn("ISignatureTransfer(Addresses.PERMIT2)", self.source("script/helpers/Deploy.sol"))
+        self.assertEqual({row["permit2"] for row in vd.PINNED_DEPENDENCIES.values()}, {"PERMIT2"})
+
+    def test_every_constant_in_the_table_is_pinned_once_in_the_real_file(self):
+        for chain in vd.PINNED_DEPENDENCIES:
+            for key, (constant, pinned) in vd.pinned_dependencies(ROOT, chain).items():
+                with self.subTest(chain=chain, key=key):
+                    self.assertEqual(constant is None, pinned is None)
+                    if constant:
+                        self.assertEqual(vd.address(pinned), pinned.lower())
+
+    def test_the_proof_request_topic_is_the_events_signature(self):
+        # The event's types as the interface declares them, with the enum as the uint8 it is on the wire.
+        event = re.search(r"event ProofRequestBound\((.*?)\);", self.source("src/interfaces/IOracleZk.sol"), re.S).group(1)
+        kinds = [part.split()[0] for part in re.sub(r"\s+", " ", event).split(",")]
+        self.assertEqual(kinds, ["bytes32", "address", "string", "bytes32", "DataTypes.SourceDateFormat", "uint64"])
+        cast = shutil.which("cast")
+        if not cast:
+            self.skipTest("cast is not on PATH")
+        # Python has no keccak, so the topic is checked against cast.
+        signature = "ProofRequestBound(bytes32,address,string,bytes32,uint8,uint64)"
+        result = subprocess.run([cast, "sig-event", signature], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), vd.PROOF_REQUEST_BOUND)
+
+
+class CastReadTest(unittest.TestCase):
+    def test_block_time_asks_for_the_pinned_block_and_the_latest_otherwise(self):
+        calls = []
+
+        def run(args, **_):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="1700000000\n")
+
+        with mock.patch.object(vd.subprocess, "run", run):
+            cast = vd.Cast("cast", "https://rpc.example/key")
+            self.assertEqual(cast.block_time(), 1_700_000_000)
+            cast.block = 123
+            cast.block_time()
+        self.assertEqual(calls[0], ["cast", "block", "latest", "--field", "timestamp", "--rpc-url", "https://rpc.example/key"])
+        self.assertEqual(calls[1][:5], ["cast", "block", "123", "--field", "timestamp"])
 
 
 class FundFloatRecipeTest(unittest.TestCase):

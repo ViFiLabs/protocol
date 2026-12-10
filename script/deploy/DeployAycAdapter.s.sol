@@ -16,15 +16,15 @@ contract DeployAycAdapter is ScriptUtils {
     /// Base Sepolia deployment, so a testnet run must pass one, e.g. a mock ERC-4626). Any other venue
     /// must be listed in `[ayc.venues.<chainId>]` of `config.toml`: the adapter gives it an unlimited
     /// USDC approval.
-    function run(address core, address suppliedVenue) external returns (ERC4626Adapter adapter) {
-        _requireCode(core, "core");
+    function run(address metaVifi, address suppliedVenue) external returns (ERC4626Adapter adapter) {
+        _requireCode(metaVifi, "core");
         address venue = Deploy.resolveAycVenue(_config(), block.chainid, suppliedVenue);
 
         vm.startBroadcast(msg.sender);
-        adapter = Deploy.aycAdapter(MetaVifi(core), venue);
+        adapter = Deploy.aycAdapter(MetaVifi(metaVifi), venue);
         vm.stopBroadcast();
 
-        console.log("MetaVifi:       %s", core);
+        console.log("MetaVifi:       %s", metaVifi);
         console.log("venue:          %s", venue);
         console.log("ERC4626Adapter: %s", address(adapter));
         console.log("pass this adapter to propose-list-adapter (ADAPTER=) to admit it.");

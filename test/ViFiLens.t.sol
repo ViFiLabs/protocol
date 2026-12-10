@@ -90,7 +90,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_core_isTheBoundCore() public view {
-        assertEq(address(lens.core()), address(metaVifi));
+        assertEq(address(lens.metaVifi()), address(metaVifi));
     }
 
     function test_version_nonEmpty() public view {
@@ -280,7 +280,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_lens_zeroCoreRefusesAtConstruction() public {
-        vm.expectRevert(ViFiLensStorage.ZeroCore.selector);
+        vm.expectRevert(ViFiLensStorage.ZeroMetaVifi.selector);
         new ViFiLens(MetaVifi(address(0)));
     }
 

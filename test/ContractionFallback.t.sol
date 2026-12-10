@@ -64,23 +64,23 @@ abstract contract FallbackProbe is ExactInProbe {
         uint256 fallbacks; // exits that exercised less than they bought
     }
 
-    function _reservesOf(MetaVifi core, bytes32 id) internal view returns (uint256 xR, uint256 yF) {
-        DataTypes.Currency memory c = core.currency(id);
+    function _reservesOf(MetaVifi metaVifi, bytes32 id) internal view returns (uint256 xR, uint256 yF) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
         int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
         int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(core), lower, upper, bytes32(0));
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(metaVifi), lower, upper, bytes32(0));
         uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtPriceX96);
         uint256 amt1 = Math.mulDiv(liq, sqrtPriceX96, 1 << 96);
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }
 
     /// @dev The root the exit of exitF asks the buy-back for, before any rounding
-    function _root(MetaVifi core, bytes32 id, uint256 exitF) internal view returns (uint256) {
-        (uint256 xR, uint256 yF) = _reservesOf(core, id);
-        return ExitMath.optimalR(exitF, xR, yF, _pR(core, id));
+    function _root(MetaVifi metaVifi, bytes32 id, uint256 exitF) internal view returns (uint256) {
+        (uint256 xR, uint256 yF) = _reservesOf(metaVifi, id);
+        return ExitMath.optimalR(exitF, xR, yF, _pR(metaVifi, id));
     }
 
     /// @dev The raw USDC units the exit buys back: the root floored to whole units, one wei under it
@@ -89,9 +89,9 @@ abstract contract FallbackProbe is ExactInProbe {
     }
 
     /// @dev The smallest exit in (0, hi] whose root reaches target, 0 if none does
-    function _exitForRoot(MetaVifi core, bytes32 id, uint256 target, uint256 hi) internal view returns (uint256) {
-        (uint256 xR, uint256 yF) = _reservesOf(core, id);
-        uint256 pr = _pR(core, id);
+    function _exitForRoot(MetaVifi metaVifi, bytes32 id, uint256 target, uint256 hi) internal view returns (uint256) {
+        (uint256 xR, uint256 yF) = _reservesOf(metaVifi, id);
+        uint256 pr = _pR(metaVifi, id);
         if (ExitMath.optimalR(hi, xR, yF, pr) < target) return 0;
         uint256 lo = 0;
         uint256 up = hi;
@@ -103,13 +103,13 @@ abstract contract FallbackProbe is ExactInProbe {
         return up;
     }
 
-    function _run(MetaVifi core, TestSwapper sw, bytes32 id, uint256 exitF) internal returns (Outcome memory o) {
+    function _run(MetaVifi metaVifi, TestSwapper sw, bytes32 id, uint256 exitF) internal returns (Outcome memory o) {
         uint256 snap = vm.snapshotState();
-        o.pre = core.currency(id);
+        o.pre = metaVifi.currency(id);
         o.ftSupplyPre = o.pre.ft.totalSupply();
         o.rtSupplyPre = o.pre.rt.totalSupply();
         uint256 poolFtPre = o.pre.ft.balanceOf(Addresses.POOL_MANAGER);
-        o.navPre = core.navL();
+        o.navPre = metaVifi.navL();
         vm.recordLogs();
         try sw.contraction(id, exitF, makeAddr("out")) returns (uint256 usdc) {
             o.ok = true;
@@ -126,15 +126,15 @@ abstract contract FallbackProbe is ExactInProbe {
             vm.revertToState(snap);
             return o;
         }
-        o.post = core.currency(id);
+        o.post = metaVifi.currency(id);
         o.ftSupplyPost = o.post.ft.totalSupply();
         o.rtSupplyPost = o.post.rt.totalSupply();
-        o.coreFtPost = o.post.ft.balanceOf(address(core));
+        o.coreFtPost = o.post.ft.balanceOf(address(metaVifi));
         o.poolFtDelta = o.post.ft.balanceOf(Addresses.POOL_MANAGER) - poolFtPre;
-        o.navPost = core.navL();
+        o.navPost = metaVifi.navL();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(core) && logs[i].topics[0] == IVARQ.Contraction.selector) {
+            if (logs[i].emitter == address(metaVifi) && logs[i].topics[0] == IVARQ.Contraction.selector) {
                 (o.eventIn, o.eventOut) = abi.decode(logs[i].data, (uint256, uint256));
             }
         }
@@ -162,9 +162,9 @@ abstract contract FallbackProbe is ExactInProbe {
         );
     }
 
-    function _exercise(MetaVifi core, TestSwapper sw, bytes32 id, uint256 exitF, Tally memory t) internal {
-        uint256 root = _root(core, id, exitF);
-        Outcome memory o = _run(core, sw, id, exitF);
+    function _exercise(MetaVifi metaVifi, TestSwapper sw, bytes32 id, uint256 exitF, Tally memory t) internal {
+        uint256 root = _root(metaVifi, id, exitF);
+        Outcome memory o = _run(metaVifi, sw, id, exitF);
         t.probes++;
         if (!o.ok) {
             t.reverts++;
@@ -181,20 +181,22 @@ abstract contract FallbackProbe is ExactInProbe {
     }
 
     /// @dev Exits whose roots sit `r` wei above unit `n`, for every r of the band and the tail
-    function _sweepUnit(MetaVifi core, TestSwapper sw, bytes32 id, uint256 held, uint256 n, Tally memory t) internal {
+    function _sweepUnit(MetaVifi metaVifi, TestSwapper sw, bytes32 id, uint256 held, uint256 n, Tally memory t)
+        internal
+    {
         for (uint256 b = 0; b <= BAND + TAIL_POINTS; b++) {
-            uint256 f = _exitForRoot(core, id, n * UNIT + _bandR(b), held);
-            if (f != 0) _exercise(core, sw, id, f, t);
+            uint256 f = _exitForRoot(metaVifi, id, n * UNIT + _bandR(b), held);
+            if (f != 0) _exercise(metaVifi, sw, id, f, t);
         }
     }
 
     /// @dev Three places in the holding's range, plus the whole holding
-    function _sweepHolding(MetaVifi core, TestSwapper sw, bytes32 id, uint256 held, Tally memory t) internal {
-        uint256 nMax = _root(core, id, held) / UNIT;
-        _sweepUnit(core, sw, id, held, nMax - 1, t);
-        _sweepUnit(core, sw, id, held, nMax / 3, t);
-        _sweepUnit(core, sw, id, held, nMax / 11 + 1, t);
-        _exercise(core, sw, id, held, t);
+    function _sweepHolding(MetaVifi metaVifi, TestSwapper sw, bytes32 id, uint256 held, Tally memory t) internal {
+        uint256 nMax = _root(metaVifi, id, held) / UNIT;
+        _sweepUnit(metaVifi, sw, id, held, nMax - 1, t);
+        _sweepUnit(metaVifi, sw, id, held, nMax / 3, t);
+        _sweepUnit(metaVifi, sw, id, held, nMax / 11 + 1, t);
+        _exercise(metaVifi, sw, id, held, t);
     }
 }
 

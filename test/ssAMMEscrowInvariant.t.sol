@@ -302,7 +302,7 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
 
     function setUp() public virtual override {
         super.setUp();
-        handler = new EscrowHandler(core, keeper, fiat, id, [bob, carol, dave]);
+        handler = new EscrowHandler(metaVifi, keeper, fiat, id, [bob, carol, dave]);
         // Every ledger the invariants read belongs to the pool, so the sender and the target are pinned.
         targetContract(address(handler));
         targetSender(address(0xBEEF));
@@ -428,7 +428,7 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
             "the PoolManager's fiat backs the reserve plus the escrow to the wei"
         );
         assertEq(fiat.balanceOf(address(hook)), 0, "the hook holds no fiat of its own");
-        assertEq(fiat.balanceOf(address(core)), 0, "nor does the core");
+        assertEq(fiat.balanceOf(address(metaVifi)), 0, "nor does the core");
         assertEq(fiat.balanceOf(address(keeper)), 0, "nor the keeper");
     }
 

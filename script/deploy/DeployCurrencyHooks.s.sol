@@ -21,8 +21,8 @@ contract DeployCurrencyHooks is ScriptUtils {
         returns (address ssammHook, address varqHook, uint256 ssammSalt, uint256 varqSalt)
     {
         _requireCode(keeper, "keeper");
-        MetaVifi core = VifiKeeper(keeper).metaVifi();
-        _requireCode(address(core), "core");
+        MetaVifi metaVifi = VifiKeeper(keeper).metaVifi();
+        _requireCode(address(metaVifi), "core");
         string memory toml = _currencyConfig(currencyConfigPath);
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveCurrency(toml, block.chainid, address(0), address(0), address(0));
@@ -33,18 +33,20 @@ contract DeployCurrencyHooks is ScriptUtils {
         vm.startBroadcast(msg.sender);
         ssammSalt = ssammSaltRetry;
         if (ssammSalt == 0) {
-            (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(core), a, tau, 0);
+            (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(metaVifi), a, tau, 0);
         }
-        ssammHook = address(Deploy.ssammHookViaProxy(address(core), a, tau, bytes32(ssammSalt)));
+        ssammHook = address(Deploy.ssammHookViaProxy(address(metaVifi), a, tau, bytes32(ssammSalt)));
 
         varqSalt = varqSaltRetry;
         if (varqSalt == 0) {
             (, varqSalt) = Deploy.mineVARQHook(
-                Addresses.CREATE2_PROXY, address(core.poolManager()), address(core), address(core.usdc()), 0
+                Addresses.CREATE2_PROXY, address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), 0
             );
         }
         varqHook = address(
-            Deploy.varqHookViaProxy(address(core.poolManager()), address(core), address(core.usdc()), bytes32(varqSalt))
+            Deploy.varqHookViaProxy(
+                address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), bytes32(varqSalt)
+            )
         );
         vm.stopBroadcast();
 

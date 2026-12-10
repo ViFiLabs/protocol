@@ -114,7 +114,8 @@ VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
-# OracleGate (it deploys the chain's OracleZk) and is required for every currency.
+# OracleGate (it deploys the chain's OracleZk). Only the rebind and retune recipes take it:
+# the admission and the permit read the gate from the keeper's factory.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 # The unix time the Issuer's seed permit expires (sign-issuer-permit). No default: it must
 # outlast the Curator's delay, which only the operator knows the schedule of.
@@ -341,7 +342,9 @@ check-issuer-sender:
 
 # Step 0, BASE SEPOLIA ONLY. Deploy mock USDC and an AYC venue, once per chain. They do not
 # depend on a currency, so this takes no CURRENCY. The script prints USDC= for deploy-vifi.
-# Each currency's fiat leg is prepare-sepolia-fiat, below.
+# It mints the float, the Issuers' stakes and the PoolManager's USDC to the deploy key
+# (1,643,500 USDC); the runbook moves them on by transfer. Each currency's fiat leg is
+# prepare-sepolia-fiat, below.
 #   make prepare-sepolia-mocks CHAIN_ID=84532
 prepare-sepolia-mocks-simulate: check-password check-sender check-rpc
 	@$(SIGN_VIFI) $(FORGE) script script/prepare/PrepareSepoliaMocks.s.sol:PrepareSepoliaMocks \
@@ -441,7 +444,8 @@ fund-float: check-release check-lp-password check-lp-sender check-float-amount c
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # propose-currency-admission refuses an unfunded float before writing the batch.
 #
-# Each address a recipe takes must be in this chain's genesis record, with the build's code.
+# Each address a recipe takes must be in this chain's genesis record, with the build's code. The rented USDC,
+# PoolManager, Permit2 and Reclaim verifier must also be the constants pinned in script/helpers/Addresses.sol.
 # verify-genesis also replays every governance event from genesis on; a public endpoint takes
 # LOG_QUERY_SIZE=200 at most. The default is set at the use site, because the export above
 # already defines the variable. See tooling/verify_deployment.py.
@@ -601,8 +605,9 @@ propose-set-alpha-bps: check-rpc check-core
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a currency's fiat leg, once per currency (the first too).
-# The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
-# into [currency.<chainId>] before currency creation.
+# The fiat metadata comes from the CURRENCY file, and so does the mint: the Issuer's seed,
+# sized at the largest premium genesis accepts, goes to the deploy key. Copy the printed rwa
+# address into [currency.<chainId>] before currency creation.
 #   make prepare-sepolia-fiat-simulate CHAIN_ID=84532 CURRENCY=cop
 #   make prepare-sepolia-fiat          CHAIN_ID=84532 CURRENCY=cop
 prepare-sepolia-fiat-simulate: check-password check-sender check-rpc
@@ -619,9 +624,10 @@ prepare-sepolia-fiat: check-release check-password check-sender check-rpc
 		--broadcast
 
 # The Issuer approves Permit2 for exactly the genesis USDC stake (10% of the provision, issue #336) and
-# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`; on a
-# mock chain (no USDC mapped) a short balance is minted from the open-mint MockUSDC and MockFiat
-# first, and `USDC=` names that mock. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
+# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`. It mints
+# nothing on any chain: a short balance of either token is refused, so on Base Sepolia the deploy key
+# transfers the stake and the seed to the Issuer first (script/README.md, step 0). `USDC=` names the
+# mock where no USDC is mapped. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
 # (sign-issuer-permit, #235). It needs no hooks, so it can run any time before admission. A Safe
 # Issuer runs it with ISSUER_PASSWORD unset: it sends nothing and writes
 # output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.

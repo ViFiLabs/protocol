@@ -37,7 +37,7 @@ contract AYCWriteDownTest is Test {
     bytes4 internal constant FREEZE_NOT_OVER = bytes4(keccak256("AYC__FreezeNotOver(address,uint256)"));
 
     MockUSDC internal usdc;
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     IWriteDownDoors internal doors;
     FaultyAYCAdapter internal venue;
     FaultyAYCAdapter internal second;
@@ -56,7 +56,7 @@ contract AYCWriteDownTest is Test {
             VifiGovernance.Delays({curator: 0, grant: 0}),
             1 days
         );
-        core = new MetaVifi(
+        metaVifi = new MetaVifi(
             address(usdc),
             address(this),
             1.5e18,
@@ -74,19 +74,19 @@ contract AYCWriteDownTest is Test {
             }),
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
         );
-        governance.bindMetaVifi(address(core));
-        core.setVault(address(this));
-        core.setKeeper(address(this));
-        doors = IWriteDownDoors(address(core));
+        governance.bindMetaVifi(address(metaVifi));
+        metaVifi.setVault(address(this));
+        metaVifi.setKeeper(address(this));
+        doors = IWriteDownDoors(address(metaVifi));
 
         usdc.mint(address(this), FLOAT);
-        usdc.approve(address(core), FLOAT);
-        core.putFloat(FLOAT);
+        usdc.approve(address(metaVifi), FLOAT);
+        metaVifi.putFloat(FLOAT);
 
-        venue = new FaultyAYCAdapter(address(core), address(usdc));
-        second = new FaultyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(address(venue), _params(DEPOSIT));
-        core.deployIdle(address(venue), DEPOSIT);
+        venue = new FaultyAYCAdapter(address(metaVifi), address(usdc));
+        second = new FaultyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(address(venue), _params(DEPOSIT));
+        metaVifi.deployIdle(address(venue), DEPOSIT);
     }
 
     function _params(uint256 cap) internal pure returns (DataTypes.AdmissionParams memory) {
@@ -96,7 +96,7 @@ contract AYCWriteDownTest is Test {
     /// @dev The venue stops answering and a mark stamps the silence
     function _silence() internal {
         venue.setUnreadable(true);
-        core.markYield();
+        metaVifi.markYield();
     }
 
     /// @dev A silence whose freeze window has just ended
@@ -107,16 +107,16 @@ contract AYCWriteDownTest is Test {
 
     /// @dev Unrecognized gain, arriving as a bare transfer to the core
     function _donate(uint256 amount) internal {
-        usdc.mint(address(core), amount);
+        usdc.mint(address(metaVifi), amount);
     }
 
     function _listSecond() internal {
-        core.listAdapter(address(second), _params(SECOND_DEPOSIT));
-        core.deployIdle(address(second), SECOND_DEPOSIT);
+        metaVifi.listAdapter(address(second), _params(SECOND_DEPOSIT));
+        metaVifi.deployIdle(address(second), SECOND_DEPOSIT);
     }
 
     function _total() internal view returns (uint256 total) {
-        (total,,) = core.aycStatus();
+        (total,,) = metaVifi.aycStatus();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -178,16 +178,16 @@ contract AYCWriteDownTest is Test {
 
         vm.warp(opensAt);
         doors.writeDown(address(venue), 0, EVIDENCE);
-        assertEq(core.aycMarked(address(venue)), 0);
+        assertEq(metaVifi.aycMarked(address(venue)), 0);
     }
 
     /// @dev A price older than the venue's maximum age is silence too
     function test_writeDown_acceptsAStaleVenue() public {
         venue.setPriceUpdatedAt(vm.getBlockTimestamp() - 21 days - 1);
-        core.markYield();
+        metaVifi.markYield();
         vm.warp(vm.getBlockTimestamp() + FREEZE);
         doors.writeDown(address(venue), DEPOSIT / 2, EVIDENCE);
-        assertEq(core.aycMarked(address(venue)), DEPOSIT / 2);
+        assertEq(metaVifi.aycMarked(address(venue)), DEPOSIT / 2);
     }
 
     function test_writeDown_isKeeperOnly() public {
@@ -204,33 +204,33 @@ contract AYCWriteDownTest is Test {
     /// @dev With no slack the fall comes out of the unreserved float, and the books stay on their bound
     function test_writeDown_booksTheFallAgainstTheFloat() public {
         _silentPastTheWindow();
-        uint256 floatBefore = core.aU();
-        uint256 idle = usdc.balanceOf(address(core));
+        uint256 floatBefore = metaVifi.aU();
+        uint256 idle = usdc.balanceOf(address(metaVifi));
         uint256 w = DEPOSIT / 4;
         uint256 fall = DEPOSIT - w;
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit AdapterWrittenDown(address(venue), w, fall, EVIDENCE);
         doors.writeDown(address(venue), w, EVIDENCE);
 
-        assertEq(core.aU(), floatBefore - fall, "the float took the whole fall");
-        assertEq(core.aycMarked(address(venue)), w, "the watermark is w");
-        assertEq(usdc.balanceOf(address(core)), idle, "no token moved");
-        assertLe(core.aU(), usdc.balanceOf(address(core)) + _total(), "M_U stays inside the backing");
+        assertEq(metaVifi.aU(), floatBefore - fall, "the float took the whole fall");
+        assertEq(metaVifi.aycMarked(address(venue)), w, "the watermark is w");
+        assertEq(usdc.balanceOf(address(metaVifi)), idle, "no token moved");
+        assertLe(metaVifi.aU(), usdc.balanceOf(address(metaVifi)) + _total(), "M_U stays inside the backing");
     }
 
     /// @dev Slack absorbs the fall and books nothing, yet the watermark still moves
     function test_writeDown_slackThatCoversTheFallBooksNothingAndTheWatermarkStillMoves() public {
         _silentPastTheWindow();
         _donate(DEPOSIT);
-        uint256 floatBefore = core.aU();
+        uint256 floatBefore = metaVifi.aU();
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit AdapterWrittenDown(address(venue), 0, 0, EVIDENCE);
         doors.writeDown(address(venue), 0, EVIDENCE);
 
-        assertEq(core.aU(), floatBefore, "nothing was booked");
-        assertEq(core.aycMarked(address(venue)), 0, "the watermark is w even so");
+        assertEq(metaVifi.aU(), floatBefore, "nothing was booked");
+        assertEq(metaVifi.aycMarked(address(venue)), 0, "the watermark is w even so");
     }
 
     /// @dev Slack first, then the float: the order of the mark's loss branch
@@ -238,22 +238,22 @@ contract AYCWriteDownTest is Test {
         _silentPastTheWindow();
         uint256 slack = 100e6;
         _donate(slack);
-        uint256 floatBefore = core.aU();
+        uint256 floatBefore = metaVifi.aU();
         uint256 w = 150e6;
         uint256 fall = DEPOSIT - w;
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit AdapterWrittenDown(address(venue), w, fall - slack, EVIDENCE);
         doors.writeDown(address(venue), w, EVIDENCE);
 
-        assertEq(core.aU(), floatBefore - (fall - slack), "the float paid only what slack did not");
+        assertEq(metaVifi.aU(), floatBefore - (fall - slack), "the float paid only what slack did not");
     }
 
     function test_writeDown_aLaterWriteDownGoesLowerAndNeverHigher() public {
         _silentPastTheWindow();
         doors.writeDown(address(venue), 300e6, EVIDENCE);
         doors.writeDown(address(venue), 100e6, EVIDENCE);
-        assertEq(core.aycMarked(address(venue)), 100e6);
+        assertEq(metaVifi.aycMarked(address(venue)), 100e6);
 
         vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(venue), 100e6 + 1, 100e6));
         doors.writeDown(address(venue), 100e6 + 1, EVIDENCE);
@@ -265,9 +265,9 @@ contract AYCWriteDownTest is Test {
         _silentPastTheWindow();
         doors.writeDown(address(venue), DEPOSIT / 2, EVIDENCE);
 
-        assertEq(core.admissionParams(address(venue)).exposureCap, DEPOSIT, "the cap is as listed");
-        assertEq(core.adapterCount(), 1, "still listed");
-        (, address[] memory unreadable,) = core.aycStatus();
+        assertEq(metaVifi.admissionParams(address(venue)).exposureCap, DEPOSIT, "the cap is as listed");
+        assertEq(metaVifi.adapterCount(), 1, "still listed");
+        (, address[] memory unreadable,) = metaVifi.aycStatus();
         assertEq(unreadable.length, 1, "still silent");
         doors.writeDown(address(venue), 0, EVIDENCE); // needs the stamp, which a write-down keeps
     }
@@ -277,13 +277,13 @@ contract AYCWriteDownTest is Test {
         _listSecond();
         _silentPastTheWindow();
         second.lose(SECOND_DEPOSIT / 2);
-        uint256 floatBefore = core.aU();
+        uint256 floatBefore = metaVifi.aU();
 
         doors.writeDown(address(venue), 0, EVIDENCE);
 
         // The fall on this venue is booked against the float, and the other venue's unmarked loss is its own
-        assertEq(core.aU(), floatBefore - DEPOSIT);
-        assertEq(core.aycMarked(address(second)), SECOND_DEPOSIT, "the other venue's watermark did not move");
+        assertEq(metaVifi.aU(), floatBefore - DEPOSIT);
+        assertEq(metaVifi.aycMarked(address(second)), SECOND_DEPOSIT, "the other venue's watermark did not move");
     }
 
     /// forge-config: default.fuzz.runs = 256
@@ -297,15 +297,15 @@ contract AYCWriteDownTest is Test {
         slack = bound(slack, 0, 2 * DEPOSIT);
         _donate(slack);
         _silentPastTheWindow();
-        uint256 floatBefore = core.aU();
+        uint256 floatBefore = metaVifi.aU();
         uint256 fall = DEPOSIT - w;
         uint256 expected = fall > slack ? fall - slack : 0;
 
         doors.writeDown(address(venue), w, EVIDENCE);
 
-        assertEq(floatBefore - core.aU(), expected, "the float paid the fall past slack");
-        assertEq(core.aycMarked(address(venue)), w, "the watermark is w");
-        assertLe(core.aU(), usdc.balanceOf(address(core)) + _total(), "M_U <= value(AUM)");
+        assertEq(floatBefore - metaVifi.aU(), expected, "the float paid the fall past slack");
+        assertEq(metaVifi.aycMarked(address(venue)), w, "the watermark is w");
+        assertLe(metaVifi.aU(), usdc.balanceOf(address(metaVifi)) + _total(), "M_U <= value(AUM)");
     }
 
     /// forge-config: default.fuzz.runs = 256
@@ -316,15 +316,15 @@ contract AYCWriteDownTest is Test {
     function test_fuzz_writeDown_theWatermarkIsTheCeilingOfW(uint256 deposit, uint256 w) public {
         // The first venue is already listed; a second listing is bounded by the ramp
         deposit = bound(deposit, 1e6, SECOND_DEPOSIT);
-        FaultyAYCAdapter fresh = new FaultyAYCAdapter(address(core), address(usdc));
-        core.listAdapter(address(fresh), _params(SECOND_DEPOSIT));
-        core.deployIdle(address(fresh), deposit);
+        FaultyAYCAdapter fresh = new FaultyAYCAdapter(address(metaVifi), address(usdc));
+        metaVifi.listAdapter(address(fresh), _params(SECOND_DEPOSIT));
+        metaVifi.deployIdle(address(fresh), deposit);
         fresh.setUnreadable(true);
-        core.markYield();
+        metaVifi.markYield();
         vm.warp(vm.getBlockTimestamp() + FREEZE);
         w = bound(w, 0, 2 * deposit);
         if (w >= deposit) vm.expectRevert(abi.encodeWithSelector(NOT_BELOW_WATERMARK, address(fresh), w, deposit));
         doors.writeDown(address(fresh), w, EVIDENCE);
-        if (w < deposit) assertEq(core.aycMarked(address(fresh)), w);
+        if (w < deposit) assertEq(metaVifi.aycMarked(address(fresh)), w);
     }
 }

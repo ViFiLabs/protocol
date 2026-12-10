@@ -24,32 +24,32 @@ contract AYCRecoverySlackTest is Test {
     event AdapterRecovered(address indexed adapter, uint256 redeemed);
 
     AdapterAssetMock internal asset;
-    AycMarkOrderHarness internal core;
+    AycMarkOrderHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
 
     function setUp() public {
         vm.warp(START);
         asset = new AdapterAssetMock();
-        core = new AycMarkOrderHarness(IERC20(address(asset)));
-        first = new FaultyAYCAdapter(address(core), address(asset));
-        second = new FaultyAYCAdapter(address(core), address(asset));
-        asset.mint(address(core), FIRST_IN + SECOND_IN);
-        core.list(address(first), FIRST_IN);
-        core.list(address(second), SECOND_IN);
-        core.deploy(address(first), FIRST_IN);
-        core.deploy(address(second), SECOND_IN);
+        metaVifi = new AycMarkOrderHarness(IERC20(address(asset)));
+        first = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        second = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), FIRST_IN + SECOND_IN);
+        metaVifi.list(address(first), FIRST_IN);
+        metaVifi.list(address(second), SECOND_IN);
+        metaVifi.deploy(address(first), FIRST_IN);
+        metaVifi.deploy(address(second), SECOND_IN);
     }
 
     /// @dev The first venue's price goes stale, a mark stamps it, its freeze window passes and the Curator writes it
     /// down to zero. The vault's float takes the fall
     function _writeDownFirst() internal {
         first.setPriceUpdatedAt(vm.getBlockTimestamp() - MAX_AGE - 1);
-        core.mark();
+        metaVifi.mark();
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        core.writeDown(address(first), 0);
-        assertEq(core.markedOf(address(first)), 0, "fixture: the watermark is zero");
-        assertEq(core.aU(), 10e6 - FIRST_IN, "fixture: the float took the fall");
+        metaVifi.writeDown(address(first), 0);
+        assertEq(metaVifi.markedOf(address(first)), 0, "fixture: the watermark is zero");
+        assertEq(metaVifi.aU(), 10e6 - FIRST_IN, "fixture: the float took the fall");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -60,14 +60,14 @@ contract AYCRecoverySlackTest is Test {
     /// recovery adds nothing to the pending gain
     function test_writeDown_leavesNoClaimAtAnyStep() public {
         _writeDownFirst();
-        assertEq(core.pendingGain(), 0, "the write-down carries nothing");
+        assertEq(metaVifi.pendingGain(), 0, "the write-down carries nothing");
 
-        core.forceDelist(address(first));
-        assertTrue(core.retiredOf(address(first)));
-        assertEq(core.pendingGain(), 0, "the removal carries nothing");
+        metaVifi.forceDelist(address(first));
+        assertTrue(metaVifi.retiredOf(address(first)));
+        assertEq(metaVifi.pendingGain(), 0, "the removal carries nothing");
 
-        core.recover(address(first));
-        assertEq(core.pendingGain(), 0, "and the recovery has no claim to add");
+        metaVifi.recover(address(first));
+        assertEq(metaVifi.pendingGain(), 0, "and the recovery has no claim to add");
     }
 
     /// @dev A payout from the written-down venue carries the value above the zero watermark into the pending gain, and
@@ -75,27 +75,27 @@ contract AYCRecoverySlackTest is Test {
     function test_payout_aWrittenDownVenueCarriesTheValueAboveTheWatermarkIntoThePendingGain() public {
         _writeDownFirst();
         uint256 paid = 2e6;
-        core.pay(paid);
-        assertEq(core.pendingGain(), paid, "the payout carries the value above the zero watermark");
+        metaVifi.pay(paid);
+        assertEq(metaVifi.pendingGain(), paid, "the payout carries the value above the zero watermark");
 
-        assertEq(core.mark(), paid, "the mark books it");
-        assertEq(core.pendingGain(), 0);
+        assertEq(metaVifi.mark(), paid, "the mark books it");
+        assertEq(metaVifi.pendingGain(), 0);
     }
 
     /// @dev A venue written down to a value above zero, then paid above that value: only the part of the pull above
     /// the lowered watermark is a gain, so only that part is carried into the pending gain
     function test_payout_aPartialWriteDownCarriesOnlyTheGainAboveTheLoweredWatermark() public {
         first.setPriceUpdatedAt(vm.getBlockTimestamp() - MAX_AGE - 1);
-        core.mark();
+        metaVifi.mark();
         vm.warp(vm.getBlockTimestamp() + WINDOW);
         uint256 w = 2e6;
-        core.writeDown(address(first), w);
-        assertEq(core.markedOf(address(first)), w, "fixture: written down from 5 to 2");
+        metaVifi.writeDown(address(first), w);
+        assertEq(metaVifi.markedOf(address(first)), w, "fixture: written down from 5 to 2");
 
         uint256 pull = 4e6;
-        core.pay(pull);
+        metaVifi.pay(pull);
 
-        assertEq(core.pendingGain(), pull - w, "the pull above the lowered watermark is carried");
+        assertEq(metaVifi.pendingGain(), pull - w, "the pull above the lowered watermark is carried");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -106,27 +106,27 @@ contract AYCRecoverySlackTest is Test {
     /// pending gain stay, and a mark books nothing
     function test_recover_redeemsTheUSDCAsSlackAndChangesNoClaim() public {
         _writeDownFirst();
-        core.forceDelist(address(first));
-        uint256 floatBefore = core.aU();
-        uint256 escrowBefore = core.escrow();
-        uint256 pendingBefore = core.pendingGain();
-        uint256 idleBefore = core.idle();
+        metaVifi.forceDelist(address(first));
+        uint256 floatBefore = metaVifi.aU();
+        uint256 escrowBefore = metaVifi.escrow();
+        uint256 pendingBefore = metaVifi.pendingGain();
+        uint256 idleBefore = metaVifi.idle();
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit AdapterRecovered(address(first), FIRST_IN);
-        uint256 redeemed = core.recover(address(first));
+        uint256 redeemed = metaVifi.recover(address(first));
 
         assertEq(redeemed, FIRST_IN, "the adapter paid");
-        assertEq(core.idle(), idleBefore + FIRST_IN, "the USDC is idle in the core");
-        assertEq(core.aU(), floatBefore, "the float did not move");
-        assertEq(core.escrow(), escrowBefore, "the recovery credited nothing");
-        assertEq(core.pendingGain(), pendingBefore, "and carried nothing to the pending gain");
-        assertEq(core.residual(), 0, "the books stay inside the backing");
+        assertEq(metaVifi.idle(), idleBefore + FIRST_IN, "the USDC is idle in the core");
+        assertEq(metaVifi.aU(), floatBefore, "the float did not move");
+        assertEq(metaVifi.escrow(), escrowBefore, "the recovery credited nothing");
+        assertEq(metaVifi.pendingGain(), pendingBefore, "and carried nothing to the pending gain");
+        assertEq(metaVifi.residual(), 0, "the books stay inside the backing");
 
-        assertEq(core.mark(), 0, "no mark books it");
-        assertEq(core.escrow(), escrowBefore);
+        assertEq(metaVifi.mark(), 0, "no mark books it");
+        assertEq(metaVifi.escrow(), escrowBefore);
 
-        assertEq(core.recover(address(first)), 0, "a second recovery finds nothing");
+        assertEq(metaVifi.recover(address(first)), 0, "a second recovery finds nothing");
     }
 
     /// @dev The recovered USDC is backing outside the books, so a loss on the other venue that would have cost the
@@ -134,19 +134,19 @@ contract AYCRecoverySlackTest is Test {
     function test_recover_slackAbsorbsALaterLossThatTheFloatWouldOtherwisePay() public {
         _writeDownFirst();
         uint256 loss = 2e6;
-        uint256 floatBefore = core.aU();
+        uint256 floatBefore = metaVifi.aU();
         uint256 snapshot = vm.snapshotState();
 
         second.lose(loss);
-        assertEq(core.mark(), 0);
-        assertEq(core.aU(), floatBefore - loss, "control: without a recovery the float pays the loss");
+        assertEq(metaVifi.mark(), 0);
+        assertEq(metaVifi.aU(), floatBefore - loss, "control: without a recovery the float pays the loss");
 
         vm.revertToState(snapshot);
-        core.forceDelist(address(first));
-        core.recover(address(first));
+        metaVifi.forceDelist(address(first));
+        metaVifi.recover(address(first));
         second.lose(loss);
-        assertEq(core.mark(), 0);
-        assertEq(core.aU(), floatBefore, "with the recovered slack the loss costs the float nothing");
+        assertEq(metaVifi.mark(), 0);
+        assertEq(metaVifi.aU(), floatBefore, "with the recovered slack the loss costs the float nothing");
     }
 
     /// @dev A payout above a venue's watermark waits in the pending gain while the backing has no slack. The recovered
@@ -154,41 +154,41 @@ contract AYCRecoverySlackTest is Test {
     function test_recover_slackLetsAPendingGainBook() public {
         _writeDownFirst();
         uint256 paid = 2e6;
-        core.pay(paid);
-        assertEq(core.pendingGain(), paid);
+        metaVifi.pay(paid);
+        assertEq(metaVifi.pendingGain(), paid);
         // The second venue's fall uses up the slack the payout left, so the carried gain has nothing to book against.
         second.lose(paid);
-        assertEq(core.mark(), 0, "no slack, so the carried gain waits");
-        assertEq(core.pendingGain(), paid);
+        assertEq(metaVifi.mark(), 0, "no slack, so the carried gain waits");
+        assertEq(metaVifi.pendingGain(), paid);
 
-        core.forceDelist(address(first));
-        uint256 escrowBefore = core.escrow();
-        uint256 redeemed = core.recover(address(first));
+        metaVifi.forceDelist(address(first));
+        uint256 escrowBefore = metaVifi.escrow();
+        uint256 redeemed = metaVifi.recover(address(first));
         assertEq(redeemed, FIRST_IN - paid, "what the venue still held");
 
-        assertEq(core.mark(), paid, "the recovered slack lets the carried gain book");
-        assertEq(core.escrow(), escrowBefore + paid);
-        assertEq(core.pendingGain(), 0);
+        assertEq(metaVifi.mark(), paid, "the recovered slack lets the carried gain book");
+        assertEq(metaVifi.escrow(), escrowBefore + paid);
+        assertEq(metaVifi.pendingGain(), 0);
     }
 
     /// @dev The adapter holds more than the value the core counts for it, so the recovery returns the whole balance:
     /// the sweep runs once the position is out, and none of it is booked
     function test_recover_returnsValueAboveThePrincipalAndBooksNone() public {
         _writeDownFirst();
-        core.forceDelist(address(first));
+        metaVifi.forceDelist(address(first));
         uint256 donation = 3e6;
         asset.mint(address(first), donation);
-        uint256 escrowBefore = core.escrow();
+        uint256 escrowBefore = metaVifi.escrow();
 
-        vm.expectEmit(true, false, false, true, address(core));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
         emit AdapterRecovered(address(first), FIRST_IN + donation);
-        uint256 redeemed = core.recover(address(first));
+        uint256 redeemed = metaVifi.recover(address(first));
 
         assertEq(redeemed, FIRST_IN + donation, "the recovery returns value above the principal");
         assertEq(asset.balanceOf(address(first)), 0, "and nothing is left in the adapter");
-        assertEq(core.pendingGain(), 0, "no claim is pending");
-        assertEq(core.mark(), 0, "no mark books any of it");
-        assertEq(core.escrow(), escrowBefore);
+        assertEq(metaVifi.pendingGain(), 0, "no claim is pending");
+        assertEq(metaVifi.mark(), 0, "no mark books any of it");
+        assertEq(metaVifi.escrow(), escrowBefore);
     }
 
     /// forge-config: default.fuzz.runs = 256
@@ -204,26 +204,26 @@ contract AYCRecoverySlackTest is Test {
         // A payout that empties the venue makes it read a trusted zero, which clears its silence, so it pays less.
         uint256 paid = bound(paySeed, 0, FIRST_IN - 1);
         uint256 donation = bound(donationSeed, 0, 3e6);
-        if (paid != 0) core.pay(paid);
-        core.mark();
-        core.forceDelist(address(first));
+        if (paid != 0) metaVifi.pay(paid);
+        metaVifi.mark();
+        metaVifi.forceDelist(address(first));
         asset.mint(address(first), donation);
         if (secondSilent) second.setUnreadable(true);
 
-        uint256 floatBefore = core.aU();
-        uint256 escrowBefore = core.escrow();
-        uint256 pendingBefore = core.pendingGain();
-        uint256 idleBefore = core.idle();
-        uint256 redeemed = core.recover(address(first));
+        uint256 floatBefore = metaVifi.aU();
+        uint256 escrowBefore = metaVifi.escrow();
+        uint256 pendingBefore = metaVifi.pendingGain();
+        uint256 idleBefore = metaVifi.idle();
+        uint256 redeemed = metaVifi.recover(address(first));
 
-        assertEq(core.idle(), idleBefore + redeemed, "the USDC is idle in the core");
-        assertEq(core.aU(), floatBefore, "the float did not move");
-        assertEq(core.escrow(), escrowBefore, "no claim moved");
-        assertEq(core.pendingGain(), pendingBefore, "the pending gain did not move");
-        assertEq(core.residual(), 0, "the books stay inside the backing");
+        assertEq(metaVifi.idle(), idleBefore + redeemed, "the USDC is idle in the core");
+        assertEq(metaVifi.aU(), floatBefore, "the float did not move");
+        assertEq(metaVifi.escrow(), escrowBefore, "no claim moved");
+        assertEq(metaVifi.pendingGain(), pendingBefore, "the pending gain did not move");
+        assertEq(metaVifi.residual(), 0, "the books stay inside the backing");
 
         second.setUnreadable(false);
-        assertEq(core.mark(), pendingBefore, "only a gain carried before the recovery books");
+        assertEq(metaVifi.mark(), pendingBefore, "only a gain carried before the recovery books");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -236,24 +236,24 @@ contract AYCRecoverySlackTest is Test {
         uint256 gain = FIRST_IN / 400; // inside what one mark books after a week at the listed rate
         asset.mint(address(first), gain);
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        assertEq(core.mark(), gain, "fixture: the gain books, so the watermark is above the principal");
+        assertEq(metaVifi.mark(), gain, "fixture: the gain books, so the watermark is above the principal");
         first.setPriceUpdatedAt(vm.getBlockTimestamp() - MAX_AGE - 1);
-        core.mark();
+        metaVifi.mark();
         vm.warp(vm.getBlockTimestamp() + WINDOW);
-        core.writeDown(address(first), 0);
+        metaVifi.writeDown(address(first), 0);
         first.setPriceUpdatedAt(vm.getBlockTimestamp());
 
         first.lose(FIRST_IN + gain);
-        core.closeVenue(address(first));
-        core.delist(address(first));
+        metaVifi.closeVenue(address(first));
+        metaVifi.delist(address(first));
 
-        assertTrue(core.retiredOf(address(first)));
+        assertTrue(metaVifi.retiredOf(address(first)));
 
-        uint256 escrowBefore = core.escrow();
+        uint256 escrowBefore = metaVifi.escrow();
         asset.mint(address(first), FIRST_IN + gain);
-        assertEq(core.recover(address(first)), FIRST_IN + gain, "the adapter pays what it holds");
-        assertEq(core.pendingGain(), 0);
-        assertEq(core.escrow(), escrowBefore, "and nothing is booked");
+        assertEq(metaVifi.recover(address(first)), FIRST_IN + gain, "the adapter pays what it holds");
+        assertEq(metaVifi.pendingGain(), 0);
+        assertEq(metaVifi.escrow(), escrowBefore, "and nothing is booked");
     }
 
     /// @dev The venue's principal is gone and its value reads zero, so the ordinary delisting applies and the venue is
@@ -261,12 +261,12 @@ contract AYCRecoverySlackTest is Test {
     function test_delist_anOrdinaryDelistingDoesNotRetire() public {
         _writeDownFirst();
         first.lose(2e6);
-        core.pay(3e6);
+        metaVifi.pay(3e6);
         assertEq(first.principal(), 0, "fixture: the payout emptied the position");
 
-        core.delist(address(first));
+        metaVifi.delist(address(first));
 
-        assertFalse(core.retiredOf(address(first)), "no basis, so the venue is not retired");
+        assertFalse(metaVifi.retiredOf(address(first)), "no basis, so the venue is not retired");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

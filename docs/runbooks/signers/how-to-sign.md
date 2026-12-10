@@ -14,7 +14,7 @@ Read this page once in full. After that, each time you sign, work down [the chec
 | Where you sign | Safe{Wallet}, <https://app.safe.global>, on the network named in the request |
 | What you compare | The hashes in the request against the hashes on your hardware wallet. If any one differs, do not sign. |
 | Who executes | Any signer, once enough signers have signed. The executing signer pays the gas. |
-| Delays | Only the Curator is delayed. A delayed Curator action is signed twice: once to schedule it, and once to execute it after the delay. Base Sepolia sets the delay to 0. The mainnet delay is expected to be 1 day (the team's decision of 2026-12-07). The delay that counts is the one on the Curator role: ask the proposer for the `getAccess` read of the Curator Safe, and do not take it from this page. Two Curator calls are never delayed: `declareTermination`, which needs the Guardian's co-sign first, and `deployHubToHeadroom` above the Allocator's cap. |
+| Delays | Only the Curator is delayed. A delayed Curator action is signed twice: once to schedule it, and once to execute it after the delay. Base Sepolia rehearses mainnet, so it uses the same delay as mainnet: 1 day (the team's decisions of 2026-12-07 and 2026-12-10). A genesis starts at 0, and the delay applies once the Owner Safe has set it. The delay that counts is the one on the Curator role: ask the proposer for the `getAccess` read of the Curator Safe, and do not take it from this page. Two Curator calls are never delayed: `declareTermination`, which needs the Guardian's co-sign first, and `deployHubToHeadroom` above the Allocator's cap. |
 
 ### The Safes
 

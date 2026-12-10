@@ -13,7 +13,7 @@ The signers' side of every transaction is [How to check and sign a ViFi Safe tra
 | What you produce | A transaction queued in the right Safe, and one request message in the signers' channel that matches it exactly. |
 | What you never do | Sign for the signers, post a request whose hashes you have not computed, or queue a call you have not simulated. |
 | Hashes | `make safe-tx-hash` gives the domain hash, message hash and safeTxHash. Signers compare these with their hardware wallets. |
-| Delays | Only the Curator is delayed. A delayed Curator action is two transactions, schedule then execute, each with its own request. Base Sepolia sets the delay to 0 and the mainnet delay is expected to be 1 day. Do not rely on either number: the propose scripts read the delay from the live Curator role (`VifiGovernance.getAccess(1, curatorSafe)`), and a hand-built batch must do the same. The Curator's `declareTermination` is not delayed. |
+| Delays | Only the Curator is delayed. A delayed Curator action is two transactions, schedule then execute, each with its own request. Base Sepolia and mainnet use the same delay, 1 day, once the Owner Safe has set it. Do not rely on that number: the propose scripts read the delay from the live Curator role (`VifiGovernance.getAccess(1, curatorSafe)`), and a hand-built batch must do the same. The Curator's `declareTermination` is not delayed. |
 | Record | Every executed transaction goes into `deployments/<chainId>.md`. |
 
 ## Scripted and hand-built transactions

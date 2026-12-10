@@ -28,15 +28,15 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    constructor(MetaVifi _core) ViFiLensStorage(_core) {}
+    constructor(MetaVifi _metaVifi) ViFiLensStorage(_metaVifi) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                  User facing Getter functions              */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IViFiLens
-    function core() external view returns (MetaVifi) {
-        return i_core;
+    function metaVifi() external view returns (MetaVifi) {
+        return i_metaVifi;
     }
 
     /// @inheritdoc IViFiLens
@@ -46,18 +46,18 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @inheritdoc IViFiLens
     function float() external view returns (uint256) {
-        return i_core.aU();
+        return i_metaVifi.aU();
     }
 
     /// @inheritdoc IViFiLens
     function unreservedFloat() external view returns (uint256) {
-        uint256 payableFloat = i_core.maxDraw();
-        return payableFloat > i_core.aResU() ? payableFloat - i_core.aResU() : 0;
+        uint256 payableFloat = i_metaVifi.maxDraw();
+        return payableFloat > i_metaVifi.aResU() ? payableFloat - i_metaVifi.aResU() : 0;
     }
 
     /// @inheritdoc IViFiLens
     function idleUSDC() external view returns (uint256) {
-        return i_core.usdc().balanceOf(address(i_core));
+        return i_metaVifi.usdc().balanceOf(address(i_metaVifi));
     }
 
     /// @inheritdoc IViFiLens
@@ -67,7 +67,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @inheritdoc IViFiLens
     function floatBufferFloor() public view returns (uint256) {
-        return i_core.navL() / BUFFER_FLOOR_DIVISOR;
+        return i_metaVifi.navL() / BUFFER_FLOOR_DIVISOR;
     }
 
     /// @inheritdoc IViFiLens
@@ -76,48 +76,48 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         view
         returns (uint256 sU, uint256 hU, uint256 qU, uint256 bU, uint256 zF, uint256 zR)
     {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         return (c.sU, c.hU, c.qU, c.bU, c.zF, c.zR);
     }
 
     /// @inheritdoc IViFiLens
     function eU(bytes32 id) external view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         return c.sU + c.qU + c.bU + c.hU;
     }
 
     /// @inheritdoc IViFiLens
     function cU(bytes32 id) external view returns (uint256) {
-        return _cU(i_core.currency(id));
+        return _cU(i_metaVifi.currency(id));
     }
 
     /// @inheritdoc IViFiLens
     function oR(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).rateSource.rate(id);
+        return i_metaVifi.currency(id).rateSource.rate(id);
     }
 
     /// @inheritdoc IViFiLens
     function pR(bytes32 id) external view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
     /// @inheritdoc IViFiLens
     function rho(bytes32 id) external view returns (uint256) {
-        return _rho(i_core.currency(id));
+        return _rho(i_metaVifi.currency(id));
     }
 
     /// @inheritdoc IViFiLens
     function dMark(bytes32 id) external view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.terminated) return c.lockedD;
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + _rho(c);
     }
 
     /// @inheritdoc IViFiLens
     function rr(bytes32 id) external view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
         return Math.mulDiv(c.sU, 1e18, sR);
@@ -126,7 +126,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     /// @dev Mirrors CoreLib.lambda, the rule a mint applies; change the two together.
     function lambda(bytes32 id) external view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         return _lambda(c, c.rateSource.rate(id));
     }
@@ -150,18 +150,18 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @dev The vpAMM spot price in fiat tokens per redemption token, WAD, from one slot0 read.
     function _rho(DataTypes.Currency memory c) private view returns (uint256) {
-        (uint160 sqrtPriceX96,,,) = i_core.poolManager().getSlot0(c.vpammKey.toId());
+        (uint160 sqrtPriceX96,,,) = i_metaVifi.poolManager().getSlot0(c.vpammKey.toId());
         return CoreLib.rhoFromSqrtPrice(sqrtPriceX96, c.ftIsCurrency0);
     }
 
     /// @inheritdoc IViFiLens
     /// @dev Mirrors OtcLib's observer and door checks as a read; change the three together.
     function otcDesk(bytes32 id) external view returns (DataTypes.OtcDeskView memory d) {
-        DataTypes.Currency memory c = i_core.currency(id);
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
-        d.pFwd = i_core.otc(id).pFwd;
-        d.pRev = i_core.otc(id).pRev;
-        DataTypes.OtcSnapshot memory w = i_core.otcSnapshot(id);
+        d.pFwd = i_metaVifi.otc(id).pFwd;
+        d.pRev = i_metaVifi.otc(id).pRev;
+        DataTypes.OtcSnapshot memory w = i_metaVifi.otcSnapshot(id);
         uint256 rho_ = _rho(c);
         d.sLive = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + rho_;
         // The first touch of a block records the street price and raises the mark; show the word as that touch
@@ -236,11 +236,11 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @inheritdoc IViFiLens
     function isPausedGlobal() external view returns (bool) {
-        return block.timestamp < i_core.pausedUntil();
+        return block.timestamp < i_metaVifi.pausedUntil();
     }
 
     /// @inheritdoc IViFiLens
     function isPaused(bytes32 id) external view returns (bool) {
-        return block.timestamp < i_core.pausedUntil() || block.timestamp < i_core.pausedUntilOf(id);
+        return block.timestamp < i_metaVifi.pausedUntil() || block.timestamp < i_metaVifi.pausedUntilOf(id);
     }
 }

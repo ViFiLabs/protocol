@@ -38,7 +38,7 @@ library Errors {
     error AYC__AdapterHasNoCode(address venue);
     error AYC__AlreadyListed(address venue);
     error AYC__NotListed(address venue);
-    error AYC__WrongCore(address expected, address actual);
+    error AYC__WrongMetaVifi(address expected, address actual);
     error AYC__WrongUsdc(address expected, address actual);
     error AYC__AsynchronousAdapter(address venue);
     error AYC__RoundingBoundTooHigh(address venue, uint256 bound);
@@ -97,7 +97,7 @@ library Errors {
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
-    error ssAMM__ZeroCore();
+    error ssAMM__ZeroMetaVifi();
     error ssAMM__NotKeeper();
     error ssAMM__NothingEscrowed();
     error ssAMM__EscrowRefused();

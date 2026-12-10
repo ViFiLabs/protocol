@@ -75,10 +75,10 @@ contract LookAlikeHook {
     address public immutable metaVifi;
     address public immutable usdc;
 
-    constructor(uint256 a, uint256 tau, address core, address usdc_) {
+    constructor(uint256 a, uint256 tau, address _metaVifi, address usdc_) {
         amplification = a;
         commitmentLock = tau;
-        metaVifi = core;
+        metaVifi = _metaVifi;
         usdc = usdc_;
     }
 

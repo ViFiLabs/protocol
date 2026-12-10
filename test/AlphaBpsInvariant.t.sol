@@ -36,7 +36,7 @@ contract AlphaBpsHandler is Test {
     uint256 internal constant MAX_FILL = 100e6;
     uint256 internal constant MIN_FIAT = 1e18;
 
-    MetaVifi internal immutable i_core;
+    MetaVifi internal immutable i_metaVifi;
     TestSwapper internal immutable i_router;
     bytes32 internal immutable i_id;
     ssAMMHook internal immutable i_hook;
@@ -65,11 +65,11 @@ contract AlphaBpsHandler is Test {
         uint256 rent;
     }
 
-    constructor(MetaVifi core, TestSwapper router, bytes32 id) {
-        i_core = core;
+    constructor(MetaVifi metaVifi, TestSwapper router, bytes32 id) {
+        i_metaVifi = metaVifi;
         i_router = router;
         i_id = id;
-        DataTypes.Currency memory c = core.currency(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
         i_hook = ssAMMHook(address(c.ssammKey.hooks));
         alpha = c.alphaBps;
         startFees = c.qU + c.bU;
@@ -81,19 +81,19 @@ contract AlphaBpsHandler is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _books() internal view returns (Books memory b) {
-        DataTypes.Currency memory c = i_core.currency(i_id);
-        b = Books({qU: c.qU, bU: c.bU, sU: c.sU, hU: c.hU, zF: c.zF, rent: i_core.rentIndex(i_id)});
+        DataTypes.Currency memory c = i_metaVifi.currency(i_id);
+        b = Books({qU: c.qU, bU: c.bU, sU: c.sU, hU: c.hU, zF: c.zF, rent: i_metaVifi.rentIndex(i_id)});
     }
 
     function _street() internal view returns (uint256) {
-        DataTypes.Currency memory c = i_core.currency(i_id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_core.poolManager(), c.vpammKey.toId());
+        DataTypes.Currency memory c = i_metaVifi.currency(i_id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_metaVifi.poolManager(), c.vpammKey.toId());
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply())
             + CoreLib.rhoFromSqrtPrice(sqrtPriceX96, c.ftIsCurrency0);
     }
 
     function _fiat() internal view returns (uint256) {
-        return i_core.currency(i_id).ft.balanceOf(address(i_router));
+        return i_metaVifi.currency(i_id).ft.balanceOf(address(i_router));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -122,17 +122,17 @@ contract AlphaBpsHandler is Test {
     /// provision and the forward floor to the lowest that leaves a quarter of it to sell. False when the parked fiat
     /// has grown so far that no floor does, and the action is skipped
     function _fit() internal returns (bool) {
-        DataTypes.Currency memory c = i_core.currency(i_id);
+        DataTypes.Currency memory c = i_metaVifi.currency(i_id);
         uint256 cap = OtcBoundsModel.capOf(c);
-        if (c.hU > cap) i_core.pullFromHub(i_id, c.hU - cap);
-        uint256 floorZF = OtcBoundsModel.floorAtCap(i_core, i_id);
+        if (c.hU > cap) i_metaVifi.pullFromHub(i_id, c.hU - cap);
+        uint256 floorZF = OtcBoundsModel.floorAtCap(i_metaVifi, i_id);
         if (OtcBoundsModel.forwardCapacity(c, floorZF) > cap) return false;
-        i_core.setOtcFloors(i_id, floorZF, 0);
+        i_metaVifi.setOtcFloors(i_id, floorZF, 0);
         return true;
     }
 
     function _closeDoors() internal {
-        i_core.setOtcPrices(i_id, 0, 0);
+        i_metaVifi.setOtcPrices(i_id, 0, 0);
     }
 
     /// @dev The next block, two seconds on
@@ -176,7 +176,7 @@ contract AlphaBpsHandler is Test {
     function forward(uint256 seed) external {
         _nextBlock();
         if (!_fit()) return;
-        i_core.setOtcPrices(i_id, _street() / 2, 0);
+        i_metaVifi.setOtcPrices(i_id, _street() / 2, 0);
         uint256 usd = bound(seed, 1e6, MAX_FILL);
         Books memory pre = _books();
         i_router.expansion(i_id, usd, address(i_router));
@@ -194,7 +194,7 @@ contract AlphaBpsHandler is Test {
         if (held < 2 * MIN_FIAT) return;
         _nextBlock();
         if (!_fit()) return;
-        i_core.setOtcPrices(i_id, 0, OtcBoundsModel.minReversePrice(i_core, i_id));
+        i_metaVifi.setOtcPrices(i_id, 0, OtcBoundsModel.minReversePrice(i_metaVifi, i_id));
         uint256 fiatIn = bound(seed, MIN_FIAT, held / 2);
         Books memory pre = _books();
         uint256 usdcOut = i_router.contraction(i_id, fiatIn, address(i_router));
@@ -218,7 +218,7 @@ contract AlphaBpsHandler is Test {
             a = bound(seed / 4, 0, WHOLE_BPS);
         }
         Books memory pre = _books();
-        i_core.setAlphaBps(i_id, a);
+        i_metaVifi.setAlphaBps(i_id, a);
         Books memory post = _books();
         if (
             pre.qU != post.qU || pre.bU != post.bU || pre.sU != post.sU || pre.hU != post.hU || pre.zF != post.zF
@@ -231,7 +231,7 @@ contract AlphaBpsHandler is Test {
     /// @dev Drives every action once, with a split that gives each side a share, so the campaign never starts
     /// without the paths it checks
     function prelude() external {
-        i_core.setAlphaBps(i_id, 3_000);
+        i_metaVifi.setAlphaBps(i_id, 3_000);
         alpha = 3_000;
         // The desk fills come first, while the street price is at the reverse floor: the forward fill gives the
         // actor fiat to sell back through the reverse door

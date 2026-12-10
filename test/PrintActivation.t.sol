@@ -14,7 +14,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// @notice Publishes an older genuine reading, trades through the core, and publishes the newer genuine
 /// reading, all in one transaction
 contract SelectivePublisher is TestSwapper {
-    constructor(address _poolManager, address _core) TestSwapper(_poolManager, _core) {}
+    constructor(address _poolManager, address _metaVifi) TestSwapper(_poolManager, _metaVifi) {}
 
     /// @notice Round-trips through expansion and contraction between the two publications
     function roundTrip(OracleZk zk, bytes32 id, bytes calldata older, bytes calldata newer, uint256 size)

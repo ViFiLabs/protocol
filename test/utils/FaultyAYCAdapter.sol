@@ -33,7 +33,7 @@ contract FaultyAYCAdapter is BaseAYCAdapter {
     uint256 internal liquidityReport;
     bool internal liquidityReportSet;
 
-    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
+    constructor(address _metaVifi, address _usdc) BaseAYCAdapter(_metaVifi, _usdc) {}
 
     /// @dev Defaults to unbounded, so existing scenarios are unaffected; a test that wants a
     /// partly liquid venue sets this below its value.

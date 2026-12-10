@@ -41,11 +41,11 @@ contract TestSwapper is IUnlockCallback {
     error IncompleteFill(uint256 filled, uint256 requested);
 
     IPoolManager internal immutable poolManager;
-    MetaVifi internal immutable core;
+    MetaVifi internal immutable metaVifi;
 
-    constructor(address poolManager_, address core_) {
+    constructor(address poolManager_, address metaVifi_) {
         poolManager = IPoolManager(poolManager_);
-        core = MetaVifi(core_);
+        metaVifi = MetaVifi(metaVifi_);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -75,14 +75,14 @@ contract TestSwapper is IUnlockCallback {
     /// @notice USDC in from the caller, `id`'s fiat out to `to`: the VARQ pool, then the ssAMM,
     /// in one lock. The FT between them is a PoolManager credit and never leaves it.
     function usdcToFiat(bytes32 id, uint256 usdcIn, uint256 minFiatOut, address to) external returns (uint256 fiatOut) {
-        core.usdc().safeTransferFrom(msg.sender, address(this), usdcIn);
+        metaVifi.usdc().safeTransferFrom(msg.sender, address(this), usdcIn);
         fiatOut = _unlock(Op.UsdcToFiat, id, -int256(usdcIn), to);
         if (fiatOut < minFiatOut) revert SlippageExceeded(fiatOut, minFiatOut);
     }
 
     /// @notice `id`'s fiat in from the caller, USDC out to `to`: the ssAMM, then the VARQ pool.
     function fiatToUsdc(bytes32 id, uint256 fiatIn, uint256 minUsdcOut, address to) external returns (uint256 usdcOut) {
-        IERC20(core.currency(id).rwaFiat).safeTransferFrom(msg.sender, address(this), fiatIn);
+        IERC20(metaVifi.currency(id).rwaFiat).safeTransferFrom(msg.sender, address(this), fiatIn);
         usdcOut = _unlock(Op.FiatToUsdc, id, -int256(fiatIn), to);
         if (usdcOut < minUsdcOut) revert SlippageExceeded(usdcOut, minUsdcOut);
     }
@@ -95,8 +95,8 @@ contract TestSwapper is IUnlockCallback {
         require(msg.sender == address(poolManager), "TestSwapper: not the PoolManager");
         (Op op, bytes32 id, int256 amountSpecified, address recipient) =
             abi.decode(payload, (Op, bytes32, int256, address));
-        DataTypes.Currency memory c = core.currency(id);
-        address usdc = address(core.usdc());
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        address usdc = address(metaVifi.usdc());
         address ft = address(c.ft);
         uint256 out;
         if (op == Op.Expand) {
@@ -177,11 +177,11 @@ contract CoreCaller is IUnlockCallback, IVARQCallback {
     using SafeERC20 for IERC20;
 
     IPoolManager internal immutable poolManager;
-    MetaVifi internal immutable core;
+    MetaVifi internal immutable metaVifi;
 
-    constructor(address poolManager_, address core_) {
+    constructor(address poolManager_, address metaVifi_) {
         poolManager = IPoolManager(poolManager_);
-        core = MetaVifi(core_);
+        metaVifi = MetaVifi(metaVifi_);
     }
 
     function expand(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256 out) {
@@ -208,15 +208,15 @@ contract CoreCaller is IUnlockCallback, IVARQCallback {
             abi.decode(payload, (bool, bytes32, int256, address));
         uint256 amountIn;
         uint256 out;
-        if (expanding) (amountIn, out) = core.expansion(id, amountSpecified, recipient, "");
-        else (amountIn, out) = core.contraction(id, amountSpecified, recipient, "");
+        if (expanding) (amountIn, out) = metaVifi.expansion(id, amountSpecified, recipient, "");
+        else (amountIn, out) = metaVifi.contraction(id, amountSpecified, recipient, "");
         return abi.encode(amountIn, out);
     }
 
     /// @dev Pays the core by plain transfer from this contract's balance.
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external virtual {
-        require(msg.sender == address(core), "CoreCaller: not the core");
-        IERC20(token).safeTransfer(address(core), amountOwed);
+        require(msg.sender == address(metaVifi), "CoreCaller: not the core");
+        IERC20(token).safeTransfer(address(metaVifi), amountOwed);
     }
 }
 
@@ -233,7 +233,7 @@ contract ReentrantCoreCaller is CoreCaller {
     bool public succeeded;
     bytes public returned;
 
-    constructor(address poolManager_, address core_) CoreCaller(poolManager_, core_) {}
+    constructor(address poolManager_, address metaVifi_) CoreCaller(poolManager_, metaVifi_) {}
 
     function arm(address target_, bytes calldata data_) external {
         target = target_;
@@ -242,13 +242,13 @@ contract ReentrantCoreCaller is CoreCaller {
     }
 
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
-        require(msg.sender == address(core), "ReentrantCoreCaller: not the core");
+        require(msg.sender == address(metaVifi), "ReentrantCoreCaller: not the core");
         if (target != address(0)) {
             address t = target;
             target = address(0);
             reentered = true;
             (succeeded, returned) = t.call(data);
         }
-        IERC20(token).safeTransfer(address(core), amountOwed);
+        IERC20(token).safeTransfer(address(metaVifi), amountOwed);
     }
 }

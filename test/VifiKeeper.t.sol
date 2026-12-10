@@ -30,7 +30,7 @@ contract VifiKeeperTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     address internal rateSource;
 
@@ -45,16 +45,16 @@ contract VifiKeeperTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = _gateFor("NGN");
-        core = _deployGovernedCore(RR_MAX);
-        core.setVault(lp);
-        factory = _deployFactory(core);
-        core.setFactory(address(factory));
-        _deployKeeper(core, factory);
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        factory = _deployFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
     }
 
@@ -81,11 +81,11 @@ contract VifiKeeperTest is ForkFixture {
 
     /// @dev The core's own position record: owner the core, full range, salt 0 (D109).
     function _liquidity(bytes32 id) internal view returns (uint128 liq) {
-        PoolKey memory key = core.currency(id).vpammKey;
+        PoolKey memory key = metaVifi.currency(id).vpammKey;
         (liq,,) = IPoolManager(Addresses.POOL_MANAGER)
             .getPositionInfo(
                 key.toId(),
-                address(core),
+                address(metaVifi),
                 TickMath.minUsableTick(key.tickSpacing),
                 TickMath.maxUsableTick(key.tickSpacing),
                 bytes32(0)
@@ -97,7 +97,7 @@ contract VifiKeeperTest is ForkFixture {
     function test_constructor_refusesAZeroGovernance() public {
         vm.expectRevert(Errors.Keeper__ZeroGovernance.selector);
         new VifiKeeper(
-            address(0), IPoolManager(Addresses.POOL_MANAGER), core, factory, ISignatureTransfer(Addresses.PERMIT2)
+            address(0), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory, ISignatureTransfer(Addresses.PERMIT2)
         );
     }
 
@@ -128,46 +128,46 @@ contract VifiKeeperTest is ForkFixture {
     /// bound keeper by address, and no role reaches them.
     function test_coreKeeperDoorsRefuseAnyoneButTheKeeper() public {
         bytes32 id = _admit(_params("NGN"));
-        core.cosignTermination(id); // so `declareTermination`'s refusal is the gate, not the co-sign
+        metaVifi.cosignTermination(id); // so `declareTermination`'s refusal is the gate, not the co-sign
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.addDepth(id, 1e6);
+        metaVifi.addDepth(id, 1e6);
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.removeDepth(id, 1e6);
+        metaVifi.removeDepth(id, 1e6);
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.realizeForLoss();
+        metaVifi.realizeForLoss();
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.markYield();
+        metaVifi.markYield();
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.declareTermination(id);
+        metaVifi.declareTermination(id);
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.enforceTermination(id);
+        metaVifi.enforceTermination(id);
     }
 
     function test_addDepth_throughTheKeeperMovesHubIntoThePosition() public {
         bytes32 id = _admit(_params("NGN"));
-        core.pushToHub(id, HUB);
+        metaVifi.pushToHub(id, HUB);
         uint128 liqBefore = _liquidity(id);
-        uint256 hubBefore = core.currency(id).hU;
+        uint256 hubBefore = metaVifi.currency(id).hU;
 
         (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD, 1, type(uint160).max);
 
         assertGt(rPooled, 0, "R went into the pool");
         assertGt(fPooled, 0, "and fiat with it");
         assertGt(_liquidity(id), liqBefore, "the core's own position grew");
-        assertEq(core.currency(id).hU, hubBefore - ADD, "H_U fell by exactly usdcFromHub");
+        assertEq(metaVifi.currency(id).hU, hubBefore - ADD, "H_U fell by exactly usdcFromHub");
     }
 
     function test_removeDepth_throughTheKeeperPaysTheHub() public {
         bytes32 id = _admit(_params("NGN"));
-        core.pushToHub(id, HUB);
+        metaVifi.pushToHub(id, HUB);
         (uint256 rPooled,) = keeper.addDepth(id, ADD, 1, type(uint160).max);
-        uint256 hubBefore = core.currency(id).hU;
-        vm.warp(core.depthNextAt());
+        uint256 hubBefore = metaVifi.currency(id).hU;
+        vm.warp(metaVifi.depthNextAt());
 
         (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, rPooled);
 
         assertGt(rExercised, 0, "R was exercised");
-        assertEq(core.currency(id).hU, hubBefore + usdcToHub, "and the hub took the dollars");
+        assertEq(metaVifi.currency(id).hU, hubBefore + usdcToHub, "and the hub took the dollars");
     }
 
     function test_unlockCallback_refusesAnyoneButThePoolManager() public {
@@ -191,25 +191,25 @@ contract VifiKeeperTest is ForkFixture {
     function test_enforceTermination_isPermissionlessThroughTheKeeper() public {
         hookTau = 1 days; // inside the gate's `tauStale`
         bytes32 id = _admit(_params("NGN"));
-        _exitGenesisBook(core, id);
+        _exitGenesisBook(metaVifi, id);
         vm.prank(makeAddr("nobody"));
         (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
         assertEq(uint256(outcome), uint256(DataTypes.ThetaOutcome.Curing), "the breach is on record");
-        assertEq(core.thetaBreachedAtOf(id), block.timestamp, "from the withdrawal");
+        assertEq(metaVifi.thetaBreachedAtOf(id), block.timestamp, "from the withdrawal");
     }
 
     function test_declareTermination_namesTheCurator() public {
         bytes32 id = _admit(_params("NGN"));
-        core.cosignTermination(id); // this test holds Guardian
+        metaVifi.cosignTermination(id); // this test holds Guardian
         vm.expectEmit(address(keeper));
         emit ITerminator.TerminationDeclared(id, address(this));
         keeper.declareTermination(id);
-        assertTrue(core.currency(id).terminated);
+        assertTrue(metaVifi.currency(id).terminated);
     }
 
     function test_declareTermination_refusesANonCurator() public {
         bytes32 id = _admit(_params("NGN"));
-        core.cosignTermination(id);
+        metaVifi.cosignTermination(id);
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, stranger));
@@ -224,11 +224,11 @@ contract VifiKeeperTest is ForkFixture {
 
         vm.prank(nobody);
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.realizeForLoss();
+        metaVifi.realizeForLoss();
 
         vm.prank(nobody);
         vm.expectRevert(MetaVifi.NotKeeper.selector);
-        core.markYield();
+        metaVifi.markYield();
     }
 
     /// @dev The Admin can close the keeper as an `AccessManager` target, and genesis still runs:
@@ -240,7 +240,7 @@ contract VifiKeeperTest is ForkFixture {
         hookTau = 1 days; // inside the gate's `tauStale`
         bytes32 id = _admit(_params("NGN"));
         governance.setTargetClosed(address(keeper), true); // this test holds Admin
-        _exitGenesisBook(core, id);
+        _exitGenesisBook(metaVifi, id);
 
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
@@ -297,7 +297,7 @@ contract VifiKeeperTest is ForkFixture {
         uint256 before = IERC20(Addresses.CNGN).balanceOf(issuer);
         bytes32 id = _admit(_params("NGN"));
         (, uint256 rwaAmount) = factory.seedAmounts(id);
-        ssAMMHook hook = ssAMMHook(address(core.currency(id).ssammKey.hooks));
+        ssAMMHook hook = ssAMMHook(address(metaVifi.currency(id).ssammKey.hooks));
         assertGt(hook.shares(issuer), 0, "the Issuer owns the genesis shares");
         assertEq(IERC20(Addresses.CNGN).balanceOf(issuer), before - rwaAmount, "paid from its own cNGN");
     }
@@ -374,8 +374,8 @@ contract VifiKeeperTest is ForkFixture {
         // The second admission must reach the nonce check, so the float covers its provision too.
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
-        core.putFloat(GENESIS_FLOAT);
+        IERC20(Addresses.USDC).approve(address(metaVifi), GENESIS_FLOAT);
+        metaVifi.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
         ViFiFactory.CurrencyParams memory p = _params("GHS");
         permitNonce = nonce;
@@ -488,6 +488,8 @@ contract VifiKeeperTest is ForkFixture {
 
         bytes32 id = keeper.createCurrency(p, permit);
 
-        assertGt(ssAMMHook(address(core.currency(id).ssammKey.hooks)).shares(address(safe)), 0, "the Safe was seeded");
+        assertGt(
+            ssAMMHook(address(metaVifi.currency(id).ssammKey.hooks)).shares(address(safe)), 0, "the Safe was seeded"
+        );
     }
 }

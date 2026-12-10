@@ -40,8 +40,8 @@ contract OracleZkDeployWrapper {
         return Deploy.oracleGate(governance);
     }
 
-    function currencyRateSource(string memory toml, MetaVifi core) external view returns (IRateSource) {
-        return Deploy.currencyRateSource(toml, core);
+    function currencyRateSource(string memory toml, MetaVifi metaVifi) external view returns (IRateSource) {
+        return Deploy.currencyRateSource(toml, metaVifi);
     }
 }
 
@@ -231,31 +231,31 @@ contract OracleZkDeployTest is Test {
     function test_currencyRateSource_requiresAFreshBoundAdmission() public {
         OracleGate gate = _deploy();
         string memory toml = vm.readFile("config/kes.config.toml");
-        MetaVifi core = MetaVifi(address(wrapper));
+        MetaVifi metaVifi = MetaVifi(address(wrapper));
         bytes memory factoryCall = abi.encodeCall(IBindings.factory, ());
-        vm.mockCall(address(core), factoryCall, abi.encode(address(0)));
+        vm.mockCall(address(metaVifi), factoryCall, abi.encode(address(0)));
         vm.expectRevert(bytes("factory"));
-        wrapper.currencyRateSource(toml, core);
+        wrapper.currencyRateSource(toml, metaVifi);
 
-        vm.mockCall(address(core), factoryCall, abi.encode(address(configWrapper)));
+        vm.mockCall(address(metaVifi), factoryCall, abi.encode(address(configWrapper)));
         vm.mockCall(address(configWrapper), abi.encodeCall(ViFiFactory.oracleGate, ()), abi.encode(address(gate)));
         vm.expectRevert(bytes("oracle registration"));
-        wrapper.currencyRateSource(toml, core);
+        wrapper.currencyRateSource(toml, metaVifi);
 
         Deploy.registerOracle(gate, _kes());
         vm.expectRevert(bytes("oracle proof request unbound"));
-        wrapper.currencyRateSource(toml, core);
+        wrapper.currencyRateSource(toml, metaVifi);
 
         // KES ships without a date, so its request is refused; the NGN request is bound under KES's id.
         (, DataTypes.RateProofRequestParams memory request) =
             configWrapper.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
         request.verifier = address(this); // The official verifier has no code off-chain.
         Deploy.bindProofRequest(gate, keccak256("KES"), request);
-        assertEq(address(wrapper.currencyRateSource(toml, core)), address(gate));
+        assertEq(address(wrapper.currencyRateSource(toml, metaVifi)), address(gate));
 
         vm.warp(block.timestamp + 3 days + 1);
         vm.expectRevert(bytes("oracle stale at admission"));
-        wrapper.currencyRateSource(toml, core);
+        wrapper.currencyRateSource(toml, metaVifi);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
