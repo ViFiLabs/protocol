@@ -32,6 +32,14 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
     uint256 internal constant PRIME_WRITE_GAS = 690_000;
     uint256 internal constant SUSDS_READ_GAS = 70_000;
     uint256 internal constant SUSDS_WRITE_GAS = 260_000;
+    // The heaviest real call of each launch venue at the pinned block, cold and one call per transaction
+    uint256 internal constant PRIME_READ_USED = 139_815;
+    uint256 internal constant PRIME_WRITE_USED = 341_684;
+    uint256 internal constant SUSDS_READ_USED = 34_749;
+    uint256 internal constant SUSDS_WRITE_USED = 129_137;
+    // A scaled cap is rounded up to this step, as the committed caps are
+    uint256 internal constant CAP_STEP = 10_000;
+    uint256 internal constant PERMILLE = 1_000;
     uint256 internal constant SUSDS_MAX_PREMIUM_BPS = 2_000;
     // The committed [ayc] listing values
     uint256 internal constant LAUNCH_MAX_AGE = 2_592_000;
@@ -47,6 +55,31 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
     uint256 internal constant READ_MARGIN = 20_000;
 
     SusdsAdapter[] internal susdsVenues;
+
+    // Zero lists the venues at the committed caps. Otherwise each cap is the heaviest real call times this factor
+    // in thousandths, rounded up to CAP_STEP
+    uint256 internal capPermille;
+
+    function _cap(uint256 committed, uint256 used) internal view returns (uint256) {
+        if (capPermille == 0) return committed;
+        return (used * capPermille / PERMILLE + CAP_STEP - 1) / CAP_STEP * CAP_STEP;
+    }
+
+    function _primeRead() internal view returns (uint256) {
+        return _cap(PRIME_READ_GAS, PRIME_READ_USED);
+    }
+
+    function _primeWrite() internal view returns (uint256) {
+        return _cap(PRIME_WRITE_GAS, PRIME_WRITE_USED);
+    }
+
+    function _susdsRead() internal view returns (uint256) {
+        return _cap(SUSDS_READ_GAS, SUSDS_READ_USED);
+    }
+
+    function _susdsWrite() internal view returns (uint256) {
+        return _cap(SUSDS_WRITE_GAS, SUSDS_WRITE_USED);
+    }
 
     // The largest registry the sweep is measured at
     function _registryMax() internal pure virtual returns (uint256) {
@@ -94,8 +127,8 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
                 TEST_GAIN_RATE_BPS,
                 LAUNCH_MAX_AGE,
                 PRIME_FREEZE_WINDOW,
-                PRIME_READ_GAS,
-                PRIME_WRITE_GAS
+                _primeRead(),
+                _primeWrite()
             )
         );
     }
@@ -110,15 +143,9 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
         }
     }
 
-    function _susdsParams() internal pure returns (DataTypes.AdmissionParams memory) {
+    function _susdsParams() internal view returns (DataTypes.AdmissionParams memory) {
         return DataTypes.AdmissionParams(
-            OPEN_CAP,
-            MAX_GAIN_BPS,
-            TEST_GAIN_RATE_BPS,
-            LAUNCH_MAX_AGE,
-            SUSDS_FREEZE_WINDOW,
-            SUSDS_READ_GAS,
-            SUSDS_WRITE_GAS
+            OPEN_CAP, MAX_GAIN_BPS, TEST_GAIN_RATE_BPS, LAUNCH_MAX_AGE, SUSDS_FREEZE_WINDOW, _susdsRead(), _susdsWrite()
         );
     }
 
@@ -220,7 +247,7 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
         uint256 inner = vm.snapshotState();
         Run memory capped = _markUnder(TX_GAS - TX_BASE_GAS);
         vm.revertToState(inner);
-        uint256 least = venues == 5 && capped.ok && capped.closed == n ? _leastGas(n, capped.used) : 0;
+        uint256 least = _wantLeast(venues) && capped.ok && capped.closed == n ? _leastGas(n, capped.used) : 0;
         Run memory free = _markUnder(200_000_000);
         vm.revertToState(outer);
 
@@ -261,6 +288,41 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
             if (n <= MUST_FIT_UP_TO && venues <= 2) assertTrue(fits, "the sweep fits one transaction");
             if (stopAtFailure && !fits) return;
         }
+    }
+
+    // Whether the least gas that still closes every currency is looked for at a size that fits
+    function _wantLeast(uint256 venues) internal pure virtual returns (bool) {
+        return venues == 5;
+    }
+
+    // Lists the venues after the first, for a caller that must catch a refused listing
+    function listRestExternal(uint256 count) external {
+        require(msg.sender == address(this), "self");
+        _listRest(count);
+    }
+
+    // Measures every size from one until two sizes in a row do not fit, and logs the largest that does. A venue set
+    // the listing bound refuses is logged and skipped
+    function _sweepAll(uint256 venues) internal {
+        try this.listRestExternal(venues - 1) {}
+        catch (bytes memory reason) {
+            console.log("CAP venues", venues, "not listable");
+            _logRefusal(reason);
+            return;
+        }
+        uint256 largest;
+        uint256 misses;
+        for (uint256 n = 1; n <= _registryMax() && misses < 2; n++) {
+            _open(string.concat("C", vm.toString(n)));
+            if (n == 1) id = ids[0];
+            if (_measure(venues, n)) {
+                largest = n;
+                misses = 0;
+            } else {
+                misses++;
+            }
+        }
+        console.log("CAP venues", venues, "largest registry that fits", largest);
     }
 }
 
@@ -315,8 +377,8 @@ abstract contract ForcedTerminationGasBurningBase is ForcedTerminationGasBase {
                 TEST_GAIN_RATE_BPS,
                 LAUNCH_MAX_AGE,
                 PRIME_FREEZE_WINDOW,
-                PRIME_READ_GAS,
-                PRIME_WRITE_GAS
+                _primeRead(),
+                _primeWrite()
             )
         );
         burners.push(v);
@@ -330,14 +392,14 @@ abstract contract ForcedTerminationGasBurningBase is ForcedTerminationGasBase {
         }
     }
 
-    function _deployVenues() internal override {
+    function _deployVenues() internal virtual override {
         for (uint256 i = 1; i < burners.length; i++) {
             meta.deployIdle(address(burners[i]), SUSDS_DEPOSIT);
         }
         meta.deployIdle(address(burners[0]), deployableIdleOf(meta));
     }
 
-    function _loseVenues() internal override {
+    function _loseVenues() internal virtual override {
         for (uint256 i = 0; i < burners.length; i++) {
             GasScriptedVenue v = burners[i];
             v.lose(IERC20(Addresses.USDC).balanceOf(address(v)) - VENUE_REMAINDER);
