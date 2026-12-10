@@ -623,7 +623,7 @@ prepare-sepolia-fiat: check-release check-password check-sender check-rpc
 		--broadcast
 
 # The Issuer approves Permit2 for exactly the genesis USDC stake (10% of the provision, issue #336) and
-# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer`. It mints
+# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer` for CHAIN_ID. It mints
 # nothing on any chain: a short balance of either token is refused, so on Base Sepolia the deploy key
 # transfers the stake and the seed to the Issuer first (script/README.md, step 0). `USDC=` names the
 # mock where no USDC is mapped. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
