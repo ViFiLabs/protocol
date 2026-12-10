@@ -403,3 +403,71 @@ contract PoolManagerInterloper {
         poolManager.take(token, to, paid);
     }
 }
+
+/// @notice Test-only: runs a payee's lock that leaves its output synced and unclaimed, then opens a lock of
+/// its own in the same transaction and settles in it. The PoolManager keeps the synced currency across the
+/// close of a lock, so this lock claims what the first one left.
+contract PoolManagerLaterLock is IUnlockCallback {
+    IPoolManager internal immutable poolManager;
+    V4Currency internal token;
+    address internal to;
+
+    constructor(address poolManager_) {
+        poolManager = IPoolManager(poolManager_);
+    }
+
+    function run(PoolManagerPayee payee, bytes32 id, int256 amountSpecified, V4Currency token_, address to_)
+        external
+        returns (uint256)
+    {
+        payee.run(id, true, amountSpecified, PoolManagerPayee.Then.Nothing, address(0), address(0));
+        token = token_;
+        to = to_;
+        return abi.decode(poolManager.unlock(""), (uint256));
+    }
+
+    function unlockCallback(bytes calldata) external returns (bytes memory) {
+        uint256 paid = poolManager.settle();
+        if (paid > 0) poolManager.take(token, to, paid);
+        return abi.encode(paid);
+    }
+}
+
+/// @notice Test-only direct caller of the core's doors that names `to` as the recipient and reads the
+/// PoolManager's synced currency before its lock closes. A recipient other than the PoolManager must leave
+/// nothing synced.
+contract RecipientSyncProbe is IUnlockCallback, IVARQCallback {
+    using SafeERC20 for IERC20;
+    using TransientStateLibrary for IPoolManager;
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable metaVifi;
+
+    /// @notice The PoolManager's synced currency right after the core returned
+    address public syncedAfter;
+
+    constructor(address poolManager_, address metaVifi_) {
+        poolManager = IPoolManager(poolManager_);
+        metaVifi = MetaVifi(metaVifi_);
+    }
+
+    function run(bytes32 id, bool expanding, int256 amountSpecified, address to) external returns (uint256) {
+        return abi.decode(poolManager.unlock(abi.encode(id, expanding, amountSpecified, to)), (uint256));
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "RecipientSyncProbe: not the PoolManager");
+        (bytes32 id, bool expanding, int256 amountSpecified, address to) =
+            abi.decode(payload, (bytes32, bool, int256, address));
+        uint256 amountOut;
+        if (expanding) (, amountOut) = metaVifi.expansion(id, amountSpecified, to, "");
+        else (, amountOut) = metaVifi.contraction(id, amountSpecified, to, "");
+        syncedAfter = V4Currency.unwrap(poolManager.getSyncedCurrency());
+        return abi.encode(amountOut);
+    }
+
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
+        require(msg.sender == address(metaVifi), "RecipientSyncProbe: not the core");
+        IERC20(token).safeTransfer(address(metaVifi), amountOwed);
+    }
+}

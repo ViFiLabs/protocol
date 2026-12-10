@@ -6,7 +6,14 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
-import {CoreCaller, PoolManagerInterloper, PoolManagerPayee, TestSwapper} from "./TestSwapper.sol";
+import {
+    CoreCaller,
+    PoolManagerInterloper,
+    PoolManagerLaterLock,
+    PoolManagerPayee,
+    RecipientSyncProbe,
+    TestSwapper
+} from "./TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -313,6 +320,40 @@ contract VARQHookTest is ForkFixture {
         assertEq(payee.credited(), 0, "nobody was credited");
         assertEq(_usdc(alice), 0, "the caller received nothing");
         assertEq(_usdc(Addresses.POOL_MANAGER), pmUsdc + usdcOut, "the output sits in the PoolManager");
+    }
+
+    /// @notice The PoolManager keeps its synced currency across the close of a lock, so an output a direct
+    /// caller left unsettled is claimed by the first settle of a later lock in the same transaction.
+    function test_expansion_toThePoolManagerCanBeClaimedInALaterLockOfTheSameTransaction() public {
+        (PoolManagerPayee payee,) = _payee();
+        PoolManagerLaterLock later = new PoolManagerLaterLock(Addresses.POOL_MANAGER);
+        address thief = makeAddr("thief");
+
+        uint256 paid = later.run(payee, id, -int256(1_000e6), V4Currency.wrap(address(_ft())), thief);
+
+        assertGt(paid, 0, "a later lock claimed the output");
+        assertEq(_ft().balanceOf(thief), paid, "and its settler holds it");
+        assertEq(payee.credited(), 0, "the caller was credited nothing");
+    }
+
+    /// @notice A recipient other than the PoolManager leaves nothing synced: the core only syncs for the
+    /// PoolManager, so a direct caller's own pending sync is never overwritten by a payout.
+    function test_payout_toAnotherRecipientLeavesNothingSynced() public {
+        RecipientSyncProbe probe = new RecipientSyncProbe(Addresses.POOL_MANAGER, address(metaVifi));
+        fundUSDC(address(probe), 1_000_000e6);
+
+        uint256 ftOut = probe.run(id, true, -int256(1_000e6), alice);
+        assertGt(ftOut, 0, "not vacuous");
+        assertEq(_ft().balanceOf(alice), ftOut, "the recipient got the FT");
+        assertEq(probe.syncedAfter(), address(0), "an expansion payout leaves nothing synced");
+
+        // The probe holds no FT yet: it buys through the pool, then sells half of it.
+        swapper.expand(id, -int256(10_000e6), address(probe));
+        uint256 ftIn = _ft().balanceOf(address(probe)) / 2;
+        uint256 usdcOut = probe.run(id, false, -int256(ftIn), alice);
+        assertGt(usdcOut, 0, "not vacuous");
+        assertEq(_usdc(alice), usdcOut, "the recipient got the USDC");
+        assertEq(probe.syncedAfter(), address(0), "a contraction payout leaves nothing synced");
     }
 
     function _payee() internal returns (PoolManagerPayee payee, PoolManagerInterloper interloper) {
