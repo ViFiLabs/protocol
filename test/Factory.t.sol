@@ -991,7 +991,7 @@ contract FactoryTest is ForkFixture {
     /// fee-bearing pool makes the exercise leg come up short of what the root predicted.
     /// `FeeParityTest.test_parity_venueFeeBreaksTheExitQuadratic` measured the gap this
     /// produced before this check existed, at the same 30 bps used here:
-    /// `ExerciseShortfall(available 666311282503255743027200, required
+    /// `Core__ExerciseShortfall(available 666311282503255743027200, required
     /// 666411489669750130889467)`, ~100.21 fiat units short where the fee-free path costs 1
     /// raw unit. Canon says why outright (`core-maths.md:371`, Remark 4): "the swap and the
     /// quadratic are fee-free physics", and places `gamma` instead as a terminal skim on the
@@ -1209,12 +1209,12 @@ contract FactoryTest is ForkFixture {
     /// @dev A second registration at the same id would orphan the first currency's two pools
     /// and push the id into `currencyIds` twice, which `navL()` would then double-count.
     /// The float is deliberately still large enough to fund the second draw, so this reaches
-    /// the existence check rather than tripping DrawExceedsMax on the way.
+    /// the existence check rather than tripping Core__DrawExceedsMax on the way.
     function test_createCurrency_refusesADuplicateId() public {
         bytes32 id = _createNgn();
         ssAMMHook second = _deployHookFor(SSAMM_A);
         assertGe(meta.maxDraw(), PROVISION, "the second construction would otherwise be affordable");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyExists.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyExists.selector, id));
         _create(PROVISION, PREMIUM, BUFFER, second);
     }
 
@@ -1233,7 +1233,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint256 ceiling = meta.deployableFloat();
         assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 360_000e6, ceiling));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, 360_000e6, ceiling));
         _create(400_000e6, PREMIUM, BUFFER, h);
     }
 
@@ -1273,7 +1273,7 @@ contract FactoryTest is ForkFixture {
         DataTypes.Currency memory c;
         GenesisMath.Genesis memory g;
         vm.prank(issuer);
-        vm.expectRevert(MetaVifi.NotFactory.selector);
+        vm.expectRevert(Errors.Core__NotFactory.selector);
         meta.registerCurrency(keccak256("NGN"), c, g, THETA_MIN);
     }
 
@@ -1307,7 +1307,7 @@ contract FactoryTest is ForkFixture {
 
         bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
@@ -1326,14 +1326,14 @@ contract FactoryTest is ForkFixture {
 
         bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /// @dev The ssAMM key's turn, and the defect that storing a bare `PoolId` created: a
     /// hash cannot be recomputed from the parts the core holds, so the id the factory handed
     /// over was recorded and never checked — the same trusted-but-unverified value the
-    /// vpAMM's `KeyMismatch` already closes, on the other book. The whole key can be
+    /// vpAMM's `Core__KeyMismatch` already closes, on the other book. The whole key can be
     /// checked, and must be: `S_G` and the G-book's reserves are keyed on this pool, so a
     /// key naming another pair books the Issuer's genesis claim on a different market.
     /// @dev The decoy names cNGN/USDC — properly sorted, and a pair the core really holds a
@@ -1355,7 +1355,7 @@ contract FactoryTest is ForkFixture {
 
         bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
@@ -1373,7 +1373,7 @@ contract FactoryTest is ForkFixture {
 
         bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
@@ -1391,13 +1391,13 @@ contract FactoryTest is ForkFixture {
 
         c.ssammKey.tickSpacing = SSAMM_TICK_SPACING + 1;
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
 
         c.ssammKey.tickSpacing = SSAMM_TICK_SPACING;
         c.ssammKey.fee = SSAMM_POOL_FEE + 1;
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
     }
 

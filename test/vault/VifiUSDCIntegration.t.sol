@@ -93,7 +93,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
 
     function test_releaseFloat_rejectsUnboundCallerAndExcess() public {
         _fillFloat();
-        vm.expectRevert(MetaVifi.NotVault.selector);
+        vm.expectRevert(Errors.Core__NotVault.selector);
         metaVifi.releaseFloat(1);
         vm.prank(lp);
         metaVifi.reserveFloat(100e6);
@@ -164,7 +164,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         uint256 reservedBefore = metaVifi.aResU();
         assertEq(reservedBefore, floatBefore, "the loss spared the reservation and took the free float");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 2, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 2, 0));
         metaVifi.deployIdle(address(adapter), 2);
 
         assertEq(metaVifi.aU(), floatBefore);
@@ -217,7 +217,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     /// @dev The last claim, with the float wholly reserved and the dollars in the PSM3 venue, used to
-    /// revert with `FrictionExceedsFloat`. It now pays the claim less the venue's
+    /// revert with `Core__FrictionExceedsFloat`. It now pays the claim less the venue's
     /// rounding, and the books stay square. 5,000e6 is a measured 1-unit PSM3 rounding on this fixture.
     function test_redeem_theLastClaimPaysLessTheVenueFrictionInsteadOfReverting() public {
         SusdsAdapter susds = new SusdsAdapter(address(metaVifi), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, 2_000);
@@ -337,7 +337,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         deal(Addresses.USDC, address(metaVifi), IERC20(Addresses.USDC).balanceOf(address(metaVifi)) + 100);
         lossy.setWithdrawalLoss(11);
         vm.prank(lp);
-        vm.expectPartialRevert(MetaVifi.VenueCannotPay.selector);
+        vm.expectPartialRevert(Errors.Core__VenueCannotPay.selector);
         vault.redeem(shares, lp, lp);
         assertGt(lossy.principal(), 0, "the refused claim left the position untouched");
     }

@@ -11,6 +11,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The Guardian's emergency stop: its two scopes, its read-time expiry, the exemption
 /// set that must keep running underneath it, and the caps on how long it may last.
@@ -200,7 +201,7 @@ contract PauseTest is ForkFixture {
     /// reason: an emergency stop that had to be scheduled would arrive after the emergency.
     function test_pause_refusesAnUnappointedCaller() public {
         vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.pause.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, stranger, MetaVifi.pause.selector));
         meta.pause(true, bytes32(0), 1 days);
     }
 
@@ -209,7 +210,7 @@ contract PauseTest is ForkFixture {
     function test_pause_refusesADurationPastTheConfiguredMax() public {
         vm.prank(guardian);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.PauseDurationExceedsMax.selector, SUITE_PAUSE_MAX + 1, SUITE_PAUSE_MAX)
+            abi.encodeWithSelector(Errors.Core__PauseDurationExceedsMax.selector, SUITE_PAUSE_MAX + 1, SUITE_PAUSE_MAX)
         );
         meta.pause(true, bytes32(0), SUITE_PAUSE_MAX + 1);
     }
@@ -226,7 +227,7 @@ contract PauseTest is ForkFixture {
     function test_pause_refusesAnUnknownCurrency() public {
         bytes32 id = keccak256("vNOPE");
         vm.prank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.pause(false, id, 1 days);
     }
 
@@ -236,7 +237,7 @@ contract PauseTest is ForkFixture {
     function test_pause_refusesAGlobalScopeThatAlsoNamesACurrency() public {
         bytes32 id = _createNgn();
         vm.prank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseScopeMismatch.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PauseScopeMismatch.selector, id));
         meta.pause(true, id, 1 days);
     }
 
@@ -260,7 +261,9 @@ contract PauseTest is ForkFixture {
 
         fundUSDC(address(router), EXPAND_IN);
         vm.expectRevert(
-            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
+            _viaVARQ(
+                meta, id, abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, block.timestamp + 1 days)
+            )
         );
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
@@ -274,7 +277,9 @@ contract PauseTest is ForkFixture {
         meta.currency(id).ft.transfer(address(router), 1e18);
 
         vm.expectRevert(
-            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
+            _viaVARQ(
+                meta, id, abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, block.timestamp + 1 days)
+            )
         );
         router.contraction(id, 1e18, address(this));
     }
@@ -287,7 +292,7 @@ contract PauseTest is ForkFixture {
 
         fundUSDC(address(router), EXPAND_IN);
         vm.expectRevert(
-            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days))
+            _viaVARQ(meta, id, abi.encodeWithSelector(Errors.Core__ProtocolPaused.selector, block.timestamp + 1 days))
         );
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
@@ -303,7 +308,7 @@ contract PauseTest is ForkFixture {
         uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
 
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, block.timestamp + 1 days));
         meta.claimFiat(id, held / 2);
 
         assertEq(meta.currency(id).ft.balanceOf(user), held, "the refused claim burned nothing");
@@ -321,7 +326,7 @@ contract PauseTest is ForkFixture {
 
         vm.prank(guardian);
         meta.pause(true, bytes32(0), 1 days);
-        bytes memory refused = abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days);
+        bytes memory refused = abi.encodeWithSelector(Errors.Core__ProtocolPaused.selector, block.timestamp + 1 days);
 
         vm.startPrank(user);
         vm.expectRevert(refused);
@@ -342,7 +347,7 @@ contract PauseTest is ForkFixture {
 
         vm.warp(until - 1);
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, until));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, id, until));
         meta.claimFiat(id, held / 2);
 
         vm.warp(until);
@@ -364,7 +369,7 @@ contract PauseTest is ForkFixture {
 
         vm.warp(until - 1);
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, until));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ProtocolPaused.selector, until));
         meta.claimFiat(id, held / 2);
 
         vm.warp(until);
@@ -409,7 +414,7 @@ contract PauseTest is ForkFixture {
         _pauseCurrency(first, 1 days);
 
         vm.startPrank(user);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, first, block.timestamp + 1 days));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyPaused.selector, first, block.timestamp + 1 days));
         meta.claimFiat(first, heldFirst / 2);
         uint256 usdcBefore = IERC20(Addresses.USDC).balanceOf(user);
         meta.claimFiat(second, heldSecond / 2);
@@ -548,8 +553,8 @@ contract PauseTest is ForkFixture {
         // A low-level call because the point is to inspect the selector, not to expect one.
         (bool ok, bytes memory err) = address(meta).call(abi.encodeCall(MetaVifi.realizeForLoss, ()));
         if (!ok) {
-            assertTrue(bytes4(err) != MetaVifi.ProtocolPaused.selector, "not refused by the singleton pause");
-            assertTrue(bytes4(err) != MetaVifi.CurrencyPaused.selector, "nor by a VFE pause");
+            assertTrue(bytes4(err) != Errors.Core__ProtocolPaused.selector, "not refused by the singleton pause");
+            assertTrue(bytes4(err) != Errors.Core__CurrencyPaused.selector, "nor by a VFE pause");
         }
     }
 
@@ -594,7 +599,7 @@ contract PauseTest is ForkFixture {
     function test_constructor_refusesAPauseMaxPastTheCompiledCeiling() public {
         address gov = address(_deployGovernance(address(this)));
         uint256 tooLong = 7 days + 1;
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, tooLong));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PauseMaxOutOfRange.selector, tooLong));
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
@@ -614,7 +619,7 @@ contract PauseTest is ForkFixture {
     /// had one.
     function test_constructor_refusesAZeroPauseMax() public {
         address gov = address(_deployGovernance(address(this)));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PauseMaxOutOfRange.selector, uint256(0)));
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,

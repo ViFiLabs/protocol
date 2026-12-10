@@ -49,7 +49,7 @@ contract PayoutFrictionHandler is Test {
     uint256 internal constant PRELUDE_PURSE = 1_000e6; // 6d
     uint256 internal constant PRELUDE_COLLECT = 200e6; // 6d
     uint256 internal constant PRELUDE_REFILL = 3_000e6; // 6d
-    bytes4 internal constant FRICTION_EXCEEDS = bytes4(keccak256("FrictionExceedsFloat(uint256,uint256)"));
+    bytes4 internal constant FRICTION_EXCEEDS = bytes4(keccak256("Core__FrictionExceedsFloat(uint256,uint256)"));
 
     FrictionHarness internal meta;
     FaultyAYCAdapter internal venue;

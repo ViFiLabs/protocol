@@ -15,6 +15,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Differential suite for the read lens: every getter is asserted
 /// against the core's own answer for the same quantity, over a real genesis
@@ -179,15 +180,15 @@ contract ViFiLensTest is ForkFixture {
 
     function test_books_revertThroughTheCoreOnAnUnknownCurrency() public {
         bytes32 unknown = keccak256("UNKNOWN.v1");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, unknown));
         lens.books(unknown);
     }
 
     function test_derivedGetters_revertThroughTheLensOnAnUnknownCurrency() public {
         bytes32 unknown = keccak256("UNKNOWN.v1");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, unknown));
         lens.cU(unknown);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, unknown));
         lens.oR(unknown);
     }
 
@@ -262,7 +263,7 @@ contract ViFiLensTest is ForkFixture {
     /// a division by zero or a number about dust. Each getter takes the honest answer instead --
     /// the purse is zero because the escrow is the user claim and not the Vault's, the mark is the
     /// lock every claim settles at, `RR` keeps its documented no-supply sentinel, and the two rates
-    /// that only a live venue has refuse by the core's own `CurrencyTerminated`.
+    /// that only a live venue has refuse by the core's own `Core__CurrencyTerminated`.
     function test_derivedGetters_answerByNameOnAClosedCurrency() public {
         _closeTheCurrency();
         DataTypes.Currency memory c = metaVifi.currency(ccy);
@@ -273,9 +274,9 @@ contract ViFiLensTest is ForkFixture {
         assertEq(lens.dMark(ccy), c.lockedD, "dMark: the lock the claims settle at");
         assertEq(lens.rr(ccy), type(uint256).max, "rr: escrow over no redemption supply");
         assertEq(lens.eU(ccy), c.sU + c.qU + c.bU + c.hU, "eU is still the four-term escrow");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, ccy));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, ccy));
         lens.pR(ccy);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, ccy));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, ccy));
         lens.lambda(ccy);
     }
 

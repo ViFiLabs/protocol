@@ -101,7 +101,7 @@ contract AYCPayoutBurnersTest is ForkFixture {
         (ok, ret) = _draw(idle + EACH - 100e6);
         uint256 used = before_ - gasleft();
         assertFalse(ok);
-        assertEq(bytes4(ret), MetaVifi.VenueCannotPay.selector, "refused by name");
+        assertEq(bytes4(ret), Errors.Core__VenueCannotPay.selector, "refused by name");
         assertLt(used, 6_000_000, "both burners cost the loop under six million gas");
         console.log("gas used with both venues burning at full cost", used);
     }

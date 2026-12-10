@@ -61,7 +61,7 @@ contract FeeParityTest is RouteTest {
     /// whatever the pool returns), but the exit did not -- `ExitMath.optimalR` solves canon's
     /// Definition 7 against a FEE-FREE constant product, so the fee-bearing swap cost more than
     /// the root predicted and the exercise leg came up short:
-    /// `ExerciseShortfall(available 666311282503255743027200, required
+    /// `Core__ExerciseShortfall(available 666311282503255743027200, required
     /// 666411489669750130889467)`, a ~100.21 fiat-unit gap against the fee-free baseline's
     /// single-raw-unit rounding loss (`test_parity_baselineChargesNothing`). That measurement
     /// is the refusal's reason to exist: the factory refuses the configuration outright,

@@ -193,7 +193,7 @@ contract AYCWriteDownTest is Test {
     function test_writeDown_isKeeperOnly() public {
         _silentPastTheWindow();
         vm.prank(makeAddr("stranger"));
-        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        vm.expectRevert(Errors.Core__NotKeeper.selector);
         doors.writeDown(address(venue), 0, EVIDENCE);
     }
 

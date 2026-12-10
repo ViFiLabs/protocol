@@ -308,7 +308,7 @@ library WaterfallLib {
         );
         uint256 max = residual >= ctx.aU ? 0 : ctx.aU - residual;
         uint256 tolerated = amount > max && residual <= AYC_ROUNDING_DUST && amount <= ctx.aU ? amount - max : 0;
-        if (amount > max && tolerated == 0) revert MetaVifi.DrawExceedsMax(amount, max);
+        if (amount > max && tolerated == 0) revert Errors.Core__DrawExceedsMax(amount, max);
 
         newAU = ctx.aU - amount;
         // The vault can draw its reservation, including one unit of tolerated residue. A draw can exceed
@@ -335,8 +335,8 @@ library WaterfallLib {
         address to,
         uint256 amount
     ) external returns (uint256 newAU, uint256 newTU, uint256 friction) {
-        if (to == address(0)) revert MetaVifi.ZeroRecipient();
-        if (amount > ctx.tU) revert MetaVifi.FeeExceedsPurse(amount, ctx.tU);
+        if (to == address(0)) revert Errors.Core__ZeroRecipient();
+        if (amount > ctx.tU) revert Errors.Core__FeeExceedsPurse(amount, ctx.tU);
         // The purse ranks behind the reservation: it waits while the float cannot cover it. An unreadable
         // venue reads at its mark, so the gas floor holds before the read that decides.
         if (ctx.aResU != 0) {
@@ -358,7 +358,7 @@ library WaterfallLib {
             uint256 rest = friction - fromFloat;
             if (rest != 0) {
                 (uint256 unmet,) = _vaultClaim(currencies, currencyIds, rest, 0);
-                if (unmet != 0) revert MetaVifi.FrictionExceedsFloat(friction, free);
+                if (unmet != 0) revert Errors.Core__FrictionExceedsFloat(friction, free);
             }
         }
 

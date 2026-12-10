@@ -2,20 +2,33 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
+
 import {LambdaFixture} from "./Lambda.t.sol";
+
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+
 import {TestSwapper} from "./TestSwapper.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {ViFiFactory} from "src/ViFiFactory.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @dev A rate source with one settable rate per currency name, so one factory can admit currencies at
 /// different oracle rates. Never stale, never pending.
@@ -46,7 +59,7 @@ contract ExitRateTable is IRateSource {
 /// @dev Runs one exact-in contraction and classifies how it ends, restoring the state after it.
 abstract contract ExactInProbe is ForkFixture {
     /// @dev `ok` is a clean exit; otherwise `short` is how many fiat wei the exercise lacked. Any revert
-    /// other than `ExerciseShortfall` reverts the probe, so a sweep never mistakes another failure for one.
+    /// other than `Core__ExerciseShortfall` reverts the probe, so a sweep never mistakes another failure for one.
     function _probe(TestSwapper swapper, bytes32 id, uint256 ftIn, address to)
         internal
         returns (bool ok, uint256 short)
@@ -56,7 +69,9 @@ abstract contract ExactInProbe is ForkFixture {
             ok = true;
         } catch (bytes memory err) {
             bytes memory reason = _unwrapHookRevert(err);
-            require(bytes4(reason) == MetaVifi.ExerciseShortfall.selector, "probe: a revert other than the shortfall");
+            require(
+                bytes4(reason) == Errors.Core__ExerciseShortfall.selector, "probe: a revert other than the shortfall"
+            );
             bytes memory args = new bytes(reason.length - 4);
             for (uint256 i = 0; i < args.length; i++) {
                 args[i] = reason[i + 4];

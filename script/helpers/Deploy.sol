@@ -191,7 +191,7 @@ library Deploy {
     /// @dev Canon's `RR^max` (`core-maths.md:419`), WAD. A Curator parameter inside
     /// deploy-time bounds (Definition 6), which is exactly AGENTS section 8's test for
     /// config: ViFi decides it and an operator may retune it per deployment without a code
-    /// change. Not guarded here — `MetaVifi`'s constructor reverts `RrMaxBelowPar(rrMax_)`
+    /// change. Not guarded here — `MetaVifi`'s constructor reverts `Core__RrMaxBelowPar(rrMax_)`
     /// on anything under par, including the `0` a missing key parses to, and forge runs that
     /// constructor in simulation before it broadcasts anything. A `require` here would be
     /// the same check one frame earlier with a worse message.
@@ -398,7 +398,7 @@ library Deploy {
     }
 
     /// @dev The Allocator defend window, seconds. `MetaVifi`'s constructor refuses anything
-    /// below the compiled floor by name (`DefendWindowTooShort`), which catches the zero a
+    /// below the compiled floor by name (`Core__DefendWindowTooShort`), which catches the zero a
     /// missing key parses to, so this reads and does not guard.
     function resolveDefendWindow(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".governance.windows.defend_window");
@@ -407,7 +407,7 @@ library Deploy {
     /// @dev Canon's Allocator defend cap, bps: the share of `E_U` the Allocator may spend per
     /// window on its own authority. `MetaVifi`'s constructor refuses zero — what a missing or
     /// misspelled key parses to, and which would freeze the defend entirely — and anything past
-    /// the compiled `ALLOCATOR_DEFEND_CAP_BPS` by name (`DefendCapBpsOutOfRange`).
+    /// the compiled `ALLOCATOR_DEFEND_CAP_BPS` by name (`Core__DefendCapBpsOutOfRange`).
     /// @dev NOT GUARDED HERE, WHICH IS THE `max_gamma` SPLIT AND NOT AN OMISSION. This library's
     /// header admits a `require` only for a free input NO constructor already rejects; both ends
     /// of this one are rejected by name one frame later, and forge runs that constructor in
@@ -478,7 +478,7 @@ library Deploy {
 
     /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
     /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
-    /// (`PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
+    /// (`Core__PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
     function resolvePauseMax(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".governance.windows.pause_max");
     }
@@ -976,7 +976,7 @@ library Deploy {
     /// `poolManager` and `rrMax` are all constructor-set immutables, so
     /// re-reading any of them can only ever agree. The free inputs are the two rented
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
-    /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
+    /// and by the constructor's own `Core__RrMaxBelowPar` respectively — all before a transaction is
     /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
     /// pools; the AYC venue must be built over the same address, which `ERC4626Adapter` enforces.
     /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
@@ -986,7 +986,7 @@ library Deploy {
     /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
-    /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
+    /// whose whole privileged surface is bricked with no way back -- `Core__GovernanceHasNoCode` is
     /// that refusal, and forge runs it in simulation before broadcasting anything.
     function metaVifi(
         uint256 rrMax,
@@ -1040,8 +1040,8 @@ library Deploy {
     /// that must be in the same broadcast: `setFactory` is Admin-gated and one-shot, so if the
     /// deploy ends before it runs, only the Admin can ever bind a factory. Split so a test can
     /// drive the two halves apart and prove the binder's own refusals.
-    /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
-    /// second call and `ZeroFactory` on the empty one, so a successful call has already
+    /// @dev No readback of `meta.factory()`: `setFactory` reverts `Core__FactoryAlreadySet` on a
+    /// second call and `Core__ZeroFactory` on the empty one, so a successful call has already
     /// proven the write.
     function bindFactory(MetaVifi meta, ViFiFactory f) internal {
         meta.setFactory(address(f));
@@ -1068,7 +1068,7 @@ library Deploy {
     /// @dev `setKeeper` is sent from here rather than from `VifiGovernance.bindKeeper` because the
     /// core admits `setKeeper` through `canCall`, which answers `immediate` for the manager itself
     /// only inside `execute`. No readback of `meta.keeper()`: `setKeeper` reverts
-    /// `KeeperAlreadySet` on a second call and `ZeroKeeper` on the empty one.
+    /// `Core__KeeperAlreadySet` on a second call and `Core__ZeroKeeper` on the empty one.
     function bindKeeper(VifiGovernance gov, MetaVifi meta, VifiKeeper k) internal {
         gov.bindKeeper(address(k));
         meta.setKeeper(address(k));
@@ -1108,7 +1108,7 @@ library Deploy {
     /// leaves `putFloat` callable by nobody until the Admin binds it — and since it is also
     /// one-shot, the first vifiUSDC the Admin binds is the only one there will ever be.
     /// @dev No readback of `meta.vault()`: the binder reverts
-    /// `VaultAlreadySet` on a second call and `ZeroVault` on the empty one,
+    /// `Core__VaultAlreadySet` on a second call and `Core__ZeroVault` on the empty one,
     /// so a successful call has already proven the write.
     function bindVault(MetaVifi meta, VifiUSDC vifiUsdc) internal {
         meta.setVault(address(vifiUsdc));

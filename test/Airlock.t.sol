@@ -10,6 +10,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The airlock's first boundary, canon `core-maths.md` §5.4: `A_U <-> H_U`, the
 /// float leg, and the access invariant it is what makes enforceable.
@@ -234,7 +235,7 @@ contract AirlockTest is ForkFixture {
         vm.prank(lp);
         meta.drawFloat(drawable);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, 1, 0));
         vm.prank(lp);
         meta.drawFloat(1);
     }
@@ -314,7 +315,7 @@ contract AirlockTest is ForkFixture {
         uint256 provision = (ceiling * 10 / 9 / 1e6 + 1) * 1e6;
         uint256 uVifi = provision - GenesisMath.issuerUsdc(provision);
         assertGt(uVifi, ceiling, "the float leg is over the ceiling");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, uVifi, ceiling));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, uVifi, ceiling));
         _admit(
             ViFiFactory.CurrencyParams({
                 currencyName: "BIG",
@@ -378,14 +379,14 @@ contract AirlockTest is ForkFixture {
     /// would revert on the unknown id a line later.
     function test_pushToHub_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.pushToHub.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.pushToHub.selector));
         vm.prank(lp);
         meta.pushToHub(id, 1e6);
     }
 
     function test_pullFromHub_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.pullFromHub.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.pullFromHub.selector));
         vm.prank(lp);
         meta.pullFromHub(id, 1e6);
     }
@@ -399,7 +400,7 @@ contract AirlockTest is ForkFixture {
         // so asserting against `maxDraw()` here would pass for the wrong reason and stop being
         // true the moment a redemption was funded.
         uint256 max = meta.deployableFloat();
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, max + 1, max));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, max + 1, max));
         meta.pushToHub(id, max + 1);
     }
 
@@ -420,7 +421,7 @@ contract AirlockTest is ForkFixture {
         assertEq(meta.deployableFloat(), free - reserved, "the reservation narrowed the ceiling");
 
         // The amount that WAS pushable a moment ago is now refused, and the float has not moved.
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, free, free - reserved));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, free, free - reserved));
         meta.pushToHub(id, free);
     }
 
@@ -436,7 +437,7 @@ contract AirlockTest is ForkFixture {
         assertGt(floor_, 0, "a registered currency gives the floor a NAV to be one percent of");
         assertEq(meta.deployableFloat(), free - floor_, "and the floor is what narrows the ceiling");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, free, free - floor_));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__DrawExceedsMax.selector, free, free - floor_));
         meta.pushToHub(id, free);
 
         // The largest LEGAL push leaves exactly the floor standing, which is the other half of
@@ -476,7 +477,9 @@ contract AirlockTest is ForkFixture {
         // Funded by the float leg: genesis leaves the hub empty (Definition 10), so a bound
         // asserted against an untouched entry would only be asserting against zero.
         meta.pushToHub(id, GENESIS_BUFFER);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, GENESIS_BUFFER + 1, GENESIS_BUFFER));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__PullExceedsHub.selector, GENESIS_BUFFER + 1, GENESIS_BUFFER)
+        );
         meta.pullFromHub(id, GENESIS_BUFFER + 1);
     }
 
@@ -500,7 +503,7 @@ contract AirlockTest is ForkFixture {
         assertEq(meta.currency(second).hU, 0, "the second's hub is drained");
         assertEq(meta.currency(first).hU, 30_000e6, "and the first's is untouched");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__PullExceedsHub.selector, 1, 0));
         meta.pullFromHub(second, 1);
     }
 
@@ -511,13 +514,13 @@ contract AirlockTest is ForkFixture {
     function test_pushToHub_revertsForAnUnknownCurrency() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.pushToHub(id, 1e6);
     }
 
     function test_pullFromHub_revertsForAnUnknownCurrency() public {
         bytes32 id = keccak256("NOPE");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         meta.pullFromHub(id, 1e6);
     }
 }

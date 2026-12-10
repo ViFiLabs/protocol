@@ -276,7 +276,7 @@ contract AycTest is AycFixture {
         SusdsAdapter venue =
             new SusdsAdapter(address(fresh), Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.listAdapter.selector));
         fresh.listAdapter(
             address(venue),
             DataTypes.AdmissionParams(
@@ -323,7 +323,9 @@ contract AycTest is AycFixture {
 
     function test_delistAdapter_revertsForAnUnappointedCaller() public {
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.delistAdapter.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, MetaVifi.delistAdapter.selector)
+        );
         meta.delistAdapter(address(adapter));
     }
 
@@ -394,7 +396,9 @@ contract AycTest is AycFixture {
     function test_deployIdle_revertsForAnUnappointedCaller() public {
         _createNgn();
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, IAYCRegistry.deployIdle.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, lp, IAYCRegistry.deployIdle.selector)
+        );
         meta.deployIdle(address(adapter), 25_000e6);
     }
 
@@ -472,7 +476,7 @@ contract AycTest is AycFixture {
         assertEq(meta.reserveFloat(reserved), reserved);
         uint256 idleBefore = _idle();
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 1, 0));
         meta.deployIdle(address(adapter), 25_000e6);
 
         assertEq(meta.aU(), reserved);
@@ -515,7 +519,7 @@ contract AycTest is AycFixture {
         assertEq(meta.aU(), 0, "the float is empty");
         assertGt(_idle(), 25_000e6, "and the escrow's dollars are still here to deploy");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__FrictionExceedsFloat.selector, 1, 0));
         meta.deployIdle(address(adapter), 25_000e6);
     }
 

@@ -18,6 +18,7 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
 /// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring.
@@ -66,11 +67,11 @@ library AirlockLib {
     ) external returns (uint256 newAU) {
         // The inverse of CoreLib.currency(id): re-registering would orphan the first entry's pools and list
         // id twice in currencyIds, which navL() would then double-count.
-        if (address(currencies[p.id].ft) != address(0)) revert MetaVifi.CurrencyExists(p.id);
+        if (address(currencies[p.id].ft) != address(0)) revert Errors.Core__CurrencyExists(p.id);
         // The theta floor is kept outside the Currency struct, which every swap copies and none needs
         // it for. It must sit inside the configured bounds.
         if (p.thetaMin < p.thetaMinFloor || p.thetaMin > p.thetaMinCeiling) {
-            revert MetaVifi.ThetaMinOutOfRange(p.thetaMin, p.thetaMinFloor, p.thetaMinCeiling);
+            revert Errors.Core__ThetaMinOutOfRange(p.thetaMin, p.thetaMinFloor, p.thetaMinCeiling);
         }
         thetaMinOf[p.id] = p.thetaMin;
         // The tokens, the vpAMM key and its token order arrive separately and money moves against all
@@ -87,7 +88,7 @@ library AirlockLib {
             // Checked as one claim on the float, not two: a genesis that could fund the mint but not
             // the buffer is refused outright rather than half-executed.
             uint256 committed = c.sU + c.hU - GenesisMath.issuerUsdc(c.provision);
-            if (committed > p.max) revert MetaVifi.DrawExceedsMax(committed, p.max);
+            if (committed > p.max) revert Errors.Core__DrawExceedsMax(committed, p.max);
             newAU = p.aU - committed;
         }
 
@@ -95,7 +96,7 @@ library AirlockLib {
 
         // Published in one store, after the mint, so nothing reached during the mint sees a
         // half-built entry. The ledger fields are overwritten so they stay the core's to write.
-        // Open: a re-entrant registerCurrency at the same id passes CurrencyExists. The caller
+        // Open: a re-entrant registerCurrency at the same id passes Core__CurrencyExists. The caller
         // writes the float after this function returns, so it would also size its ceiling from the
         // undebited float, and the outer write would overwrite its debit; only the factory reaches it.
         // Genesis charges no fee, so both fee books start at zero. Zeroed rather than trusted: a
@@ -134,7 +135,7 @@ library AirlockLib {
         (uint128 liq, uint256 paid0, uint256 paid1) = _mintvpAMM(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
         // Defense in depth: v4 already rejects a zero liquidity delta on a fresh pool, but a genesis
         // must never debit the float and deploy nothing.
-        if (liq == 0) revert MetaVifi.NoLiquidityMinted(id);
+        if (liq == 0) revert Errors.Core__NoLiquidityMinted(id);
 
         // zR and zF are minted less pooled, never a balance read.
         (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
@@ -143,7 +144,7 @@ library AirlockLib {
         c.zF = g.f0 - ftPooled - g.wF;
     }
 
-    /// @dev registerCurrency's key checks; reverts KeyMismatch on any failure. The vpAMM key must pair the
+    /// @dev registerCurrency's key checks; reverts Core__KeyMismatch on any failure. The vpAMM key must pair the
     /// fiat and redemption tokens sorted, agree with ftIsCurrency0 and name the factory's vpAMM hook. The
     /// ssAMM key must pair the fiat token with rwaFiat, and the VARQ key the fiat token with USDC at fee 0,
     /// each naming a hook bound to that exact key
@@ -154,9 +155,9 @@ library AirlockLib {
             V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
                 || c.ftIsCurrency0 != (lo == address(c.ft))
                 || address(c.vpammKey.hooks) != ViFiFactory(MetaVifi(address(this)).factory()).vpammHook()
-        ) revert MetaVifi.KeyMismatch(id);
+        ) revert Errors.Core__KeyMismatch(id);
         _checkHookKey(id, c.ssammKey, address(c.ft), c.rwaFiat);
-        if (c.varqKey.fee != 0) revert MetaVifi.KeyMismatch(id);
+        if (c.varqKey.fee != 0) revert Errors.Core__KeyMismatch(id);
         _checkHookKey(id, c.varqKey, address(c.ft), usdc);
     }
 
@@ -168,7 +169,7 @@ library AirlockLib {
             hook == address(0) || V4Currency.unwrap(key.currency0) != lo || V4Currency.unwrap(key.currency1) != hi
                 || PoolId.unwrap(PoolIdLibrary.toId(IssAMMHook(hook).poolKey()))
                     != PoolId.unwrap(PoolIdLibrary.toId(key))
-        ) revert MetaVifi.KeyMismatch(id);
+        ) revert Errors.Core__KeyMismatch(id);
     }
 
     function _sorted(address a, address b) private pure returns (address, address) {
@@ -303,7 +304,7 @@ library AirlockLib {
         // The bound is the deployable float, not the float: without it the hub could take dollars
         // the vault already owes redeemers, or drop the float under its buffer floor.
         uint256 max = deployable;
-        if (amount > max) revert MetaVifi.DrawExceedsMax(amount, max);
+        if (amount > max) revert Errors.Core__DrawExceedsMax(amount, max);
 
         newAU = aU - amount;
         c.hU += amount;
@@ -312,7 +313,7 @@ library AirlockLib {
     /// @dev Moves amount of the currency's hub back to the float and returns the new float. Bounded by
     /// this currency's hub alone, so one currency's committed dollars cannot leave against another's
     function pullFromHub(DataTypes.Currency storage c, uint256 aU, uint256 amount) external returns (uint256 newAU) {
-        if (amount > c.hU) revert MetaVifi.PullExceedsHub(amount, c.hU);
+        if (amount > c.hU) revert Errors.Core__PullExceedsHub(amount, c.hU);
 
         c.hU -= amount;
         newAU = aU + amount;
@@ -321,18 +322,18 @@ library AirlockLib {
     /// @dev Moves d of the hub into the escrow, which raises the headroom by d. Reverts above the hub
     /// balance
     function deployHubToHeadroom(DataTypes.Currency storage c, uint256 d) external {
-        if (d > c.hU) revert MetaVifi.PullExceedsHub(d, c.hU);
+        if (d > c.hU) revert Errors.Core__PullExceedsHub(d, c.hU);
 
         CoreLib.deployToHeadroom(c, d);
     }
 
     /// @dev Moves the escrow above rrMax times the redemption supply back to the hub and returns the
     /// amount moved. The amount kept rounds up, so the headroom left is at or above the cap. Reverts
-    /// with HeadroomWithinCap when there is no excess
+    /// with Core__HeadroomWithinCap when there is no excess
     function convertExcessHeadroom(DataTypes.Currency storage c, uint256 rrMax) external returns (uint256 e) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         uint256 retained = Math.mulDiv(rrMax, sR, 1e18, Math.Rounding.Ceil); // the escrow the cap keeps
-        if (c.sU <= retained) revert MetaVifi.HeadroomWithinCap(CoreLib.rr(c), rrMax);
+        if (c.sU <= retained) revert Errors.Core__HeadroomWithinCap(CoreLib.rr(c), rrMax);
 
         e = c.sU - retained; // the excess over the cap
         c.sU -= e;
@@ -441,7 +442,7 @@ library AirlockLib {
         uint256 fromPool = rOut - fromParked;
         if (fromPool > 0) {
             uint256 residual = CoreLib.residualDepth(currencies, poolManager, id);
-            if (fromPool > residual) revert MetaVifi.RemovalExceedsResidual(fromPool, residual);
+            if (fromPool > residual) revert Errors.Core__RemovalExceedsResidual(fromPool, residual);
 
             (uint256 rPulled, uint256 fPulled) = _pullvpAMM(poolManager, c, fromPool);
             c.zR += rPulled;
@@ -453,7 +454,7 @@ library AirlockLib {
         uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // the fiat the exercise burns
         // Checked after the pull, which is what tops up the parked fiat. A revert unwinds the pull
         // with it.
-        if (requiredF > c.zF) revert MetaVifi.ParkedFiatShortfall(requiredF, c.zF);
+        if (requiredF > c.zF) revert Errors.Core__ParkedFiatShortfall(requiredF, c.zF);
 
         usdcToHub = rExercised / USDC_TO_WAD;
         c.zR -= rExercised;

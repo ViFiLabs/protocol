@@ -27,6 +27,7 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 interface IERC20Meta {
     function symbol() external view returns (string memory);
@@ -399,7 +400,7 @@ contract SepoliaDeploymentTest is Test {
     function _cU(MetaVifi metaVifi, bytes32 id_) internal view returns (uint256) {
         DataTypes.Currency memory c = metaVifi.currency(id_);
         uint256 sR = c.rt.totalSupply() / 1e12;
-        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        if (c.sU < sR) revert Errors.Core__HeadroomNegative(c.sU, sR);
         return c.sU - sR;
     }
 }

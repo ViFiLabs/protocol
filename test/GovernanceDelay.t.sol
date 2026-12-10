@@ -81,7 +81,9 @@ contract GovernanceDelayTest is ForkFixture {
     /// the core holds no queue of its own, so the instruction in either case is the same.
     function test_delayedCurator_cannotCallDirectly() public {
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.listAdapter.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, curator, MetaVifi.listAdapter.selector)
+        );
         meta.listAdapter(
             makeAddr("adapter"),
             DataTypes.AdmissionParams(
@@ -367,7 +369,7 @@ contract GovernanceDelayTest is ForkFixture {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.setThetaMin.selector)
+                abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, callers[i], MetaVifi.setThetaMin.selector)
             );
             meta.setThetaMin(keccak256("NGN"), 0.2e18);
         }
@@ -400,7 +402,7 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + 1);
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         governance.execute(calls[0].to, calls[0].data);
     }
 
@@ -437,7 +439,7 @@ contract GovernanceDelayTest is ForkFixture {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.setAlphaBps.selector)
+                abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, callers[i], MetaVifi.setAlphaBps.selector)
             );
             meta.setAlphaBps(keccak256("NGN"), 5_000);
         }
@@ -470,7 +472,7 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + 1);
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, id));
         governance.execute(address(meta), data);
     }
 
@@ -515,7 +517,9 @@ contract GovernanceDelayTest is ForkFixture {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector)
+                abi.encodeWithSelector(
+                    Errors.Core__NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector
+                )
             );
             meta.stepAdapterCap(venue, AYC_KEEP_EXPOSURE_CAP, 450_000, 900_000);
         }

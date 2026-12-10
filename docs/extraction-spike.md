@@ -130,7 +130,7 @@ the two drive sites in `markYield` and `realizeForLoss`.
 entire rent claim, the Fiat stage — a *payment rule*, not a bucket decrement: `V_F(W_F)` claims
 settle pro-rata from remaining custody at the locked rates." Implemented on top of stage 4 as a
 `fiatCoverage` storage word; a `_fiatClaimTotal()` summing `V_F(W_F)` across the book at each
-entry's settlement rate; the snapshot replacing `markYield`'s terminal `ForcedRealizationRequired`
+entry's settlement rate; the snapshot replacing `markYield`'s terminal `Core__ForcedRealizationRequired`
 revert; and one `claimFiat(id, wF)` payment path.
 
 **Measured: 24,384 -> 25,826 cumulative = +1,442 B, so stage 5 is +764 B marginal.**

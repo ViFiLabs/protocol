@@ -28,6 +28,104 @@ library Errors {
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
     error Core__PendingLossWindowOutOfRange(uint256 window, uint256 floor, uint256 ceiling);
     error Core__AlphaBpsAboveMax(uint256 alphaBps, uint256 max);
+    error Core__DrawExceedsMax(uint256 requested, uint256 max);
+    /// @notice Governance does not admit the caller at selector now, or the caller is not the currency's ssAMM hook
+    /// @dev A role with an execution delay gets this error too: it must schedule the call through VifiGovernance
+    error Core__NotAuthorized(address caller, bytes4 selector);
+    /// @notice The Guardian has paused the whole protocol until the given time
+    error Core__ProtocolPaused(uint256 until);
+    /// @notice The Guardian has paused this currency until the given time
+    error Core__CurrencyPaused(bytes32 id, uint256 until);
+    /// @notice pause was asked for longer than the configured maximum; it refuses rather than clamping
+    error Core__PauseDurationExceedsMax(uint256 duration, uint256 max);
+    /// @notice pause was called with isGlobal true and a currency named
+    error Core__PauseScopeMismatch(bytes32 id);
+    /// @notice The pauseMax_ constructor argument is zero or above the compiled ceiling
+    error Core__PauseMaxOutOfRange(uint256 pauseMax);
+    /// @notice The Allocator's defend spend would pass its cap for the current window
+    error Core__DefendCapExceeded(uint256 requested, uint256 spent, uint256 cap);
+    /// @notice The defendCapBps_ constructor argument is zero or above the compiled ceiling
+    error Core__DefendCapBpsOutOfRange(uint256 defendCapBps);
+    /// @notice The defendWindow_ constructor argument is below the compiled floor
+    error Core__DefendWindowTooShort(uint256 defendWindow);
+    /// @notice The governance_ constructor argument has no code
+    error Core__GovernanceHasNoCode(address governance);
+    error Core__FeeExceedsPurse(uint256 requested, uint256 purse);
+    error Core__ZeroRecipient();
+    error Core__VaultAlreadySet();
+    error Core__ZeroVault();
+    error Core__NotVault();
+    error Core__NotFactory();
+    error Core__FactoryAlreadySet();
+    error Core__ZeroFactory();
+    /// @notice The caller's varqCallback paid the core less of token than the swap owed
+    error Core__UnderPaid(address token, uint256 received, uint256 owed);
+    /// @notice A USDC payout needed the AYC venue to cover what idle USDC could not, and the venue did not pay
+    error Core__VenueCannotPay(uint256 idle, uint256 owed, bytes reason);
+    /// @notice A swap was asked for a zero amount
+    error Core__ZeroAmount();
+    /// @notice expansion or contraction was called outside a v4 lock; both run only inside the caller's lock
+    error Core__NotInLock();
+    error Core__NotKeeper();
+    error Core__KeeperAlreadySet();
+    error Core__ZeroKeeper();
+    error Core__FrictionExceedsFloat(uint256 friction, uint256 float);
+    error Core__UnknownCurrency(bytes32 id);
+    error Core__CurrencyExists(bytes32 id);
+    error Core__KeyMismatch(bytes32 id);
+    error Core__NoLiquidityMinted(bytes32 id);
+    error Core__RLocationInvariantViolated(uint256 supply, uint256 located);
+    /// @notice The core holds fewer fiat tokens than its parked books record
+    error Core__FLocationInvariantViolated(uint256 held, uint256 parked);
+    error Core__ExerciseShortfall(uint256 available, uint256 required);
+    error Core__PullExceedsHub(uint256 requested, uint256 available);
+    error Core__RemovalExceedsResidual(uint256 requested, uint256 residual);
+    error Core__ParkedFiatShortfall(uint256 required, uint256 available);
+    error Core__RrMaxBelowPar(uint256 rrMax);
+    error Core__HeadroomWithinCap(uint256 rr, uint256 rrMax);
+    error Core__HeadroomNegative(uint256 sU, uint256 sR);
+    error Core__ReferenceRateZero();
+    /// @notice The unbooked loss is within what the vault's books can absorb, so no depth may be realized
+    error Core__ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
+    /// @notice The loss passes what the vault's books can absorb, and no live currency has depth left to realize
+    error Core__NoLiquidCapacity(uint256 unmet);
+    /// @notice A holder's claim would be paid ahead of a loss that is past the rent and not written off yet; the
+    /// raise has to close the live currencies and write it off first
+    error Core__ForcedRealizationRequired(uint256 pastVaultClaim, uint256 rent);
+    /// @notice declareTermination was called on a currency the Guardian has not co-signed
+    error Core__NotCosigned(bytes32 id);
+    /// @notice A claim was made on a currency that is not terminated; a live currency exits through contraction
+    error Core__NotTerminated(bytes32 id);
+    /// @notice A claim asks for more dollars than are left in the currency's escrow
+    error Core__ClaimExceedsEscrow(uint256 requested, uint256 available);
+    /// @notice A currency's theta floor is outside the configured bounds
+    error Core__ThetaMinOutOfRange(uint256 thetaMin, uint256 floor, uint256 ceiling);
+    /// @notice The configured theta bounds are not a range: the floor is zero or the ceiling is below it
+    error Core__ThetaMinBoundsOutOfRange(uint256 floor, uint256 ceiling);
+    /// @notice The configured grace window is outside its configured bounds
+    error Core__GraceWindowOutOfRange(uint256 graceWindow);
+    /// @notice The configured grace-window bounds are not a range: the floor is zero or the ceiling is below it
+    error Core__GraceWindowBoundsOutOfRange(uint256 floor, uint256 ceiling);
+    /// @notice The currency is terminated and no longer takes this call
+    error Core__CurrencyTerminated(bytes32 id);
+    /// @notice DEPRECATED: setOtcPremiumLimit is closed - see setOtcPrices
+    error Core__OtcPremiumNotPositive();
+    /// @notice DEPRECATED: setOtcPremiumLimit is closed - see setOtcPrices
+    error Core__OtcPremiumTooLarge(uint256 premiumLimit);
+    /// @notice setOtcFloors was passed a retention share above the compiled ceiling
+    error Core__OtcFloorTooHigh(uint256 floor, uint256 max);
+    /// @notice An OTC fill changed the fiat token's supply; a fill only moves books, so the supply must not change
+    error Core__OtcFiatLocationInvariantViolated(bytes32 ccy);
+    /// @notice addLiquidity minted fewer shares than the caller's floor
+    /// @param shares The shares the deposit minted
+    /// @param minShares The floor the caller named
+    error Core__SharesBelowMinimum(uint256 shares, uint256 minShares);
+    error Core__IncompleteFill(uint256 filled, uint256 requested);
+    error Core__MaxFInExceeded(uint256 fIn, uint256 maxFIn);
+    /// @notice An exact-out expansion produced less FT than requested
+    error Core__ExactOutShortfall(uint256 produced, uint256 requested);
+    /// @notice amountSpecified was type(int256).min, which cannot be negated into an exact-in amount
+    error Core__AmountSpecifiedOutOfRange();
 
     error Governance__CuratorDelayAboveMax(uint256 executionDelay, uint256 max);
 

@@ -23,6 +23,7 @@ import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {PathKey} from "v4-periphery/src/libraries/PathKey.sol";
 import {IAllowanceTransfer} from "v4-periphery/lib/permit2/src/interfaces/IAllowanceTransfer.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @dev Runs one exact-in exit on the real core and reads back every book it touches, then restores the
 /// state. Sizes exits by the root they ask the buy-back for, so a test can put the root a chosen number of
@@ -60,7 +61,7 @@ abstract contract FallbackProbe is ExactInProbe {
 
     struct Tally {
         uint256 probes;
-        uint256 reverts; // exits that reverted ExerciseShortfall
+        uint256 reverts; // exits that reverted Core__ExerciseShortfall
         uint256 fallbacks; // exits that exercised less than they bought
     }
 
@@ -116,7 +117,9 @@ abstract contract FallbackProbe is ExactInProbe {
             o.usdcOut = usdc;
         } catch (bytes memory err) {
             bytes memory reason = _unwrapHookRevert(err);
-            require(bytes4(reason) == MetaVifi.ExerciseShortfall.selector, "probe: a revert other than the shortfall");
+            require(
+                bytes4(reason) == Errors.Core__ExerciseShortfall.selector, "probe: a revert other than the shortfall"
+            );
             bytes memory args = new bytes(reason.length - 4);
             for (uint256 i = 0; i < args.length; i++) {
                 args[i] = reason[i + 4];

@@ -634,7 +634,7 @@ contract VifiGovernanceTest is Test {
         assertLe(pauseMax, 7 days, "canon's G-49 ceiling");
 
         // A FLOOR, not a ceiling -- a shorter window resets the accumulator more often and so
-        // LOOSENS the Allocator's cap. See `MetaVifi.DefendWindowTooShort`.
+        // LOOSENS the Allocator's cap. See `Core__DefendWindowTooShort`.
         assertGe(Deploy.resolveDefendWindow(config), 1 days, "canon's defend window, and the floor under it");
 
         // A RATIO, not a window, which is why it reads from `[governance.caps]`. Bounded above

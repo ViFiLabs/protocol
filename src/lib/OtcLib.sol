@@ -141,8 +141,8 @@ library OtcLib {
         uint256 floorZR
     ) external {
         DataTypes.Currency storage c = CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
-        if (floorZF > MAX_OTC_FLOOR) revert MetaVifi.OtcFloorTooHigh(floorZF, MAX_OTC_FLOOR);
-        if (floorZR > MAX_OTC_FLOOR) revert MetaVifi.OtcFloorTooHigh(floorZR, MAX_OTC_FLOOR);
+        if (floorZF > MAX_OTC_FLOOR) revert Errors.Core__OtcFloorTooHigh(floorZF, MAX_OTC_FLOOR);
+        if (floorZR > MAX_OTC_FLOOR) revert Errors.Core__OtcFloorTooHigh(floorZR, MAX_OTC_FLOOR);
         if (otcOf[ccy].pFwd != 0) _checkForwardCapacity(c, floorZF);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
         otcOf[ccy].floorZF = uint128(floorZF);
@@ -924,6 +924,6 @@ library OtcLib {
     /// @dev A fill's invariant check: it mints and burns no FT. That the parked FT stays backed is checked
     /// by the calling swap's own location check
     function _assertSupplyUnchanged(DataTypes.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
-        if (c.ft.totalSupply() != supplyBefore) revert MetaVifi.OtcFiatLocationInvariantViolated(ccy);
+        if (c.ft.totalSupply() != supplyBefore) revert Errors.Core__OtcFiatLocationInvariantViolated(ccy);
     }
 }

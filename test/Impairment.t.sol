@@ -21,7 +21,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// `value(AUM) - M_U` books NOTHING -- "nothing booked was destroyed, so nothing books".
 /// STAGE 2: the residual is spent on the Vault claim in canon's order `A_U -> H_U -> Q_U -> C_U`
 /// with `C_U` LAST, the three escrow stages spread per-VFE `∝ E_U`. Past that the mark refuses
-/// `ForcedRealizationRequired`, because stage 3 realizes vault POSITION equity through Theorem
+/// `Core__ForcedRealizationRequired`, because stage 3 realizes vault POSITION equity through Theorem
 /// 2's termination and this POC has no termination.
 /// @dev THE ORDER IS WHAT THIS SUITE IS FOR, NOT THE TOTAL. A test that only checked how much
 /// was absorbed would pass against an implementation that drained `C_U` first, which is the

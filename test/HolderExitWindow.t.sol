@@ -2,20 +2,34 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+
 import {HolderCutFixture} from "test/utils/HolderCutFixture.sol";
+
 import {CoreCaller} from "test/TestSwapper.sol";
-import {AYC_ROUNDING_DUST, MetaVifi} from "src/MetaVifi.sol";
+
+import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A bare v4 caller that sells one token into a pool, exact-in, and takes the other. The seller of
 /// vFiat into the ssAMM
@@ -751,7 +765,7 @@ contract HolderExitWindowTest is HolderCutFixture {
         uint256 held = ft.balanceOf(user);
         vm.prank(user);
         ft.transfer(address(caller), held);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, id));
         caller.contractIO(id, int256(SMALL_EXACT_OUT), user);
 
         vm.prank(address(caller));

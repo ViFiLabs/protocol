@@ -5,6 +5,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {MintLib} from "src/lib/MintLib.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`MintLib.mint`) so
 /// a test can drive it directly, unswapped -- production reaches `MintLib.mint` only through
@@ -83,10 +84,10 @@ contract MetaVifiHarness is MetaVifi {
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
-        if (msg.sender != address(poolManager)) revert NotInLock();
+        if (msg.sender != address(poolManager)) revert Errors.Core__NotInLock();
         (uint8 operation, bytes32 id, uint256 amount) = abi.decode(data, (uint8, bytes32, uint256));
         if (operation == 2) {
-            if (currencies[id].terminated) revert CurrencyTerminated(id);
+            if (currencies[id].terminated) revert Errors.Core__CurrencyTerminated(id);
             uint256 navBefore = navL();
             uint256 vaultTake = _runTermination(id);
             return abi.encode(navBefore, navL(), vaultTake);

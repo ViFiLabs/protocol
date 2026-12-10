@@ -18,7 +18,7 @@ interface IViFiLens {
 
     /// @notice Returns the USDC the core holds itself, outside the yield venues
     /// @dev A payout up to this amount takes nothing from a venue, so a venue's rounding cannot make it revert; size
-    /// a claimFiat or a collectManagerFee by it when either refuses with FrictionExceedsFloat. A balance, not a
+    /// a claimFiat or a collectManagerFee by it when either refuses with Core__FrictionExceedsFloat. A balance, not a
     /// ledger: a donation raises it, and any payout or deployment earlier in the block lowers it
     /// @return assets The amount, in USDC 6 dp
     function idleUSDC() external view returns (uint256 assets);
@@ -69,7 +69,7 @@ interface IViFiLens {
 
     /// @notice Returns id's convergence purse: its escrowed dollars above its redemption-token supply
     /// @dev The purse pays for issuance above par and refills from issuance below it. Zero for a terminated
-    /// currency, whose escrow books returns. Reverts with MetaVifi.HeadroomNegative if the escrow falls below the
+    /// currency, whose escrow books returns. Reverts with Core__HeadroomNegative if the escrow falls below the
     /// redemption-token supply
     /// @param id The currency id
     /// @return purse The purse, in USDC 6 dp
@@ -82,7 +82,7 @@ interface IViFiLens {
     /// @return rate The rate, WAD
     function oR(bytes32 id) external view returns (uint256 rate);
     /// @notice Returns id's fiat-token supply over its redemption-token supply
-    /// @dev Moves with every mint and burn. Reverts with MetaVifi.CurrencyTerminated for a terminated currency
+    /// @dev Moves with every mint and burn. Reverts with Core__CurrencyTerminated for a terminated currency
     /// @param id The currency id
     /// @return rate The ratio, WAD
     function pR(bytes32 id) external view returns (uint256 rate);
@@ -111,8 +111,8 @@ interface IViFiLens {
     /// paid from the purse. Staleness leaves the rate against the last accepted reference rate unchanged.
     /// Returns 1e18 when the rate would be above 1e18 with the purse effectively empty.
     /// Each mint moves this pre-trade quote. A mint that reaches the oracle crossing or
-    /// exhausts headroom issues its remainder at par. Reverts with MetaVifi.CurrencyTerminated for a terminated
-    /// currency and MetaVifi.ReferenceRateZero when the rate source has no rate
+    /// exhausts headroom issues its remainder at par. Reverts with Core__CurrencyTerminated for a terminated
+    /// currency and Core__ReferenceRateZero when the rate source has no rate
     /// @param id The currency id
     /// @return rate The funding rate, WAD
     function lambda(bytes32 id) external view returns (uint256 rate);
@@ -121,7 +121,7 @@ interface IViFiLens {
     /// @dev Prices are fiat per USD, WAD. The block street price is the live one unless the core has already
     /// recorded this block's price. Both street and mint prices read the vpAMM price, which a swap moves inside a
     /// block, so a door state here can change before a fill lands. Never a settlement price. Reverts with
-    /// MetaVifi.CurrencyTerminated for a terminated currency
+    /// Core__CurrencyTerminated for a terminated currency
     /// @param id The currency id
     /// @return desk The two posted door prices, the block and live street prices, the live mint price, the reverse
     /// high-water mark after decay, each door's first failing check, and the timestamp the reverse door passes its

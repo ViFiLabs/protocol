@@ -23,6 +23,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The vpAMM door (D108): one `vpAMMHook` for every currency's vpAMM. Only the core may
 /// swap the pool or add liquidity to it, and no one may donate to it.
@@ -212,12 +213,12 @@ contract vpAMMHookTest is ForkFixture {
 
         c.vpammKey.hooks = IHooks(address(0));
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         metaVifi.registerCurrency(other, c, g, THETA_MIN);
 
         c.vpammKey.hooks = IHooks(address(_deployvpAMMHookFor(metaVifi)));
         vm.prank(address(factory));
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__KeyMismatch.selector, other));
         metaVifi.registerCurrency(other, c, g, THETA_MIN);
     }
 

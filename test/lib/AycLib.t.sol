@@ -2,15 +2,23 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {Test} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Errors} from "src/utils/Errors.sol";
+
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
+
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+
 import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
 contract AycLibTest is Test {
@@ -632,7 +640,7 @@ contract AycLibTest is Test {
     /// @dev A venue's value is not what it can pay right now: a lending vault's withdrawal
     /// can revert above its own liquidity bound even though the position is worth more. Before
     /// the fix, a pull sized only by value (100) would hit that bound, revert whole, and skip
-    /// the venue entirely -- `fund(120)` would then revert `VenueCannotPay` even though 160 is
+    /// the venue entirely -- `fund(120)` would then revert `Core__VenueCannotPay` even though 160 is
     /// really available between the two venues. The fix caps the pull by `withdrawableNow()`
     /// first, so the venue pays what it can and the rest is pulled from the next one.
     function test_fund_pullsPartialLiquidityBeforeMovingToTheNextVenue() public {
@@ -751,7 +759,7 @@ contract AycLibTest is Test {
         second.setCannotPay(true);
         vm.expectRevert(
             abi.encodeWithSelector(
-                MetaVifi.VenueCannotPay.selector,
+                Errors.Core__VenueCannotPay.selector,
                 CAP,
                 150e6,
                 hex"08c379a0" // the Error(string) selector, the first four bytes of the venue's revert

@@ -13,6 +13,7 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice One currency, two redeemers, two vFiat holders and a Guarantor against the real core, vault and keeper,
 /// with a Morpho venue that loses and gains. Every action is bounded to what the core accepts. A refusal the design
@@ -150,11 +151,11 @@ contract HolderCutHandler is Test {
     /// @dev A payout that needs a venue withdrawal can be refused for a reason that is not the cut's: the venue
     /// cannot pay now, or the friction of its withdrawal does not fit the free float that the reservation leaves
     function _payoutLimit(bytes4 s) internal returns (bool) {
-        if (s == MetaVifi.VenueCannotPay.selector) {
+        if (s == Errors.Core__VenueCannotPay.selector) {
             refusedByVenue++;
             return true;
         }
-        if (s == MetaVifi.FrictionExceedsFloat.selector) {
+        if (s == Errors.Core__FrictionExceedsFloat.selector) {
             refusedByFriction++;
             return true;
         }
@@ -251,7 +252,7 @@ contract HolderCutHandler is Test {
             retiredByClaims += claim;
         } catch (bytes memory reason) {
             // The design refuses a claim only while a loss past the rent is unbooked, so some loss must stand.
-            if (_selector(reason) == MetaVifi.ForcedRealizationRequired.selector) {
+            if (_selector(reason) == Errors.Core__ForcedRealizationRequired.selector) {
                 refusedClaims++;
                 if (unbooked() == 0) refusedWithoutALoss = true;
             } else if (!_payoutLimit(_selector(reason))) {

@@ -96,103 +96,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    error DrawExceedsMax(uint256 requested, uint256 max);
-    /// @notice Governance does not admit the caller at selector now, or the caller is not the currency's ssAMM hook
-    /// @dev A role with an execution delay gets this error too: it must schedule the call through VifiGovernance
-    error NotAuthorized(address caller, bytes4 selector);
-    /// @notice The Guardian has paused the whole protocol until the given time
-    error ProtocolPaused(uint256 until);
-
-    /// @notice The Guardian has paused this currency until the given time
-    error CurrencyPaused(bytes32 id, uint256 until);
-
-    /// @notice pause was asked for longer than the configured maximum; it refuses rather than clamping
-    error PauseDurationExceedsMax(uint256 duration, uint256 max);
-
-    /// @notice pause was called with isGlobal true and a currency named
-    error PauseScopeMismatch(bytes32 id);
-
-    /// @notice The pauseMax_ constructor argument is zero or above the compiled ceiling
-    error PauseMaxOutOfRange(uint256 pauseMax);
-
-    /// @notice The Allocator's defend spend would pass its cap for the current window
-    error DefendCapExceeded(uint256 requested, uint256 spent, uint256 cap);
-
-    /// @notice The defendCapBps_ constructor argument is zero or above the compiled ceiling
-    error DefendCapBpsOutOfRange(uint256 defendCapBps);
-
-    /// @notice The defendWindow_ constructor argument is below the compiled floor
-    error DefendWindowTooShort(uint256 defendWindow);
-
-    /// @notice The governance_ constructor argument has no code
-    error GovernanceHasNoCode(address governance);
-    error FeeExceedsPurse(uint256 requested, uint256 purse);
-    error ZeroRecipient();
-    error VaultAlreadySet();
-    error ZeroVault();
-    error NotVault();
-    error NotFactory();
-    error FactoryAlreadySet();
-    error ZeroFactory();
-    /// @notice The caller's varqCallback paid the core less of token than the swap owed
-    error UnderPaid(address token, uint256 received, uint256 owed);
-    /// @notice A USDC payout needed the AYC venue to cover what idle USDC could not, and the venue did not pay
-    error VenueCannotPay(uint256 idle, uint256 owed, bytes reason);
-    /// @notice A swap was asked for a zero amount
-    error ZeroAmount();
-    /// @notice expansion or contraction was called outside a v4 lock; both run only inside the caller's lock
-    error NotInLock();
-    error NotKeeper();
-    error KeeperAlreadySet();
-    error ZeroKeeper();
-    error FrictionExceedsFloat(uint256 friction, uint256 float);
-    error UnknownCurrency(bytes32 id);
-    error CurrencyExists(bytes32 id);
-    error KeyMismatch(bytes32 id);
-    error NoLiquidityMinted(bytes32 id);
-    error RLocationInvariantViolated(uint256 supply, uint256 located);
-    /// @notice The core holds fewer fiat tokens than its parked books record
-    error FLocationInvariantViolated(uint256 held, uint256 parked);
-    error ExerciseShortfall(uint256 available, uint256 required);
-    error PullExceedsHub(uint256 requested, uint256 available);
-    error RemovalExceedsResidual(uint256 requested, uint256 residual);
-    error ParkedFiatShortfall(uint256 required, uint256 available);
-    error RrMaxBelowPar(uint256 rrMax);
-    error HeadroomWithinCap(uint256 rr, uint256 rrMax);
-    error HeadroomNegative(uint256 sU, uint256 sR);
-    error ReferenceRateZero();
-    /// @notice The unbooked loss is within what the vault's books can absorb, so no depth may be realized
-    error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
-    /// @notice The loss passes what the vault's books can absorb, and no live currency has depth left to realize
-    error NoLiquidCapacity(uint256 unmet);
-    /// @notice A holder's claim would be paid ahead of a loss that is past the rent and not written off yet; the
-    /// raise has to close the live currencies and write it off first
-    error ForcedRealizationRequired(uint256 pastVaultClaim, uint256 rent);
-    /// @notice declareTermination was called on a currency the Guardian has not co-signed
-    error NotCosigned(bytes32 id);
-    /// @notice A claim was made on a currency that is not terminated; a live currency exits through contraction
-    error NotTerminated(bytes32 id);
-    /// @notice A claim asks for more dollars than are left in the currency's escrow
-    error ClaimExceedsEscrow(uint256 requested, uint256 available);
-    /// @notice A currency's theta floor is outside the configured bounds
-    error ThetaMinOutOfRange(uint256 thetaMin, uint256 floor, uint256 ceiling);
-    /// @notice The configured theta bounds are not a range: the floor is zero or the ceiling is below it
-    error ThetaMinBoundsOutOfRange(uint256 floor, uint256 ceiling);
-    /// @notice The configured grace window is outside its configured bounds
-    error GraceWindowOutOfRange(uint256 graceWindow);
-    /// @notice The configured grace-window bounds are not a range: the floor is zero or the ceiling is below it
-    error GraceWindowBoundsOutOfRange(uint256 floor, uint256 ceiling);
-    /// @notice The currency is terminated and no longer takes this call
-    error CurrencyTerminated(bytes32 id);
-    /// @notice DEPRECATED: setOtcPremiumLimit is closed - see setOtcPrices
-    error OtcPremiumNotPositive();
-    /// @notice DEPRECATED: setOtcPremiumLimit is closed - see setOtcPrices
-    error OtcPremiumTooLarge(uint256 premiumLimit);
-    /// @notice setOtcFloors was passed a retention share above the compiled ceiling
-    error OtcFloorTooHigh(uint256 floor, uint256 max);
-    /// @notice An OTC fill changed the fiat token's supply; a fill only moves books, so the supply must not change
-    error OtcFiatLocationInvariantViolated(bytes32 ccy);
-
     /// @inheritdoc IBindings
     IERC20 public immutable usdc;
 
@@ -375,12 +278,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev Out of line so the check is emitted once rather than at each float function
     function _onlyVault() internal view {
-        if (msg.sender != vault) revert NotVault();
+        if (msg.sender != vault) revert Errors.Core__NotVault();
     }
 
     /// @notice Gates registerCurrency to the bound ViFiFactory
     modifier onlyFactory() {
-        if (msg.sender != factory) revert NotFactory();
+        if (msg.sender != factory) revert Errors.Core__NotFactory();
         _;
     }
 
@@ -403,12 +306,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev The gate's body, out of line so it is emitted once rather than at every gated function
     function _onlyGovernance() internal view {
         (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
-        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
+        if (!immediate) revert Errors.Core__NotAuthorized(msg.sender, msg.sig);
     }
 
     /// @dev onlyKeeper's body, out of line for the same reason
     function _onlyKeeper() internal view {
-        if (msg.sender != keeper) revert NotKeeper();
+        if (msg.sender != keeper) revert Errors.Core__NotKeeper();
     }
 
     /// @notice Gates deployHubToHeadroom: a Curator passes uncapped; anyone else must hold the Allocator role
@@ -421,7 +324,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Not view: the Allocator branch charges the cap before the function's own effects. It resolves the
-    /// entry with _currency first, so an unknown id reverts UnknownCurrency rather than DefendCapExceeded
+    /// entry with _currency first, so an unknown id reverts Core__UnknownCurrency rather than Core__DefendCapExceeded
     function _onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) internal {
         if (IVifiGovernance(i_governance).isCurator(msg.sender)) return;
         _onlyGovernance();
@@ -432,16 +335,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev It gates external functions only. MintLib.mint, MintLib.mintLegs, CoreLib.deployToHeadroom and
     /// CoreLib.burn carry no check, because termination calls them itself, so any new external caller of them
     /// must take this modifier. Without it, pushToHub would succeed and strand float in a closed currency's hub. An unknown id
-    /// passes here and reverts UnknownCurrency in the body
+    /// passes here and reverts Core__UnknownCurrency in the body
     modifier notTerminated(bytes32 id) {
         _notTerminated(id);
         _;
     }
 
     /// @notice Admits only a terminated currency: its claims settle at the rate locked at termination
-    /// @dev Resolves the entry first, so an unknown id reverts UnknownCurrency
+    /// @dev Resolves the entry first, so an unknown id reverts Core__UnknownCurrency
     modifier whenTerminated(bytes32 id) {
-        if (!_currency(id).terminated) revert NotTerminated(id);
+        if (!_currency(id).terminated) revert Errors.Core__NotTerminated(id);
         _;
     }
 
@@ -459,9 +362,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the first live instant, so pause(..., 0) releases at once
     function _whenNotPaused(bytes32 id) internal view {
         uint256 until = pausedUntil;
-        if (block.timestamp < until) revert ProtocolPaused(until);
+        if (block.timestamp < until) revert Errors.Core__ProtocolPaused(until);
         until = pausedUntilOf[id];
-        if (block.timestamp < until) revert CurrencyPaused(id, until);
+        if (block.timestamp < until) revert Errors.Core__CurrencyPaused(id, until);
     }
 
     /// @notice Refuses expansion and contraction unless the caller already holds a v4 lock
@@ -476,12 +379,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev Reads the PoolManager's lock slot with one exttload
     function _inLock() internal view {
-        if (!TransientStateLibrary.isUnlocked(poolManager)) revert NotInLock();
+        if (!TransientStateLibrary.isUnlocked(poolManager)) revert Errors.Core__NotInLock();
     }
 
     /// @dev The gate's body, out of line so it is emitted once rather than at every gated function
     function _notTerminated(bytes32 id) internal view {
-        if (currencies[id].terminated) revert CurrencyTerminated(id);
+        if (currencies[id].terminated) revert Errors.Core__CurrencyTerminated(id);
     }
 
     /// @dev A single memory pointer keeps the constructor decoder within the legacy stack limit
@@ -505,29 +408,31 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         TerminationParams memory _termination,
         DataTypes.RampParams memory _ramp
     ) {
-        if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
-        if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
-        if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
+        if (rrMax_ < 1e18) revert Errors.Core__RrMaxBelowPar(rrMax_);
+        if (governance_.code.length == 0) revert Errors.Core__GovernanceHasNoCode(governance_);
+        if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert Errors.Core__PauseMaxOutOfRange(pauseMax_);
         // A venue's freeze window is at most the pause ceiling and at least MIN_FREEZE_WINDOW, so a lower
         // ceiling would refuse every listing.
         if (pauseMax_ < MIN_FREEZE_WINDOW) revert Errors.AYC__PauseMaxBelowFreezeFloor(pauseMax_, MIN_FREEZE_WINDOW);
-        if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
+        if (defendWindow_ < MIN_DEFEND_WINDOW) revert Errors.Core__DefendWindowTooShort(defendWindow_);
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
-            revert DefendCapBpsOutOfRange(defendCapBps_);
+            revert Errors.Core__DefendCapBpsOutOfRange(defendCapBps_);
         }
         // Each pair of bounds must be a range: ordered, with a positive floor. A zero floor is what a
         // missing config key parses to, and it would admit a theta floor no currency can ever breach.
         if (_termination.thetaMinFloor == 0 || _termination.thetaMinCeiling < _termination.thetaMinFloor) {
-            revert ThetaMinBoundsOutOfRange(_termination.thetaMinFloor, _termination.thetaMinCeiling);
+            revert Errors.Core__ThetaMinBoundsOutOfRange(_termination.thetaMinFloor, _termination.thetaMinCeiling);
         }
         if (_termination.graceWindowFloor == 0 || _termination.graceWindowCeiling < _termination.graceWindowFloor) {
-            revert GraceWindowBoundsOutOfRange(_termination.graceWindowFloor, _termination.graceWindowCeiling);
+            revert Errors.Core__GraceWindowBoundsOutOfRange(
+                _termination.graceWindowFloor, _termination.graceWindowCeiling
+            );
         }
         if (
             _termination.graceWindow < _termination.graceWindowFloor
                 || _termination.graceWindow > _termination.graceWindowCeiling
         ) {
-            revert GraceWindowOutOfRange(_termination.graceWindow);
+            revert Errors.Core__GraceWindowOutOfRange(_termination.graceWindow);
         }
         // A zero window would close a currency at the first raise that leaves a remainder.
         if (
@@ -591,22 +496,22 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IAdmin
     function setVault(address vault_) external onlyGovernance {
-        if (vault != address(0)) revert VaultAlreadySet();
-        if (vault_ == address(0)) revert ZeroVault();
+        if (vault != address(0)) revert Errors.Core__VaultAlreadySet();
+        if (vault_ == address(0)) revert Errors.Core__ZeroVault();
         vault = vault_;
     }
 
     /// @inheritdoc IAdmin
     function setFactory(address factory_) external onlyGovernance {
-        if (factory != address(0)) revert FactoryAlreadySet();
-        if (factory_ == address(0)) revert ZeroFactory();
+        if (factory != address(0)) revert Errors.Core__FactoryAlreadySet();
+        if (factory_ == address(0)) revert Errors.Core__ZeroFactory();
         factory = factory_;
     }
 
     /// @inheritdoc IAdmin
     function setKeeper(address keeper_) external onlyGovernance {
-        if (keeper != address(0)) revert KeeperAlreadySet();
-        if (keeper_ == address(0)) revert ZeroKeeper();
+        if (keeper != address(0)) revert Errors.Core__KeeperAlreadySet();
+        if (keeper_ == address(0)) revert Errors.Core__ZeroKeeper();
         keeper = keeper_;
     }
 
@@ -754,7 +659,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 rPooled, uint256 fPooled)
     {
         DataTypes.Currency storage c = _currency(id);
-        if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
+        if (usdcFromHub > c.hU) revert Errors.Core__PullExceedsHub(usdcFromHub, c.hU);
         uint256 parkedFBeforeDepth = c.zF;
         _checkDepthWindow();
         uint256 navBeforeDepth = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
@@ -839,7 +744,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         }
 
         uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * i_defendCapBps) / BPS;
-        if (spent + d > cap) revert DefendCapExceeded(d, spent, cap);
+        if (spent + d > cap) revert Errors.Core__DefendCapExceeded(d, spent, cap);
         defendSpentOf[id] = spent + d;
     }
 
@@ -964,7 +869,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 vaultTake)
     {
         uint256 cosignedAt = cosignedAtOf[id];
-        if (cosignedAt == 0) revert NotCosigned(id);
+        if (cosignedAt == 0) revert Errors.Core__NotCosigned(id);
         if (block.timestamp - cosignedAt >= COSIGN_LAPSE) revert Errors.Core__CosignExpired(id);
         return _runTermination(id);
     }
@@ -1056,7 +961,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IThetaSync
     function syncTheta(bytes32 id) external {
-        if (msg.sender != address(_currency(id).ssammKey.hooks)) revert NotAuthorized(msg.sender, msg.sig);
+        if (msg.sender != address(_currency(id).ssammKey.hooks)) {
+            revert Errors.Core__NotAuthorized(msg.sender, msg.sig);
+        }
         _syncTheta(id);
     }
 
@@ -1068,7 +975,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function setThetaMin(bytes32 id, uint256 thetaMin) external onlyGovernance notTerminated(id) {
         _currency(id); // existence check only; the floor lives in thetaMinOf
         if (thetaMin < i_thetaMinFloor || thetaMin > i_thetaMinCeiling) {
-            revert ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
+            revert Errors.Core__ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
         }
         _syncTheta(id);
         uint256 oldFloor = thetaMinOf[id];
@@ -1122,7 +1029,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         aU -= fromFloat;
         uint256 rest = friction - fromFloat;
         if (rest != 0 && WaterfallLib.absorbFriction(currencies, currencyIds, rest) != 0) {
-            revert FrictionExceedsFloat(friction, free);
+            revert Errors.Core__FrictionExceedsFloat(friction, free);
         }
     }
 
@@ -1132,7 +1039,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function _bookDeployFriction(uint256 friction) internal {
         if (friction == 0) return;
         uint256 free = _freeFloat();
-        if (friction > free) revert FrictionExceedsFloat(friction, free);
+        if (friction > free) revert Errors.Core__FrictionExceedsFloat(friction, free);
         aU -= friction;
     }
 
@@ -1143,7 +1050,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @dev Tops idle USDC up to amount from the listed AYC venues, pulling only the shortfall; a no-op when idle
     /// already covers it. Every USDC payer goes through it. A venue whose read or withdrawal fails is skipped,
-    /// and if no venue can cover the payment it reverts VenueCannotPay
+    /// and if no venue can cover the payment it reverts Core__VenueCannotPay
     /// @dev It reads the core's own USDC balance to route a payment, never to mark one: a donation only means
     /// less is pulled, and moves no ledger. Returns the venues' rounding, which the caller books as friction
     /// @dev The adapter must preserve its unmarked gain across a withdrawal: a collapsed gain ceiling would
@@ -1241,18 +1148,18 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Returns the loss past the vault claim (need), the live currencies' total liquid capacity it is split
-    /// by (total), and the gross residual, USDC 6 dp. Reverts ForcedRealizationNotRequired while the vault
-    /// claim still covers the loss, and NoLiquidCapacity when no live currency has depth left
+    /// by (total), and the gross residual, USDC 6 dp. Reverts Core__ForcedRealizationNotRequired while the vault
+    /// claim still covers the loss, and Core__NoLiquidCapacity when no live currency has depth left
     /// @dev need is not capped at total, so when the registry cannot cover the loss every share reads above its
     /// capacity; realizeForLoss stops at the loss through its own per-currency cap
     function _realizationNeed() internal view returns (uint256 need, uint256 total, uint256 residual) {
         uint256 vaultClaim;
         (residual, vaultClaim) = _impairmentResidual();
-        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+        if (residual <= vaultClaim) revert Errors.Core__ForcedRealizationNotRequired(residual, vaultClaim);
 
         need = residual - vaultClaim;
         total = liquidCapacityTotal();
-        if (total == 0) revert NoLiquidCapacity(need);
+        if (total == 0) revert Errors.Core__NoLiquidCapacity(need);
     }
 
     /// @dev The per-currency stages of the vault claim, in the order they absorb a loss. The Guarantors' rent book
@@ -1398,7 +1305,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return _realizationShare(liquidCapacity(id));
     }
 
-    /// @dev Returns id's registry entry, and reverts UnknownCurrency for an id never registered. Body in
+    /// @dev Returns id's registry entry, and reverts Core__UnknownCurrency for an id never registered. Body in
     /// CoreLib.currency, shared with the libraries
     function _currency(bytes32 id) internal view returns (DataTypes.Currency storage c) {
         return CoreLib.currency(currencies, id);

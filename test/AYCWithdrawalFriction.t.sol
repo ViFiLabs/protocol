@@ -2,21 +2,35 @@
 pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {Test} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+
 import {AYC_WITHDRAW_FRICTION_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
+
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Errors} from "src/utils/Errors.sol";
+
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
+
 import {SeededERC4626Adapter} from "test/utils/SeededERC4626Adapter.sol";
 
 /// @dev A coarse position cannot be built through `deposit`, which refuses a venue that credits too little, so these
@@ -240,7 +254,7 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         );
 
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(fullReason)))
+            abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(fullReason)))
         );
         metaVifi.fund(1);
         assertEq(adapter.principal(), 10_000e6);
@@ -253,7 +267,7 @@ contract AYCWithdrawalFrictionFundingTest is Test {
         );
 
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(reason)))
+            abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, 1, abi.encodePacked(bytes4(reason)))
         );
         metaVifi.fund(1);
     }

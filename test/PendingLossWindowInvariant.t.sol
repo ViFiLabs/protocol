@@ -363,7 +363,7 @@ contract PendingLossHandler is Test {
         Pre memory p = _pre();
         try keeper.realizeForLoss() {}
         catch (bytes memory reason) {
-            if (_selector(reason) != MetaVifi.ForcedRealizationNotRequired.selector) handlerReverts++;
+            if (_selector(reason) != Errors.Core__ForcedRealizationNotRequired.selector) handlerReverts++;
             return;
         }
         _judge(p, false);

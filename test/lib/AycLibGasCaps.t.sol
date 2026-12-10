@@ -2,7 +2,9 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {
     AYC_READ_GAS_MAX,
     AYC_READ_GAS_MIN,
@@ -10,13 +12,19 @@ import {
     AYC_WRITE_GAS_MIN,
     IBaseAYCAdapter
 } from "src/interfaces/IBaseAYCAdapter.sol";
+
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
+
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
+
 import {Errors} from "src/utils/Errors.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
+
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
+
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 
 /// @notice Each venue has its own read and withdrawal gas caps, set at listing inside a compiled range and raised
@@ -724,7 +732,7 @@ contract AycLibGasCapsTest is Test {
         GasScriptedVenue v = _venue(HELD, TEST_READ_GAS, TEST_WRITE_GAS);
         v.script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS + 20_000);
         assertTrue(_silentInStatus(v), "the heavier venue is silent");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex""));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex""));
         metaVifi.fund(PAY);
 
         metaVifi.raiseAdapterGasCaps(address(v), 450_000, TEST_WRITE_GAS);
@@ -736,7 +744,7 @@ contract AycLibGasCapsTest is Test {
     function test_heavierWithdrawal_refusesThenPaysAfterTheWriteCapIsRaised() public {
         GasScriptedVenue v = _venue(HELD, TEST_READ_GAS, TEST_WRITE_GAS);
         v.script(WITHDRAW, GasScriptedVenue.Mode.Spend, TEST_WRITE_GAS + 20_000);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex""));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex""));
         metaVifi.fund(PAY);
 
         metaVifi.raiseAdapterGasCaps(address(v), TEST_READ_GAS, 1_000_000);
@@ -818,7 +826,7 @@ contract AycLibGasCapsTest is Test {
         asset.burn(address(metaVifi), HELD);
         asset.mint(address(v), HELD);
         v.script(WITHDRAW, GasScriptedVenue.Mode.FrictionOnPart, entry + 1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__VenueCannotPay.selector, 0, PAY, hex"08c379a0"));
         metaVifi.fund(PAY);
     }
 

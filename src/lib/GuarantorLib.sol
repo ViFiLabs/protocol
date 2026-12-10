@@ -13,6 +13,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The bodies of the core's Guarantor liquidity functions, split out to keep MetaVifi under the
 /// contract size limit
@@ -25,14 +26,9 @@ library GuarantorLib {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
 
-    /// @notice addLiquidity minted fewer shares than the caller's floor
-    /// @param shares The shares the deposit minted
-    /// @param minShares The floor the caller named
-    error SharesBelowMinimum(uint256 shares, uint256 minShares);
-
     /// @dev Deposits both legs into the ssAMM for owner and returns the shares minted, measured off the
     /// owner's row. The core approves the hook for exactly the two amounts, which the hook takes in full.
-    /// Reverts with CurrencyTerminated on a terminated currency. The core's own pause gates do not apply;
+    /// Reverts with Core__CurrencyTerminated on a terminated currency. The core's own pause gates do not apply;
     /// VifiKeeper refuses a user deposit while the protocol or the currency is paused, and the genesis deposit
     /// is not refused
     function addLiquidity(
@@ -44,7 +40,7 @@ library GuarantorLib {
         uint256 minShares
     ) external returns (uint256 shares) {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
-        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
+        if (c.terminated) revert Errors.Core__CurrencyTerminated(id);
         PoolKey memory key = c.ssammKey;
         ssAMMHook hook = ssAMMHook(address(key.hooks));
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);
@@ -66,7 +62,7 @@ library GuarantorLib {
             })
         );
         shares = hook.shares(owner) - held;
-        if (shares < minShares) revert SharesBelowMinimum(shares, minShares);
+        if (shares < minShares) revert Errors.Core__SharesBelowMinimum(shares, minShares);
         emit IGuarantor.LiquidityModified(id, owner, shares.toInt256(), ftAmount, fiatAmount);
     }
 
@@ -114,14 +110,14 @@ library GuarantorLib {
         emit IGuarantor.LiquidityModified(id, owner, -burnt.toInt256(), ftOut, fiatOut);
     }
 
-    /// @dev Pays owner's share of a terminated currency's ssAMM book. Reverts with NotTerminated on a live
+    /// @dev Pays owner's share of a terminated currency's ssAMM book. Reverts with Core__NotTerminated on a live
     /// currency: the claim skips the commitment lock, so the termination check is what keeps it safe
     function claimBook(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 id, address owner)
         external
         returns (uint256 ftOut, uint256 fiatOut)
     {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
-        if (!c.terminated) revert MetaVifi.NotTerminated(id);
+        if (!c.terminated) revert Errors.Core__NotTerminated(id);
         PoolKey memory key = c.ssammKey;
         ssAMMHook hook = ssAMMHook(address(key.hooks));
         // The claim burns the owner's active and pending shares together.

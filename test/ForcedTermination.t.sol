@@ -416,7 +416,7 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
         catch (bytes memory reason) {
             // A full unwind can fall a few wei short of its exercise when the swap crosses a tick bitmap word
             // (ViFi #373), so that size has no round trip to test
-            bytes4 shortfall = bytes4(keccak256("ExerciseShortfall(uint256,uint256)"));
+            bytes4 shortfall = bytes4(keccak256("Core__ExerciseShortfall(uint256,uint256)"));
             assertEq(bytes4(_unwrapHookRevert(reason)), shortfall, "the unwind failed for another reason");
             return;
         }

@@ -18,6 +18,7 @@ import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {CoreCaller} from "test/TestSwapper.sol";
 import {deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A lending vault that can pay only `liquid` of what its shares are worth, and reports that in one
 /// of three ways. Zero is what Morpho Vaults V2, the default venue, reports
@@ -220,7 +221,7 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
     function test_exit_twoZeroReportingPartlyLiquidVenuesStillRevert() public {
         firstVault.set(PartlyLiquidVault.Report.Zero, FIRST_LIQUID);
         secondVault.set(PartlyLiquidVault.Report.Zero, 4_000e6);
-        vm.expectPartialRevert(MetaVifi.VenueCannotPay.selector);
+        vm.expectPartialRevert(Errors.Core__VenueCannotPay.selector);
         _exit(9_000e6);
     }
 
@@ -229,7 +230,7 @@ contract AYCPartlyLiquidVenueTest is ForkFixture {
     function test_exit_aSinglePartlyLiquidVenueRevertsAboveItsLiquidity() public {
         firstVault.set(PartlyLiquidVault.Report.Zero, FIRST_LIQUID);
         secondVault.set(PartlyLiquidVault.Report.Zero, 0);
-        vm.expectPartialRevert(MetaVifi.VenueCannotPay.selector);
+        vm.expectPartialRevert(Errors.Core__VenueCannotPay.selector);
         _exit(FIRST_LIQUID + 1);
         _exit(FIRST_LIQUID);
         assertEq(firstVault.liquid(), 0);

@@ -110,7 +110,9 @@ contract StepAdapterCapTest is ForkFixture {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(
-                abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector)
+                abi.encodeWithSelector(
+                    Errors.Core__NotAuthorized.selector, callers[i], MetaVifi.stepAdapterCap.selector
+                )
             );
             meta.stepAdapterCap(address(venue), 0, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
         }
@@ -164,7 +166,7 @@ contract StepAdapterCapTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.stepAdapterCap.selector)
+            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, curator, MetaVifi.stepAdapterCap.selector)
         );
         delayed.stepAdapterCap(address(adapter), STEP, AYC_KEEP_GAS_CAP, AYC_KEEP_GAS_CAP);
 

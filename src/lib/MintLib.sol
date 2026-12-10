@@ -10,6 +10,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The two doors that mint a VARQ pair into the parked books and then place it: expansion sells the
 /// minted redemption tokens into the vpAMM, addDepth pushes both minted legs into the vpAMM position. Both
@@ -25,7 +26,7 @@ library MintLib {
 
     /// @notice Runs an expansion's OTC leg, mints what OTC did not fill, and sells the minted redemption tokens
     /// into the vpAMM. Returns the gross USDC the caller owes and the FT to pay out, the OTC leg included
-    /// @dev Reverts with ZeroAmount on a zero amount. Moves no USDC and pays out no FT: the core collects the
+    /// @dev Reverts with Core__ZeroAmount on a zero amount. Moves no USDC and pays out no FT: the core collects the
     /// USDC through the caller's callback and pays the FT after this returns
     function expansion(
         mapping(bytes32 => DataTypes.OtcState) storage otcOf,
@@ -36,7 +37,7 @@ library MintLib {
         int256 amount,
         address recipient
     ) external returns (uint256 usdcIn, uint256 ftOut) {
-        if (amount == 0) revert MetaVifi.ZeroAmount();
+        if (amount == 0) revert Errors.Core__ZeroAmount();
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
 
         (uint256 filled, uint256 otcFt, uint256 rest) =
@@ -54,7 +55,7 @@ library MintLib {
         if (amount > 0) {
             // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
             uint256 want = uint256(amount);
-            if (ftOut < want) revert VARQLib.ExactOutShortfall(ftOut, want);
+            if (ftOut < want) revert Errors.Core__ExactOutShortfall(ftOut, want);
             c.zF += ftOut - want; // the rounding surplus stays parked
             ftOut = want;
         }

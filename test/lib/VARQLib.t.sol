@@ -2,9 +2,11 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+
 import {VARQLibHarness} from "test/utils/VARQLibHarness.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The sizing of an exit that the pool's rounding left short of fiat: whole raw USDC units, rounded
 /// down, and a revert once the exit would pay more than the bound under its sizing.
@@ -47,10 +49,10 @@ contract VARQLibTest is Test {
     /// @notice A gap of eleven units is over the bound and reverts with the exact shortfall.
     function test_exercisable_elevenUnitsReverts() public {
         uint256 available = _availableShortBy(11);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ExerciseShortfall.selector, available, OPT_R));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ExerciseShortfall.selector, available, OPT_R));
         harness.exercisable(OPT_R, available, OPT_R, WAD);
         available = OPT_R - 10 * UNIT - 1;
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ExerciseShortfall.selector, available, OPT_R));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ExerciseShortfall.selector, available, OPT_R));
         harness.exercisable(OPT_R, available, OPT_R, WAD);
     }
 
@@ -60,7 +62,7 @@ contract VARQLibTest is Test {
         uint256 required = Math.mulDiv(OPT_R, rate, WAD);
         assertEq(harness.exercisable(OPT_R, required - 10 * UNIT * 5, required, rate), OPT_R - 10 * UNIT);
         uint256 available = required - 11 * UNIT * 5;
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ExerciseShortfall.selector, available, required));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ExerciseShortfall.selector, available, required));
         harness.exercisable(OPT_R, available, required, rate);
     }
 
@@ -83,7 +85,7 @@ contract VARQLibTest is Test {
         try harness.exercisable(optR, available, required, rate) returns (uint256 r) {
             exercised = r;
         } catch (bytes memory err) {
-            assertEq(bytes4(err), MetaVifi.ExerciseShortfall.selector, "reverts with the shortfall");
+            assertEq(bytes4(err), Errors.Core__ExerciseShortfall.selector, "reverts with the shortfall");
             uint256 floored = (Math.mulDiv(available, WAD, rate) / UNIT) * UNIT;
             assertGt(optR - floored, 10 * UNIT, "and only over the bound");
             return;
