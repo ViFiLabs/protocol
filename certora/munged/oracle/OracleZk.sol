@@ -48,10 +48,21 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             request.parametersHash != bytes32(0) && ReclaimProofUtils.validUrlPrefix(request.trustedUrlPrefix),
             Errors.OracleZk__InvalidProofRequest()
         );
+        require(
+            request.maxSourceAge >= MIN_SOURCE_AGE && request.maxSourceAge <= MAX_SOURCE_AGE_LIMIT,
+            Errors.OracleZk__SourceAgeOutOfRange(request.maxSourceAge)
+        );
         s_proofRequests[currencyId] = request;
         // A print proven under the replaced request must not be judged again or hold back the new source.
         delete s_prints[currencyId];
-        emit IOracleZk.ProofRequestBound(currencyId, request.verifier, request.trustedUrlPrefix, request.parametersHash);
+        emit IOracleZk.ProofRequestBound(
+            currencyId,
+            request.verifier,
+            request.trustedUrlPrefix,
+            request.parametersHash,
+            request.dateFormat,
+            request.maxSourceAge
+        );
     }
 
     /// @inheritdoc IOracleZk
@@ -73,6 +84,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         uint256 rate = ReclaimProofUtils.parseRate(rawRate);
         uint64 publishedAt = proof.signedClaim.claim.timestampS;
         require(publishedAt != 0 && publishedAt <= block.timestamp, Errors.OracleZk__InvalidTimestamp());
+        uint256 observedAt = _observedAt(proof.claimInfo.context, publishedAt, request);
         // Proofs are ordered against the newest print the gate accepted, pending or live, not against the
         // stored print. A stored print the gate rejected must not block an older proof it has not judged.
         uint64 floor = IOracleGate(i_gate).lastAcceptedPublishedAt(currencyId);
@@ -87,10 +99,10 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
 
         // A signed timestamp is part of the claim, so an accepted print can never be published again. A
         // rejected one can, and the gate judges it again, as a poke would.
-        // forge-lint: disable-next-line(unsafe-typecast) , parseRate refuses zero and anything above uint128, so the cast is exact
-        s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt, epoch);
+        // forge-lint: disable-next-line(unsafe-typecast) , parseRate caps the rate at uint128 and the date parser caps the year at 9999, so both casts are exact
+        s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt, epoch, uint32(observedAt / 1 days));
         _verify(request.verifier, proof);
-        emit IOracleZk.RatePublished(currencyId, rate, publishedAt, msg.sender);
+        emit IOracleZk.RatePublished(currencyId, rate, publishedAt, observedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
         IOracleGate(i_gate).poke(currencyId);
     }
@@ -105,6 +117,11 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         // A print signed under an epoch the verifier has since retired reads as no print, so the gate never
         // judges it. A republished print under the current epoch replaces it.
         if (Reclaim(s_proofRequests[currencyId].verifier).currentEpoch() != print.epoch) return (0, 0);
+        // A print whose source observation has aged past the currency's maxSourceAge reads as no print too, so
+        // a gate judging it later sees the same age limit as the publication did.
+        if (block.timestamp - uint256(print.observedDay) * 1 days > s_proofRequests[currencyId].maxSourceAge) {
+            return (0, 0);
+        }
         return (print.rate, print.publishedAt);
     }
 
@@ -119,6 +136,16 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     }
 
     /// @inheritdoc IOracleZk
+    function sourceDatePolicy(bytes32 currencyId)
+        external
+        view
+        returns (DataTypes.SourceDateFormat dateFormat, uint64 maxSourceAge)
+    {
+        DataTypes.RateProofRequestParams storage request = s_proofRequests[currencyId];
+        return (request.dateFormat, request.maxSourceAge);
+    }
+
+    /// @inheritdoc IOracleZk
     function gate() external view returns (address) {
         return i_gate;
     }
@@ -126,6 +153,26 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                             Internal helpers                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /// @dev The source's observation date as 00:00 UTC of that day. The proof must carry one in the request's
+    /// format, the claim must not predate it, and it must be no older than the request's maxSourceAge at this
+    /// block. A proof signed today that carries an old date is refused here, so it never renews the gate's
+    /// clock.
+    function _observedAt(string memory context, uint64 publishedAt, DataTypes.RateProofRequestParams memory request)
+        internal
+        view
+        returns (uint256 observedAt)
+    {
+        string memory rawDate = ReclaimProofUtils.extractNestedStringField(context, "extractedParameters", "date");
+        require(bytes(rawDate).length != 0, Errors.OracleZk__ObservationDateNotInProof());
+        observedAt = ReclaimProofUtils.parseDate(rawDate, request.dateFormat);
+        require(observedAt <= publishedAt, Errors.OracleZk__ObservationAfterClaim(observedAt, publishedAt));
+        // publishedAt is at most block.timestamp, so the subtraction cannot underflow.
+        require(
+            block.timestamp - observedAt <= request.maxSourceAge,
+            Errors.OracleZk__SourceObservationTooOld(observedAt, block.timestamp - request.maxSourceAge)
+        );
+    }
+
     /// @dev A proof is valid when the verifier call does not revert. The return value is ignored: the
     /// deployed Reclaim verifier never sets it, so it reads false even for a valid proof. A plain call,
     /// not a static call, because that verifier is not declared view. nonReentrant blocks reentry, and the

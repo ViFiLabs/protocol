@@ -23,18 +23,18 @@ COPY = Path(__file__).resolve().parent / 'oracle' / 'OracleZk.sol'  # beside thi
 # sha256 of src/oracle/OracleZk.sol the patch was reviewed against (the client's final file, audit-fixes c79c3891;
 # the patch is unchanged from the earlier file; the helper's anchor moved from line 136 to 140 under latestPrint's
 # epoch read)
-SRC_SHA256 = 'ce4593cac2007617b2add63e9be6742c0a280bf99cc52300aad221991f813267'
+SRC_SHA256 = 'bd6cfb6fe1a27a210ee63e0eacb79c322e6563de9da39087e44697e6825fa795'
 # sha256 of the copy the reviewed patch yields
-COPY_SHA256 = '71a07ada678e38fa486f197d4963df40491c83090ff829467d78f916d1d1de98'
+COPY_SHA256 = 'da028d7e99657fc7b33f560b69051ebd66eff72350e71300d6c9fb7a4a7463a2'
 
-SRC_LINE_COUNT = 141
+SRC_LINE_COUNT = 188
 LAST = SRC_LINE_COUNT - 1   # the last function's closing brace; the helper goes after it
 
 # (line number, exact text) of the source lines the patch replaces or anchors on
 ANCHORS = [
-    (62, '        require('),
-    (63, '            keccak256(bytes(proof.claimInfo.provider)) == keccak256("http")'),
-    (64, '                && keccak256(bytes(proof.claimInfo.parameters)) == request.parametersHash,'),
+    (73, '        require('),
+    (74, '            keccak256(bytes(proof.claimInfo.provider)) == keccak256("http")'),
+    (75, '                && keccak256(bytes(proof.claimInfo.parameters)) == request.parametersHash,'),
     (LAST, '    }'),
     (SRC_LINE_COUNT, '}'),
 ]
@@ -84,7 +84,7 @@ def main():
     if src_sha != SRC_SHA256:
         fails.append('the source sha256 is %s, reviewed %s' % (src_sha, SRC_SHA256))
 
-    rebuilt = ('\n'.join(lines[:62] + [NEW_63] + lines[63:LAST] + HELPER + lines[LAST:]) + '\n').encode('utf-8')
+    rebuilt = ('\n'.join(lines[:73] + [NEW_63] + lines[74:LAST] + HELPER + lines[LAST:]) + '\n').encode('utf-8')
     rebuilt_sha = hashlib.sha256(rebuilt).hexdigest()
     if not fails and rebuilt_sha != COPY_SHA256:
         fails.append('the rebuild of the reviewed source has sha256 %s, reviewed %s' % (rebuilt_sha, COPY_SHA256))

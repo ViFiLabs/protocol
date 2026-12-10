@@ -32,11 +32,11 @@ MUTATIONS = HERE.parent / 'mutations'
 MUTANT = MUTATIONS / 'MetaVifi' / '2664.sol'
 
 # sha256 of the source file the patch was reviewed against, and of the copy the reviewed patch yields
-SRC_SHA256 = '06cdda97be6ef426bd1224db436dd2340d41fb25e706e01ea47d7edeaf8f16b0'
-COPY_SHA256 = '0f10d70b7c62aaaac235a7d7cf3d359b8b32301e0240f1ae825793480e1c860e'
-SRC_LINE_COUNT = 87
+SRC_SHA256 = '4af58d5be278f8dd54265562e359d68bdeabf43dca9e198555d98eb8d2423e47'
+COPY_SHA256 = 'b4be2995017b5667949113fa49065aa0e4af9774c4b049ec8047b25f21fa9983'
+SRC_LINE_COUNT = 85
 
-LINE = 84
+LINE = 82
 OLD = '    function _shiftUp(uint256 value, uint256 shift) private pure returns (uint256) {'
 NEW = '    function _shiftUp(uint256 value, uint256 shift) internal pure returns (uint256) { // FV: internal'
 

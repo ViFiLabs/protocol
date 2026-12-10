@@ -28,21 +28,21 @@ COPY = Path(__file__).resolve().parent / 'lib' / 'OtcLib.sol'  # beside this scr
 # sha256 of src/lib/OtcLib.sol the patch was reviewed against (the client's final file, audit-fixes c79c3891; the
 # patch is unchanged from the earlier file, its two lines moved from 80-81 to 84-85 under the four the client added
 # above)
-SRC_SHA256 = 'fff7a7c2cdef6fad219f012df854a221e2c7de3b530f07c9e7b2dddb91996e2d'
+SRC_SHA256 = 'b9450df6dc6744920c888ca0718fa977c530bee715559bc94f66538625e6d3f8'
 # sha256 of the copy the reviewed patch yields
-COPY_SHA256 = '0b5393c77741ec2dc29566efef5fa66a251bc83154201dc1018ed9ee67f04491'
+COPY_SHA256 = '304d31983dd6b6a665cf7440ec51b4b08b2b0eb29b5d5905f0991c0e892ae196'
 
-SRC_LINE_COUNT = 846
+SRC_LINE_COUNT = 929
 NAMESPACE = 'vifi.storage.OtcLib'
-HEAD = 84   # the constant's first line; the expression is on the next
+HEAD = 96   # the constant's first line; the expression is on the next
 
 # (line number, exact text) of the source lines the patch replaces or anchors on
 ANCHORS = [
-    (78, '    /// @custom:storage-location erc7201:vifi.storage.OtcLib'),
+    (90, '    /// @custom:storage-location erc7201:vifi.storage.OtcLib'),
     (HEAD, '    bytes32 internal constant OTC_STORAGE_LOCATION ='),
     (HEAD + 1,
      '        keccak256(abi.encode(uint256(keccak256("vifi.storage.OtcLib")) - 1)) & ~bytes32(uint256(0xff));'),
-    (515, '        bytes32 location = OTC_STORAGE_LOCATION;'),
+    (543, '        bytes32 location = OTC_STORAGE_LOCATION;'),
 ]
 NEW_80 = ('    bytes32 internal constant OTC_STORAGE_LOCATION = '
           '// FV: the client\'s ERC-7201 expression written as its value')
