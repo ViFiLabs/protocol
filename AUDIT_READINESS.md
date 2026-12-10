@@ -423,6 +423,7 @@ The vault has five `onlyVault` doors. Only `putFloat` (USDC in) and `drawFloat` 
 ZerodriftSec did one paid external audit (below). The team runs PR reviews routinely.
 
 ZerodriftSec did a paid audit of the code, with AI only. It raised potential areas of concern, and two became valid issues, filed on 2026-10-24: issue #350 and issue #351. PR #355 fixed issue #350. Issue #351 is Low and was fixed by requiring the source's observation date (section 8). The Cyfrin audit is the team's first audit by human auditors. The team plans no other outside review before it (issue #314).
+Cyfrin also verified the code with the Certora Prover. The suite and its report are in [certora/](./certora), with a guide in [certora_docs/](./certora_docs). The report gives verdicts for mitigation commit `36cde5ab`. The patched source copies in `certora/munged/` follow `main`.
 Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_docs), [docs/](./docs), [deployments/84532.md](./deployments/84532.md). There are no explainers besides the design docs.
 
 ## 12. Simple Security Checklist

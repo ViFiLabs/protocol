@@ -37,3 +37,6 @@ snapshots/*.t.sol*
 
 # Python
 __pycache__/
+
+# Certora Prover local run output
+.certora_internal/
