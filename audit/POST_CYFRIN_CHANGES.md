@@ -10,11 +10,14 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #5 | An anchor reset beyond the band needs the Guardian's co-sign | 2026-12-06 | PR #442 (`f98aa8df`) |
 | Cyfrin #12 | The gift case is recorded as not covered by the silent-venue doors | 2026-12-06 | PR #383 (`bd1f1a18`) |
 | Cyfrin #15 | The defend cap's bound gets its tests and records (ViFi #404) | 2026-12-09 | `1f2c5c9`, `d9a25a9` (PR #483) |
+| Cyfrin #28 | A test now checks the bound | 2026-12-11 | this PR's commits (`2f63dd9d`) |
 | Cyfrin #31 | The vent's bound gets its tests and NatSpec (ViFi #403) | 2026-12-09 | `d096bc7`, `efb3fd9` (PR #482) |
 | Cyfrin #32 | A raise's write-down is shared pro rata, not in listing order | 2026-11-28 | `a66dff08` |
 | Cyfrin #35, #42, #51 | A silent venue can be written down, force-delisted and recovered (ViFi #318); a recovery is slack (loss socialization) | 2026-12-06, 2026-12-07 | PR #383 (`bd1f1a18`), PR #459 (`3cce84e8`) |
 | Cyfrin #35 | Launch venue gas caps re-derived; the registry holds at most four venues | 2026-12-08, 2026-12-10 | `19164435`, PR #494 (`35607bf5`) |
+| Cyfrin #38 | A test now checks the bound | 2026-12-11 | this PR's commits (`e33f5ac5`) |
 | Cyfrin #45 | Two preview tests renamed when the gain rate bound landed | 2026-12-07 | `b7ef69f0` |
+| Cyfrin #48 | A test now checks the bound | 2026-12-11 | this PR's commits (`6b2184fc`) |
 | Cyfrin #52 | Two tests now pin the `int128` revert | 2026-12-08 | `409cf6b7`, `fbd8765f` |
 | Cyfrin #53 | Two sentences narrowed to the stock quoter, as Cyfrin's last comment asked | 2026-12-11 | this log's pull request |
 | Cyfrin #54, item 3 | `setFees` and `clearDust` follow the global pause | 2026-12-06 | `05fc1422`, `de75230b` |
@@ -36,6 +39,10 @@ ViFi #318 does not cover the gift case, a venue emptied through its normal exit 
 ## Cyfrin #15: the defend cap's bound (ViFi #404)
 
 Acknowledged at the review with no code change. The records and tests ViFi promised landed later. The Allocator's defend cap is a rate limit on `deployHubToHeadroom` alone: 25% of the currency's `E_U` per one-day window, with the hub in `E_U`, so `pushToHub` raises it. It does not charge `addDepth` at a funding rate below 1, an expansion bracket (which costs the fees, at least the entry fee at a rate of 1) or a user's expansion. The vent at `rrMax` bounds what lasts: after any mix of these calls and a vent, the headroom above `rrMax` times the redemption supply is zero, and the vent and the spend move no value and not `navL()`. The tech spec's P6 and G-48 wording still reads as a bound on all headroom; its correction is the design-docs pull request [protocol_design_docs #192](https://github.com/ViFiLabs/protocol_design_docs/pull/192), not merged yet. Tests: [`HeadroomDefendCap.t.sol`](../test/HeadroomDefendCap.t.sol) (`test_fuzz_defendCap_theVentBoundsWhatEveryRouteBuilds`, `test_defendCap_aPushRaisesTheBaseAndTheVentReturnsTheSpend`, `test_defendCap_addDepthBelowParBooksHeadroomTheCapDoesNotCharge`, `test_defendCap_anExpansionBracketRaisesTheBaseAtItsFees` and `test_defendCap_aDepthRoundTripAtParCostsNothing`).
+
+## Cyfrin #28: tests of the listing-order bound
+
+At the review the bounded acceptance had no test. [`AYCListingOrderBound.t.sol`](../test/AYCListingOrderBound.t.sol) runs the real core, share vault and keeper on a local chain with two ERC-4626 venues and slack from a plain donation to the core. `test_fuzz_markYield_totalWrittenDownDoesNotDependOnListingOrder` runs the same two-venue state in both listing orders, by giving each venue the other's loss, and checks that the total written down is the fall past the slack in both, to one raw unit, and that `nav()` after the loss mark and after both venues recover agree to one raw USDC unit. `test_markYield_listingOrderDecidesWhichWatermarkFallsButNotTheTotal` pins that the order does decide which watermark falls (15 on the first venue, or 10 and 5). `test_fuzz_deposit_gainsAtMostItsShareOfTheSlackOutsideNav` checks that a deposit made while slack sits outside `nav()` gains at most deposit * slack / `nav()`, with fees on or off, and `test_deposit_gainsItsShareOfTheSlackOutsideNav` pins one case where the gain reaches that bound within 5%. The share tolerance is 3 raw units: one for the rounding of the shares in, one for the assets out and one for the vault's virtual asset unit.
 
 ## Cyfrin #31: the vent's bound (ViFi #403)
 
@@ -71,9 +78,17 @@ ViFi acknowledged on 2026-11-16 that `AycLib.lowerWatermarksForRaise` gave a rai
 - At the review the launch caps were Morpho Prime 300,000 read and 730,000 withdrawal gas, and sUSDS 90,000 and 280,000. Commit `19164435` (2026-12-08) re-derived them from the narrow read: Prime 280,000 and 690,000, sUSDS 70,000 and 260,000 (`config.toml`), still twice the measured use.
 - At the review the registry held at most five venues. PR #494 (2026-12-10, ViFi #37 and #185) caps it at four AYC venues (`AYC_MAX_VENUES`) and the registry at eight live currencies (`MAX_LIVE_CURRENCIES`), so a forced close fits one transaction with every venue at its caps. A terminated currency frees its place.
 
+## Cyfrin #38: tests of the PSM3 pocket bound
+
+At the review no test emptied the PSM3 pocket. [`AYCSusdsPocketFork.t.sol`](../test/AYCSusdsPocketFork.t.sol) runs on the Base fork with the real PSM3 and Morpho Prime, and empties the pocket the way a holder does, with a `swapExactOut` of sUSDS for USDC. `test_payout_skipsSusdsWhileThePocketIsEmpty` shows that sUSDS, listed first, pays nothing and keeps its position, basis and watermark to the unit, while Prime's pull is neutral. `test_fuzz_payout_everyPullIsNeutralWhateverThePocketHolds` leaves the pocket anywhere from empty to twice the pull, in either listing order, and checks that each pull moves what a venue shows over its watermark by at most `AYC_WITHDRAW_FRICTION_MAX` and that the venues give up no more than the payout plus that friction per pull. `test_payout_revertsWhenTheVenuesAheadCannotCoverAndThePocketIsEmpty` lists Prime first, as planned, asks for more than idle USDC and Prime hold, and checks the revert is `Core__VenueCannotPay` with the amount owed and the books intact. `test_control_theSamePayoutIsPaidWhileThePocketHolds` shows the same payout is paid with the pocket full.
+
 ## Cyfrin #45: preview test names
 
 The `REMEDIATION.md` row names `test_previews_equalTheCallsWithAGainPaidOutOfAVenue` and `test_fuzz_previews_equalTheCallsOverAGainPaidOutOfAVenue`. Commit `b7ef69f0`, which bounds how fast one mark books a venue's gain, renamed them to `test_previews_stayOnTheSafeSideWithAGainPaidOutOfAVenue` and `test_fuzz_previews_stayOnTheSafeSideOverAGainPaidOutOfAVenue` in [`vault/VifiUSDCIntegration.t.sol`](../test/vault/VifiUSDCIntegration.t.sol). PR #472 records in `AUDIT_READINESS.md` that a deposit prices below a gain the rate bound has not booked, and that this is accepted.
+
+## Cyfrin #48: tests of the ownerless row
+
+At the review no test priced the ownerless row. [`ssAMMOwnerlessRow.t.sol`](../test/ssAMMOwnerlessRow.t.sol) runs real closes on the Base fork: the Guardian co-signs, the Curator declares, the Issuer takes its book in kind and the keeper sweeps. It prices the swept vFiat with the formula `claimFiat` uses, the amount over the locked rate rounded down to a raw USDC unit. `test_sweep_theOwnerlessRowIsWorthNothingAfterAClose` pins one close at the fixture's NGN rate, where the row holds 500 vFiat wei. `test_fuzz_sweep_theOwnerlessRowIsWorthNothingAtEveryAdmittedRate` fuzzes the oracle rate over `1e18 < rate < 100000e18` WAD, with a second input that concentrates runs near 1e18, and skews the pool by real trading, up to five times the reserve of the leg sold into it, either way. `test_sweep_theOwnerlessRowIsWorthNothingAtTheEndsOfTheRange` runs both ends of the range with that deepest skew in both directions: the row held 1 to 3,000 vFiat wei in those closes, so the estimate of about 4e7 wei for a skewed pool is not reached by trading of that size.
 
 ## Cyfrin #52: tests of the int128 bound
 
