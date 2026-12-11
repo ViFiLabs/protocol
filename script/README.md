@@ -893,7 +893,7 @@ After a currency's book is seeded, send one small trade each way through the cha
     PoolManager holds less USDC than the swap's USDC input. The PoolManager's USDC is the balance of
     every pool on it, so no integrator can rely on it. The stock `V4Quoter` has the same limit: it
     runs the swap without settling first, so an exact-in quote and an exact-out quote both revert in
-    the same state. No quoter avoids it. To price a buy then, simulate the settle-first route below
+    the same state. No stock quoter avoids it. To price a buy then, simulate the settle-first route below
     from an address that can pay the USDC it settles; for exact-out, that address settles an
     `amountInMaximum` it can pay and reads the USDC taken back. Exact-in: `SETTLE` the USDC amount,
     then `SWAP_EXACT_IN`, then `TAKE_ALL` the output. Exact-out: `SETTLE` `amountInMaximum` first,
