@@ -569,7 +569,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
         VARQLib.collect(usdc, id, usdcIn, data); // the caller pays the USDC in its callback
         DataTypes.Currency storage c = currencies[id];
-        IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
+        _payOut(IERC20(address(c.ft)), recipient, ftOut);
 
         _syncTheta(id);
         _assertLocations(c);
@@ -587,7 +587,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amount, data);
 
         _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall
-        usdc.safeTransfer(recipient, usdcOut);
+        _payOut(usdc, recipient, usdcOut);
 
         _syncTheta(id);
 
@@ -1041,6 +1041,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 free = _freeFloat();
         if (friction > free) revert Errors.Core__FrictionExceedsFloat(friction, free);
         aU -= friction;
+    }
+
+    /// @dev Pays a VARQ output to its recipient. The PoolManager is synced on the token right before the transfer,
+    /// so its settle credits the transfer to the account that calls settle. The window from this sync to the
+    /// caller's settle must stay clean: nothing in it, including the rest of expansion and contraction after this
+    /// call, may sync, settle or take on the PoolManager or call code outside the protocol
+    function _payOut(IERC20 token, address recipient, uint256 amount) internal {
+        if (recipient == address(poolManager)) poolManager.sync(V4Currency.wrap(address(token)));
+        token.safeTransfer(recipient, amount);
     }
 
     /// @dev The float that no reservation holds.
