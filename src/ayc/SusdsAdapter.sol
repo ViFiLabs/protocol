@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
@@ -22,6 +23,8 @@ interface IRhoProvider {
 /// bounds are set from par rather than a PSM3 quote: PSM3 reads its rate inside the swap, so a quote taken
 /// in the same transaction can never bind it. sUSDS never trades below par, so par bounds both directions
 contract SusdsAdapter is BaseAYCAdapter {
+    using SafeERC20 for IERC20;
+
     uint256 internal constant BPS = 10_000;
 
     /// @dev USDC is 6 dp and sUSDS is 18, so 1e12 sUSDS wei per USDC unit is par
@@ -51,8 +54,8 @@ contract SusdsAdapter is BaseAYCAdapter {
         i_susds = IERC20(_susds);
         i_psm = IPSM3(_psm);
         i_maxPremiumBps = _maxPremiumBps;
-        i_usdc.approve(_psm, type(uint256).max);
-        i_susds.approve(_psm, type(uint256).max);
+        i_usdc.forceApprove(_psm, type(uint256).max);
+        i_susds.forceApprove(_psm, type(uint256).max);
     }
 
     /// @inheritdoc IBaseAYCAdapter
