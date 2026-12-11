@@ -2,7 +2,6 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -32,9 +31,9 @@ __      __             _    _             _
 /// no liquidity. Each swap runs MetaVifi.expansion (USDC in) or MetaVifi.contraction (FT in) and returns
 /// the whole trade as its delta, so any v4 router can route through it like any other pool
 /// @dev Never opens a lock; the swap runs inside the swapper's. The core takes its input through
-/// varqCallback, which this hook pays out of the PoolManager, and sends its output here, which this hook
-/// settles into the PoolManager. Both net against the returned delta, so the hook ends every swap with no
-/// balance and no open delta.
+/// varqCallback, which this hook pays out of the PoolManager, and pays its output straight into the
+/// PoolManager, which this hook then claims with settle. Both net against the returned delta, so the hook
+/// ends every swap with no balance and no open delta.
 /// @dev Serves one pool. Only the core's bound factory may initialize a key naming it, only the first
 /// key binds, and the factory binds the currency id once through bind.
 /// @dev Routers should settle the swap's input before the swap (SETTLE ahead of the swap, not SETTLE_ALL
@@ -46,7 +45,6 @@ __      __             _    _             _
 /// @dev Supports exact-in and exact-out. On exact-out the core delivers exactly the requested output and
 /// rounds the input it charges up.
 contract VARQHook is BaseHook, IVARQCallback {
-    using SafeERC20 for IERC20;
     using SafeCast for uint256;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -118,11 +116,11 @@ contract VARQHook is BaseHook, IVARQCallback {
         revert Errors.VARQ__LiquidityNotAllowed();
     }
 
-    /// @dev USDC in runs expansion, FT in runs contraction; this settles the core's output into the
-    /// PoolManager. The delta follows BaseCustomCurve: the input leg is positive and repays the hook's take,
-    /// the output leg is negative and consumes its settle. The specified leg cancels amountSpecified
-    /// exactly, since the core uses the whole exact-in input and delivers the whole exact-out output, so v4
-    /// has nothing left to swap against the empty pool.
+    /// @dev USDC in runs expansion, FT in runs contraction; the core pays its output into the PoolManager
+    /// and this claims it with settle. The delta follows BaseCustomCurve: the input leg is positive and
+    /// repays the hook's take, the output leg is negative and consumes its settle. The specified leg cancels
+    /// amountSpecified exactly, since the core uses the whole exact-in input and delivers the whole exact-out
+    /// output, so v4 has nothing left to swap against the empty pool.
     /// @dev Emits HookSwap with the swap's real amounts, ordered by currency and signed as IHookEvents
     /// defines: positive for the input leg, negative for the output leg. The PoolManager's own Swap event
     /// reports zero here, so indexers read volume and direction from HookSwap, as for ssAMMHook. Both fee
@@ -134,14 +132,11 @@ contract VARQHook is BaseHook, IVARQCallback {
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        (V4Currency input, V4Currency output) =
-            params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+        V4Currency input = params.zeroForOne ? key.currency0 : key.currency1;
         (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
-            ? i_metaVifi.expansion(currencyId, params.amountSpecified, address(this), "")
-            : i_metaVifi.contraction(currencyId, params.amountSpecified, address(this), "");
+            ? i_metaVifi.expansion(currencyId, params.amountSpecified, address(poolManager), "")
+            : i_metaVifi.contraction(currencyId, params.amountSpecified, address(poolManager), "");
 
-        poolManager.sync(output);
-        IERC20(V4Currency.unwrap(output)).safeTransfer(address(poolManager), outAmount);
         poolManager.settle();
 
         (int128 amount0, int128 amount1) = input == key.currency0

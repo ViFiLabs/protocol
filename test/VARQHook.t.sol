@@ -6,7 +6,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
-import {CoreCaller, TestSwapper} from "./TestSwapper.sol";
+import {CoreCaller, PoolManagerInterloper, PoolManagerPayee, TestSwapper} from "./TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -228,6 +228,103 @@ contract VARQHookTest is ForkFixture {
         assertEq(ftBefore - _ft().balanceOf(address(swapper)), ftIn, "the swapper paid exactly the input");
         assertEq(_usdc(address(varqHook)), 0, "the hook holds no USDC");
         assertEq(_ft().balanceOf(address(varqHook)), 0, "the hook holds no FT");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              A direct caller paying the PoolManager        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice A direct caller that names the PoolManager as the recipient leaves a synced balance there, and
+    /// the next settle in the lock claims it, whoever calls it. The caller's own settle gets the whole output
+    /// of an expansion, and the PoolManager's balance is unchanged once the caller takes it back out.
+    function test_expansion_toThePoolManagerIsClaimedByTheCallersSettle() public {
+        (PoolManagerPayee payee,) = _payee();
+        uint256 usdcBefore = _usdc(address(payee));
+
+        uint256 ftOut = payee.run(id, true, -int256(1_000e6), PoolManagerPayee.Then.Settle, alice, address(0));
+
+        assertGt(ftOut, 0, "not vacuous");
+        assertEq(payee.credited(), int256(ftOut), "the settle credited the caller with the whole output");
+        assertEq(_ft().balanceOf(alice), ftOut, "and the caller took it out");
+        assertEq(usdcBefore - _usdc(address(payee)), 1_000e6, "the caller paid exactly the input");
+        assertEq(_ft().balanceOf(address(varqHook)), 0, "the hook is not involved");
+    }
+
+    /// @notice The same for a contraction: the synced balance is USDC and the caller's settle claims it.
+    function test_contraction_toThePoolManagerIsClaimedByTheCallersSettle() public {
+        (PoolManagerPayee payee,) = _payee();
+        uint256 ftIn = _fundPayeeFt(payee) / 2;
+        uint256 pmUsdc = _usdc(Addresses.POOL_MANAGER);
+
+        uint256 usdcOut = payee.run(id, false, -int256(ftIn), PoolManagerPayee.Then.Settle, alice, address(0));
+
+        assertGt(usdcOut, 0, "not vacuous");
+        assertEq(payee.credited(), int256(usdcOut), "the settle credited the caller with the whole output");
+        assertEq(_usdc(alice), usdcOut, "and the caller took it out");
+        assertEq(_usdc(Addresses.POOL_MANAGER), pmUsdc, "the PoolManager holds no more USDC than before");
+    }
+
+    /// @notice Another contract in the lock can claim the synced balance first: it is credited, and the
+    /// caller gets nothing. This is why a direct caller must settle straight after the call.
+    function test_expansion_toThePoolManagerCanBeClaimedByAnotherAccountInTheLock() public {
+        (PoolManagerPayee payee, PoolManagerInterloper interloper) = _payee();
+        address thief = makeAddr("thief");
+
+        uint256 ftOut =
+            payee.run(id, true, -int256(1_000e6), PoolManagerPayee.Then.Interloper, thief, address(interloper));
+
+        assertGt(ftOut, 0, "not vacuous");
+        assertEq(payee.credited(), 0, "the caller was credited nothing");
+        assertEq(_ft().balanceOf(thief), ftOut, "the interloper's take received the whole output");
+        assertEq(_ft().balanceOf(alice), 0, "and the caller's recipient nothing");
+    }
+
+    /// @notice A caller that never settles leaves the output in the PoolManager: nobody is credited, and the
+    /// lock still closes. The same happens when the caller syncs the currency again before it settles.
+    function test_expansion_toThePoolManagerStaysUnclaimedWithoutASettle() public {
+        (PoolManagerPayee payee,) = _payee();
+
+        // The control claims the output, so the PoolManager's FT afterwards is what the vpAMM leg left it.
+        uint256 snap = vm.snapshotState();
+        uint256 ftOut = payee.run(id, true, -int256(1_000e6), PoolManagerPayee.Then.Settle, alice, address(0));
+        uint256 pmFtClaimed = _ft().balanceOf(Addresses.POOL_MANAGER);
+        vm.revertToState(snap);
+
+        payee.run(id, true, -int256(1_000e6), PoolManagerPayee.Then.Nothing, alice, address(0));
+        assertEq(payee.credited(), 0, "nobody was credited");
+        assertEq(_ft().balanceOf(alice), 0, "the caller received nothing");
+        assertEq(_ft().balanceOf(Addresses.POOL_MANAGER), pmFtClaimed + ftOut, "the output sits in the PoolManager");
+        vm.revertToState(snap);
+
+        payee.run(id, true, -int256(1_000e6), PoolManagerPayee.Then.ResyncThenSettle, alice, address(0));
+        assertEq(payee.credited(), 0, "a sync in between wipes the claim");
+        assertEq(_ft().balanceOf(alice), 0, "the caller received nothing");
+        assertEq(_ft().balanceOf(Addresses.POOL_MANAGER), pmFtClaimed + ftOut, "the output sits in the PoolManager");
+    }
+
+    /// @notice The contraction's USDC output is left unclaimed the same way.
+    function test_contraction_toThePoolManagerStaysUnclaimedWithoutASettle() public {
+        (PoolManagerPayee payee,) = _payee();
+        uint256 ftIn = _fundPayeeFt(payee) / 2;
+        uint256 pmUsdc = _usdc(Addresses.POOL_MANAGER);
+
+        uint256 usdcOut = payee.run(id, false, -int256(ftIn), PoolManagerPayee.Then.Nothing, alice, address(0));
+
+        assertEq(payee.credited(), 0, "nobody was credited");
+        assertEq(_usdc(alice), 0, "the caller received nothing");
+        assertEq(_usdc(Addresses.POOL_MANAGER), pmUsdc + usdcOut, "the output sits in the PoolManager");
+    }
+
+    function _payee() internal returns (PoolManagerPayee payee, PoolManagerInterloper interloper) {
+        payee = new PoolManagerPayee(Addresses.POOL_MANAGER, address(metaVifi));
+        interloper = new PoolManagerInterloper(Addresses.POOL_MANAGER);
+        fundUSDC(address(payee), 1_000_000e6);
+    }
+
+    /// @dev Buys FT for the payee through the pool and returns how much it holds.
+    function _fundPayeeFt(PoolManagerPayee payee) internal returns (uint256) {
+        swapper.expand(id, -int256(10_000e6), address(payee));
+        return _ft().balanceOf(address(payee));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

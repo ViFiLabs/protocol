@@ -252,3 +252,154 @@ contract ReentrantCoreCaller is CoreCaller {
         IERC20(token).safeTransfer(address(metaVifi), amountOwed);
     }
 }
+
+/// @notice Test-only swapper that reads the VARQ hook's v4 state straight after its swap, while the
+/// lock is still open: the hook's deltas and balances, and the PoolManager's synced currency. It pays an
+/// exact-in input before the swap and an exact-out input after it, and takes the output to itself.
+contract HookDeltaProbe is IUnlockCallback {
+    using SafeERC20 for IERC20;
+    using TransientStateLibrary for IPoolManager;
+
+    /// @dev What the hook and the PoolManager held right after the swap, before the probe settled or took.
+    struct Reading {
+        int256 hookUsdcDelta;
+        int256 hookFtDelta;
+        uint256 hookUsdc;
+        uint256 hookFt;
+        address syncedCurrency;
+        uint256 out;
+    }
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable metaVifi;
+    Reading internal reading;
+
+    constructor(address poolManager_, address metaVifi_) {
+        poolManager = IPoolManager(poolManager_);
+        metaVifi = MetaVifi(metaVifi_);
+    }
+
+    /// @notice One VARQ pool swap in one lock: USDC in when `usdcIn`, FT in otherwise.
+    function swap(bytes32 id, bool usdcIn, int256 amountSpecified) external returns (Reading memory) {
+        poolManager.unlock(abi.encode(id, usdcIn, amountSpecified));
+        return reading;
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "HookDeltaProbe: not the PoolManager");
+        (bytes32 id, bool usdcIn, int256 amountSpecified) = abi.decode(payload, (bytes32, bool, int256));
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        address usdc = address(metaVifi.usdc());
+        address ft = address(c.ft);
+        (address tokenIn, address tokenOut) = usdcIn ? (usdc, ft) : (ft, usdc);
+        bool zeroForOne = V4Currency.unwrap(c.varqKey.currency0) == tokenIn;
+
+        if (amountSpecified < 0) _pay(tokenIn, uint256(-amountSpecified));
+        uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+        BalanceDelta d = poolManager.swap(
+            c.varqKey,
+            SwapParams({zeroForOne: zeroForOne, amountSpecified: amountSpecified, sqrtPriceLimitX96: limit}),
+            ""
+        );
+        address hook = address(c.varqKey.hooks);
+        reading = Reading({
+            hookUsdcDelta: poolManager.currencyDelta(hook, V4Currency.wrap(usdc)),
+            hookFtDelta: poolManager.currencyDelta(hook, V4Currency.wrap(ft)),
+            hookUsdc: IERC20(usdc).balanceOf(hook),
+            hookFt: IERC20(ft).balanceOf(hook),
+            syncedCurrency: V4Currency.unwrap(poolManager.getSyncedCurrency()),
+            out: uint256(uint128(zeroForOne ? d.amount1() : d.amount0()))
+        });
+
+        int256 owed = poolManager.currencyDelta(address(this), V4Currency.wrap(tokenIn));
+        if (owed < 0) _pay(tokenIn, uint256(-owed));
+        int256 got = poolManager.currencyDelta(address(this), V4Currency.wrap(tokenOut));
+        if (got > 0) poolManager.take(V4Currency.wrap(tokenOut), address(this), uint256(got));
+        return "";
+    }
+
+    function _pay(address token, uint256 amount) internal {
+        poolManager.sync(V4Currency.wrap(token));
+        IERC20(token).safeTransfer(address(poolManager), amount);
+        poolManager.settle();
+    }
+}
+
+/// @notice Test-only direct caller of the core's doors that names the PoolManager as the recipient. It
+/// pays the core in `varqCallback` by plain transfer, and then does what `then` says with the synced
+/// balance the core left in the PoolManager.
+contract PoolManagerPayee is IUnlockCallback, IVARQCallback {
+    using SafeERC20 for IERC20;
+    using TransientStateLibrary for IPoolManager;
+
+    /// @dev Settle: claim it. Interloper: another contract in the lock settles first. Nothing: close the lock
+    /// without settling. ResyncThenSettle: sync the output currency again before settling.
+    enum Then {
+        Settle,
+        Interloper,
+        Nothing,
+        ResyncThenSettle
+    }
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable metaVifi;
+
+    /// @notice The payee's own v4 credit in the output currency after its settle step
+    int256 public credited;
+
+    constructor(address poolManager_, address metaVifi_) {
+        poolManager = IPoolManager(poolManager_);
+        metaVifi = MetaVifi(metaVifi_);
+    }
+
+    function run(bytes32 id, bool expanding, int256 amountSpecified, Then then, address to, address interloper)
+        external
+        returns (uint256)
+    {
+        return abi.decode(
+            poolManager.unlock(abi.encode(id, expanding, amountSpecified, then, to, interloper)), (uint256)
+        );
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "PoolManagerPayee: not the PoolManager");
+        (bytes32 id, bool expanding, int256 amountSpecified, Then then, address to, address interloper) =
+            abi.decode(payload, (bytes32, bool, int256, Then, address, address));
+        uint256 amountOut;
+        if (expanding) (, amountOut) = metaVifi.expansion(id, amountSpecified, address(poolManager), "");
+        else (, amountOut) = metaVifi.contraction(id, amountSpecified, address(poolManager), "");
+
+        V4Currency token = V4Currency.wrap(expanding ? address(metaVifi.currency(id).ft) : address(metaVifi.usdc()));
+        if (then == Then.Settle) {
+            poolManager.settle();
+        } else if (then == Then.Interloper) {
+            PoolManagerInterloper(interloper).claim(token, to);
+        } else if (then == Then.ResyncThenSettle) {
+            poolManager.sync(token);
+            poolManager.settle();
+        }
+        credited = poolManager.currencyDelta(address(this), token);
+        if (credited > 0) poolManager.take(token, to, uint256(credited));
+        return abi.encode(amountOut);
+    }
+
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
+        require(msg.sender == address(metaVifi), "PoolManagerPayee: not the core");
+        IERC20(token).safeTransfer(address(metaVifi), amountOwed);
+    }
+}
+
+/// @notice Test-only third party inside someone else's lock: it settles whatever the PoolManager has
+/// synced and takes the credit to `to`.
+contract PoolManagerInterloper {
+    IPoolManager internal immutable poolManager;
+
+    constructor(address poolManager_) {
+        poolManager = IPoolManager(poolManager_);
+    }
+
+    function claim(V4Currency token, address to) external {
+        uint256 paid = poolManager.settle();
+        poolManager.take(token, to, paid);
+    }
+}

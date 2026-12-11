@@ -6,7 +6,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
-import {TestSwapper} from "./TestSwapper.sol";
+import {HookDeltaProbe, TestSwapper} from "./TestSwapper.sol";
 import {CallbackCaller} from "./VARQ.t.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
@@ -676,7 +676,6 @@ contract VARQExactIOTest is VARQExactIOBase {
     function test_expansion_emitsOnEveryEntryAndMode() public {
         for (uint256 i = 0; i < 2; i++) {
             bytes32 cid = _pick(i == 1);
-            address hook = address(metaVifi.currency(cid).varqKey.hooks);
             int256[2] memory amounts = [-int256(1_000e6), int256(100_000e18)];
             for (uint256 j = 0; j < 2; j++) {
                 uint256 snap = vm.snapshotState();
@@ -689,7 +688,7 @@ contract VARQExactIOTest is VARQExactIOBase {
                 vm.revertToState(snap);
 
                 vm.expectEmit(address(metaVifi));
-                emit IVARQ.Expansion(cid, hook, usdcIn, ftOut);
+                emit IVARQ.Expansion(cid, Addresses.POOL_MANAGER, usdcIn, ftOut);
                 swapper.expand(cid, amounts[j], address(swapper));
                 vm.revertToState(snap);
             }
@@ -849,6 +848,58 @@ contract VARQExactIOTest is VARQExactIOBase {
         assertTrue(rtFirst != bytes32(0) && ftBeforeUsdc != bytes32(0), "both flipped orders reached");
         _exactOutThroughThePool(rtFirst);
         _exactOutThroughThePool(ftBeforeUsdc);
+    }
+
+    /// @notice The VARQ hook ends every swap with no balance and no open delta, in both directions, in
+    /// exact-in and exact-out, and in both currency orders of the VARQ pool. The core pays its output
+    /// straight into the PoolManager, so the hook's only part is the settle that claims it: afterwards its
+    /// deltas are zero in both currencies, it holds neither token, and the PoolManager has no synced
+    /// currency left over.
+    function test_pool_hookEndsEverySwapWithNoBalanceAndNoOpenDelta() public {
+        // The fixture's own pool has one order; currencies are admitted until the other one turns up.
+        bool idFtFirst = _ftIsCurrency0(id);
+        bytes32 other;
+        for (uint256 i = 0; i < 16 && other == bytes32(0); i++) {
+            ViFiFactory.CurrencyParams memory p = _params(string.concat("D", vm.toString(i)), FEE);
+            p.provision = 1_000e6;
+            bytes32 cid = _admit(p);
+            if (_ftIsCurrency0(cid) != idFtFirst) other = cid;
+        }
+        assertTrue(other != bytes32(0), "a pool of the other order was reached");
+
+        HookDeltaProbe probe = new HookDeltaProbe(Addresses.POOL_MANAGER, address(metaVifi));
+        fundUSDC(address(probe), 1_000_000e6);
+        _assertHookClean(probe, id);
+        _assertHookClean(probe, other);
+    }
+
+    function _ftIsCurrency0(bytes32 cid) internal view returns (bool) {
+        DataTypes.Currency memory c = metaVifi.currency(cid);
+        return V4Currency.unwrap(c.varqKey.currency0) == address(c.ft);
+    }
+
+    /// @dev Four swaps through cid's pool, each read while the lock is open: USDC in then FT in, exact-in,
+    /// and the same two exact-out.
+    function _assertHookClean(HookDeltaProbe probe, bytes32 cid) internal {
+        address hook = address(metaVifi.currency(cid).varqKey.hooks);
+        uint256 ftHeld = _ft(cid).balanceOf(address(probe));
+        _assertReading(probe.swap(cid, true, -int256(1_000e6)), "usdc in, exact-in");
+        ftHeld = _ft(cid).balanceOf(address(probe)) - ftHeld;
+        assertGt(ftHeld, 0, "the buy delivered FT");
+        _assertReading(probe.swap(cid, false, -int256(ftHeld / 2)), "ft in, exact-in");
+        _assertReading(probe.swap(cid, true, int256(10_000e18)), "usdc in, exact-out");
+        _assertReading(probe.swap(cid, false, int256(1e6)), "ft in, exact-out");
+        assertEq(_usdc(hook), 0, "the hook ends with no USDC");
+        assertEq(_ft(cid).balanceOf(hook), 0, "the hook ends with no FT");
+    }
+
+    function _assertReading(HookDeltaProbe.Reading memory r, string memory label) internal pure {
+        assertGt(r.out, 0, string.concat("not vacuous: ", label));
+        assertEq(r.hookUsdcDelta, 0, string.concat("no open USDC delta: ", label));
+        assertEq(r.hookFtDelta, 0, string.concat("no open FT delta: ", label));
+        assertEq(r.hookUsdc, 0, string.concat("no USDC balance: ", label));
+        assertEq(r.hookFt, 0, string.concat("no FT balance: ", label));
+        assertEq(r.syncedCurrency, address(0), string.concat("nothing left synced: ", label));
     }
 
     function _exactOutThroughThePool(bytes32 cid) internal {
