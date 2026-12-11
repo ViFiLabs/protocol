@@ -169,7 +169,8 @@ abstract contract LowRateExitFixture is ExactInProbe {
     }
 
     /// @dev Admits currencies named `<prefix>0`, `<prefix>1`, ... until one has the wanted token order. The
-    /// order follows the token addresses, which follow the factory's nonce, so no name picks it.
+    /// order follows the token addresses, which follow the factory's nonce, so no name picks it. A currency
+    /// that comes up in the other order is closed, which frees its place under the cap on live currencies.
     function _createInOrder(string memory prefix, uint256 rate, uint256 premium, bool ftIsCurrency0)
         internal
         returns (bytes32 id)
@@ -177,6 +178,8 @@ abstract contract LowRateExitFixture is ExactInProbe {
         for (uint256 i = 0; i < ORDER_TRIES; i++) {
             id = _create(string.concat(prefix, vm.toString(i)), rate, premium);
             if (meta.currency(id).ftIsCurrency0 == ftIsCurrency0) return id;
+            meta.cosignTermination(id);
+            keeper.declareTermination(id);
         }
         revert("no currency came up in the wanted token order");
     }
