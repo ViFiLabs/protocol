@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IBaseAYCAdapter, AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
@@ -13,13 +14,15 @@ import {Errors} from "src/utils/Errors.sol";
 /// Prime USDC. The deploy script refuses a vault whose share unit is worth more
 /// than one raw USDC, and a deposit that the vault credits more than two raw units short reverts
 contract ERC4626Adapter is BaseAYCAdapter {
+    using SafeERC20 for IERC20;
+
     IERC4626 public immutable vault;
 
     constructor(address _metaVifi, address _usdc, address _vault) BaseAYCAdapter(_metaVifi, _usdc) {
         address a = IERC4626(_vault).asset();
         if (a != _usdc) revert Errors.ERC4626Adapter__AssetMismatch(_usdc, a);
         vault = IERC4626(_vault);
-        i_usdc.approve(_vault, type(uint256).max);
+        i_usdc.forceApprove(_vault, type(uint256).max);
     }
 
     /// @inheritdoc IBaseAYCAdapter
