@@ -3,11 +3,13 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {SusdsAdapter, SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Psm3IdentityMock} from "test/utils/Psm3IdentityMock.sol";
+import {ApproveRefusingToken} from "test/utils/ApproveRefusingToken.sol";
 
 /// @notice The `SusdsAdapter` constructor's refusals, with no fork: the three addresses are arguments, so each
 /// zero and each PSM3 that names other tokens is refused by its exact error.
@@ -85,6 +87,22 @@ contract SusdsAdapterConstructorTest is Test {
 
         vm.expectRevert(abi.encodeWithSelector(Errors.SusdsAdapter__PsmUsdcMismatch.selector, usdc, susds));
         new SusdsAdapter(metaVifi, usdc, susds, reversedPsm, MAX_PREMIUM_BPS);
+    }
+
+    function test_constructor_revertsWhenUsdcRefusesTheApproval() public {
+        address refusing = address(new ApproveRefusingToken());
+        address refusingPsm = address(new Psm3IdentityMock(refusing, susds));
+
+        vm.expectRevert(abi.encodeWithSelector(SafeERC20.SafeERC20FailedOperation.selector, refusing));
+        new SusdsAdapter(metaVifi, refusing, susds, refusingPsm, MAX_PREMIUM_BPS);
+    }
+
+    function test_constructor_revertsWhenSusdsRefusesTheApproval() public {
+        address refusing = address(new ApproveRefusingToken());
+        address refusingPsm = address(new Psm3IdentityMock(usdc, refusing));
+
+        vm.expectRevert(abi.encodeWithSelector(SafeERC20.SafeERC20FailedOperation.selector, refusing));
+        new SusdsAdapter(metaVifi, usdc, refusing, refusingPsm, MAX_PREMIUM_BPS);
     }
 
     function test_constructor_revertsForAPremiumBoundAboveTheMaximum() public {
