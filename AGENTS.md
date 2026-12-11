@@ -340,6 +340,7 @@ Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 - **One outcome per finding.** Each finding is either fixed, or accepted with the loss bounded. A bounded acceptance states the bound and has a fuzz test that checks the bound.
 - **One regression test per finding.** The test fails on the old code and passes on the fix. The remediation report links each finding to its test.
 - **Commit a remediation report.** The report lists every finding, its outcome, the fix commit and the test. Keep it in the repo, not only in the PR text.
+- **Close the remediation report when the auditor's review ends.** It records what the auditor reviewed. A later change to a finding (a new fix, a reversed ruling, a renamed test, tests added to a bounded acceptance) goes into a separate log in `audit/` (for Cyfrin, `audit/POST_CYFRIN_CHANGES.md`), in the same PR as the change. The report is corrected only where it misstates what the auditor reviewed.
 - **Stress the boundary that the finding touched.** For a token boundary, run an adversarial token matrix: fee on transfer (recipient tax and sender surcharge), blacklist and rebase. For a loop or queue, add a stress case at the stated maximum size (for example 100 items) and record its gas.
 - **Add stateful invariant campaigns** for each property that a finding broke. A campaign must finish with 0 reverts in its handlers.
 - **Redo the gas benchmarks.** Re-run the snapshots after the fixes and commit the new values.
