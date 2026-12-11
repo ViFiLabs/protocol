@@ -465,8 +465,8 @@ contract MoneyFlowHandler is Test {
 
     /// @dev The router buys vFiat through the VARQ pool, exact-in or exact-out
     /// @dev With the oracle rate above the protocol rate, an expansion re-prices the protocol rate toward the
-    /// oracle and the vault's price falls by more than the fee share. That is designed behaviour (owner ruling
-    /// 2026-12-07), so the price rule leaves out exactly that case. At an oracle rate at or below the protocol rate
+    /// oracle and the vault's price moves by other than the fee share, up or down depending on the pool. That is
+    /// designed behaviour (owner ruling 2026-12-07), so the price rule leaves out exactly that case. At an oracle rate at or below the protocol rate
     /// the price must rise by the fee share and nothing else. The fee and the headroom bounds hold on every expansion,
     /// the left-out ones included
     function expansion(uint256 seed, uint256 which, bool exactOut) external {
