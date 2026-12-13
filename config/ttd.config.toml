@@ -57,12 +57,13 @@ tick_spacing = 60
 # The premium is `I_R` = parallel - official = 8.3 - 6.8 = 1.5 TTD per USD (2026-09-29), so the
 # vpAMM opens at 8.3. Inside `GenesisMath__Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
 # The Issuer on this chain, which funds the genesis USDC stake and rwaFiat leg and owns the genesis
-# Guarantor shares (D116). The deployer's address for now; it approves Permit2 for the exact stake and
-# seed with `approve-issuer` and signs one permit for both with `sign-issuer-permit`.
+# Guarantor shares (D116). The testnet Issuer, an EOA kept apart from the deploy key; it approves
+# Permit2 for the exact stake and seed with `approve-issuer` and signs one permit for both with
+# `sign-issuer-permit`.
 [currency.84532]
 rwa = "0x70a248C01e55c68f2120da101774243a7d0fB22e"
 premium = "1500000000000000000"
-issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
+issuer = "0x8f147BBB6DD8Bea7afB32B2E78075aCA5b22f617"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch
 # (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request

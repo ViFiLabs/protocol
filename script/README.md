@@ -176,10 +176,9 @@ currency's stake and seed the same way, and read the balances back before step 5
 must cover a stake when it approves for that currency, and the stakes of all four add up to 63,500 USDC.
 
 - The Issuer must be an account other than the deploy key, as on mainnet, where the Issuer funds its own legs.
-- Every `config/*.config.toml` still names the deploy account as `issuer` in its `[currency.84532]` table. That is a
-  placeholder. Until each file names the Issuer account, the recipient above does not exist and `approve-issuer` is
-  refused for any other key (`script broadcaster is not issuer`). Set `issuer` in each currency file's
-  `[currency.84532]` table before the release tag.
+- Each `config/*.config.toml` names the testnet Issuer `0x8f147BBB6DD8Bea7afB32B2E78075aCA5b22f617` as `issuer`
+  in its `[currency.84532]` table. `approve-issuer` is refused for any other key (`script broadcaster is not
+  issuer`), so sign it with that account's keystore. A change of Issuer is a config edit before the release tag.
 - The deploy key pays the gas of the transfers. The Issuer account needs its own Base Sepolia ETH for the two
   approvals in step 5.
 

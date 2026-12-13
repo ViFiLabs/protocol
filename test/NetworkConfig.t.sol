@@ -163,13 +163,13 @@ contract NetworkConfigTest is Test {
         assertEq(p.rwaFiat, 0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2, "rwa is the MockFiat");
     }
 
-    /// @dev Each chain has its own premium in `[currency.<chainId>]`. The shipped file names the same Issuer on
-    /// both chains; the per-chain read is pinned below.
+    /// @dev Each chain has its own premium and its own Issuer in `[currency.<chainId>]`.
     function test_resolveCurrency_rateKeysArePerChain() public view {
         ViFiFactory.CurrencyParams memory base = wrapper.resolveCurrency(currencyToml, Addresses.BASE);
         ViFiFactory.CurrencyParams memory sepolia = wrapper.resolveCurrency(currencyToml, Addresses.BASE_SEPOLIA);
         assertEq(base.currencyName, "NGN", "the name both legs and the id are derived from");
-        assertEq(base.issuer, sepolia.issuer, "issuer");
+        assertEq(base.issuer, vm.parseTomlAddress(currencyToml, ".currency.8453.issuer"), "the mainnet Issuer");
+        assertEq(sepolia.issuer, vm.parseTomlAddress(currencyToml, ".currency.84532.issuer"), "the Sepolia Issuer");
         assertEq(base.provision, sepolia.provision, "provision");
         assertEq(base.buffer, sepolia.buffer, "buffer");
         assertEq(base.ssammA, sepolia.ssammA, "A");

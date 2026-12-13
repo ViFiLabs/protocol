@@ -320,7 +320,7 @@ contract SepoliaDeploymentTest is Test {
         assertEq(p.provision, PROVISION, "provision is the mainnet figure");
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");
-        assertTrue(p.issuer != address(0), "issuer placeholder is set");
+        assertTrue(p.issuer != address(0), "the Issuer is set");
         uint256 genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
         assertEq(p.premium, genesisRate / 20, "premium is 5% of the configured genesis rate");
         // GenesisMath reverts `GenesisMath__Infeasible` past (2/3)*O_R at this zeta, so the construction IS

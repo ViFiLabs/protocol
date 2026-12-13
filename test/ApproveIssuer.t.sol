@@ -26,7 +26,8 @@ contract IssuerBalanceWrapper {
 contract ApproveIssuerTest is Test {
     /// @dev The NGN file's Base Sepolia `rwa`, replaced by this test's fiat mock.
     string internal constant NGN_SEPOLIA_RWA = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2";
-    string internal constant NGN_ISSUER = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a";
+    /// @dev The NGN file's Base Sepolia `issuer`, replaced by this test's Issuer.
+    string internal constant NGN_SEPOLIA_ISSUER = "0x8f147BBB6DD8Bea7afB32B2E78075aCA5b22f617";
     /// @dev The NGN file's `[currency.8453]` table up to its `issuer` value, which a test points at another
     /// Issuer to show the run reads its own chain's table.
     string internal constant NGN_BASE_TABLE_HEAD =
@@ -250,7 +251,7 @@ contract ApproveIssuerTest is Test {
         text = vm.readFile("config/ngn.config.toml");
         text = vm.replace(text, NGN_BASE_TABLE, string.concat(NGN_BASE_TABLE_HEAD, vm.toString(mainnetIssuer), "\""));
         text = vm.replace(text, NGN_SEPOLIA_RWA, vm.toString(address(fiat)));
-        text = vm.replace(text, NGN_ISSUER, vm.toString(issuer_));
+        text = vm.replace(text, NGN_SEPOLIA_ISSUER, vm.toString(issuer_));
         text = vm.replace(text, "currency_name = \"NGN\"", string.concat("currency_name = \"", name, "\""));
         if (chainId != Addresses.BASE_SEPOLIA) {
             text = vm.replace(text, "[currency.84532]", string.concat("[currency.", vm.toString(chainId), "]"));
