@@ -207,7 +207,7 @@ library Permit2Digest {
         returns (string memory json)
     {
         json = "[";
-        for (uint256 i; i < permitted.length; ++i) {
+        for (uint256 i = 0; i < permitted.length; i++) {
             json = string.concat(
                 json,
                 i == 0 ? "" : ",",
