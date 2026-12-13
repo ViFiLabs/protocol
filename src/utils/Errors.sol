@@ -317,12 +317,26 @@ library Errors {
     error vpAMM__UnauthorizedvpAMMInitialize(address sender);
     /// @notice An address other than the core tried to swap the vpAMM
     error vpAMM__UnauthorizedvpAMMSwap(address sender);
-    /// @notice An address other than the core tried to add liquidity to the vpAMM
+    /// @notice An address other than the core tried to add liquidity to the vpAMM or to move its reserves
     error vpAMM__UnauthorizedvpAMMLiquidity(address sender);
     /// @notice Someone tried to donate to the vpAMM; every sender is refused
     error vpAMM__UnauthorizedvpAMMDonation(address sender);
     /// @notice The vpAMM was asked for at least a whole reserve, or one of its reserves is empty
     error vpAMM__InsufficientReserves();
+    /// @notice A deposit or withdrawal's two amounts do not sit on the pool's price
+    /// @param skew The gap between the two cross products of the amounts and the reference reserves
+    /// @param allowed The most the gap may be, the larger of the two reference reserves
+    error vpAMM__SliceOffPrice(uint256 skew, uint256 allowed);
+    /// @notice A deposit or withdrawal would leave one reserve at zero and the other not
+    /// @param reserve0 The currency0 reserve it would leave
+    /// @param reserve1 The currency1 reserve it would leave
+    error vpAMM__ReservesUnbalanced(uint256 reserve0, uint256 reserve1);
+    /// @notice The hook holds fewer ERC-6909 claims on a currency than its reserve of it
+    /// @param claims The claims the hook holds
+    /// @param reserve The reserve the claims must cover
+    error vpAMM__ClaimsShort(uint256 claims, uint256 reserve);
+    /// @notice A deposit or withdrawal named a pool key whose hook is another contract
+    error vpAMM__KeyNotThisHook();
 
     /// @notice The protocol rate is zero, so the exit cannot be sized
     error ExitMath__ZeroRate();
