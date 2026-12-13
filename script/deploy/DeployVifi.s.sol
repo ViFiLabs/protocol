@@ -62,7 +62,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// which expands to a plain `forge script` with no library flag of any kind:
 ///
 ///   forge script script/deploy/DeployVifi.s.sol:DeployVifi --sig "run(address)" 0x... \
-///     --account vifi --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
+///     --account deployer --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
 ///     --rpc-url $RPC_BASE_SEPOLIA --chain-id 84532 --broadcast
 ///
 /// A GREEN TEST SUITE PROVES NONE OF THIS. Foundry auto-links for `forge test` too, so the

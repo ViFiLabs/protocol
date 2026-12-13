@@ -97,7 +97,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
 ## Prerequisites
 
 1. Foundry at the pinned version, and `git submodule update --init --recursive`.
-2. A deploy keystore account (`vifi` by default). Set `LP_ACCOUNT` and `ISSUER_ACCOUNT` to
+2. A deploy keystore account (`deployer` by default; set `VIFI_ACCOUNT` to use another). Set `LP_ACCOUNT` and `ISSUER_ACCOUNT` to
    their own keystore names. Set `LP_PASSWORD` and `ISSUER_PASSWORD` explicitly, even if they
    equal `PASSWORD`. The Issuer account address must match the currency file. A Safe Issuer has
    no keystore: leave `ISSUER_PASSWORD` unset (steps 5 and 6b).
