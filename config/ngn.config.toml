@@ -167,12 +167,12 @@ premium = "66450000000000000000"
 issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # Base Sepolia uses the `MockFiat` from `PrepareSepoliaFiat`.
-# Its premium is 5% of the planned gate genesis rate. Its `issuer` is the deployer's own
-# address, so a run against a local fork works out of the box.
+# Its premium is 5% of the planned gate genesis rate. Its `issuer` is the testnet Issuer, an
+# EOA kept apart from the deploy key, as on mainnet.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"
 premium = "66450000000000000000"
-issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
+issuer = "0x8f147BBB6DD8Bea7afB32B2E78075aCA5b22f617"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch
 # (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request
