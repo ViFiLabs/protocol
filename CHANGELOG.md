@@ -1,5 +1,160 @@
 # Changelog
 
+## [0.4.0](https://github.com/ViFiLabs/protocol/compare/v0.3.0...v0.4.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ayc:** a registry that holds four venues refuses a fifth listing with AYC__VenueLimitReached(4) until one is delisted.
+* **core:** a registry that holds eight live currencies refuses a further admission until one of them terminates.
+* **core:** see the selector renames of the commits that moved these errors into Errors.sol.
+* **ayc:** the custom errors of the two adapters are renamed with a scope prefix, so their 4-byte selectors change. Callers and off-chain consumers that match the old selectors must use the new ones.
+* **core:** the custom errors of the two tokens and the three math libraries are renamed with a scope prefix, so their 4-byte selectors change. Callers and off-chain consumers that match the old selectors must use the new ones.
+* **governance:** the custom errors of the factory, keeper, governance and lens contracts are renamed with a scope prefix, so their 4-byte selectors change. Callers and off-chain consumers that match the old selectors must use the new ones.
+* **vault:** the custom errors of the vault are renamed with a Vault__ prefix, so their 4-byte selectors change. Callers and off-chain consumers that match the old selectors must use the new ones.
+* **ssamm:** the custom errors of the three hooks are renamed with a scope prefix, so their 4-byte selectors change. Callers and off-chain consumers that match the old selectors must use the new ones.
+* **core:** the custom errors of the core and its libraries are renamed with a Core__ prefix, so their 4-byte selectors change. Callers and off-chain consumers that match the old selectors must use the new ones.
+* **core:** the ABI of ssAMMHook, ViFiLens, VARQHook, ViFiFactory and the shared Errors library changes by name:
+    - ssAMMHook.core() is metaVifi(); ViFiLens.core() is metaVifi()
+    - ssAMMHook.NotCore() and VARQHook.NotCore() are NotMetaVifi()
+    - ViFiLensStorage.ZeroCore() is ZeroMetaVifi()
+    - Errors.ssAMM__ZeroCore() is ssAMM__ZeroMetaVifi()
+    - Errors.AYC__WrongCore(address,address) is AYC__WrongMetaVifi(address,address)
+    - ViFiFactory.vpAMMHookCoreMismatch(address,address,address) is vpAMMHookMetaVifiMismatch(address,address,address)
+    - ViFiFactory.VARQHookCoreMismatch(address,address,address) is VARQHookMetaVifiMismatch(address,address,address)
+    Selectors change, so compiled bytecode and mined hook addresses change with them.
+* **core:** delete the three deprecated stubs
+* **oracle:** RateProofRequestParams has two new fields, so OracleGate.bindProofRequest and OracleZk.registerProofRequest change their ABI, and ProofRequestBound has two new parameters.
+* **ayc:** bound how fast one mark books a venue's gain
+* **oracle:** RatePublished carries observedAt, OraclePrint stores the observation day, and every request bound to OracleZk must capture a date.
+* **core:** theta is D / D0 of the ssAMM pool, not the rwaFiat reserve over the circulating vFiat, and theta_min is now a fraction of the genesis D. setThetaMin is a new Curator selector, genesisDOf a new storage slot and getter, and ThetaMinSet a new event. Theta no longer detects rwaFiat exit-depth loss.
+
+* **ayc:** move the adapters' custom errors into Errors.sol ([9aab6cf](https://github.com/ViFiLabs/protocol/commit/9aab6cf2a4d85cb5aa290e859685f9b9c274e587))
+* **core:** delete the three deprecated stubs ([537b884](https://github.com/ViFiLabs/protocol/commit/537b884b94613da5caabbb6449003ccac7cf4957))
+* **core:** move the core's custom errors into Errors.sol ([c4b2860](https://github.com/ViFiLabs/protocol/commit/c4b28602e829818a401e055a4dfcd6e27973416a))
+* **core:** move the errors named in the merged Sepolia funding test and the refusals runbook ([03b1ae8](https://github.com/ViFiLabs/protocol/commit/03b1ae8643370829a41d05b0b3fa9a1b96fc1df2))
+* **core:** move the token and math libraries' errors into Errors.sol ([9a89e6f](https://github.com/ViFiLabs/protocol/commit/9a89e6f2f709f6f2a72ac8895bc9cb4cc60cb2d6))
+* **core:** name the MetaVifi contract metaVifi, not core, in identifiers ([9f47956](https://github.com/ViFiLabs/protocol/commit/9f47956e2352b572a7334cc2065d597e54368bff))
+* **governance:** move the factory, keeper, governance and lens errors into Errors.sol ([a2cfaf2](https://github.com/ViFiLabs/protocol/commit/a2cfaf2088395bdcfa5b9bd8d3231806f1cf8d83))
+* **ssamm:** move the hooks' custom errors into Errors.sol ([f79487d](https://github.com/ViFiLabs/protocol/commit/f79487d9769d53f52462327c97cb8422c4151557))
+* **vault:** move the vault's custom errors into Errors.sol ([ca569b6](https://github.com/ViFiLabs/protocol/commit/ca569b6eab9e83751b5e1b9c4160ba1e09a0d2b6))
+
+
+### Features
+
+* **ayc:** add the sUSDS adapter deploy recipe and a per-venue listing row ([c813a07](https://github.com/ViFiLabs/protocol/commit/c813a07c19b3187a843b5e192efcf8983bc80cbf))
+* **ayc:** book a written-down venue's recovery back at the next trusted mark ([a7f63f1](https://github.com/ViFiLabs/protocol/commit/a7f63f1dbc2b292d894bc2149db1f549514e009d))
+* **ayc:** bound how fast one mark books a venue's gain ([b7ef69f](https://github.com/ViFiLabs/protocol/commit/b7ef69f027f27b5952d9765cbe2e35280adfab0d))
+* **ayc:** cap the venue registry at four ([0adbfdc](https://github.com/ViFiLabs/protocol/commit/0adbfdc1d397cd60e099463df59f96ab6fb502cc))
+* **ayc:** emit AdapterWithdrawn for each venue a payout withdraws from ([5e286a7](https://github.com/ViFiLabs/protocol/commit/5e286a77507117f0f97d77417cea36b66e9be758))
+* **ayc:** emit AdapterWithdrawn for each venue a payout withdraws from ([0e59ab0](https://github.com/ViFiLabs/protocol/commit/0e59ab01d30f783d0f3bb542cd1db3b8a43cbd45))
+* **ayc:** expose the sUSDS adapter's premium bound ([fc373d3](https://github.com/ViFiLabs/protocol/commit/fc373d38c64e502585823b0f9b06f7fab36b2444))
+* **ayc:** expose the sUSDS adapter's sUSDS and PSM3 ([d533f32](https://github.com/ViFiLabs/protocol/commit/d533f328178852c4d75bd35098d3f6da4c2c211a))
+* **ayc:** give a retired or force-delisted venue a recovery door that books back what it owed ([5b542a4](https://github.com/ViFiLabs/protocol/commit/5b542a4894c45bfcf5bafa235877f03218a8a867))
+* **ayc:** hold the second listing's cap to the core's ramp bound and check sUSDS order and bound ([9eff241](https://github.com/ViFiLabs/protocol/commit/9eff241eb0cb3f61137ae39b7a5af006bd83d423))
+* **ayc:** let the Curator remove a silent venue with a zero watermark without a call to it ([149b562](https://github.com/ViFiLabs/protocol/commit/149b562ee65d3d778833e66d24d9a5c39efa7d09))
+* **ayc:** let the Curator write a silent venue down through the mark's loss branch ([fa291ea](https://github.com/ViFiLabs/protocol/commit/fa291ea3e3749c4e554c23ab3a49c6f9fc4c9e4b))
+* **ayc:** let the deployment verifier accept the sUSDS adapter ([c85d4fe](https://github.com/ViFiLabs/protocol/commit/c85d4fe44d16c2320382aa81786c24f11ea9b9a0))
+* **ayc:** list sUSDS as the second AYC venue ([9cd4b1e](https://github.com/ViFiLabs/protocol/commit/9cd4b1eb2fcee515f0d6d89e34e62f172a36986e))
+* **ayc:** read only the gain ceiling in a venue's valuation ([9b89227](https://github.com/ViFiLabs/protocol/commit/9b89227fad1aa929e446b346ad3cd308a8fd9907))
+* **ayc:** write down and force-delist a venue that stays silent ([bd1f1a1](https://github.com/ViFiLabs/protocol/commit/bd1f1a189f0933f092dccdb70abd07a77f821e3f))
+* **core:** add ViFiLens.idleUSDC, the size a payout takes without a venue pull ([975aaeb](https://github.com/ViFiLabs/protocol/commit/975aaeb7f9eb2a8d34b780629ae08071273f29d1))
+* **core:** bound the OTC door prices and capacity in the setters ([313b5e1](https://github.com/ViFiLabs/protocol/commit/313b5e11e94174e95360e51015fc7c85278da417))
+* **core:** bound the OTC door prices and capacity in the setters ([ce4b0ba](https://github.com/ViFiLabs/protocol/commit/ce4b0baafe3b0e2fb065f12123d1ceb30d2ec3c7))
+* **core:** cap the registry at eight live currencies ([98c6c8e](https://github.com/ViFiLabs/protocol/commit/98c6c8e5ea8c62df825cac43b09f0a2c04364ce0))
+* **core:** close a currency when a loss stays pending past a window ([f7d748c](https://github.com/ViFiLabs/protocol/commit/f7d748cc67c598f7fcc53b0c057d48ffc687bf76))
+* **core:** close a currency when a loss stays pending past a window ([4eacc23](https://github.com/ViFiLabs/protocol/commit/4eacc23aa0f276541489abbd92ef5a9dd7393bb9))
+* **core:** emit an event from the float, fee and registration doors that changed a ledger silently ([cfdc2fc](https://github.com/ViFiLabs/protocol/commit/cfdc2fce627d690a98852329b278eaeec1e00143))
+* **core:** emit events from the silent float, fee and registration doors and refuse two zero addresses ([8b07412](https://github.com/ViFiLabs/protocol/commit/8b0741202ea185284152e9e9463becaad2d32eb5))
+* **core:** Guardian pause mechanics: one rule, every door classified ([9b043af](https://github.com/ViFiLabs/protocol/commit/9b043af6ffca281dc81cc0e051ed969dcaa369bd))
+* **core:** let the Curator set a currency's alpha fee split ([a4f321f](https://github.com/ViFiLabs/protocol/commit/a4f321fdd7ff10f7d0922b52a23cca22e4eaed17))
+* **core:** let the Curator set a currency's alpha fee split ([02dfa16](https://github.com/ViFiLabs/protocol/commit/02dfa16f06c268eb3fc37ae2b88ebe6c603b9344))
+* **core:** measure theta as the ssAMM pool's invariant against its genesis, with a governed floor ([c601b19](https://github.com/ViFiLabs/protocol/commit/c601b19bf30057a3ba84aef1fec65ca0abb90a8c))
+* **core:** report the loss that stands past the vault's claim at each mark and termination door ([631ad48](https://github.com/ViFiLabs/protocol/commit/631ad48b7c3f38683dbc5a1a1be5fe9d24c89e13))
+* **core:** report the mark's unbooked shortfall once per mark ([e7e5930](https://github.com/ViFiLabs/protocol/commit/e7e5930983b36133a77f8bac13cf1df66f1de123))
+* **governance:** add the Safe batch proposal for the Curator's alpha split ([79503cd](https://github.com/ViFiLabs/protocol/commit/79503cd816e7e0d62ccd5b2bf90acce82840aabb))
+* **governance:** cap the Curator execution delay at 3 days and floor a venue's freeze window at it ([84a1cf7](https://github.com/ViFiLabs/protocol/commit/84a1cf7554c921b514657d0a491bd7e3dedb15d8))
+* **guarantor:** emit LiquidityModified and CooldownInitiated from the core's Guarantor doors ([2dd0bcd](https://github.com/ViFiLabs/protocol/commit/2dd0bcdbc1a0fc7c38dee4482d66c2a1e0bc0f0d))
+* **guarantor:** emit LiquidityModified and CooldownInitiated from the core's Guarantor doors ([1a90dde](https://github.com/ViFiLabs/protocol/commit/1a90dde9204ae4726bd847ca5be378a581785ef1))
+* **oracle:** make the observation date format and maximum source age part of each currency's proof request ([4860a67](https://github.com/ViFiLabs/protocol/commit/4860a6758bcd529988fc1f2abc8a7916e159c181))
+* **oracle:** need the Guardian's approval for an anchor reset beyond the band ([cd0dbfb](https://github.com/ViFiLabs/protocol/commit/cd0dbfb8e9f78e3cffcfb35a64c3c2ab449b812a))
+* **oracle:** need the Guardian's co-sign for an anchor reset beyond the band ([f98aa8d](https://github.com/ViFiLabs/protocol/commit/f98aa8df093df056a9ecbd38eddde804f1a63e54))
+* **oracle:** refuse a print whose source observation date is missing or too old ([08b500f](https://github.com/ViFiLabs/protocol/commit/08b500f052304e1c5d5d3eac93ae95452e9e0259))
+* **oracle:** refuse a source age under one day and derive the cap from the gate ([a8064ba](https://github.com/ViFiLabs/protocol/commit/a8064ba287d4a602c4e16b77cc311a6bd4d914da))
+* **oracle:** require a date capture, format and age in each currency file before it binds ([03fe6e2](https://github.com/ViFiLabs/protocol/commit/03fe6e2b535bfdb5fb322f0ac8cc67021e3e43ad))
+* **ssamm:** hold a leg the token refuses and still pay the other leg on exit ([5317ad0](https://github.com/ViFiLabs/protocol/commit/5317ad07de5933d9756908b14d8937e8d82ddcf8))
+* **ssamm:** hold a leg the token refuses and still pay the other leg on exit ([eab0875](https://github.com/ViFiLabs/protocol/commit/eab0875833c5184b482e8c9c713517722095e6d1))
+
+
+### Bug Fixes
+
+* **ayc:** admit a silent-venue write-down a day before its freeze window ends ([6ee0f31](https://github.com/ViFiLabs/protocol/commit/6ee0f31fe2598921ee3944c6e937282008fd9615))
+* **ayc:** carry a recovery's unbooked claim into the pending gain ([3c082ec](https://github.com/ViFiLabs/protocol/commit/3c082ec4cc01223c9360b2669f781a402e73e1b6))
+* **ayc:** derive the launch venue gas caps from the narrow read ([1916443](https://github.com/ViFiLabs/protocol/commit/19164435894bd8259141cd7f5d50450d755991b7))
+* **ayc:** expose the silence stamp, report the carried recovery, and name the floor errors for what they check ([e2a2f58](https://github.com/ViFiLabs/protocol/commit/e2a2f58d431879b5ce3ceba8b7ee2b87143bd31a))
+* **ayc:** lower a venue's written-down amount when a payout books its value back ([d2ed4bb](https://github.com/ViFiLabs/protocol/commit/d2ed4bb44295fe5449520ee500736c57a450a7f8))
+* **ayc:** re-derive the launch venue gas caps after the admission row grew a word ([7ca0632](https://github.com/ViFiLabs/protocol/commit/7ca063217d83163171630464a00858183e6082c1))
+* **ayc:** read a venue that answers with less than one word as silent ([503fada](https://github.com/ViFiLabs/protocol/commit/503fadac2e360684cc8b339bcca14d4509b3573b))
+* **ayc:** read a venue that answers with less than one word as silent (lands [#434](https://github.com/ViFiLabs/protocol/issues/434) on main) ([d5b404c](https://github.com/ViFiLabs/protocol/commit/d5b404cc8e88edf0a2c55f9024bc2424c4922773))
+* **ayc:** refuse a freeze window below the Curator delay cap plus the write-down lead ([50e29ec](https://github.com/ViFiLabs/protocol/commit/50e29eca62df4d3eb1b77be80f0b22d2235ecee1))
+* **ayc:** retire a dead venue for good and carry a gain paid inside a withdrawal ([0168af9](https://github.com/ViFiLabs/protocol/commit/0168af924c082ef93c14d78f4f6d40190d68c949))
+* **ayc:** set the adapter allowances through SafeERC20 ([7369745](https://github.com/ViFiLabs/protocol/commit/7369745827fa5ba7638cf983a3f60a1a91209faf))
+* **ayc:** set the adapter allowances through SafeERC20 ([ec3b89b](https://github.com/ViFiLabs/protocol/commit/ec3b89be399ef60264064fae4f424b55c8f75dd1))
+* **ayc:** verify_deployment reads back the sUSDS adapter's PSM3 and sUSDS ([6fbac58](https://github.com/ViFiLabs/protocol/commit/6fbac589fbca447ad335ff0cb6cf008c313a7c13))
+* **core:** book a payout's venue friction on the Vault's stages once the float is gone ([d504880](https://github.com/ViFiLabs/protocol/commit/d5048801a2ca508330bfd8d0021f9614c0e85890))
+* **core:** book a payout's venue rounding on the Vault's stages once the float is gone ([9337b53](https://github.com/ViFiLabs/protocol/commit/9337b539732c498a4341b99b518f4c1c7ad8983a))
+* **core:** cap the ssAMM commitment lock at admission ([7fb6d8e](https://github.com/ViFiLabs/protocol/commit/7fb6d8e5ce9c7314e08bf0bc8dc88326ecb00622))
+* **core:** clip a reverse OTC fill at the top of the effect band ([3c43c36](https://github.com/ViFiLabs/protocol/commit/3c43c36b35e76e8f9194569fd7afe187e027331d))
+* **core:** compute the vFiat-first rho without a floored divisor ([262e2cd](https://github.com/ViFiLabs/protocol/commit/262e2cd9e2bb296f99167cc5c931ecc24bd356ce))
+* **core:** fit registerCurrency and terminationPending in the stack without via-IR ([629eecb](https://github.com/ViFiLabs/protocol/commit/629eecbf60c4e898ea714fc7c696c7ae793b4ab2))
+* **core:** fit registerCurrency and terminationPending in the stack without via-IR ([aa4eaef](https://github.com/ViFiLabs/protocol/commit/aa4eaefda67bc950c384f3034507e94348865a1c))
+* **core:** hold addDepth and removeDepth to the OTC capacity cap ([5cb163c](https://github.com/ViFiLabs/protocol/commit/5cb163c5dc3f162bd35bec11500b0ea11ded726a))
+* **core:** ignore rounding dust in the pending-loss record and keep it through a silent venue ([54c345e](https://github.com/ViFiLabs/protocol/commit/54c345e7e269027cfa7f001071a66b12d216e499))
+* **core:** leave the role-only doors outside the Guardian pause ([b58dc3d](https://github.com/ViFiLabs/protocol/commit/b58dc3d109faece3ce0a722183fdf8995a2a90ae)), closes [#378](https://github.com/ViFiLabs/protocol/issues/378)
+* **core:** measure a pending termination against the whole grace window ([8db6091](https://github.com/ViFiLabs/protocol/commit/8db6091c4275600cffd1608752625be000778ff5))
+* **core:** read the books at a mark with a record open instead of clearing it ([871e5d4](https://github.com/ViFiLabs/protocol/commit/871e5d4af2ffeb730d00334b5871fa07dfd34c0b))
+* **core:** read the books at every mark without a shortfall, against the mark's own backing ([294a370](https://github.com/ViFiLabs/protocol/commit/294a370bfcf709196d74b1b1dc7f6f69b028c1ae))
+* **core:** recompute both hooks' addresses before the Issuer signs the permit ([b305956](https://github.com/ViFiLabs/protocol/commit/b30595689056aa0b7564a243a81a84320684dd68))
+* **core:** recompute both hooks' CREATE2 addresses before the Issuer signs the permit ([229e75f](https://github.com/ViFiLabs/protocol/commit/229e75f09781734457cd0832d85fe1fc5ba7339b))
+* **core:** refuse a pause ceiling below the Curator delay cap at construction ([a0d9c55](https://github.com/ViFiLabs/protocol/commit/a0d9c551820ad8352e1c65425f9e50d22cbc9a93))
+* **core:** refuse a zero core in ssAMMHook.bindCurrency and a zero governance in the VifiKeeper constructor ([fa2b68c](https://github.com/ViFiLabs/protocol/commit/fa2b68c47acd70aa27f1e3896269efe766e9eb0f))
+* **core:** refuse claimFiat while the Guardian pause is on ([6488bfd](https://github.com/ViFiLabs/protocol/commit/6488bfd10a31d3bb4541a54615797830418f9c55)), closes [#378](https://github.com/ViFiLabs/protocol/issues/378)
+* **core:** repoint the GuarantorLib test at the moved Addresses file ([ae0b3a1](https://github.com/ViFiLabs/protocol/commit/ae0b3a19dd5f3c205efd64dc7a50e34d063fa3a2))
+* **core:** report the loss standing past the claim once, from the books ([f647716](https://github.com/ViFiLabs/protocol/commit/f64771691fe3b92fed0fae2c55648cdba7b23e6b))
+* **governance:** compare no delay with config in the deployment verifier ([5b412cd](https://github.com/ViFiLabs/protocol/commit/5b412cdb9fd87d6d7858ef651642b4612290ba00))
+* **governance:** compare the Curator delay with the config at genesis only ([007af06](https://github.com/ViFiLabs/protocol/commit/007af06b43930ba189b991fd1ee83feebc62dc18))
+* **governance:** count a pending grant delay when proposing the role delays ([b982ab9](https://github.com/ViFiLabs/protocol/commit/b982ab968a42e56162671ed777cbb0b39ae4c03b))
+* **governance:** read the grant delays past the longest pending cut ([07f4571](https://github.com/ViFiLabs/protocol/commit/07f4571190142feda1d788ef0ff98056e325c86c))
+* **guarantor:** refuse the Guarantor doors and the ssAMM sweep while the Guardian pause is on ([b869486](https://github.com/ViFiLabs/protocol/commit/b8694864153690cb8f4d24941219eddb35f466d9)), closes [#378](https://github.com/ViFiLabs/protocol/issues/378)
+* keep the exit root and the ssAMM Newton step compilable without the IR pipeline ([36cde5a](https://github.com/ViFiLabs/protocol/commit/36cde5ab050a03ce7069445e21ea63be1a0298a7))
+* **oracle:** bound the admitted rate and size the exit root exactly ([976798f](https://github.com/ViFiLabs/protocol/commit/976798fc528874712f86b1c28d675f61bc93790a))
+* **oracle:** judge a stored print only under the epoch that signed it ([9c861d2](https://github.com/ViFiLabs/protocol/commit/9c861d2f5090e9628624f767683e4da8488c3763))
+* **ssamm:** admit only the core's factory as the initializer of a hook's pool ([cbe5004](https://github.com/ViFiLabs/protocol/commit/cbe500431dbd0197ad4efc2c55d7f680f7d93ff1))
+* **ssamm:** admit only the core's factory as the initializer of a hook's pool ([ba601c8](https://github.com/ViFiLabs/protocol/commit/ba601c84752d2f83ad07330a92178d37dc78835b))
+* **ssamm:** answer zero from claimableRent for the locked address(0) row ([eb071c6](https://github.com/ViFiLabs/protocol/commit/eb071c638739fa2fbee511baa7078a15f04e2299))
+* **ssamm:** pay each held leg on its own in claimEscrow and shorten the escrow NatSpec ([22c925b](https://github.com/ViFiLabs/protocol/commit/22c925bccfe739d4c8a7eadaee66b8de6b7cfc45))
+* **ssamm:** refuse swaps and new liquidity while the Guardian pause is on ([4252781](https://github.com/ViFiLabs/protocol/commit/4252781ed4f7356d876fba6a9246d523888cc429))
+* **ssamm:** sign the HookSwap amounts as IHookEvents defines ([ec452b1](https://github.com/ViFiLabs/protocol/commit/ec452b10505e1154d832c81a1792a4b8c471a288))
+* **ssamm:** sign the ssAMMHook HookSwap amounts as IHookEvents defines ([3acc4ff](https://github.com/ViFiLabs/protocol/commit/3acc4ff4708e404260def0de14f2b1975389ec0b))
+* **vault:** cap one accrual's management fee and refuse the vault as receiver ([31e5508](https://github.com/ViFiLabs/protocol/commit/31e55081e34545bff0bbd4edd3ab2910c3ee3ea8))
+* **vault:** charge each epoch the exit fee it opened with ([302b132](https://github.com/ViFiLabs/protocol/commit/302b13289d214a5d9d1bcc75b50799b475c01157))
+* **vault:** charge each epoch the exit fee it opened with, and hold the depth fee floor on each fee ([8caca55](https://github.com/ViFiLabs/protocol/commit/8caca55f8b1df8021ffc0f536366a93455e9b770))
+* **vault:** claim the ERC-7575 interface id ([89f34c6](https://github.com/ViFiLabs/protocol/commit/89f34c64885f2723fd7d0fa5776a8dd034c90697))
+* **vault:** claim the ERC-7575 interface id, with two core clean-ups ([a1c904d](https://github.com/ViFiLabs/protocol/commit/a1c904d8d399f716804a6577042ffb960977e3bd))
+* **vault:** hold the depth fee floor on each of the entry and exit fees ([12437e0](https://github.com/ViFiLabs/protocol/commit/12437e0ad8f63941502e00dd5142aa58e6db8332))
+* **vault:** refuse every mutating vault entry a user can call while the global pause is on ([05fc142](https://github.com/ViFiLabs/protocol/commit/05fc1422ca27ffc1aa95843c39e26bfafe4ef1c7)), closes [#378](https://github.com/ViFiLabs/protocol/issues/378)
+* **vault:** refuse setEpochTiming while the global pause is on ([9e34be3](https://github.com/ViFiLabs/protocol/commit/9e34be3ea64f0c2d28184389c5399d989e1d3bf2))
+* **vfe:** sign the VARQHook HookSwap amounts as IHookEvents defines ([a175525](https://github.com/ViFiLabs/protocol/commit/a1755255eb1eef6924f3ad7967fc137a0bf6cd39))
+* **vpamm:** refuse swaps while a Uniswap protocol fee is set on the pool ([48192c7](https://github.com/ViFiLabs/protocol/commit/48192c7d378e29ce8ed33d4bb8988330fac269e6))
+* **vpamm:** refuse swaps while a Uniswap protocol fee is set on the pool ([b467e68](https://github.com/ViFiLabs/protocol/commit/b467e682555544978578b1307758cfa1ad9b8bdd))
+
+
+### Performance
+
+* **core:** skip terminated entries in the raise's depth loops ([2d5f5d6](https://github.com/ViFiLabs/protocol/commit/2d5f5d6319eef5ef2d3ef1c00269c73c7f8078f5))
+* **vfe:** pay the VARQ output straight into the PoolManager ([e0aa6ec](https://github.com/ViFiLabs/protocol/commit/e0aa6ecae3d09c64215f003ac5155da7b67fc137))
+* **vfe:** pay the VARQ output straight into the PoolManager ([1169b53](https://github.com/ViFiLabs/protocol/commit/1169b531f6bccf0b32fa2f6d6d04ba21d01e4903))
+
 ## [0.3.0](https://github.com/ViFiLabs/protocol/compare/v0.2.1...v0.3.0) (2026-12-01)
 
 
