@@ -51,7 +51,8 @@ shq = '$(subst ','\'',$(1))'
 SIGN_VIFI = python3 tooling/with_password_file.py PASSWORD --
 SIGN_LP = python3 tooling/with_password_file.py LP_PASSWORD --
 SIGN_ISSUER = python3 tooling/with_password_file.py ISSUER_PASSWORD --
-VIFI_ACCOUNT_FLAGS = --account vifi --password-file {PWFILE}
+VIFI_ACCOUNT ?= deployer
+VIFI_ACCOUNT_FLAGS = --account $(VIFI_ACCOUNT) --password-file {PWFILE}
 LP_ACCOUNT ?= lp
 ISSUER_ACCOUNT ?= issuer
 # Set these for each keystore, even when its password equals the deploy password.
@@ -330,7 +331,7 @@ check-password:
 # Refuse a sender that could not be read off the account. An empty --sender makes forge run the
 # script as its default sender, which the script's guard refuses with a less direct message.
 check-sender:
-	@test -n "$(VIFI_SENDER)" || { echo "error: could not read the sender address off the keystore - check VIFI_ACCOUNT_FLAGS and PASSWORD"; exit 1; }
+	@test -n "$(VIFI_SENDER)" || { echo "error: could not read the sender address off the keystore - check VIFI_ACCOUNT and PASSWORD"; exit 1; }
 
 check-lp-password:
 	@test -n "$$LP_PASSWORD" || { echo "error: LP_PASSWORD is unset"; exit 1; }

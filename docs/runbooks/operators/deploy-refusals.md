@@ -15,7 +15,7 @@ Source: `Makefile`, `tooling/check_inputs.py`.
 | `error: <NAME> is not the shape it must have (value not shown)` | An address, salt, name, nonce, URL, amount or path in the environment does not match its pattern. The tool never prints the value. | Check the value of `<NAME>`: an address is `0x` and 40 hex digits, a salt is digits only, `CURRENCY` is lower case. |
 | `error: no RPC for chain id <id> — set RPC_URL_<id> (or the matching RPC_<CHAIN> var in .env)` | The `RPC_URL_<id>` table has no entry for `CHAIN_ID`. | Set the RPC variable in `.env`, or pass the right `CHAIN_ID`. |
 | `error: PASSWORD is unset - export the keystore password for the signing account in this shell` | A deploy recipe ran with no `PASSWORD`. | Export `PASSWORD` for the deploy keystore account. |
-| `error: could not read the sender address off the keystore - check VIFI_ACCOUNT_FLAGS and PASSWORD` | `cast wallet address` failed for the deploy account. | Check the keystore name and the password. |
+| `error: could not read the sender address off the keystore - check VIFI_ACCOUNT and PASSWORD` | `cast wallet address` failed for the deploy account. | Check the keystore name (`VIFI_ACCOUNT`, `deployer` by default) and the password. |
 | `error: LP_PASSWORD is unset` | `fund-float` ran with no `LP_PASSWORD`. | Export `LP_PASSWORD`, even when it equals `PASSWORD`. |
 | `error: could not read LP_ACCOUNT` | The LP keystore or its password is wrong. | Check `LP_ACCOUNT` and `LP_PASSWORD`. |
 | `error: could not read ISSUER_ACCOUNT` | `ISSUER_PASSWORD` is set, but the Issuer keystore or its password is wrong. | Check `ISSUER_ACCOUNT` and `ISSUER_PASSWORD`. A Safe Issuer leaves `ISSUER_PASSWORD` unset. |
