@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
@@ -27,6 +28,24 @@ library Permit2Digest {
             "TokenPermissions(address token,uint256 amount)"
         )
     );
+
+    /// @dev The `types` member of the typed data a wallet signs: the domain, the batch and the three types
+    /// the batch names.
+    string internal constant TYPED_DATA_TYPES = '{"EIP712Domain":[{"name":"name","type":"string"},{"name":"chainId","type":"uint256"},'
+        '{"name":"verifyingContract","type":"address"}],'
+        '"PermitBatchWitnessTransferFrom":[{"name":"permitted","type":"TokenPermissions[]"},'
+        '{"name":"spender","type":"address"},{"name":"nonce","type":"uint256"},'
+        '{"name":"deadline","type":"uint256"},{"name":"witness","type":"SeedConsent"}],'
+        '"TokenPermissions":[{"name":"token","type":"address"},{"name":"amount","type":"uint256"}],'
+        '"SeedConsent":[{"name":"params","type":"CurrencyParams"},{"name":"genesisRate","type":"uint256"}],'
+        '"CurrencyParams":[{"name":"currencyName","type":"string"},{"name":"rwaFiat","type":"address"},'
+        '{"name":"rateSource","type":"address"},{"name":"issuer","type":"address"},'
+        '{"name":"provision","type":"uint256"},{"name":"premium","type":"uint256"},'
+        '{"name":"buffer","type":"uint256"},{"name":"gamma","type":"uint256"},'
+        '{"name":"thetaMin","type":"uint256"},{"name":"alphaBps","type":"uint256"},'
+        '{"name":"ssammA","type":"uint256"},{"name":"ssammFee","type":"uint256"},'
+        '{"name":"ssammHook","type":"address"},{"name":"varqHook","type":"address"},'
+        '{"name":"vpammFee","type":"uint24"},{"name":"vpammTickSpacing","type":"int24"}]}';
 
     /// @notice Permit2's own domain separator on `chainId`.
     function domainSeparator(uint256 chainId, address permit2) internal pure returns (bytes32) {
@@ -96,5 +115,117 @@ library Permit2Digest {
             hashes[i] = keccak256(abi.encode(TOKEN_PERMISSIONS_TYPEHASH, permitted[i].token, permitted[i].amount));
         }
         return keccak256(abi.encodePacked(hashes));
+    }
+
+    /// @notice The typed data `seedDigest` hashes, as the JSON a wallet signs with `eth_signTypedData_v4`.
+    /// @dev Every number is a decimal string and every address is lowercase hex. The type table lists the
+    /// same fields, in the same order, as the type strings above.
+    function typedDataJson(
+        uint256 chainId,
+        address permit2,
+        address keeper,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        ISignatureTransfer.TokenPermissions[] memory permitted,
+        uint256 nonce,
+        uint256 deadline
+    ) internal pure returns (string memory) {
+        string memory domain = string.concat(
+            '{"name":"Permit2","chainId":', _num(chainId), ',"verifyingContract":', _addr(permit2), "}"
+        );
+        string memory witness = string.concat('{"params":', _paramsJson(p), ',"genesisRate":', _num(genesisRate), "}");
+        string memory message = string.concat(
+            '{"permitted":',
+            _permittedJson(permitted),
+            ',"spender":',
+            _addr(keeper),
+            ',"nonce":',
+            _num(nonce),
+            ',"deadline":',
+            _num(deadline),
+            ',"witness":',
+            witness,
+            "}"
+        );
+        return string.concat(
+            '{\n"types":',
+            TYPED_DATA_TYPES,
+            ',\n"primaryType":"PermitBatchWitnessTransferFrom",\n"domain":',
+            domain,
+            ',\n"message":',
+            message,
+            "\n}\n"
+        );
+    }
+
+    function _paramsJson(ViFiFactory.CurrencyParams memory p) private pure returns (string memory) {
+        string memory identity = string.concat(
+            '{"currencyName":"',
+            p.currencyName,
+            '","rwaFiat":',
+            _addr(p.rwaFiat),
+            ',"rateSource":',
+            _addr(p.rateSource),
+            ',"issuer":',
+            _addr(p.issuer)
+        );
+        string memory economics = string.concat(
+            ',"provision":',
+            _num(p.provision),
+            ',"premium":',
+            _num(p.premium),
+            ',"buffer":',
+            _num(p.buffer),
+            ',"gamma":',
+            _num(p.gamma),
+            ',"thetaMin":',
+            _num(p.thetaMin),
+            ',"alphaBps":',
+            _num(p.alphaBps)
+        );
+        string memory pools = string.concat(
+            ',"ssammA":',
+            _num(p.ssammA),
+            ',"ssammFee":',
+            _num(p.ssammFee),
+            ',"ssammHook":',
+            _addr(p.ssammHook),
+            ',"varqHook":',
+            _addr(p.varqHook),
+            ',"vpammFee":',
+            _num(p.vpammFee),
+            ',"vpammTickSpacing":"',
+            Strings.toStringSigned(p.vpammTickSpacing),
+            '"}'
+        );
+        return string.concat(identity, economics, pools);
+    }
+
+    function _permittedJson(ISignatureTransfer.TokenPermissions[] memory permitted)
+        private
+        pure
+        returns (string memory json)
+    {
+        json = "[";
+        for (uint256 i; i < permitted.length; ++i) {
+            json = string.concat(
+                json,
+                i == 0 ? "" : ",",
+                '{"token":',
+                _addr(permitted[i].token),
+                ',"amount":',
+                _num(permitted[i].amount),
+                "}"
+            );
+        }
+        json = string.concat(json, "]");
+    }
+
+    function _num(uint256 value) private pure returns (string memory) {
+        return string.concat('"', Strings.toString(value), '"');
+    }
+
+    function _addr(address value) private pure returns (string memory) {
+        return string.concat('"', Strings.toHexString(value), '"');
     }
 }
