@@ -321,6 +321,8 @@ library Errors {
     error vpAMM__UnauthorizedvpAMMLiquidity(address sender);
     /// @notice Someone tried to donate to the vpAMM; every sender is refused
     error vpAMM__UnauthorizedvpAMMDonation(address sender);
+    /// @notice The vpAMM was asked for at least a whole reserve, or one of its reserves is empty
+    error vpAMM__InsufficientReserves();
 
     /// @notice The protocol rate is zero, so the exit cannot be sized
     error ExitMath__ZeroRate();
