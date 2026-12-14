@@ -12,8 +12,9 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 /// the tokens' own units. The PoolManager's own pool state is not the vpAMM's state: its price stays at the
 /// opening price, it reports no liquidity and its Swap event reports zero, so read reserves and priceReserves
 /// here, and the HookSwap event, instead. A swap is priced by the hook on the reserves, rounded in the pool's
-/// favour, and reverts with vpAMM__InsufficientReserves when its output would take a whole reserve. Only the
-/// core may swap; no one may add tick liquidity or donate
+/// favour, and reverts with vpAMM__InsufficientReserves when its output would take a whole reserve.
+/// sqrtPriceLimitX96 is ignored, so a swap's slippage protection must come from the caller's minimum output or
+/// maximum input. Only the core may swap; no one may add tick liquidity or donate
 interface IvpAMMHook {
     /// @notice Returns the core this hook admits; the factory checks it is the core it registers into
     /// @return The core's address
@@ -51,9 +52,10 @@ interface IvpAMMHook {
     function reserves(PoolId id) external view returns (uint256 reserve0, uint256 reserve1);
 
     /// @notice Returns the pair of reserves a pool's price is read from, in the key's currency order
-    /// @dev The live reserves, except while a pool is empty or holds under one microtoken (1e12 units) on a
-    /// leg after a withdrawal: then the pair the pool held before that withdrawal, so a drained pool keeps
-    /// its price. This is a spot price: a swap moves it, and a caller must never settle at it
+    /// @dev The live reserves, except after a withdrawal that left the pool empty or a leg under one microtoken
+    /// (1e12 units): then the pair the pool held before that withdrawal, until a deposit leaves both reserves at
+    /// or above that size. A swap does not clear it. This is a spot price: a swap moves it, and a caller must
+    /// never settle at it
     /// @param id The pool
     /// @return reserve0 The currency0 reserve, in the token's own units
     /// @return reserve1 The currency1 reserve, in the token's own units

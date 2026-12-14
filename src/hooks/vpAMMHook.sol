@@ -146,6 +146,7 @@ contract vpAMMHook is BaseHook, IvpAMMHook {
 
     /// @dev Admits only the core. The swap prices on the pool's reserves, rounding in the pool's favour, takes
     /// the input and pays the output as claims, and returns a delta that consumes the whole specified amount.
+    /// @dev sqrtPriceLimitX96 is ignored: the delta consumes the whole amount, so v4 never checks it.
     function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         internal
         override

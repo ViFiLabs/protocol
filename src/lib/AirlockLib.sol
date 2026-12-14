@@ -21,8 +21,8 @@ import {Errors} from "src/utils/Errors.sol";
 
 /// @dev Fiat wei liquidCapacity holds back from the parked-fiat budget: one for the exercise's single
 /// floored fiat burn taking a wei more than its two floored legs, one for the pull's fiat leg flooring.
-/// The pull's rounding on the redemption leg is allowed for separately by liquidCapacity, as the fiat one
-/// redemption-token wei costs, rounded up
+/// The pull's redemption leg is exact. liquidCapacity keeps the fiat one redemption-token wei costs, rounded up,
+/// as slack besides
 uint256 constant CAPACITY_BUDGET_HOLDBACK = 2;
 
 /// @dev The most live currencies the registry holds at once. Sized so that one forced close of every live currency
@@ -368,8 +368,8 @@ library AirlockLib {
         // Cannot underflow: zStar never needs more than the parked fiat to exercise.
         uint256 budget = zF - Math.mulDiv(zStar, rate, 1e18);
 
-        // The fiat one redemption-token wei costs, rounded up. The pull's fiat leg rounds down, so a pull can
-        // fall this far short of the fiat its own exercise needs, besides the 2-wei holdback.
+        // The fiat one redemption-token wei costs, rounded up. The pull's redemption leg is exact, so this is
+        // kept as slack, besides the 2-wei holdback.
         uint256 q = Math.ceilDiv(rate, 1e18);
         uint256 rStar;
         if (pullFiat + q > yF) {
