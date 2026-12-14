@@ -5,6 +5,8 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -26,13 +28,17 @@ contract LedgerToken is ERC20 {
 }
 
 /// @notice The vpAMM hook's reserve ledger, fork free: a hook built with MisbehavingCore as its core, on a
-/// local PoolManager. Covers deposit, withdraw and the two views: the ratio test, the both-or-neither rule,
-/// the claims check, the key check, the core-only door, and the stored price for an empty or dust pool
+/// local PoolManager. Covers deposit, withdraw, swap and the two views: the ratio test, the both-or-neither
+/// rule, the claims check, the key check, the core-only door, the stored price for an empty or dust pool, and
+/// the exact amounts and key order of a swap
 contract vpAMMHookLedgerTest is V4ReferenceDeployer {
     using PoolIdLibrary for PoolKey;
 
     uint256 internal constant X = 1_000e18;
     uint256 internal constant Y = 1_500e18;
+
+    /// @dev sqrt(1) * 2^96, the opening price of the pool: the hook never reads it
+    uint160 internal constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
 
     IPoolManager internal manager;
     MisbehavingCore internal core;
@@ -97,6 +103,40 @@ contract vpAMMHookLedgerTest is V4ReferenceDeployer {
         (uint256 x, uint256 y) = hook.priceReserves(id);
         assertEq(x, p0, string.concat(what, ": currency0 price reserve"));
         assertEq(y, p1, string.concat(what, ": currency1 price reserve"));
+    }
+
+    function _assertClaimsEqualTheLedger() internal view {
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        assertEq(_claims(token0), r0, "claims on currency0 equal the ledger");
+        assertEq(_claims(token1), r1, "claims on currency1 equal the ledger");
+    }
+
+    /// @dev Opens the pool in the PoolManager as the core's factory does, so the core can swap it
+    function _openPool() internal {
+        core.initialize(key, SQRT_PRICE_1_1);
+    }
+
+    /// @dev The core swaps the pool and returns what each of its token balances moved by, in key order. It is
+    /// funded far beyond any input, so a failure is the pool's
+    function _swap(bool zeroForOne, int256 amountSpecified) internal returns (int256 delta0, int256 delta1) {
+        token0.mint(address(core), 1e31);
+        token1.mint(address(core), 1e31);
+        uint256 held0 = token0.balanceOf(address(core));
+        uint256 held1 = token1.balanceOf(address(core));
+        core.run(address(core), key, 0, 0, abi.encodeCall(MisbehavingCore.swap, (key, zeroForOne, amountSpecified)));
+        delta0 = int256(token0.balanceOf(address(core))) - int256(held0);
+        delta1 = int256(token1.balanceOf(address(core))) - int256(held1);
+    }
+
+    /// @dev v4 re-throws a reverting hook inside WrappedError
+    function _wrapped(bytes memory inner) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(hook),
+            IHooks.beforeSwap.selector,
+            inner,
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -373,6 +413,139 @@ contract vpAMMHookLedgerTest is V4ReferenceDeployer {
         _assertPrice(VPAMM_DUST, 1.5e12, "live reserves price it");
     }
 
+    /// @notice A withdrawal that leaves only currency0 under the dust size stores the price it started at
+    function test_storedPrice_holdsWhenOnlyCurrency0IsDust() public {
+        _deposit(1_000e18, 1.5e24);
+        // Leaves (5e11, 7.5e14), on the ratio: currency0 is under the dust size and currency1 is not.
+        _withdraw(1_000e18 - 5e11, 1.5e24 - 7.5e14);
+        _assertReserves(5e11, 7.5e14, "one leg is dust");
+        _assertPrice(1_000e18, 1.5e24, "the pair it came from prices the pool");
+    }
+
+    /// @notice The mirror: only currency1 under the dust size
+    function test_storedPrice_holdsWhenOnlyCurrency1IsDust() public {
+        _deposit(1.5e24, 1_000e18);
+        _withdraw(1.5e24 - 7.5e14, 1_000e18 - 5e11);
+        _assertReserves(7.5e14, 5e11, "one leg is dust");
+        _assertPrice(1.5e24, 1_000e18, "the pair it came from prices the pool");
+    }
+
+    /// @notice A withdrawal that leaves one leg under the dust size and the other above stores the price, for
+    /// either leg and any size of dust
+    function test_fuzz_storedPrice_holdsWhenOneLegIsDust(uint256 dust, bool currency0IsDust) public {
+        // The other leg is 1,500 times the dust leg, so it must clear the dust size.
+        dust = bound(dust, 7e8, VPAMM_DUST - 1);
+        (uint256 big, uint256 small) = (1_000e18, 1.5e24);
+        if (currency0IsDust) {
+            _deposit(big, small);
+            _withdraw(big - dust, small - 1_500 * dust);
+            _assertReserves(dust, 1_500 * dust, "one leg is dust");
+            _assertPrice(big, small, "the pair it came from prices the pool");
+        } else {
+            _deposit(small, big);
+            _withdraw(small - 1_500 * dust, big - dust);
+            _assertReserves(1_500 * dust, dust, "one leg is dust");
+            _assertPrice(small, big, "the pair it came from prices the pool");
+        }
+    }
+
+    /// @notice A swap leaves the stored pair alone, and a withdrawal is checked against the live reserves, so
+    /// the core can still pull everything from a dust pool whose live ratio has moved off the stored price
+    function test_storedPrice_aSwapKeepsItAndAFullWithdrawalStillEmptiesThePool() public {
+        _openPool();
+        _deposit(1_000e18, 1.5e24);
+        // Leaves (9e11, 1.35e15): currency0 is dust, so the opening pair is stored.
+        _withdraw(1_000e18 - 9e11, 1.5e24 - 1.35e15);
+        _assertPrice(1_000e18, 1.5e24, "stored");
+
+        // Selling 2e11 of currency0 lifts both legs to the dust size and moves the live ratio far off the price.
+        _swap(true, -2e11);
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        assertGe(r0, VPAMM_DUST, "currency0 is back over the dust size");
+        assertGe(r1, VPAMM_DUST, "so is currency1");
+        _assertPrice(1_000e18, 1.5e24, "a swap does not clear the stored pair");
+
+        // A check against the stored pair would refuse this: the live ratio is far from it.
+        _withdraw(r0, r1);
+        _assertReserves(0, 0, "emptied");
+        assertEq(_claims(token0), 0, "no claims left on currency0");
+        assertEq(_claims(token1), 0, "no claims left on currency1");
+        _assertPrice(1_000e18, 1.5e24, "an emptied pool still prices at the stored pair");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           Swap                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Exact-in of currency0: the core pays 100 and receives the floored curve output
+    function test_swap_exactInOfCurrency0() public {
+        _openPool();
+        _deposit(X, Y);
+        (int256 d0, int256 d1) = _swap(true, -100e18);
+        assertEq(d0, -100e18, "the core paid the whole specified amount");
+        assertEq(d1, 136363636363636363636, "and received the curve output, rounded down");
+        _assertReserves(X + 100e18, Y - 136363636363636363636, "the ledger moved by the same amounts");
+        _assertClaimsEqualTheLedger();
+    }
+
+    /// @notice Exact-in of currency1
+    function test_swap_exactInOfCurrency1() public {
+        _openPool();
+        _deposit(X, Y);
+        (int256 d0, int256 d1) = _swap(false, -150e18);
+        assertEq(d1, -150e18, "the core paid the whole specified amount");
+        assertEq(d0, 90909090909090909090, "and received the curve output, rounded down");
+        _assertReserves(X - 90909090909090909090, Y + 150e18, "the ledger moved by the same amounts, in key order");
+        _assertClaimsEqualTheLedger();
+    }
+
+    /// @notice Exact-out of currency1: the core receives the whole specified amount and pays the rounded up input
+    function test_swap_exactOutOfCurrency1() public {
+        _openPool();
+        _deposit(X, Y);
+        (int256 d0, int256 d1) = _swap(true, 100e18);
+        assertEq(d1, 100e18, "the core received the whole specified amount");
+        assertEq(d0, -71428571428571428572, "and paid the curve input, rounded up");
+        _assertReserves(X + 71428571428571428572, Y - 100e18, "the ledger moved by the same amounts");
+        _assertClaimsEqualTheLedger();
+    }
+
+    /// @notice Exact-out of currency0
+    function test_swap_exactOutOfCurrency0() public {
+        _openPool();
+        _deposit(X, Y);
+        (int256 d0, int256 d1) = _swap(false, 100e18);
+        assertEq(d0, 100e18, "the core received the whole specified amount");
+        assertEq(d1, -166666666666666666667, "and paid the curve input, rounded up");
+        _assertReserves(X - 100e18, Y + 166666666666666666667, "the ledger moved by the same amounts, in key order");
+        _assertClaimsEqualTheLedger();
+    }
+
+    /// @notice A swap emits HookSwap with the input leg positive and the output leg negative, in key order
+    function test_swap_emitsHookSwap() public {
+        _openPool();
+        _deposit(X, Y);
+        token0.mint(address(core), 100e18);
+        vm.expectEmit(true, true, false, true, address(hook));
+        emit IHookEvents.HookSwap(PoolId.unwrap(id), address(core), 100e18, -136363636363636363636, 0, 0);
+        core.run(address(core), key, 0, 0, abi.encodeCall(MisbehavingCore.swap, (key, true, -100e18)));
+    }
+
+    /// @notice A swap that would take a whole reserve, or any of an empty pool, reverts with the reserves error
+    function test_swap_refusesTheWholeReserveAndAnEmptyPool() public {
+        _openPool();
+        token0.mint(address(core), 1e30);
+        token1.mint(address(core), 1e30);
+        bytes memory inner = abi.encodeWithSelector(Errors.vpAMM__InsufficientReserves.selector);
+        // An empty pool: exact-in has no output reserve to price on.
+        vm.expectRevert(_wrapped(inner));
+        core.run(address(core), key, 0, 0, abi.encodeCall(MisbehavingCore.swap, (key, true, -1e18)));
+
+        _deposit(X, Y);
+        vm.expectRevert(_wrapped(inner));
+        core.run(address(core), key, 0, 0, abi.encodeCall(MisbehavingCore.swap, (key, true, int256(Y))));
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Fuzz                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -403,6 +576,41 @@ contract vpAMMHookLedgerTest is V4ReferenceDeployer {
             assertEq(_claims(token0), ledger0, "claims equal the ledger");
             assertEq(_claims(token1), ledger1, "claims equal the ledger");
         }
+    }
+
+    /// @notice All four swap modes pay exactly what the maths prices on the ledger before the swap, move the
+    /// ledger by those amounts in key order, never lower the product of the reserves, and keep the claims equal
+    /// to the ledger
+    function test_fuzz_swap_fourModes(uint256 x, uint256 y, uint256 amount, bool zeroForOne, bool exactIn) public {
+        x = bound(x, 1e18, 1e30);
+        y = bound(y, 1e18, 1e30);
+        _openPool();
+        _deposit(x, y);
+        (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (x, y) : (y, x);
+
+        uint256 paid;
+        uint256 received;
+        if (exactIn) {
+            amount = bound(amount, 1, 2 * reserveIn);
+            paid = amount;
+            received = vpAMMMath.amountOut(reserveIn, reserveOut, amount);
+        } else {
+            amount = bound(amount, 1, reserveOut * 9 / 10);
+            received = amount;
+            paid = vpAMMMath.amountIn(reserveIn, reserveOut, amount);
+        }
+        (int256 d0, int256 d1) = _swap(zeroForOne, exactIn ? -int256(amount) : int256(amount));
+
+        (int256 deltaIn, int256 deltaOut) = zeroForOne ? (d0, d1) : (d1, d0);
+        assertEq(deltaIn, -int256(paid), "the core paid exactly the maths' input");
+        assertEq(deltaOut, int256(received), "and received exactly the maths' output");
+
+        (uint256 n0, uint256 n1) = hook.reserves(id);
+        (uint256 expect0, uint256 expect1) = zeroForOne ? (x + paid, y - received) : (x - received, y + paid);
+        assertEq(n0, expect0, "currency0 reserve moved by its leg");
+        assertEq(n1, expect1, "currency1 reserve moved by its leg");
+        assertGe(n0 * n1, x * y, "the product of the reserves never falls");
+        _assertClaimsEqualTheLedger();
     }
 
     /// @notice A deposit lands exactly when its cross-product gap is under the larger reserve, and reverts with

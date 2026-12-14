@@ -5,15 +5,19 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 
 /// @notice Test-only stand-in for the core as the vpAMM hook sees it: it holds the PoolManager lock open,
 /// mints the hook as many ERC-6909 claims as the test says, and then makes whatever call the test hands it.
 /// What it claims and what it calls are independent, so a test can hand the hook amounts the core would never
 /// send: claims short of the ledger, a pair off the pool's price, a key naming another hook
-/// @dev A hook built with this contract as its core admits it as the core. It pays the claims out of its own
-/// token balance, so a test funds it first
+/// @dev A hook built with this contract as its core admits it as the core and as its factory, so it can also
+/// initialize a pool naming the hook and swap it. It pays the claims and the swap input out of its own token
+/// balance, so a test funds it first
 contract MisbehavingCore is IUnlockCallback {
     using CurrencyLibrary for V4Currency;
     using SafeERC20 for IERC20;
@@ -24,6 +28,27 @@ contract MisbehavingCore is IUnlockCallback {
 
     constructor(IPoolManager _poolManager) {
         poolManager = _poolManager;
+    }
+
+    /// @notice The factory the hook reads from its core: this contract, so it may initialize a pool
+    function factory() external view returns (address) {
+        return address(this);
+    }
+
+    /// @notice Initializes a pool as the core's factory
+    function initialize(PoolKey calldata key, uint160 sqrtPriceX96) external {
+        poolManager.initialize(key, sqrtPriceX96);
+    }
+
+    /// @notice Swaps the pool inside the lock `run` holds open, at the widest price limit: pays the input leg
+    /// from this contract's balance and takes the output leg. Reachable only through `run`, aimed at this contract
+    /// @return delta What the swap left owed to and by this contract
+    function swap(PoolKey calldata key, bool zeroForOne, int256 amountSpecified) external returns (BalanceDelta delta) {
+        if (msg.sender != address(this)) revert NotPoolManager();
+        uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+        delta = poolManager.swap(key, SwapParams(zeroForOne, amountSpecified, limit), "");
+        _settleLeg(key.currency0, delta.amount0());
+        _settleLeg(key.currency1, delta.amount1());
     }
 
     /// @notice Opens the lock, pays claim0 and claim1 of the key's currencies to the PoolManager and mints them
@@ -50,6 +75,18 @@ contract MisbehavingCore is IUnlockCallback {
             }
         }
         return abi.encode(ret);
+    }
+
+    function _settleLeg(V4Currency currency, int128 amount) private {
+        if (amount < 0) {
+            poolManager.sync(currency);
+            // forge-lint: disable-next-line(unsafe-typecast) , the amount is negative, so its negation is positive
+            IERC20(V4Currency.unwrap(currency)).safeTransfer(address(poolManager), uint256(uint128(-amount)));
+            poolManager.settle();
+        } else if (amount > 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , the amount is positive
+            poolManager.take(currency, address(this), uint256(uint128(amount)));
+        }
     }
 
     function _claim(V4Currency currency, address to, uint256 amount) private {
