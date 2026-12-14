@@ -10,7 +10,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {Slot0Stub, SupplyStub, FreshRateStub, MetaVifiOtcProbe} from "test/utils/OtcProbe.sol";
+import {PriceHookStub, SupplyStub, FreshRateStub, MetaVifiOtcProbe} from "test/utils/OtcProbe.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -756,17 +756,18 @@ contract OtcPricingTest is OtcDeskFixture {
         assertEq(new ViFiLens(meta).otcDesk(bid).fwdDoor == DataTypes.OtcDoor.Saturated, true, "the lens agrees");
     }
 
-    /// @dev The setter reads the street price through the core's own pool manager, not the canonical one
-    function test_setter_usesCorePoolManager() public {
-        Slot0Stub pm = new Slot0Stub();
-        pm.setSqrtPrice(uint160(1 << 96)); // price 1, so rho is 1e18 either way round
+    /// @dev The setter reads the street price off the currency's own vpAMM hook
+    function test_setter_readsTheStreetPriceFromTheVpammHook() public {
+        address pm = makeAddr("pm");
+        PriceHookStub priceHook = new PriceHookStub();
+        priceHook.setReserves(1e18, 1e18); // price 1, so rho is 1e18 either way round
         SupplyStub ft = new SupplyStub(2_000e18);
         SupplyStub rt = new SupplyStub(1e18);
         VifiGovernance g = _deployGovernance(address(this));
-        MetaVifiOtcProbe probe = new MetaVifiOtcProbe(Addresses.USDC, address(pm), address(g), _terminationParams());
+        MetaVifiOtcProbe probe = new MetaVifiOtcProbe(Addresses.USDC, pm, address(g), _terminationParams());
         g.bindMetaVifi(address(probe));
         bytes32 pid = keccak256("PROBE");
-        probe.seedCurrency(pid, address(ft), address(rt), false, GAMMA_20BPS);
+        probe.seedCurrency(pid, address(ft), address(rt), false, GAMMA_20BPS, address(priceHook));
         // A genesis the setter's capacity and reference checks can read: no parked FT and no hub, a rate of 1 and a
         // premium of 0.1, so the reverse reference is far below the street price the stub pool gives
         probe.seedGenesis(pid, address(new FreshRateStub(1e18)), 1_000e6, 0.1e18, 1e18, 0.5e18);

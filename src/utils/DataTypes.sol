@@ -271,4 +271,10 @@ library DataTypes {
         uint256 bLossU; // rent a loss wrote off and its Guarantors have not yet claimed, USDC 6 dp
         uint256 sLossU; // holders' claims a loss wrote off and their holders have not yet claimed, USDC 6 dp
     }
+
+    /// @dev A vpAMM pool's two reserves in the pool key's currency order, token units
+    struct PoolReserves {
+        uint128 reserve0;
+        uint128 reserve1;
+    }
 }

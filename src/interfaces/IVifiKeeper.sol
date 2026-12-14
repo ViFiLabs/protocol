@@ -40,8 +40,8 @@ interface IVifiKeeper is IUnlockCallback {
 
     /// @notice Runs MetaVifi.addDepth inside one lock
     /// @dev Allocator only. The Allocator supplies an inclusive band around the intended live vpAMM sqrt price.
-    /// The current price is checked in this transaction before the lock opens, and the vpAMM price is one a swap
-    /// can move, so the band is the bound on it
+    /// The current price is read from the vpAMM's reserves in this transaction before the lock opens, and a swap
+    /// can move it, so the band is the bound on it
     /// @param id The currency
     /// @param usdcFromHub The hub dollars to spend, in USDC 6 dp
     /// @param minSqrtPriceX96 The lowest vpAMM sqrt price the call accepts, in Q64.96

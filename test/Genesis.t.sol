@@ -15,6 +15,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
@@ -206,16 +207,18 @@ contract GenesisTest is ForkFixture {
             "currency0 is the leg this pair's addresses sort first"
         );
 
-        (uint160 sqrtPriceX96, int24 tick,,) =
-            StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), PoolIdLibrary.toId(c.vpammKey));
+        uint160 sqrtPriceX96 = VpammReads.sqrtPriceX96(c.vpammKey);
+        int24 tick = TickMath.getTickAtSqrtPrice(sqrtPriceX96);
         emit log_named_uint("sqrtPriceX96", sqrtPriceX96);
         emit log_named_int("tick", tick);
         emit log_named_uint("rho(id)", _rho(metaVifi, id));
 
-        assertEq(
+        // The reserves are seeded at the parallel price, and the sqrt of their ratio rounds down.
+        assertApproxEqRel(
             sqrtPriceX96,
             ftFirst ? SQRT_PRICE_FT_FIRST : SQRT_PRICE_RT_FIRST,
-            "opened at the independently derived parallel sqrt price"
+            1e9,
+            "seeded at the independently derived parallel sqrt price"
         );
         // I_R is ~66.65 in raw 18-dp units, so with FT as currency0 the amount1/amount0
         // ratio is 1/66.65 and the tick must be negative; with RT as currency0 it is 66.65
@@ -306,21 +309,19 @@ contract GenesisTest is ForkFixture {
         assertApproxEqRel(2 * _vR(id, g.xR), metaVifi.navLP(id) * 1e12, 1e9, "navLP(id) is twice either leg's mark");
     }
 
-    /// @dev The position is keyed to the core itself on the PoolManager (D109): owner `MetaVifi`,
-    /// full range, salt `0`. `navLP(id)` prices that record, so a wrong owner or salt in `_marks`
-    /// would mark a live position at nothing.
-    function test_position_isKeyedToTheCore() public {
+    /// @dev The vpAMM's reserves are the hook's ledger entry for the currency's pool, and the core's
+    /// redemption book is the same figure. `navLP(id)` prices that ledger, so a wrong pool id in `_marks`
+    /// would mark live reserves at nothing.
+    function test_reserves_areTheHooksLedgerEntryForThePool() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createNgn();
         DataTypes.Currency memory c = metaVifi.currency(id);
 
-        (int24 lower, int24 upper) =
-            (TickMath.minUsableTick(c.vpammKey.tickSpacing), TickMath.maxUsableTick(c.vpammKey.tickSpacing));
-        (uint128 viaPool,,) = StateLibrary.getPositionInfo(
-            IPoolManager(Addresses.POOL_MANAGER), c.vpammKey.toId(), address(metaVifi), lower, upper, bytes32(0)
-        );
+        (uint256 xR, uint256 yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
 
-        assertGt(viaPool, 0, "the pool records a live position under the core's own key");
-        assertGt(metaVifi.navLP(id), 0, "and the core prices that same position rather than a phantom");
+        assertGt(xR, 0, "the hook holds redemption tokens for the pool");
+        assertGt(yF, 0, "and fiat tokens");
+        assertEq(c.xR, xR, "the core's redemption book is the hook's reserve");
+        assertGt(metaVifi.navLP(id), 0, "and the core prices that same ledger rather than a phantom");
     }
 }

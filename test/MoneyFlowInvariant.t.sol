@@ -23,6 +23,7 @@ import {SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -928,7 +929,7 @@ contract MoneyFlowHandler is Test {
         if (i_metaVifi.otc(id).pFwd != 0) top = Math.min(top, _depthRoom(c, id));
         if (top == 0 || !_depthReady()) return;
         Snap memory s = snapshot();
-        (uint160 sqrtP,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.vpammKey.toId());
+        uint160 sqrtP = VpammReads.sqrtPriceX96(c.vpammKey);
         try i_keeper.addDepth(id, Math.max(1, Math.mulDiv(top, 1 + seed % DEPTH_STEPS, DEPTH_STEPS)), sqrtP, sqrtP) {
             landed[this.addDepth.selector]++;
         } catch (bytes memory reason) {

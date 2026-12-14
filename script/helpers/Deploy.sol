@@ -150,11 +150,11 @@ library Deploy {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    /// @notice The four permission bits `vpAMMHook` declares, restated for the mine for the same
+    /// @notice The five permission bits `vpAMMHook` declares, restated for the mine for the same
     /// reason as `SSAMM_HOOK_FLAGS`.
     uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-            | Hooks.BEFORE_DONATE_FLAG
+            | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
     /// @notice The four permission bits `VARQHook` declares, restated for the mine for the same
@@ -1580,7 +1580,7 @@ library Deploy {
     /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
     /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
     /// @dev NO UNBOUND CHECK ON REUSE, UNLIKE `ssammHookViaProxy`: this door's `_beforeInitialize`
-    /// refuses any sender but the core's own `factory()` (`vpAMMHook.sol:73`), which is unset until
+    /// refuses any sender but the core's own `factory()`, which is unset until
     /// genesis calls `setFactory` well after this deploy. Nobody can bind it before then, so a
     /// reused address is always unbound.
     function getvpAMMHookViaProxy(address poolManager, address _metaVifi, bytes32 salt) internal returns (vpAMMHook) {

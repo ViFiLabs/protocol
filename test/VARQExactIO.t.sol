@@ -23,8 +23,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -981,16 +980,7 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     function _reserves(bytes32 cid) internal view returns (uint256 xR, uint256 yF) {
         DataTypes.Currency memory c = metaVifi.currency(cid);
-        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
-        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(metaVifi), lower, upper, bytes32(0));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        return VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
     }
 
     function _ffiExit(uint256 x, uint256 xR, uint256 yF, uint256 pR) internal returns (uint256) {

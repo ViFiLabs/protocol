@@ -107,7 +107,7 @@ interface IViFiLens {
     function rr(bytes32 id) external view returns (uint256 ratio);
 
     /// @notice Returns the dollars a single uncapped removal can raise from id now
-    /// @dev Zero for a terminated currency. Reads the vpAMM position, which a swap moves. Forced loss
+    /// @dev Zero for a terminated currency. Reads the vpAMM reserves, which a swap moves. Forced loss
     /// realization can remove this amount, multiplied by 1e12 rather than recomputed in WAD, at the same
     /// state. removeDepth is also bounded by the NAV cap and the cooldown, so it may take less
     /// @param id The currency id
@@ -116,13 +116,13 @@ interface IViFiLens {
 
     /// @notice Returns liquidCapacity summed over every live currency
     /// @dev Equals the sum of the per-currency values exactly. Loops over the whole registry, and each
-    /// currency's position read is its own PoolManager call, so the cost grows with the registry
+    /// currency's reserve read is its own call to the vpAMM hook, so the cost grows with the registry
     /// @return total The amount, in USDC 6 dp
     function liquidCapacityTotal() external view returns (uint256 total);
 
     /// @notice Returns the amount realizeForLoss would pull out of id at the current state
     /// @dev The loss past the vault claim split over the registry's liquid capacity, id's part of it, in
-    /// USDC 6 dp. Reads the vpAMM position, which a swap moves; not a settlement or termination quote.
+    /// USDC 6 dp. Reads the vpAMM reserves, which a swap moves; not a settlement or termination quote.
     /// Loops over the whole registry, so the cost grows with it. When the registry cannot cover the loss
     /// every share reads above its own capacity, and the driver stops at the loss
     /// @dev Reverts with Core__ForcedRealizationNotRequired while the vault claim still covers the loss,

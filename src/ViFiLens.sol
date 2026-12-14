@@ -4,10 +4,6 @@ pragma solidity 0.8.30;
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -28,9 +24,6 @@ __      ___ ______ _   _
 /// @notice The read lens: named getters over the core's public functions. Writes nothing and assumes no
 /// storage layout.
 contract ViFiLens is ViFiLensStorage, IViFiLens {
-    using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
-
     constructor(MetaVifi _metaVifi) ViFiLensStorage(_metaVifi) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -185,10 +178,9 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return xR > deltaMaxR ? xR - deltaMaxR : 0;
     }
 
-    /// @dev The core's vpAMM position, redemption tokens then fiat, WAD. The position is the core's, so the
-    /// read names it rather than this lens
+    /// @dev The vpAMM's reserves, redemption tokens then fiat, WAD, as the pool's hook holds them
     function _reserves(DataTypes.Currency memory c) private view returns (uint256 xR, uint256 yF) {
-        return CoreLib.reservesOf(i_metaVifi.poolManager(), c.vpammKey, c.ftIsCurrency0, address(i_metaVifi));
+        return CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
     }
 
     /// @inheritdoc IViFiLens
@@ -216,10 +208,9 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return c.sU - sR;
     }
 
-    /// @dev The vpAMM spot price in fiat tokens per redemption token, WAD, from one slot0 read.
+    /// @dev The vpAMM spot price in fiat tokens per redemption token, WAD, from the hook's price pair.
     function _rho(DataTypes.Currency memory c) private view returns (uint256) {
-        (uint160 sqrtPriceX96,,,) = i_metaVifi.poolManager().getSlot0(c.vpammKey.toId());
-        return CoreLib.rhoFromSqrtPrice(sqrtPriceX96, c.ftIsCurrency0);
+        return CoreLib.rhoAt(c.vpammKey, c.ftIsCurrency0);
     }
 
     /// @inheritdoc IViFiLens

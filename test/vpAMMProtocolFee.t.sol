@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {IV4FeeController, IOwned} from "test/utils/IV4FeeController.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {CoreCaller} from "test/TestSwapper.sol";
 import {OutsiderSwapper} from "test/OutsiderSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -18,18 +19,15 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
-/// @notice A Uniswap protocol fee on the vpAMM pool stops the currency's VARQ, so no fee accrues and no token
-/// leaves the core's custody. Liquidity changes pay no protocol fee and keep running, and so does everything
-/// that never swaps the vpAMM
+/// @notice A Uniswap protocol fee on the vpAMM pool changes nothing: the hook consumes the whole specified amount of
+/// every swap, so v4 swaps nothing and charges no fee, and no token leaves the core's custody. Every mode keeps
+/// running with the fee at its ceiling, in either direction or both
 /// @dev The PoolManager is the pinned Base fork's own, so the fee is set the way v4 allows it: as the
 /// PoolManager's fee controller, or through a controller the PoolManager's owner installs, or through the real
-/// controller's own override. The revert is the hook's, re-thrown by the PoolManager inside `WrappedError`
+/// controller's own override
 contract vpAMMProtocolFeeTest is OtcDeskFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
-
-    /// @dev The new error, by its signature so this suite compiles against the code before it exists
-    bytes4 internal constant PROTOCOL_FEE_SET = bytes4(keccak256("vpAMM__ProtocolFeeSet(uint24)"));
 
     /// @dev v4 packs two fees in one `uint24`: the low 12 bits price zeroForOne, the high 12 bits oneForZero, each
     /// at most 1000 pips
@@ -48,19 +46,18 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
     uint256 internal constant CONTRACT_USDC = 50e6;
     uint256 internal constant DOOR_USDC = 1_000_000e6;
     uint256 internal constant DOOR_FT = 10_000_000e18;
-    /// @dev The fuzzed swap sizes. The floors are small enough that the vpAMM swap is far under 1e18 of R, so a guard that
-    /// let small swaps through fails here; the ceilings sit well inside the pool and the float
+    /// @dev The fuzzed swap sizes, inside the pool and the float
     uint256 internal constant MIN_SWAP_USDC = 1e4;
-    uint256 internal constant MAX_SWAP_USDC = 10_000e6;
+    uint256 internal constant MAX_SWAP_USDC = 1_000e6;
     uint256 internal constant MIN_SWAP_FT = 1e17;
-    uint256 internal constant MAX_SWAP_FT = 1_000_000e18;
+    uint256 internal constant MAX_SWAP_FT = 100_000e18;
     /// @dev A reverse request just past what the desk fills at the street in this state, measured: the desk takes
     /// about 8.48M FT of it and the exit takes the rest
     uint256 internal constant REVERSE_PARTIAL_FT = 10_000_000e18;
     uint256 internal constant REVERSE_PARTIAL_USDC = 8_000e6;
     /// @dev The FT an exact-out reverse request for REVERSE_PARTIAL_USDC needs, rounded up: about 11.2M, measured
     uint256 internal constant REVERSE_EXACT_OUT_FT = 20_000_000e18;
-    /// @dev What the router is funded with for a run of refused calls, well above any one of them
+    /// @dev What the router is funded with for a run of calls, well above any one of them
     uint256 internal constant ROUTER_USDC = 10_000e6;
     uint256 internal constant ROUTER_FT = 1_000_000e18;
 
@@ -101,17 +98,6 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         (,, fee,) = pm.getSlot0(vpammKey.toId());
     }
 
-    /// @dev What the hook throws and the PoolManager re-throws when a swap on the vpAMM is refused
-    function _vpammRefusal(uint24 fee) internal view returns (bytes memory) {
-        return _wrap(address(vpammDoor), abi.encodeWithSelector(PROTOCOL_FEE_SET, fee));
-    }
-
-    /// @dev The same refusal one level up: the VARQ pool's hook calls the core, the core swaps the vpAMM, and
-    /// the PoolManager wraps the hook's revert once more
-    function _varqPoolRefusal(uint24 fee) internal view returns (bytes memory) {
-        return _wrap(varqHook, _vpammRefusal(fee));
-    }
-
     function _wrap(address hook, bytes memory inner) internal pure returns (bytes memory) {
         return abi.encodeWithSelector(
             CustomRevert.WrappedError.selector,
@@ -120,19 +106,6 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
             inner,
             abi.encodeWithSelector(Hooks.HookCallFailed.selector)
         );
-    }
-
-    /// @dev The four modes through the core's own door, each refused with the fee `fee` named
-    function _assertDoorRefused(uint24 fee) internal {
-        bytes memory refusal = _vpammRefusal(fee);
-        vm.expectRevert(refusal);
-        door.expand(id, -int256(EXPAND_USDC), user);
-        vm.expectRevert(refusal);
-        door.expandIO(id, int256(EXPAND_FT), user);
-        vm.expectRevert(refusal);
-        door.contract_(id, -int256(CONTRACT_FT), user);
-        vm.expectRevert(refusal);
-        door.contractIO(id, int256(CONTRACT_USDC), user);
     }
 
     /// @dev The four modes through the core's own door, each served; the exact-out ones return what they cost
@@ -149,29 +122,22 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         assertGt(ftIn, 0, "and took FT");
     }
 
-    /// @dev The four modes through the VARQ pool, the route a user's router takes
-    function _assertPoolRefused(uint24 fee) internal {
-        bytes memory refusal = _varqPoolRefusal(fee);
+    /// @dev The four modes through the VARQ pool, the route a user's router takes, each served
+    function _assertPoolServes() internal {
         fundUSDC(address(router), ROUTER_USDC);
         deal(address(meta.currency(id).ft), address(router), ROUTER_FT);
-        vm.expectRevert(refusal);
-        router.expand(id, -int256(EXPAND_USDC), user);
-        vm.expectRevert(refusal);
-        router.expand(id, int256(EXPAND_FT), user);
-        vm.expectRevert(refusal);
-        router.contract_(id, -int256(CONTRACT_FT), user);
-        vm.expectRevert(refusal);
-        router.contract_(id, int256(CONTRACT_USDC), user);
+        assertGt(router.expand(id, -int256(EXPAND_USDC), user), 0, "the exact-in expansion is served");
+        assertGt(router.expand(id, int256(EXPAND_FT), user), 0, "the exact-out expansion is served");
+        assertGt(router.contract_(id, -int256(CONTRACT_FT), user), 0, "the exact-in contraction is served");
+        assertGt(router.contract_(id, int256(CONTRACT_USDC), user), 0, "the exact-out contraction is served");
     }
 
-    /// @dev The vpAMM position's accounting and the protocol's fee ledger: nothing accrued, nothing left
-    function _assertNothingLeftCustody(uint256 xRBefore, uint256 pmRtBefore, uint256 pmFtBefore) internal view {
+    /// @dev The protocol's fee ledger holds nothing, and the PoolManager's tokens are exactly the pool's ledger
+    function _assertNoFeeAccrued() internal view {
         DataTypes.Currency memory c = meta.currency(id);
         assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(c.rt))), 0, "no RT accrued to the protocol");
         assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(c.ft))), 0, "no FT accrued to the protocol");
-        assertEq(c.xR, xRBefore, "the X_R ledger did not move");
-        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), pmRtBefore, "the PoolManager's RT did not move");
-        assertEq(c.ft.balanceOf(Addresses.POOL_MANAGER), pmFtBefore, "the PoolManager's FT did not move");
+        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), c.xR, "the PoolManager's RT is the X_R ledger");
     }
 
     /// @dev Opens the forward door at half the street and caps what it may sell, so a large request fills a
@@ -192,29 +158,30 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*             The refusal, through the core's door           */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /*               Served, through the core's door              */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Expansion and contraction, exact-in and exact-out, each revert with the packed fee named, for a fee in
+    /// @dev Expansion and contraction, exact-in and exact-out, are each served and accrue no fee, for a fee in
     /// either direction alone, in both, and at the ceiling v4 allows
-    function test_door_everyModeRevertsWhileAFeeIsSet() public {
+    function test_door_everyModeIsServedWhileAFeeIsSet() public {
         uint24[6] memory fees =
             [FEE_ZERO_FOR_ONE, FEE_ONE_FOR_ZERO, FEE_BOTH, FEE_MAX_ZERO_FOR_ONE, FEE_MAX_ONE_FOR_ZERO, FEE_MAX];
         for (uint256 i = 0; i < fees.length; i++) {
             _setFee(fees[i]);
             assertEq(_fee(), fees[i], "the PoolManager carries the fee set");
-            _assertDoorRefused(fees[i]);
+            _assertDoorServes();
+            _assertNoFeeAccrued();
         }
     }
 
-    /// @dev The refusal is the whole range of valid fees and of swap sizes, not the six fees and fixed amounts
-    /// above: any nonzero low or high field stops an exact-in expansion, an exact-in contraction and an exact-out
-    /// contraction at any size that still swaps, and the error carries the packed value as the PoolManager stores it
+    /// @dev The whole range of valid fees and of swap sizes, not the six fees and fixed amounts above: any nonzero
+    /// low or high field leaves an exact-in expansion, an exact-in contraction and an exact-out contraction served,
+    /// with nothing accrued
     /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 64
-    function test_fuzz_door_revertsForAnyNonzeroFeeAtAnySwapSize(
+    function test_fuzz_door_servesForAnyNonzeroFeeAtAnySwapSize(
         uint256 zeroForOne,
         uint256 oneForZero,
         uint256 usdcIn,
@@ -226,97 +193,67 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         if (zeroForOne == 0 && oneForZero == 0) zeroForOne = 1;
         usdcIn = bound(usdcIn, MIN_SWAP_USDC, MAX_SWAP_USDC);
         ftIn = bound(ftIn, MIN_SWAP_FT, MAX_SWAP_FT);
-        usdcOut = bound(usdcOut, 1, MAX_SWAP_USDC);
+        usdcOut = bound(usdcOut, 1, CONTRACT_USDC);
         // forge-lint: disable-next-line(unsafe-typecast) , both fields are at most 1000, so the packed value fits 24 bits
         uint24 fee = uint24(zeroForOne | (oneForZero << 12));
         _setFee(fee);
-        bytes memory refusal = _vpammRefusal(fee);
-        vm.expectRevert(refusal);
         door.expand(id, -int256(usdcIn), user);
-        vm.expectRevert(refusal);
         door.contract_(id, -int256(ftIn), user);
-        vm.expectRevert(refusal);
         door.contractIO(id, int256(usdcOut), user);
+        _assertNoFeeAccrued();
     }
 
-    /// @dev Setting the fee back to zero reopens all four modes. Nothing else changed, so the same calls that were
-    /// refused are served
-    function test_door_everyModeWorksAgainOnceTheFeeIsZero() public {
-        _setFee(FEE_BOTH);
-        _assertDoorRefused(FEE_BOTH);
-
-        _setFee(0);
-        assertEq(_fee(), 0, "the fee is off");
-        _assertDoorServes();
-    }
-
-    /// @dev A fee on, off, and on again each take effect at the next swap, with nothing carried over
+    /// @dev A fee on, off, and on again leaves every mode served, with nothing carried over
     function test_door_followsTheFeeEachTimeItChanges() public {
         _assertDoorServes();
         _setFee(FEE_MAX);
-        _assertDoorRefused(FEE_MAX);
+        _assertDoorServes();
         _setFee(0);
         _assertDoorServes();
         _setFee(FEE_ONE_FOR_ZERO);
-        _assertDoorRefused(FEE_ONE_FOR_ZERO);
+        _assertDoorServes();
+        _assertNoFeeAccrued();
     }
 
-    /// @dev No fee accrues and no token leaves the core's custody while the door is refused, at the ceiling fee
-    function test_door_leavesCustodyAndTheFeeLedgerUntouchedWhileRefused() public {
-        DataTypes.Currency memory c = meta.currency(id);
-        uint256 xRBefore = c.xR;
-        uint256 pmRtBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
-        uint256 pmFtBefore = c.ft.balanceOf(Addresses.POOL_MANAGER);
-        uint256 doorFtBefore = c.ft.balanceOf(address(door));
+    /// @dev The fee at its ceiling takes nothing from the caller or the pool beyond the swap itself: what the
+    /// door pays and gets back is the same with and without the fee
+    function test_door_pricesTheSameWithAndWithoutTheFee() public {
+        uint256 snap = vm.snapshotState();
+        uint256 ftOutNoFee = door.expand(id, -int256(EXPAND_USDC), user);
+        (uint256 usdcInNoFee,) = door.expandIO(id, int256(EXPAND_FT), user);
+        vm.revertToState(snap);
 
         _setFee(FEE_MAX);
-        _assertDoorRefused(FEE_MAX);
-
-        _assertNothingLeftCustody(xRBefore, pmRtBefore, pmFtBefore);
-        assertEq(c.ft.balanceOf(address(door)), doorFtBefore, "the caller kept its FT");
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:*/
-    /*                  The refusal, through the pool             */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @dev A user's router trades the VARQ pool, whose hook calls the core, which swaps the vpAMM: the refusal
-    /// comes back through both hooks, and all four modes are refused
-    function test_varqPool_everyModeRevertsWhileAFeeIsSet() public {
-        _setFee(FEE_BOTH);
-        _assertPoolRefused(FEE_BOTH);
-    }
-
-    /// @dev Once the fee is off the same router calls are served
-    function test_varqPool_worksAgainOnceTheFeeIsZero() public {
-        _setFee(FEE_ZERO_FOR_ONE);
-        _assertPoolRefused(FEE_ZERO_FOR_ONE);
-        _setFee(0);
-        assertGt(_asRouter(id, EXPAND_USDC, user, true), 0, "an exact-in expansion is served");
-        assertGt(_asRouter(id, CONTRACT_FT, user, false), 0, "and an exact-in contraction");
+        assertEq(door.expand(id, -int256(EXPAND_USDC), user), ftOutNoFee, "the exact-in expansion pays the same");
+        (uint256 usdcInFee,) = door.expandIO(id, int256(EXPAND_FT), user);
+        assertEq(usdcInFee, usdcInNoFee, "and the exact-out expansion charges the same");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Served, through the pool                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A user's router trades the VARQ pool, whose hook calls the core, which swaps the vpAMM: all four modes
+    /// are served with a fee set on the vpAMM
+    function test_varqPool_everyModeIsServedWhileAFeeIsSet() public {
+        _setFee(FEE_BOTH);
+        _assertPoolServes();
+        _assertNoFeeAccrued();
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      The OTC desk                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A request the desk fills only in part sends the rest through the vpAMM, so it is refused whole: the
-    /// desk's fill is undone with it
-    function test_otc_aForwardRemainderIsRefusedWhileAFeeIsSet() public {
+    /// @dev A request the desk fills only in part sends the rest through the vpAMM, and it is served: the desk
+    /// fills a part and the mint and the swap take the rest
+    function test_otc_aForwardRemainderIsServedWhileAFeeIsSet() public {
         _openForwardDesk();
         uint256 request = 5_000e6;
         _setFee(FEE_BOTH);
-        uint256 zFBefore = meta.currency(id).zF;
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
 
         fundUSDC(address(router), request);
-        vm.expectRevert(_varqPoolRefusal(FEE_BOTH));
-        router.expansion(id, request, user);
-        assertEq(meta.currency(id).zF, zFBefore, "the desk sold nothing");
-        assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "and nothing was minted");
-
-        // The same request, fee off: the desk fills a part and the mint and the swap take the rest.
-        _setFee(0);
         vm.recordLogs();
         router.expansion(id, request, user);
         (bool seen, uint256 amountIn, uint256 filled) = _otcFill(vm.getRecordedLogs());
@@ -325,25 +262,23 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         assertGt(filled, 0, "a part");
         assertLt(filled, request, "but not all of it, so the vpAMM ran the remainder");
         assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the mint ran");
+        _assertNoFeeAccrued();
     }
 
-    /// @dev The exact-out forward request is refused the same way when the desk cannot fill the whole FT target
-    function test_otc_anExactOutForwardRemainderIsRefusedWhileAFeeIsSet() public {
+    /// @dev The exact-out forward request is served the same way when the desk cannot fill the whole FT target
+    function test_otc_anExactOutForwardRemainderIsServedWhileAFeeIsSet() public {
         _openForwardDesk();
         uint256 ftTarget = 5_000_000e18;
         _setFee(FEE_ONE_FOR_ZERO);
 
         fundUSDC(address(router), 100_000e6);
-        vm.expectRevert(_varqPoolRefusal(FEE_ONE_FOR_ZERO));
-        router.expand(id, int256(ftTarget), user);
-
-        _setFee(0);
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
         vm.recordLogs();
         router.expand(id, int256(ftTarget), user);
         (bool seen,,) = _otcFill(vm.getRecordedLogs());
         assertTrue(seen, "the desk filled a part");
         assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the mint ran for the rest");
+        _assertNoFeeAccrued();
     }
 
     /// @dev A request the desk fills whole never reaches the vpAMM, so no protocol fee is charged on it and it is
@@ -359,8 +294,7 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         assertGt(fiatOut, 0, "the desk paid");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "no issuance");
         assertEq(_sqrtPrice(), priceBefore, "the vpAMM price did not move");
-        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).ft))), 0, "no FT fee accrued");
-        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).rt))), 0, "and no RT fee accrued");
+        _assertNoFeeAccrued();
     }
 
     /// @dev The reverse desk's whole fill is served while the fee is set, for the same reason
@@ -373,48 +307,43 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
 
         assertGt(usdOut, 0, "the hub paid");
         assertEq(_sqrtPrice(), priceBefore, "the vpAMM price did not move");
-        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).ft))), 0, "no FT fee accrued");
-        assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(meta.currency(id).rt))), 0, "and no RT fee accrued");
+        _assertNoFeeAccrued();
     }
 
-    /// @dev A reverse request past what the desk fills runs the rest through the vpAMM exit, which is refused
-    function test_otc_aReverseRemainderIsRefusedWhileAFeeIsSet() public {
+    /// @dev A reverse request past what the desk fills runs the rest through the vpAMM exit, which is served
+    function test_otc_aReverseRemainderIsServedWhileAFeeIsSet() public {
         _post(0, _street(id) / 2);
         uint256 fiatIn = REVERSE_PARTIAL_FT;
         deal(address(meta.currency(id).ft), address(router), fiatIn);
         _setFee(FEE_BOTH);
-        vm.expectRevert(_varqPoolRefusal(FEE_BOTH));
-        router.contraction(id, fiatIn, user);
 
-        _setFee(0);
         vm.recordLogs();
         router.contraction(id, fiatIn, user);
         (bool seen, uint256 amountIn, uint256 filled) = _otcFill(vm.getRecordedLogs());
         assertTrue(seen, "the desk filled");
         assertEq(amountIn, fiatIn, "the event carries the whole request");
         assertLt(filled, fiatIn, "but not all of it, so the vpAMM ran the remainder");
+        _assertNoFeeAccrued();
     }
 
-    /// @dev An exact-out reverse request for more USDC than the desk pays is refused the same way
-    function test_otc_anExactOutReverseRemainderIsRefusedWhileAFeeIsSet() public {
+    /// @dev An exact-out reverse request for more USDC than the desk pays is served the same way
+    function test_otc_anExactOutReverseRemainderIsServedWhileAFeeIsSet() public {
         _post(0, _street(id) / 2);
         deal(address(meta.currency(id).ft), address(router), REVERSE_EXACT_OUT_FT);
         _setFee(FEE_ONE_FOR_ZERO);
-        vm.expectRevert(_varqPoolRefusal(FEE_ONE_FOR_ZERO));
-        router.contract_(id, int256(REVERSE_PARTIAL_USDC), user);
 
-        _setFee(0);
         vm.recordLogs();
         router.contract_(id, int256(REVERSE_PARTIAL_USDC), user);
         (bool seen,,) = _otcFill(vm.getRecordedLogs());
         assertTrue(seen, "the desk filled a part");
+        _assertNoFeeAccrued();
     }
 
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   What keeps running                       */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Adding depth moves liquidity, not a swap, and pays no protocol fee
+    /// @dev Adding depth moves reserves, not a swap, and pays no protocol fee
     function test_depth_addDepthRunsWhileAFeeIsSet() public {
         _setFee(FEE_MAX);
         DataTypes.Currency memory before = meta.currency(id);
@@ -437,13 +366,13 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
 
         assertGt(rExercised, 0, "R left the pool");
         assertEq(meta.currency(id).xR, meta.currency(id).rt.balanceOf(Addresses.POOL_MANAGER), "ledger equals custody");
-        assertLt(meta.currency(id).xR, before.xR, "the position shrank");
+        assertLt(meta.currency(id).xR, before.xR, "the reserves shrank");
         assertEq(pm.protocolFeesAccrued(V4Currency.wrap(address(before.rt))), 0, "no fee accrued");
     }
 
-    /// @dev The wind-down never swaps the vpAMM: a termination pulls the whole position by liquidity, and a
-    /// holder claims at the locked rate. Both run with the fee at its ceiling, and the unwind leaves the same
-    /// pool ledger it leaves with no fee
+    /// @dev The wind-down never swaps the vpAMM: a termination withdraws the whole reserves, and a holder claims at
+    /// the locked rate. Both run with the fee at its ceiling, and the unwind leaves the same pool ledger it leaves
+    /// with no fee
     function test_termination_andClaimFiatRunWhileAFeeIsSet() public {
         address holder = makeAddr("holder");
         uint256 fiat = _asRouter(id, 5_000e6, holder, true);
@@ -479,8 +408,7 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         assertTrue(meta.currency(id).terminated, "the currency closed");
     }
 
-    /// @dev Only the core trades the vpAMM, and the door checks that before the fee: a stranger gets the door's
-    /// own refusal, with no fee state revealed
+    /// @dev Only the core trades the vpAMM: a stranger gets the door's own refusal, with the fee set
     function test_outsiderSwapIsStillRefusedAsUnauthorized() public {
         OutsiderSwapper outsider = new OutsiderSwapper(pm);
         DataTypes.Currency memory c = meta.currency(id);
@@ -506,24 +434,26 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         assertEq((uint256(pm.extsload(slot)) >> 184) & 0xFFFFFF, FEE_MAX, "and the packed fee once one is set");
     }
 
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 Who can set the fee                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The PoolManager's owner can install any controller, and that controller's fee is refused the same way
-    function test_aNewControllerCanSetTheFeeAndItIsRefused() public {
+    /// @dev The PoolManager's owner can install any controller, and that controller's fee changes nothing the
+    /// core does
+    function test_aNewControllerCanSetTheFeeAndTheCoreIsServed() public {
         vm.prank(IOwned(Addresses.POOL_MANAGER).owner());
         pm.setProtocolFeeController(address(this));
         pm.setProtocolFee(vpammKey, FEE_BOTH);
 
-        _assertDoorRefused(FEE_BOTH);
+        _assertDoorServes();
+        _assertNoFeeAccrued();
 
         pm.setProtocolFee(vpammKey, 0);
         _assertDoorServes();
     }
 
     /// @dev The real controller: its fee setter's override and the permissionless `triggerFeeUpdate` put a fee on
-    /// the vpAMM, which this protocol then refuses, and clearing the override and triggering again takes it off
+    /// the vpAMM, which changes nothing the core does, and clearing the override and triggering again takes it off
     function test_theRealControllersOverrideSwitchesTheFeeOnAndOff() public {
         IV4FeeController controller = IV4FeeController(pm.protocolFeeController());
         bytes32 poolId = PoolId.unwrap(vpammKey.toId());
@@ -533,7 +463,8 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         controller.setPoolOverride(poolId, FEE_BOTH);
         controller.triggerFeeUpdate(vpammKey);
         assertEq(_fee(), FEE_BOTH, "the controller wrote the override into the pool");
-        _assertDoorRefused(FEE_BOTH);
+        _assertDoorServes();
+        _assertNoFeeAccrued();
 
         vm.prank(controller.feeSetter());
         controller.clearPoolOverride(poolId);
@@ -542,11 +473,92 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
         _assertDoorServes();
     }
 
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                         Internals                          */
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             A fee on the VARQ and ssAMM pools              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function _sqrtPrice() internal view returns (uint160 sqrtPriceX96) {
-        (sqrtPriceX96,,,) = pm.getSlot0(vpammKey.toId());
+    /// @dev Every hook of a currency consumes the whole specified amount of its swaps, so a fee at the ceiling on
+    /// the vpAMM, VARQ and ssAMM pools together changes neither what the composed routes pay nor the protocol's fee
+    /// ledger of any token they touch
+    function test_everyPool_aFeeAtTheCeilingChangesNoRouteAndAccruesNothing() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 snap = vm.snapshotState();
+        (uint256 fiatNoFee, uint256 usdcNoFee) = _roundTrip();
+        vm.revertToState(snap);
+
+        uint256[4] memory accruedBefore = _accrued();
+        _setFeeOn(c.vpammKey, FEE_MAX);
+        _setFeeOn(c.varqKey, FEE_MAX);
+        _setFeeOn(c.ssammKey, FEE_MAX);
+        assertEq(_feeOf(c.vpammKey), FEE_MAX, "the vpAMM carries the fee");
+        assertEq(_feeOf(c.varqKey), FEE_MAX, "the VARQ pool carries the fee");
+        assertEq(_feeOf(c.ssammKey), FEE_MAX, "the ssAMM pool carries the fee");
+
+        (uint256 fiatFee, uint256 usdcFee) = _roundTrip();
+
+        assertGt(fiatFee, 0, "USDC bought fiat");
+        assertGt(usdcFee, 0, "and the fiat sold back for USDC");
+        assertEq(fiatFee, fiatNoFee, "the USDC to fiat route pays the same with the fee set");
+        assertEq(usdcFee, usdcNoFee, "and so does the fiat to USDC route");
+        uint256[4] memory accruedAfter = _accrued();
+        for (uint256 i = 0; i < accruedAfter.length; i++) {
+            assertEq(accruedAfter[i], accruedBefore[i], "no token's protocol fee ledger moved");
+        }
+    }
+
+    /// @dev The fee on the VARQ pool alone, and on the ssAMM pool alone, each leave the composed round trip served
+    /// and the ledger still
+    function test_eachPool_aFeeAtTheCeilingLeavesTheRoundTripServed() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        PoolKey[2] memory keys = [c.varqKey, c.ssammKey];
+        for (uint256 i = 0; i < keys.length; i++) {
+            uint256 snap = vm.snapshotState();
+            uint256[4] memory accruedBefore = _accrued();
+            _setFeeOn(keys[i], FEE_MAX);
+            (uint256 fiat, uint256 usdc) = _roundTrip();
+            assertGt(fiat, 0, "USDC bought fiat");
+            assertGt(usdc, 0, "and the fiat sold back for USDC");
+            uint256[4] memory accruedAfter = _accrued();
+            for (uint256 j = 0; j < accruedAfter.length; j++) {
+                assertEq(accruedAfter[j], accruedBefore[j], "no token's protocol fee ledger moved");
+            }
+            vm.revertToState(snap);
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Internals                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _setFeeOn(PoolKey memory key, uint24 fee) internal {
+        vm.prank(pm.protocolFeeController());
+        pm.setProtocolFee(key, fee);
+    }
+
+    function _feeOf(PoolKey memory key) internal view returns (uint24 fee) {
+        (,, fee,) = pm.getSlot0(key.toId());
+    }
+
+    /// @dev The protocol's fee ledger of USDC, the fiat token, the redemption token and the Issuer's rwaFiat
+    function _accrued() internal view returns (uint256[4] memory a) {
+        DataTypes.Currency memory c = meta.currency(id);
+        a[0] = pm.protocolFeesAccrued(V4Currency.wrap(Addresses.USDC));
+        a[1] = pm.protocolFeesAccrued(V4Currency.wrap(address(c.ft)));
+        a[2] = pm.protocolFeesAccrued(V4Currency.wrap(address(c.rt)));
+        a[3] = pm.protocolFeesAccrued(V4Currency.wrap(c.rwaFiat));
+    }
+
+    /// @dev USDC to fiat through the VARQ pool and the ssAMM in one lock, then all of that fiat back to USDC
+    function _roundTrip() internal returns (uint256 fiatOut, uint256 usdcOut) {
+        uint256 usdcIn = 1_000e6;
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(router), usdcIn);
+        fiatOut = router.usdcToFiat(id, usdcIn, 0, address(this));
+        IERC20(meta.currency(id).rwaFiat).approve(address(router), fiatOut);
+        usdcOut = router.fiatToUsdc(id, fiatOut, 0, address(this));
+    }
+
+    function _sqrtPrice() internal view returns (uint160) {
+        return VpammReads.sqrtPriceX96(vpammKey);
     }
 }

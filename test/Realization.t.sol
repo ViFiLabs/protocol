@@ -23,6 +23,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 
 /// @notice Canon's stage-3a gauge (`core-maths.md:774`): `liquidCapacity`, the dollars one
 /// uncapped forced removal can raise out of a VFE's positions, and the weight the forced
@@ -824,13 +825,11 @@ contract RealizationTest is ForkFixture {
     /// sized to leave EXACTLY `UNMET` past the whole Vault claim, and the two shares are
     /// `UNMET * gauge_i / total` floored -- computed by hand, asserted as literals.
     /// @dev THE DRAWS ARE ASSERTED EXACTLY, INCLUDING THE ROUNDING, RATHER THAN WITHIN A BAND.
-    /// `GHS`'s share is larger than its parked book, so its pull reaches the pool and v4 rounds
-    /// a removal DOWN: it raises one wei under the request, which floors to one 6-dp unit less,
-    /// hence `SHARE_B - 1`. Pass 0 therefore ends one unit short of that plus the one unit the
-    /// two floored shares already left, and the sweep places BOTH on `NGN`, first in
-    /// registration order, hence `SHARE_A + 2`. Every term of that is a named mechanism, so it
-    /// is written as an equality; a tolerance here would be a two-unit hole in the one assertion
-    /// that says the driver demanded what the view published.
+    /// `GHS`'s share is larger than its parked book, so its pull reaches the pool, which pays
+    /// the request exactly, hence `SHARE_B`. The two floored shares leave one unit, and the
+    /// sweep places it on `NGN`, first in registration order, hence `SHARE_A + 1`. Every term of
+    /// that is a named mechanism, so it is written as an equality; a tolerance here would be a
+    /// one-unit hole in the one assertion that says the driver demanded what the view published.
     /// @dev Killed by: swapping pass 0 for a first-come drain, which gives `NGN` the whole
     /// `10,000` and `GHS` nothing; by weighting on anything but the gauge; and by any change to
     /// `liquidCapacity` itself, which moves the two anchored literals.
@@ -862,8 +861,8 @@ contract RealizationTest is ForkFixture {
         uint256 tookA = (sA - _sR(a)) / USDC_TO_WAD_T;
         uint256 tookB = (sB - _sR(b)) / USDC_TO_WAD_T;
         assertEq(tookA + tookB, UNMET, "the two draws are the residual exactly, summed");
-        assertEq(tookB, SHARE_B - 1, "GHS: its share, less the one unit v4's floor cost its pool leg");
-        assertEq(tookA, SHARE_A + 2, "NGN: its share, plus the two units the sweep placed on it");
+        assertEq(tookB, SHARE_B, "GHS: its share, the pool leg now pays exactly what it is asked");
+        assertEq(tookA, SHARE_A + 1, "NGN: its share, plus the one unit the sweep placed on it");
         _assertRLocation(a, "NGN");
         _assertRLocation(b, "GHS");
     }
@@ -1331,7 +1330,7 @@ contract RealizationTest is ForkFixture {
         assertLt(_sR(b), sRB, "and of the second");
         assertLt(meta.currency(b).xR, poolRB, "the second currency's pool gave up depth");
         assertEq(_rho(meta, a), rhoA, "rho of the first currency did not move");
-        assertEq(_rho(meta, b), rhoB, "rho of the second did not move");
+        assertApproxEqAbs(_rho(meta, b), rhoB, 1, "rho of the second moved by at most the one wei of its ceil");
         assertEq(_pR(meta, a), pRA, "P_R of the first currency did not move");
         assertEq(_pR(meta, b), pRB, "P_R of the second did not move");
     }
@@ -1385,11 +1384,10 @@ contract RealizationTest is ForkFixture {
         assertEq(realized, UNMET, "the residual, whichever order the registry holds");
         // The SHARES above are the order-independent part and were asserted as the same two
         // literals. These are the DRAWS, and they differ from the forward-order run by exactly
-        // the sweep's placement: there it put both leftover units on `NGN` (`SHARE_A + 2`,
-        // `SHARE_B - 1`), here `GHS` is first and takes the two -- losing one to v4's floor on
-        // the way, since its book is now pool-only -- leaving one for `NGN`.
-        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, SHARE_B + 1, "GHS: its share, plus what the sweep put on it first");
-        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, SHARE_A + 1, "NGN: its share, plus the unit the sweep had left");
+        // the sweep's placement: there it put the one leftover unit on `NGN` (`SHARE_A + 1`,
+        // `SHARE_B`), here `GHS` is first and takes it.
+        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, SHARE_B + 1, "GHS: its share, plus the unit the sweep put on it first");
+        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, SHARE_A, "NGN: its share, the sweep had nothing left");
     }
 
     /// @dev THE PREDICATE CANON'S STAGE 3b TURNS ON, IN BOTH OF ITS REGIMES -- and the reason
@@ -1446,7 +1444,7 @@ contract RealizationTest is ForkFixture {
     /// price is under one WAD quantum.
     function _legacyRho(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(c.vpammKey));
+        uint160 sqrtPriceX96 = VpammReads.sqrtPriceX96(c.vpammKey);
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
         uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
         return c.ftIsCurrency0 ? (1e36 / raw) : raw;

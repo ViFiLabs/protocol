@@ -281,11 +281,12 @@ contract PendingLossWindowTest is PendingLossFixture {
     }
 
     // Dust that no mark places never opens or keeps the record, so it never closes a currency: USDC sent to the core
-    // leaves three raw units, every mark leaves two, and the first mark past the window closes nothing
+    // leaves two raw units, which is the allowance, every mark leaves the same two, and the first mark past the
+    // window closes nothing
     function test_record_dustThatNoMarkPlacesNeverClosesACurrency() public {
         uint256 stamp = _leavePending();
         uint256 pending = _unbooked();
-        fundUSDC(address(meta), _idle() + pending - 3);
+        fundUSDC(address(meta), _idle() + pending - 2);
         for (uint256 day = 1; day <= 3; day++) {
             vm.warp(stamp + day * 1 days);
             keeper.markYield();

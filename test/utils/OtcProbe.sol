@@ -6,37 +6,26 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 
-/// @notice A PoolManager stand-in that answers every extsload with one configured word, so a core built on it
-/// reads one fixed vpAMM price. It sits at an address other than the canonical PoolManager's
-contract Slot0Stub {
-    bytes32 internal word;
+/// @notice A vpAMM hook stand-in that answers the price pair of every pool with one configured pair, so a core
+/// reads one fixed vpAMM price, and holds no live reserves
+contract PriceHookStub {
+    uint256 internal reserve0;
+    uint256 internal reserve1;
 
-    function setSqrtPrice(uint160 sqrtPriceX96) external {
-        word = bytes32(uint256(sqrtPriceX96));
+    function setReserves(uint256 reserve0_, uint256 reserve1_) external {
+        reserve0 = reserve0_;
+        reserve1 = reserve1_;
     }
 
-    function extsload(bytes32) external view returns (bytes32) {
-        return word;
-    }
-}
-
-/// @notice A PoolManager stand-in that answers the extsload of one pool's slot 0 with the configured price and every
-/// other extsload with zero, so the pool holds no position: the core reads a price and zero liquidity
-contract PricePoolStub {
-    bytes32 internal word;
-    bytes32 internal priceSlot;
-
-    function setSqrtPrice(uint160 sqrtPriceX96) external {
-        word = bytes32(uint256(sqrtPriceX96));
+    function priceReserves(bytes32) external view returns (uint256, uint256) {
+        return (reserve0, reserve1);
     }
 
-    function setPriceSlot(bytes32 slot) external {
-        priceSlot = slot;
-    }
-
-    function extsload(bytes32 slot) external view returns (bytes32) {
-        return slot == priceSlot ? word : bytes32(0);
+    /// @dev The live reserves are empty, so the core sees a pool with no depth to size an exit against
+    function reserves(bytes32) external pure returns (uint256, uint256) {
+        return (0, 0);
     }
 }
 
@@ -70,7 +59,7 @@ contract SupplyStub {
     }
 }
 
-/// @notice A core with one hand-seeded currency, for the setter's reads of the core's own pool manager
+/// @notice A core with one hand-seeded currency, for the setter's reads of the currency's vpAMM hook
 /// @dev Test-only. It writes the registry entry that registration would write; it adds no production logic
 contract MetaVifiOtcProbe is MetaVifi {
     constructor(address usdc_, address poolManager_, address governance_, TerminationParams memory t_)
@@ -87,8 +76,11 @@ contract MetaVifiOtcProbe is MetaVifi {
         )
     {}
 
-    function seedCurrency(bytes32 id, address ft, address rt, bool ftIsCurrency0, uint256 gamma) external {
+    function seedCurrency(bytes32 id, address ft, address rt, bool ftIsCurrency0, uint256 gamma, address vpammHook)
+        external
+    {
         DataTypes.Currency storage c = currencies[id];
+        c.vpammKey.hooks = IHooks(vpammHook);
         c.ft = FT(ft);
         c.rt = RT(rt);
         c.ftIsCurrency0 = ftIsCurrency0;

@@ -26,6 +26,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
@@ -127,8 +128,7 @@ contract FactoryTest is ForkFixture {
     // @dev RAISED FROM 100k WHEN THE AIRLOCK SPLIT LANDED, and raised rather than the
     // provision being cut: genesis commits `(1-zeta)` to escrow AND `zeta` to the hub now,
     // so the float has to cover `Delta^gen_U` and not half of it. The provision is what had
-    // to be preserved here -- `DIRECT_PATH_LIQUIDITY` below is a liquidity figure measured
-    // against a 100k construction, and it moves if the construction does.
+    // to be preserved here.
     uint256 internal constant GENESIS_FLOAT = 300_000e6;
 
     // Delta^gen_U, USDC 6 dp, and the same number in WAD for GenesisMath.
@@ -184,11 +184,6 @@ contract FactoryTest is ForkFixture {
     // test_registerCurrency_refusesAKeyThatNamesOtherTokens, and is the wrong answer the
     // ssAMM's own price is asserted against in test_createCurrency_opensThessAMMAtValueParity.
     uint160 internal constant SQRT_PRICE_1_TO_1 = 79228162514264337593543950336;
-
-    // What the direct `modifyLiquidity` path minted for `_createNgn()` at this fixture on the
-    // pinned block, measured before the `PositionManager` detour. The direct path through
-    // `VifiKeeper`'s lock (D109) must land on exactly this again.
-    uint128 internal constant DIRECT_PATH_LIQUIDITY = 408199309485407164492650;
 
     function setUp() public override {
         super.setUp();
@@ -333,17 +328,10 @@ contract FactoryTest is ForkFixture {
         return PoolIdLibrary.toId(meta.currency(id).vpammKey);
     }
 
-    /// @dev The liquidity in a currency's vpAMM position, read out of the PoolManager under
-    /// the core's own key (D109): owner `MetaVifi`, full range, salt `0`.
-    function _vpammLiquidity(bytes32 id) internal view returns (uint128 liquidity) {
-        (liquidity,,) = StateLibrary.getPositionInfo(
-            IPoolManager(Addresses.POOL_MANAGER),
-            _poolId(id),
-            address(meta),
-            TickMath.minUsableTick(VPAMM_TICK_SPACING),
-            TickMath.maxUsableTick(VPAMM_TICK_SPACING),
-            bytes32(0)
-        );
+    /// @dev The currency's vpAMM reserves on the hook's ledger, redemption tokens then fiat, WAD.
+    function _vpammReserves(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
+        DataTypes.Currency memory c = meta.currency(id);
+        (xR, yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
     }
 
     /// @dev The registry stores the ssAMM as a full `PoolKey`, mirroring `vpammKey`, so the
@@ -543,7 +531,7 @@ contract FactoryTest is ForkFixture {
             "currency0 is the lower address"
         );
 
-        (, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _poolId(id));
+        int24 tick = TickMath.getTickAtSqrtPrice(VpammReads.sqrtPriceX96(c.vpammKey));
         if (c.ftIsCurrency0) {
             assertLt(tick, 0, "FT first: the pool must quote USD per NGN, below 1");
         } else {
@@ -596,8 +584,7 @@ contract FactoryTest is ForkFixture {
         );
     }
 
-    /// @dev The position is the core's, not a periphery NFT's, which is the reason the POC
-    /// can claim custody at all.
+    /// @dev The vpAMM reserves are the hook's ledger entry for the pool, seeded at genesis.
     /// @dev Also pins the float accounting: aU falls by exactly the entry's books less the Issuer's
     /// stake, and the only USDC that moves is that stake, onto the core. `navL()` now books what that draw bought —
     /// `test_navL_sumsEveryRegisteredCurrency` here is where the sum over `currencyIds` is
@@ -605,12 +592,14 @@ contract FactoryTest is ForkFixture {
     /// `FloatStrategy.t.sol`, which went with the Yearn strategy; `B_U` is outside `N` by
     /// Proposition 9, so what is left to assert is that both public reads project from the
     /// same internal sum, which the test below now also pins.
-    function test_createCurrency_mintsThevpAMMPositionToMetaVifi() public {
+    function test_createCurrency_seedsThevpAMMReservesOnTheHookLedger() public {
         uint256 aUBefore = meta.aU();
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
-        assertGt(_vpammLiquidity(id), 0, "MetaVifi owns the full-range position");
+        (uint256 poolXR, uint256 poolYF) = _vpammReserves(id);
+        assertGt(poolXR, 0, "the hook ledger holds redemption tokens for the pool");
+        assertGt(poolYF, 0, "and fiat");
 
         assertEq(
             aUBefore - meta.aU(),
@@ -626,16 +615,14 @@ contract FactoryTest is ForkFixture {
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
-    /// @dev The position is keyed directly to `MetaVifi` on the PoolManager (D109), with no NFT
-    /// in between.
-    /// @dev The liquidity is pinned to a LITERAL rather than to `> 0`: 408199309485407164492650
-    /// is what the direct `modifyLiquidity` path minted at this fixture on this pinned block
-    /// before the `PositionManager` detour. Landing on the same number is what makes the return
-    /// to the direct path a move rather than a rewrite: a route that offered the pool different
-    /// amounts, or sized the position off a different price, would still be `> 0`.
-    function test_createCurrency_mintsTheVpammPositionDirectly() public {
+    /// @dev The ledger holds exactly the genesis amounts: a route that offered the pool different
+    /// amounts, or sized the entry off a different price, would still be non-zero.
+    function test_createCurrency_seedsTheVpammReservesWithTheGenesisAmounts() public {
         bytes32 id = _createNgn();
-        assertEq(_vpammLiquidity(id), DIRECT_PATH_LIQUIDITY, "the position holds what the direct path minted");
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
+        (uint256 poolXR, uint256 poolYF) = _vpammReserves(id);
+        assertEq(poolXR, g.xR, "the redemption leg is the whole X_R minted");
+        assertEq(poolYF, g.yF, "and the fiat leg is the genesis Y_F");
     }
 
     /// @dev The core pays the pool exactly what the mint costs, so the parked books are what

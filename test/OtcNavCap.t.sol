@@ -8,9 +8,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
@@ -104,19 +103,8 @@ contract OtcNavCapTest is OtcDeskFixture {
     }
 
     function _curve(DataTypes.Currency memory c) internal view returns (uint256 xR, uint256 yF, uint256 pooledF) {
-        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
-        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtP,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(meta), lower, upper, bytes32(0));
-        uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtP);
-        uint256 amt1 = Math.mulDiv(liq, sqrtP, 1 << 96);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-        (uint256 r0, uint256 r1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtP, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
-        pooledF = c.ftIsCurrency0 ? r0 : r1;
+        (xR, yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        pooledF = yF;
     }
 
     function _exitV(uint256 circ, uint256 xR, uint256 yF, uint256 pr) internal pure returns (uint256) {

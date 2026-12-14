@@ -3,22 +3,19 @@
 floored by MetaVifi.navL).
 
 Mirrors the exact integer arithmetic of both: `_marks`'s two WAD marks (what one currency's
-vpAMM position is worth, and what its parked books are worth, both over the single
+vpAMM reserves are worth, and what its parked books are worth, both over the single
 denominator `D = P_R + rho`) and the registry sum of the float, fee buckets and headroom.
 A terminated entry contributes nothing: its `NAV_LP` collapsed to the float at the touch, and
 what its `S_U` and `B_U` still hold is the user claim and the rent (Definition 11).
 The sum stays in WAD until the final conversion to raw USDC units.
 
-The vpAMM position maths are the SAME closed-form `SqrtPriceMath` formulas
-`termination_terminate.py` already verified against real on-chain data (this file
-duplicates the one helper it needs rather than importing, matching this repo's other
-differential scripts, each self-contained). `rho` is a live price read (the vpAMM's current
-`sqrtPriceX96`, squared), not a solved invariant -- unlike `ssAMMMath.d`, nothing here is
-iterative, and nothing here touches the ssAMM at all.
+The pool's reserves are the hook's ledger, passed in key order, and `rho` is the hook's price pair read as
+`ceil(Y_F * 1e18 / X_R)`, the same helper `vpAMMMath.rhoOf` the core uses. Nothing here is iterative, and
+nothing here touches the ssAMM at all.
 
 Usage:
     waterfall_navl.py <aU> <count> \
-        [<sqrtLower> <sqrtUpper> <sqrtPriceX96> <liquidity> <ftIsCurrency0> \
+        [<reserve0> <reserve1> <priceReserve0> <priceReserve1> <ftIsCurrency0> \
          <ftSupply> <rtSupply> <zF> <zR> <sU> <hU> <qU> <terminated>] * count
 
 Prints ABI-encoded (uint256): navL's total.
@@ -26,7 +23,6 @@ Prints ABI-encoded (uint256): navL's total.
 import sys
 
 WAD = 10**18
-Q96 = 1 << 96
 USDC_TO_WAD = 10**12
 
 
@@ -34,42 +30,22 @@ def _floor(numerator, denominator):
     return numerator // denominator  # exact floor for non-negative Python ints
 
 
-def _amount0_for_liquidity(sqrt_a, sqrt_b, liquidity):
-    if sqrt_a > sqrt_b:
-        sqrt_a, sqrt_b = sqrt_b, sqrt_a
-    numerator1 = liquidity << 96
-    numerator2 = sqrt_b - sqrt_a
-    return _floor(_floor(numerator1 * numerator2, sqrt_b), sqrt_a)
-
-
-def _amount1_for_liquidity(sqrt_a, sqrt_b, liquidity):
-    if sqrt_a > sqrt_b:
-        sqrt_a, sqrt_b = sqrt_b, sqrt_a
-    return _floor(liquidity * (sqrt_b - sqrt_a), Q96)
-
-
-def _reserves(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0):
-    # In range (the only branch any registered VFE's full-range position reaches in
-    # practice): amount0 over [price, upper], amount1 over [lower, price].
-    amount0 = _amount0_for_liquidity(sqrt_price, sqrt_upper, liquidity)
-    amount1 = _amount1_for_liquidity(sqrt_lower, sqrt_price, liquidity)
-    rt_amt, ft_amt = (amount1, amount0) if ft_is_currency0 else (amount0, amount1)
+def _reserves(reserve0, reserve1, ft_is_currency0):
+    rt_amt, ft_amt = (reserve1, reserve0) if ft_is_currency0 else (reserve0, reserve1)
     return rt_amt, ft_amt
 
 
-def _rho(sqrt_price, ft_is_currency0):
-    if ft_is_currency0:
-        # Fiat first: the reciprocal from the sqrt price directly, rounded up (the core's exact value).
-        return -(-(WAD << 192) // (sqrt_price * sqrt_price))
-    price_x96 = _floor(sqrt_price * sqrt_price, Q96)
-    return _floor(price_x96 * WAD, Q96)  # amount1 per amount0, WAD
+def _rho(price_reserve0, price_reserve1, ft_is_currency0):
+    # vpAMMMath.rhoOf: fiat per redemption token over the price pair, rounded up.
+    x_r, y_f = (price_reserve1, price_reserve0) if ft_is_currency0 else (price_reserve0, price_reserve1)
+    return -(-(y_f * WAD) // x_r)
 
 
-def _marks(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r):
+def _marks(reserve0, reserve1, price_reserve0, price_reserve1, ft_is_currency0, ft_supply, rt_supply, z_f, z_r):
     if rt_supply == 0:
         return 0, 0
-    rt_amt, ft_amt = _reserves(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0)
-    rho = _rho(sqrt_price, ft_is_currency0)
+    rt_amt, ft_amt = _reserves(reserve0, reserve1, ft_is_currency0)
+    rho = _rho(price_reserve0, price_reserve1, ft_is_currency0)
     p_r = _floor(ft_supply * WAD, rt_supply)
     d = p_r + rho
     position = _floor(rt_amt * rho, d) + _floor(ft_amt * WAD, d)
@@ -80,11 +56,11 @@ def _marks(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_su
 def nav_l(a_u, currencies):
     total = a_u * USDC_TO_WAD
     for c in currencies:
-        (sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r, s_u, h_u, q_u, dead) = c
+        (reserve0, reserve1, price_reserve0, price_reserve1, ft_is_currency0, ft_supply, rt_supply, z_f, z_r, s_u, h_u, q_u, dead) = c
         if dead:
             continue
         position, parked = _marks(
-            sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r
+            reserve0, reserve1, price_reserve0, price_reserve1, ft_is_currency0, ft_supply, rt_supply, z_f, z_r
         )
         headroom = s_u - (rt_supply // USDC_TO_WAD)
         total += (q_u + h_u + headroom) * USDC_TO_WAD + position + parked

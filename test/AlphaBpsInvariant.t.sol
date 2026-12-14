@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
@@ -87,9 +87,7 @@ contract AlphaBpsHandler is Test {
 
     function _street() internal view returns (uint256) {
         DataTypes.Currency memory c = i_metaVifi.currency(i_id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_metaVifi.poolManager(), c.vpammKey.toId());
-        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply())
-            + CoreLib.rhoFromSqrtPrice(sqrtPriceX96, c.ftIsCurrency0);
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + VpammReads.rho(c.vpammKey, c.ftIsCurrency0);
     }
 
     function _fiat() internal view returns (uint256) {

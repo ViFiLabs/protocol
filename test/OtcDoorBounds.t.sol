@@ -554,7 +554,7 @@ contract OtcDoorBoundsTest is OtcDeskFixture {
             assertGt(usdcToHub, 0, "not vacuous: the call adds to the hub");
             uint256 over = _hU(ccy);
             assertEq(over, CAP + usdcToHub, "the hub after the call");
-            if (i == 0) assertEq(over, 25_099_999_999, "the hub the call leaves, USDC 6 dp");
+            if (i == 0) assertEq(over, 25_100_000_000, "the hub the call leaves, USDC 6 dp");
             vm.revertToState(snap);
 
             vm.expectRevert(abi.encodeWithSelector(HUB_TOO_HIGH, over, CAP));

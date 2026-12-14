@@ -104,27 +104,32 @@ contract HeadroomTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
     function _createCurrency(ViFiFactory f, string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return _admit(
-            keeperOf[address(f)],
-            ViFiFactory.CurrencyParams({
-                currencyName: currencyName,
-                rwaFiat: Addresses.CNGN,
-                rateSource: _rateSourceFor(currencyName, rateSource),
-                issuer: issuer,
-                provision: provision,
-                premium: PREMIUM,
-                buffer: BUFFER,
-                gamma: GAMMA,
-                thetaMin: THETA_MIN,
-                alphaBps: ALPHA_BPS,
-                ssammA: SSAMM_A,
-                ssammFee: SSAMM_FEE,
-                ssammHook: address(hook),
-                varqHook: address(_deployVARQHookFor()),
-                vpammFee: VPAMM_FEE,
-                vpammTickSpacing: VPAMM_TICK_SPACING
-            })
-        );
+        return _admit(keeperOf[address(f)], _currencyParams(currencyName, provision));
+    }
+
+    /// @dev The admission parameters, built out of line so each caller stays inside the compiler's stack limit.
+    function _currencyParams(string memory currencyName, uint256 provision)
+        internal
+        returns (ViFiFactory.CurrencyParams memory)
+    {
+        return ViFiFactory.CurrencyParams({
+            currencyName: currencyName,
+            rwaFiat: Addresses.CNGN,
+            rateSource: _rateSourceFor(currencyName, rateSource),
+            issuer: issuer,
+            provision: provision,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: SSAMM_FEE,
+            ssammHook: address(hook),
+            varqHook: address(_deployVARQHookFor()),
+            vpammFee: VPAMM_FEE,
+            vpammTickSpacing: VPAMM_TICK_SPACING
+        });
     }
 
     function _genesis() internal returns (bytes32 id) {

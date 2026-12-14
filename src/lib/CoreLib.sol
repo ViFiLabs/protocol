@@ -5,14 +5,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {Position} from "v4-core/src/libraries/Position.sol";
-import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
+import {vpAMMMath} from "src/math/vpAMMMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
 import {SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -22,23 +20,6 @@ import {Errors} from "src/utils/Errors.sol";
 /// arrive as arguments, since a delegatecalled library cannot read them
 library CoreLib {
     using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
-
-    uint256 private constant Q96 = 1 << 96;
-    /// @dev WAD times Q96: the numerator that turns a sqrt price into the vFiat-first reciprocal without first
-    /// flooring the price to a WAD
-    uint256 private constant WAD_Q96 = 1e18 * Q96;
-
-    /// @dev priceFrame's six values held in memory, to keep reserves under the stack limit in the coverage
-    /// build
-    struct PositionLocals {
-        PoolId pid;
-        int24 lower;
-        int24 upper;
-        uint160 sqrtLower;
-        uint160 sqrtUpper;
-        uint160 sqrtPriceX96;
-    }
 
     /// @dev Returns id's registry entry. Reverts with Core__UnknownCurrency for an id never registered: registration
     /// always deploys a fresh FT, so a zero ft means no entry
@@ -136,21 +117,15 @@ library CoreLib {
 
     /// @notice Returns the vpAMM's spot price, fiat per redemption token, WAD
     /// @dev A swap moves it
-    function rho(IPoolManager poolManager, DataTypes.Currency storage c) internal view returns (uint256) {
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
-        return rhoFromSqrtPrice(sqrtPriceX96, c.ftIsCurrency0);
+    function rho(IPoolManager, DataTypes.Currency storage c) internal view returns (uint256) {
+        return rhoAt(c.vpammKey, c.ftIsCurrency0);
     }
 
-    /// @dev rho for a pool's sqrt price. A pool prices token1 per token0, so a currency whose fiat token sorts
-    /// first needs the reciprocal. It is taken from the sqrt price directly and rounded up, since flooring the
-    /// price to a WAD first would divide by zero once the price falls under one WAD quantum. Defined for any
-    /// sqrt price of at least one. The squared sqrt price can exceed 256 bits, so the first step goes through mulDiv
-    function rhoFromSqrtPrice(uint160 sqrtPriceX96, bool ftIsCurrency0) internal pure returns (uint256) {
-        if (ftIsCurrency0) {
-            return Math.ceilDiv(Math.mulDiv(WAD_Q96, Q96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
-        }
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
-        return Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
+    /// @dev rho for an explicit key, read off the hook's price pair and rounded up. The pair is the live reserves
+    /// unless a leg has fallen under the hook's dust floor, which keeps the price defined on an emptied pool
+    function rhoAt(PoolKey memory key, bool ftIsCurrency0) internal view returns (uint256) {
+        (uint256 reserve0, uint256 reserve1) = IvpAMMHook(address(key.hooks)).priceReserves(key.toId());
+        return ftIsCurrency0 ? vpAMMMath.rhoOf(reserve1, reserve0) : vpAMMMath.rhoOf(reserve0, reserve1);
     }
 
     /// @dev Burns a contraction's exercised fiat and redemption tokens from the core. ftAmount must be the
@@ -217,72 +192,26 @@ library CoreLib {
         return ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
     }
 
-    /// @dev Returns the core's vpAMM position as token amounts, redemption tokens then fiat, WAD. Read off the
-    /// position's liquidity at the live price, never off a token balance, so a donation cannot move it
-    /// @dev Principal only: the factory refuses a vpAMM fee, so the position earns none. The position is the
-    /// core's, full range and salt 0; address(this) is the core in every caller
-    function reserves(IPoolManager poolManager, DataTypes.Currency storage c)
-        internal
-        view
-        returns (uint256 xR, uint256 yF)
-    {
-        return reservesOf(poolManager, c.vpammKey, c.ftIsCurrency0, address(this));
+    /// @dev Returns the vpAMM's reserves as the hook's ledger holds them, redemption tokens then fiat, WAD. The
+    /// ledger moves only by the core's own deposits, withdrawals and swaps, never by a token balance, so a
+    /// donation cannot move it
+    function reserves(IPoolManager, DataTypes.Currency storage c) internal view returns (uint256 xR, uint256 yF) {
+        return reservesAt(c.vpammKey, c.ftIsCurrency0);
     }
 
-    /// @dev reserves for an explicit position owner, so a reader outside the core can mark the core's position.
-    /// The position is full range and salt 0 in every caller
-    function reservesOf(IPoolManager poolManager, PoolKey memory key, bool ftIsCurrency0, address owner)
-        internal
-        view
-        returns (uint256 xR, uint256 yF)
-    {
-        PositionLocals memory f;
-        (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, key);
-        uint128 liq =
-            poolManager.getPositionLiquidity(f.pid, Position.calculatePositionKey(owner, f.lower, f.upper, bytes32(0)));
-        (uint256 amt0, uint256 amt1) =
-            LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, liq);
-        (xR, yF) = ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+    /// @dev reserves for an explicit key, so a reader outside the core can mark the pool
+    function reservesAt(PoolKey memory key, bool ftIsCurrency0) internal view returns (uint256 xR, uint256 yF) {
+        (uint256 reserve0, uint256 reserve1) = IvpAMMHook(address(key.hooks)).reserves(key.toId());
+        (xR, yF) = ftIsCurrency0 ? (reserve1, reserve0) : (reserve0, reserve1);
     }
 
-    /// @dev Returns the vpAMM's virtual reserves, redemption tokens then fiat, WAD: the curve a v4 swap prices
-    /// on. The exit sizes against these, not reserves: the real amounts sit slightly lower, and sizing on
-    /// them can leave the exercise short
+    /// @dev Returns the vpAMM's reserves, redemption tokens then fiat, WAD: the curve a swap prices on. The exit
+    /// sizes against these
     function curveReserves(IPoolManager poolManager, DataTypes.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF)
     {
-        PositionLocals memory f;
-        (f.pid, f.lower, f.upper,,, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
-        uint128 liq = poolManager.getPositionLiquidity(
-            f.pid, Position.calculatePositionKey(address(this), f.lower, f.upper, bytes32(0))
-        );
-        uint256 amt0 = Math.mulDiv(liq, 1 << 96, f.sqrtPriceX96);
-        uint256 amt1 = Math.mulDiv(liq, f.sqrtPriceX96, 1 << 96);
-        (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
-    }
-
-    /// @dev Returns the frame the core's vpAMM position is marked in: the pool id, the full-range ticks, their
-    /// sqrt prices and the current price. One source, so every caller uses the same frame. A liquidity change
-    /// does not move the price, so reading it before one gives the price the change runs at. Takes the key
-    /// rather than the currency, since genesis mints before the key is registered
-    function priceFrame(IPoolManager poolManager, PoolKey memory key)
-        internal
-        view
-        returns (PoolId pid, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96)
-    {
-        (lower, upper) = fullRange(key.tickSpacing);
-        sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        pid = key.toId();
-        (sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-    }
-
-    /// @dev The widest range the tick spacing allows, so the position covers every price and is never out of
-    /// range. Takes the spacing because each currency's key carries its own
-    function fullRange(int24 spacing) internal pure returns (int24 lower, int24 upper) {
-        lower = TickMath.minUsableTick(spacing);
-        upper = TickMath.maxUsableTick(spacing);
+        return reserves(poolManager, c);
     }
 }

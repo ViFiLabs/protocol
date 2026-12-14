@@ -20,6 +20,7 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -109,8 +110,14 @@ contract vpAMMHookTest is ForkFixture {
         return metaVifi.currency(id).vpammKey;
     }
 
-    function _sqrtPrice(PoolKey memory key) internal view returns (uint160 sqrtPriceX96) {
-        (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(key.toId());
+    /// @dev The vpAMM's price, from the hook's ledger: the PoolManager's slot0 holds the opening price
+    function _sqrtPrice(PoolKey memory key) internal view returns (uint160) {
+        return VpammReads.sqrtPriceX96(key);
+    }
+
+    /// @dev A hookless pool's own price, which its swaps move
+    function _bareSqrtPrice(PoolKey memory bare) internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(bare.toId());
     }
 
     /// @dev Gives the outsider both vpAMM legs, as a third party that bought them would hold.
@@ -131,12 +138,12 @@ contract vpAMMHookTest is ForkFixture {
         assertEq(address(_vpammKey().hooks), address(vpammDoor), "the vpAMM names it");
     }
 
-    /// @notice The factory refuses a door whose address bits are not exactly the door's four.
+    /// @notice The factory refuses a door whose address bits are not exactly the door's five.
     function test_factoryRefusesADoorWithTheWrongBits() public {
         address wrong = address(metaVifi.currency(id).ssammKey.hooks);
         uint160 expected = uint160(
             Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.BEFORE_DONATE_FLAG
+                | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
         );
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -146,11 +153,11 @@ contract vpAMMHookTest is ForkFixture {
         new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate));
     }
 
-    /// @notice The factory refuses a zero door: the zero address carries none of the door's four bits.
+    /// @notice The factory refuses a zero door: the zero address carries none of the door's five bits.
     function test_factoryRefusesAZeroDoor() public {
         uint160 expected = uint160(
             Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.BEFORE_DONATE_FLAG
+                | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
         );
         vm.expectRevert(
             abi.encodeWithSelector(Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), expected)
@@ -249,14 +256,13 @@ contract vpAMMHookTest is ForkFixture {
         IPoolManager(Addresses.POOL_MANAGER).initialize(bare, _sqrtPrice(_vpammKey()));
 
         outsider.addLiquidity(bare, 1e18);
-        uint160 before = _sqrtPrice(bare);
+        uint160 before = _bareSqrtPrice(bare);
         outsider.swap(bare, true, -1e15);
-        assertLt(_sqrtPrice(bare), before, "the outsider's swap moved the hookless copy");
+        assertLt(_bareSqrtPrice(bare), before, "the outsider's swap moved the hookless copy");
         outsider.donate(bare, 1e15, 1e15);
     }
 
-    /// @notice An outsider cannot add liquidity to the vpAMM, so the core's position stays the
-    /// pool's only one.
+    /// @notice No one can add tick liquidity to the vpAMM, so the hook's ledger is the pool's only depth.
     function test_outsiderAddLiquidityIsRefused() public {
         _fundOutsider(10e18);
         PoolKey memory key = _vpammKey();
@@ -286,7 +292,7 @@ contract vpAMMHookTest is ForkFixture {
     /*              Outsiders cannot move the mark         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice `navL()` reads the vpAMM's live `slot0` through `rho`, so the door's refusals are only
+    /// @notice `navL()` reads the vpAMM's price through `rho`, so the door's refusals are only
     /// worth what they keep off that read. Every pool operation an outsider can attempt on a
     /// currency's vpAMM key, including the swap taken as ERC-6909 claims that moves the price without
     /// moving any ERC-20 balance, leaves `navL()` and the price exactly where they were.
@@ -412,7 +418,8 @@ contract vpAMMHookTest is ForkFixture {
         );
         PoolKey memory opened = metaVifi.currency(ghs).vpammKey;
         assertEq(PoolId.unwrap(opened.toId()), PoolId.unwrap(next.toId()), "the factory opened the predicted key");
-        assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(opened.toId()), 0, "with genesis depth");
+        (uint256 openedXR,) = VpammReads.reserves(opened, metaVifi.currency(ghs).ftIsCurrency0);
+        assertGt(openedXR, 0, "with genesis depth");
     }
 
     /// @notice A pool the factory opens naming the door, over tokens that are not a currency's,
@@ -449,7 +456,8 @@ contract vpAMMHookTest is ForkFixture {
     /// vpAMM legs pass it inside a swapper's lock, through the VARQ pool.
     function test_theCoreStillSwapsThroughTheDoor() public {
         PoolKey memory key = _vpammKey();
-        assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(key.toId()), 0, "genesis added depth");
+        (uint256 genesisXR,) = VpammReads.reserves(key, metaVifi.currency(id).ftIsCurrency0);
+        assertGt(genesisXR, 0, "genesis added depth");
 
         // Both legs through the VARQ pool, inside the swapper's lock. The ssAMM hop of the
         // composed route is left out: the door is not on it.

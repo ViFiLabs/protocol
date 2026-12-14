@@ -21,7 +21,7 @@ interface IDepth {
     /// @return at The time, in Unix seconds
     function depthNextAt() external view returns (uint256 at);
 
-    /// @notice Mints id's tokens with hub dollars and adds the largest balanced slice to its vpAMM position
+    /// @notice Mints id's tokens with hub dollars and deposits the largest balanced slice into its vpAMM
     /// @dev Keeper only; the Allocator reaches it through VifiKeeper. Like expansion, the mint uses the
     /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.
     /// What the pool does not take stays in the parked books. A call cannot move vault NAV by
@@ -63,9 +63,9 @@ interface IDepth {
     /// @return The amount, WAD
     function residualDepth(bytes32 id) external view returns (uint256);
 
-    /// @notice Returns the value of the core's vpAMM position in id
-    /// @dev Reads the position from the PoolManager rather than token balances, so a transfer to the core
-    /// cannot inflate it. Values it at the live pool price, which a swap moves
+    /// @notice Returns the value of the core's vpAMM reserves in id
+    /// @dev Reads the reserves from the hook's ledger rather than token balances, so a transfer to the core
+    /// cannot inflate it. Values them at the live pool price, which a swap moves
     /// @param id The currency
     /// @return The value, in USDC 6 dp
     function navLP(bytes32 id) external view returns (uint256);
