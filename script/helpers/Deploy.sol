@@ -675,12 +675,48 @@ library Deploy {
         uint256 genesisRate,
         VifiKeeper.IssuerPermit memory permit
     ) internal view returns (bytes32) {
-        ISignatureTransfer.TokenPermissions[] memory permitted = new ISignatureTransfer.TokenPermissions[](2);
+        return Permit2Digest.seedDigest(
+            block.chainid,
+            Addresses.PERMIT2,
+            address(keeper_),
+            p,
+            genesisRate,
+            issuerPermitted(keeper_, p, permit),
+            permit.nonce,
+            permit.deadline
+        );
+    }
+
+    /// @notice The typed data (`eth_signTypedData_v4` JSON) whose EIP-712 hash is `issuerPermitDigest`.
+    /// @dev What the Issuer's wallet signs. The permit's `signature` field plays no part in it.
+    function issuerPermitTypedData(
+        VifiKeeper keeper_,
+        ViFiFactory.CurrencyParams memory p,
+        uint256 genesisRate,
+        VifiKeeper.IssuerPermit memory permit
+    ) internal view returns (string memory) {
+        return Permit2Digest.typedDataJson(
+            block.chainid,
+            Addresses.PERMIT2,
+            address(keeper_),
+            p,
+            genesisRate,
+            issuerPermitted(keeper_, p, permit),
+            permit.nonce,
+            permit.deadline
+        );
+    }
+
+    /// @notice The two token caps an Issuer permit covers: the USDC stake, then the rwaFiat seed, in
+    /// `VifiKeeper`'s order.
+    function issuerPermitted(
+        VifiKeeper keeper_,
+        ViFiFactory.CurrencyParams memory p,
+        VifiKeeper.IssuerPermit memory permit
+    ) internal view returns (ISignatureTransfer.TokenPermissions[] memory permitted) {
+        permitted = new ISignatureTransfer.TokenPermissions[](2);
         permitted[0] = ISignatureTransfer.TokenPermissions({token: keeper_.usdc(), amount: permit.usdcAmount});
         permitted[1] = ISignatureTransfer.TokenPermissions({token: p.rwaFiat, amount: permit.rwaAmount});
-        return Permit2Digest.seedDigest(
-            block.chainid, Addresses.PERMIT2, address(keeper_), p, genesisRate, permitted, permit.nonce, permit.deadline
-        );
     }
 
     /// @notice Refuses an admission whose Issuer permit `createCurrency` would refuse, naming the

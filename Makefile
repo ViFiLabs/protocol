@@ -46,28 +46,21 @@ CHECK_RPC_URL = $(call unquote,$(CHECK_RPC_URL_$(CHAIN_ID)))
 # The password never goes on a command line, where `ps` shows it: the SIGN_* wrappers write it to a
 # private file ({PWFILE}) for one command. Only the short sender lookup passes it inline, because make
 # before 4.4 does not hand exported variables to $(shell).
-export PASSWORD LP_PASSWORD ISSUER_PASSWORD
+export PASSWORD LP_PASSWORD
 shq = '$(subst ','\'',$(1))'
 SIGN_VIFI = python3 tooling/with_password_file.py PASSWORD --
 SIGN_LP = python3 tooling/with_password_file.py LP_PASSWORD --
-SIGN_ISSUER = python3 tooling/with_password_file.py ISSUER_PASSWORD --
 VIFI_ACCOUNT ?= deployer
 VIFI_ACCOUNT_FLAGS = --account $(VIFI_ACCOUNT) --password-file {PWFILE}
 LP_ACCOUNT ?= lp
-ISSUER_ACCOUNT ?= issuer
-# Set these for each keystore, even when its password equals the deploy password.
+# Set this for the LP keystore, even when its password equals the deploy password.
 LP_PASSWORD ?=
-ISSUER_PASSWORD ?=
 PASSWORD := $(call unquote,$(PASSWORD))
 LP_PASSWORD := $(call unquote,$(LP_PASSWORD))
-ISSUER_PASSWORD := $(call unquote,$(ISSUER_PASSWORD))
 LP_ACCOUNT_FLAGS = --account $(LP_ACCOUNT) --password-file {PWFILE}
-ISSUER_ACCOUNT_FLAGS = --account $(ISSUER_ACCOUNT) --password-file {PWFILE}
 LP_SENDER = $(if $(LP_PASSWORD),$(shell LP_PASSWORD=$(call shq,$(LP_PASSWORD)) $(SIGN_LP) $(CAST) wallet address $(LP_ACCOUNT_FLAGS) 2>/dev/null),)
-ISSUER_SENDER = $(if $(ISSUER_PASSWORD),$(shell ISSUER_PASSWORD=$(call shq,$(ISSUER_PASSWORD)) $(SIGN_ISSUER) $(CAST) wallet address $(ISSUER_ACCOUNT_FLAGS) 2>/dev/null),)
-# A Safe Issuer leaves ISSUER_PASSWORD unset: the Issuer recipes then load no keystore, and the
-# scripts write a Safe batch or a digest for the Safe's owners instead of signing.
-ISSUER_SIGNER_FLAGS = $(if $(ISSUER_PASSWORD),$(ISSUER_ACCOUNT_FLAGS) --sender $(ISSUER_SENDER),)
+# No Issuer keystore exists here, for an EOA or a Safe Issuer. The Issuer recipes write data (calls to send, typed
+# data to sign), and the Issuer sends or signs it in its own wallet.
 
 # The signer, under one name: the address that keystore resolves to. It is what `--sender` takes,
 # what each deploy guard compares against. The
@@ -156,7 +149,7 @@ COVERAGE_MIN ?= 95
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build safe-tx-hash
-.PHONY: check-lp-password check-lp-sender check-issuer-sender
+.PHONY: check-lp-password check-lp-sender
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
@@ -300,7 +293,7 @@ clean:
 	@$(FORGE) clean
 
 # Refuse an input that is not the shape it claims before a recipe expands it. See tooling/check_inputs.py.
-export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT ISSUER_ACCOUNT RPC_URL
+export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT RPC_URL
 export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE
 export USDC ADAPTER VENUE VAULT SSAMM_HOOK VARQ_HOOK GOVERNANCE STRATEGY LP_VAULT ORACLE_GATE CORE KEEPER
 check-inputs:
@@ -341,9 +334,6 @@ check-float-amount:
 
 check-lp-sender:
 	@test -n "$(LP_SENDER)" || { echo "error: could not read LP_ACCOUNT"; exit 1; }
-
-check-issuer-sender:
-	@test -z "$(ISSUER_PASSWORD)" || test -n "$(ISSUER_SENDER)" || { echo "error: could not read ISSUER_ACCOUNT"; exit 1; }
 
 # Step 0, BASE SEPOLIA ONLY. Deploy mock USDC and an AYC venue, once per chain. They do not
 # depend on a currency, so this takes no CURRENCY. The script prints USDC= for deploy-vifi.
@@ -629,38 +619,36 @@ prepare-sepolia-fiat: check-release check-password check-sender check-rpc
 		--broadcast
 
 # The Issuer approves Permit2 for exactly the genesis USDC stake (10% of the provision, issue #336) and
-# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. Signed by the file's `issuer` for CHAIN_ID. It mints
+# the rwaFiat seed of $(CURRENCY_CONFIG), at its genesis_rate. It sends and signs nothing: no Issuer keystore is
+# loaded, whether the file's `issuer` is an account or a Safe. It writes the two calls for the Issuer to send from
+# its own wallet, to output/issuer/<chainId>/<currency>-approve-permit2.json, or for a Safe Issuer a Safe batch,
+# output/safe/<chainId>/<currency>-approve-permit2.issuer.json. It mints
 # nothing on any chain: a short balance of either token is refused, so on Base Sepolia the deploy key
 # transfers the stake and the seed to the Issuer first (script/README.md, step 0). `USDC=` names the
 # mock where no USDC is mapped. The approvals alone move nothing: the keeper pulls both only against the Issuer's signed permit
-# (sign-issuer-permit, #235). It needs no hooks, so it can run any time before admission. A Safe
-# Issuer runs it with ISSUER_PASSWORD unset: it sends nothing and writes
-# output/safe/<chainId>/<currency>-approve-permit2.issuer.json to sign.
+# (sign-issuer-permit, #235). It needs no hooks, so it can run any time before admission.
 #   make approve-issuer CURRENCY=ttd CHAIN_ID=84532 USDC=0x...
-approve-issuer-simulate: check-issuer-sender check-rpc
-	@$(SIGN_ISSUER) $(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
-		$(ISSUER_SIGNER_FLAGS) $(FORGE_SCRIPT_TX_FLAGS) \
+approve-issuer: check-rpc
+	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
 		--sig "run(string,address)" $(CURRENCY_CONFIG) $(USDC) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-approve-issuer: check-release check-issuer-sender check-rpc
-	@$(SIGN_ISSUER) $(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
-		$(ISSUER_SIGNER_FLAGS) $(FORGE_SCRIPT_TX_FLAGS) \
-		--sig "run(string,address)" $(CURRENCY_CONFIG) $(USDC) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+# DEPRECATED: approve-issuer sends nothing now, so it is its own simulation - use approve-issuer instead.
+approve-issuer-simulate: approve-issuer
 
 # The Issuer's consent to fund exactly this currency's genesis (issue #235, issue #336): one Permit2 batch
 # signature for the USDC stake and the rwaFiat seed, over the full CurrencyParams, hooks included,
-# and the file's genesis_rate, so it runs after deploy-currency-hooks. Sends no transaction, so it has no -simulate twin. An EOA Issuer signs with
-# its keystore; a contract (Safe) Issuer runs it with ISSUER_PASSWORD unset and gets the digest to
-# sign as a Safe message. PERMIT_DEADLINE (unix seconds) must outlast the Curator's delay, which
-# propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json.
+# and the file's genesis_rate, so it runs after deploy-currency-hooks. Sends no transaction, so it has no -simulate twin.
+# It signs nothing either, for an account or a Safe Issuer: it writes the permit with an empty signature and the typed
+# data to sign. The Issuer signs the typed data in its own wallet (a Safe signs it as a Safe message), and the
+# operator pastes the signature into the permit's `signature` field. PERMIT_DEADLINE (unix seconds) must outlast the
+# Curator's delay, which propose-currency-admission checks. Writes output/permits/<chainId>/<currency>.json and
+# output/permits/<chainId>/<currency>.typed-data.json.
 # SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the script recomputes each
-# hook's CREATE2 address from them and refuses to sign when it differs from SSAMM_HOOK / VARQ_HOOK.
+# hook's CREATE2 address from them and refuses to write when it differs from SSAMM_HOOK / VARQ_HOOK.
 #   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... VARQ_HOOK=0x... SSAMM_SALT=... VARQ_SALT=... PERMIT_DEADLINE=1900000000 CHAIN_ID=84532
-sign-issuer-permit: check-issuer-sender check-rpc check-keeper check-permit-deadline
-	@$(SIGN_ISSUER) $(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \
-		$(ISSUER_SIGNER_FLAGS) \
+sign-issuer-permit: check-rpc check-keeper check-permit-deadline
+	@$(FORGE) script script/interactions/SignIssuerPermit.s.sol:SignIssuerPermit \
 		--sig "run(address,string,address,address,uint256,uint256,uint256)" \
 		$(KEEPER) $(CURRENCY_CONFIG) $(SSAMM_HOOK) $(VARQ_HOOK) $(SSAMM_SALT) $(VARQ_SALT) $(PERMIT_DEADLINE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)

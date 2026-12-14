@@ -18,11 +18,20 @@ contract IssuerBalanceWrapper {
     }
 }
 
-/// @notice `approve-issuer` mints nothing: a short Issuer balance is refused on every chain, for an Issuer
-/// that signs and for an Issuer that is a Safe. No fork, no RPC.
+/// @dev Reads back the calldata of an approval the script wrote.
+contract ApprovalDecoder {
+    function decode(bytes calldata data) external pure returns (bytes4 selector, address spender, uint256 amount) {
+        selector = bytes4(data[:4]);
+        (spender, amount) = abi.decode(data[4:], (address, uint256));
+    }
+}
+
+/// @notice `approve-issuer` mints nothing, sends nothing and signs nothing: a short Issuer balance is refused
+/// on every chain, an Issuer that is an account gets the two calls in a file, and an Issuer that is a Safe gets
+/// a batch. No fork, no RPC.
 /// @dev The script runs through its `run` entry on a currency file that is NGN's with the Issuer, the
 /// rwaFiat and the currency name swapped for this test's own, so the Issuer is the test's address and the
-/// Safe batch lands under a name no real run uses.
+/// files land under a name no real run uses.
 contract ApproveIssuerTest is Test {
     /// @dev The NGN file's Base Sepolia `rwa`, replaced by this test's fiat mock.
     string internal constant NGN_SEPOLIA_RWA = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2";
@@ -41,6 +50,7 @@ contract ApproveIssuerTest is Test {
 
     ApproveIssuer internal approve;
     IssuerBalanceWrapper internal wrapper;
+    ApprovalDecoder internal decoder;
     MockUSDC internal usdc;
     MockFiat internal fiat;
     address internal deployer = makeAddr("deploy key");
@@ -51,6 +61,7 @@ contract ApproveIssuerTest is Test {
         vm.chainId(Addresses.BASE_SEPOLIA);
         approve = new ApproveIssuer();
         wrapper = new IssuerBalanceWrapper();
+        decoder = new ApprovalDecoder();
         usdc = new MockUSDC();
         fiat = new MockFiat("cNGN", "cNGN", 6);
         seed = Deploy.seedAmountAtGenesis(_config("APPROVETEST0", Addresses.BASE_SEPOLIA), Addresses.BASE_SEPOLIA);
@@ -85,7 +96,7 @@ contract ApproveIssuerTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                     An Issuer that signs                   */
+    /*                   An Issuer that is an account             */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Base Sepolia mocks both legs and the script used to mint the shortfall there.
@@ -118,16 +129,67 @@ contract ApproveIssuerTest is Test {
         approve.run(path, address(usdc));
     }
 
-    /// @dev A funded Issuer clears the balance check, so the run stops at the next one, the signer. A caller that
-    /// is not the Issuer cannot reach the approvals, which the test harness cannot drive: forge refuses a broadcast
-    /// under the prank that would make the test contract the Issuer.
-    function test_run_eoaIssuerFundedByTransferPassesTheBalanceCheck() public {
+    /// @dev A funded account Issuer gets a file with the two exact approvals, in order, and nothing is sent:
+    /// both allowances stay zero and no Safe batch is written. Any caller can run it, since it signs nothing.
+    function test_run_eoaIssuerFundedByTransferGetsTheTwoCallsInAFileAndNothingIsSent() public {
         _fundIssuer(STAKE, seed);
         string memory path = _writeConfig("APPROVETEST4", issuer, Addresses.BASE_SEPOLIA);
-        vm.expectRevert(bytes("script broadcaster is not issuer"));
         approve.run(path, address(usdc));
+
+        assertEq(IERC20(address(usdc)).allowance(issuer, Addresses.PERMIT2), 0, "no USDC approved");
+        assertEq(IERC20(address(fiat)).allowance(issuer, Addresses.PERMIT2), 0, "no fiat approved");
         assertEq(usdc.totalSupply(), STAKE, "no USDC minted");
         assertEq(fiat.totalSupply(), seed, "no fiat minted");
+        assertFalse(vm.exists(_batchPath("approvetest4", Addresses.BASE_SEPOLIA)), "no Safe batch for an account");
+
+        string memory json = vm.readFile(_callsPath("approvetest4", Addresses.BASE_SEPOLIA));
+        assertEq(vm.parseJsonString(json, ".chainId"), vm.toString(Addresses.BASE_SEPOLIA), "the chain");
+        assertEq(vm.parseJsonAddress(json, ".issuer"), issuer, "the Issuer that sends them");
+        assertFalse(vm.keyExistsJson(json, ".transactions[2]"), "two calls and no third");
+        assertEq(vm.parseJsonAddress(json, ".transactions[0].to"), address(usdc), "first call is the USDC");
+        assertEq(vm.parseJsonAddress(json, ".transactions[1].to"), address(fiat), "second call is the fiat");
+        assertEq(vm.parseJsonString(json, ".transactions[0].value"), "0", "no ETH in the first call");
+        assertEq(vm.parseJsonString(json, ".transactions[1].value"), "0", "no ETH in the second call");
+
+        (bytes4 selector, address spender, uint256 amount) =
+            decoder.decode(vm.parseJsonBytes(json, ".transactions[0].data"));
+        assertEq(selector, IERC20.approve.selector, "USDC call is an approve");
+        assertEq(spender, Addresses.PERMIT2, "to Permit2");
+        assertEq(amount, STAKE, "for exactly the stake");
+        (selector, spender, amount) = decoder.decode(vm.parseJsonBytes(json, ".transactions[1].data"));
+        assertEq(selector, IERC20.approve.selector, "fiat call is an approve");
+        assertEq(spender, Addresses.PERMIT2, "to Permit2");
+        assertEq(amount, seed, "for exactly the seed");
+    }
+
+    /// @dev The file is the same whoever runs the script: no key is loaded, so a caller that is not the Issuer
+    /// writes the Issuer's calls too.
+    function test_run_eoaIssuerCallsDoNotDependOnTheCaller() public {
+        _fundIssuer(STAKE, seed);
+        string memory path = _writeConfig("APPROVETEST9", issuer, Addresses.BASE_SEPOLIA);
+        vm.prank(makeAddr("operator"));
+        approve.run(path, address(usdc));
+        string memory json = vm.readFile(_callsPath("approvetest9", Addresses.BASE_SEPOLIA));
+        assertEq(vm.parseJsonAddress(json, ".issuer"), issuer, "the Issuer is the file's, not the caller's");
+        assertEq(
+            vm.parseJsonBytes(json, ".transactions[0].data"),
+            abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, STAKE)),
+            "USDC approval of the stake"
+        );
+        assertEq(
+            vm.parseJsonBytes(json, ".transactions[1].data"),
+            abi.encodeCall(IERC20.approve, (Addresses.PERMIT2, seed)),
+            "fiat approval of the seed"
+        );
+    }
+
+    /// @dev A short balance writes no file for an account Issuer either.
+    function test_run_eoaIssuerShortOfTheStakeWritesNoCalls() public {
+        _fundIssuer(STAKE - 1, seed);
+        string memory path = _writeConfig("APPROVETEST10", issuer, Addresses.BASE_SEPOLIA);
+        vm.expectRevert(bytes("issuer balance"));
+        approve.run(path, address(usdc));
+        assertFalse(vm.exists(_callsPath("approvetest10", Addresses.BASE_SEPOLIA)), "no calls written");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -176,6 +238,7 @@ contract ApproveIssuerTest is Test {
         );
         assertEq(usdc.totalSupply(), STAKE, "no USDC minted");
         assertEq(fiat.totalSupply(), seed, "no fiat minted");
+        assertFalse(vm.exists(_callsPath("approvetest7", Addresses.BASE_SEPOLIA)), "no calls file for a Safe");
     }
 
     /// @dev The file names a different Issuer on Base mainnet. The run on another chain acts for its own chain's
@@ -235,6 +298,8 @@ contract ApproveIssuerTest is Test {
         vm.createDir("output", true);
         string memory batch = _batchPath(vm.toLowercase(name), chainId);
         if (vm.exists(batch)) vm.removeFile(batch);
+        string memory calls = _callsPath(vm.toLowercase(name), chainId);
+        if (vm.exists(calls)) vm.removeFile(calls);
         path = string.concat("output/test-approve-issuer-", name, ".toml");
         vm.writeFile(path, _config(name, issuer_, mainnetIssuer, chainId));
     }
@@ -260,5 +325,9 @@ contract ApproveIssuerTest is Test {
 
     function _batchPath(string memory lowerName, uint256 chainId) internal pure returns (string memory) {
         return string.concat("output/safe/", vm.toString(chainId), "/", lowerName, "-approve-permit2.issuer.json");
+    }
+
+    function _callsPath(string memory lowerName, uint256 chainId) internal pure returns (string memory) {
+        return string.concat("output/issuer/", vm.toString(chainId), "/", lowerName, "-approve-permit2.json");
     }
 }

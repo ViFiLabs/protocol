@@ -8,22 +8,23 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice The Issuer's consent to fund one currency's genesis: a Permit2 batch
-/// signature for the USDC stake and the rwaFiat seed, over the exact
-/// `CurrencyParams` the Curator's admission will register and the file's `genesis_rate`, written
-/// for `propose-currency-admission`.
-/// @dev RUNS AFTER `deploy-currency-hooks`, because the params it signs name both hooks. It
-/// RECOMPUTES BOTH HOOKS' CREATE2 ADDRESSES from the first-party initcode, the config and the
-/// salts `deploy-currency-hooks` printed, and refuses to sign when either differs from the address
-/// it was given: the core and the factory trust a hook's own getters, so this check is what ties
-/// the Issuer's signature to first-party hook code.
-/// @dev It sends no transaction: an EOA Issuer signs with its keystore (`--account`, never a raw key),
-/// and the file goes to `output/permits/<chainId>/<currency>.json`.
-/// @dev A CONTRACT ISSUER (A SAFE) CANNOT SIGN HERE, so it runs with no Issuer keystore. The
-/// script writes the file with an empty signature and prints the digest; the Safe's owners sign
-/// that digest as a Safe message, and the operator pastes the Safe's signature into the file, or
-/// leaves it empty if the Safe approved the digest on-chain. Permit2 checks either through
-/// EIP-1271.
+/// @notice Writes the Issuer's consent to fund one currency's genesis for the Issuer to sign: a Permit2
+/// batch permit for the USDC stake and the rwaFiat seed, over the exact `CurrencyParams` the Curator's
+/// admission will register and the file's `genesis_rate`. `propose-currency-admission` reads it.
+/// @dev SIGNS NOTHING, FOR ANY ISSUER. No keystore is loaded here. The script writes two files under
+/// `output/permits/<chainId>/`: `<currency>.json`, the permit with an empty `signature`, and
+/// `<currency>.typed-data.json`, the EIP-712 typed data (the `eth_signTypedData_v4` shape) that Permit2
+/// checks. The typed data hashes to the `digest` the permit records; the script refuses to write a file that
+/// does not.
+/// @dev THE ISSUER SIGNS IN ITS OWN WALLET. An EOA Issuer signs the typed data and a Safe Issuer signs it as a
+/// Safe message. The operator pastes the signature (65 bytes, hex) into the permit's `signature` field. A Safe
+/// that approved the digest on-chain leaves it empty. Permit2 checks a signer with code through EIP-1271 and
+/// any other signer by ECDSA. Running the script again rewrites both files and empties the `signature`.
+/// @dev RUNS AFTER `deploy-currency-hooks`, because the params it writes name both hooks. It RECOMPUTES BOTH
+/// HOOKS' CREATE2 ADDRESSES from the first-party initcode, the config and the salts `deploy-currency-hooks`
+/// printed, and refuses to write when either differs from the address it was given: the core and the factory
+/// trust a hook's own getters, so this check is what ties the Issuer's signature to first-party hook code. The
+/// Issuer checks the typed data against its own run of this script before it signs.
 ///
 ///   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... \
 ///     VARQ_HOOK=0x... SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds> CHAIN_ID=84532
@@ -55,12 +56,9 @@ contract SignIssuerPermit is ScriptUtils {
         });
         uint256 genesisRate = Deploy.resolveZkOracle(toml).genesisRate;
         bytes32 digest = Deploy.issuerPermitDigest(VifiKeeper(keeper), p, genesisRate, permit);
-        bool contractIssuer = p.issuer.code.length != 0;
-        if (!contractIssuer) {
-            _requireSigner(p.issuer, "issuer");
-            (uint8 v, bytes32 r, bytes32 s) = vm.sign(p.issuer, digest);
-            permit.signature = abi.encodePacked(r, s, v);
-        }
+        string memory typedDataPath = _writeIssuerTypedData(
+            p.currencyName, Deploy.issuerPermitTypedData(VifiKeeper(keeper), p, genesisRate, permit), digest
+        );
         string memory path = _writeIssuerPermit(keeper, p.currencyName, ssammHook, varqHook, permit, digest);
 
         console.log("currency:         %s", p.currencyName);
@@ -72,9 +70,14 @@ contract SignIssuerPermit is ScriptUtils {
         console.log("deadline:         %s", permit.deadline);
         console.log("digest:           %s", vm.toString(digest));
         console.log("permit:           %s", path);
-        if (contractIssuer) {
-            console.log("the Issuer is a contract: have its owners sign the digest above as a Safe message,");
-            console.log("then paste the signature into the permit's `signature` field (empty if approved on-chain)");
+        console.log("typed data:       %s", typedDataPath);
+        console.log("nothing is signed. The Issuer signs the typed data in its own wallet:");
+        if (p.issuer.code.length != 0) {
+            console.log("  the Issuer is a contract: its owners sign it as a Safe message");
+            console.log("  then paste the signature into the permit's `signature` field (empty if approved on-chain)");
+        } else {
+            console.log("  sign it with eth_signTypedData_v4 and paste the 65-byte signature into the permit's");
+            console.log("  `signature` field");
         }
     }
 }

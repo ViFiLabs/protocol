@@ -23,7 +23,6 @@ RULES.update({
     "RELEASE_COMMIT": r"([0-9a-fA-F]{40})?",
     "SOURCE_COMMIT": r"[0-9a-fA-F]{40}",
     "LP_ACCOUNT": r"[A-Za-z0-9_.-]{1,64}",
-    "ISSUER_ACCOUNT": r"[A-Za-z0-9_.-]{1,64}",
     # No quote, backtick, dollar, semicolon, pipe, ampersand, redirect, backslash or space.
     "RPC_URL": r"(https?://[^\s'\"`$;&|<>\\]+)?",
     "CHECK_RPC_URL": r"(https?://[^\s'\"`$;&|<>\\]+)?",

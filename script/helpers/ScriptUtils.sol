@@ -27,11 +27,6 @@ abstract contract ScriptUtils is Script {
         return vm.readFile(path);
     }
 
-    /// @dev Stops a run signed by the wrong key before it sends a transaction.
-    function _requireSigner(address expected, string memory role) internal view {
-        require(msg.sender == expected, string.concat("script broadcaster is not ", role));
-    }
-
     /// @dev Stops a run on an operator-supplied address with no code. A call to such an address
     /// can succeed and do nothing.
     function _requireCode(address target, string memory name) internal view {
@@ -107,9 +102,29 @@ abstract contract ScriptUtils is Script {
         return string.concat(PERMIT_DIR, vm.toString(block.chainid), "/", vm.toLowercase(currencyName), ".json");
     }
 
+    /// @dev Where `sign-issuer-permit` leaves the typed data the Issuer signs for `currencyName`, next to its permit:
+    /// `output/permits/<chainId>/<currency>.typed-data.json`.
+    function _issuerTypedDataPath(string memory currencyName) internal view returns (string memory) {
+        return
+            string.concat(PERMIT_DIR, vm.toString(block.chainid), "/", vm.toLowercase(currencyName), ".typed-data.json");
+    }
+
+    /// @dev Writes the typed data the Issuer's wallet signs, and refuses a file whose EIP-712 hash is
+    /// not `digest`, the hash the permit and the admission check use.
+    function _writeIssuerTypedData(string memory currencyName, string memory typedData, bytes32 digest)
+        internal
+        returns (string memory path)
+    {
+        require(vm.eip712HashTypedData(typedData) == digest, "typed data digest");
+        vm.createDir(string.concat(PERMIT_DIR, vm.toString(block.chainid), "/"), true);
+        path = _issuerTypedDataPath(currencyName);
+        vm.writeFile(path, typedData);
+    }
+
     /// @dev Writes the Issuer's stake and seed permit, with the digest it signs, for the Curator's proposal.
-    /// The keeper and hooks are recorded for the operator to read; the proposal checks the
-    /// signature against its own params, so a stale file is refused, not trusted.
+    /// The `signature` is whatever `permit` holds: the scripts leave it empty, and the Issuer pastes the
+    /// wallet's signature into the file. The keeper and hooks are recorded for the operator to read; the
+    /// proposal checks the signature against its own params, so a stale file is refused, not trusted.
     function _writeIssuerPermit(
         address keeper,
         string memory currencyName,
