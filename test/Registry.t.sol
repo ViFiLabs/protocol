@@ -71,7 +71,7 @@ contract RegistryTest is ForkFixture {
     /// storage instead of failing cleanly. What they would do then differs per view, which is
     /// why all four are asserted: `pR`, `dMark` and `oR` call into a zero-address FT/RT or
     /// rate source and revert on the empty-account check with no return data, while `rho`
-    /// reads slot0 through `extsload`, which does not revert for an uninitialised pool and
+    /// reads the hook's ledger through an external call, which does not revert for an unregistered pool and
     /// would hand back a silent zero. Only the explicit guard makes all four fail alike.
     function test_idViews_revertForUnregisteredId() public {
         bytes32 id = keccak256("NOPE");

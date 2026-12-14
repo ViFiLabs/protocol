@@ -4,16 +4,16 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {AirlockLibHarness} from "test/utils/AirlockLibHarness.sol";
 
-/// @notice The capacity arithmetic of `AirlockLib`, fork free: the pool is a full-range position at a free
-/// price and liquidity, and the parked books and the residual are free inputs, so the states cover more than
-/// a fork reaches.
-/// @dev `_remove` is a port of the arithmetic of `AirlockLib._removeDepth` (the parked leg, the balanced pull
-/// off the position, the one floored fiat burn). It is checked against the real removal only through the fork
-/// tests in `Realization.t.sol`, so a change to `_removeDepth` has to be mirrored here.
+/// @notice The capacity arithmetic of `AirlockLib`, fork free: the pool is a reserve pair at a free price and
+/// size, and the parked books and the residual are free inputs, so the states cover more than a fork reaches.
+/// @dev `_removalExecutes` is a port of the arithmetic of `AirlockLib._removeDepth` (the parked leg, the ledger
+/// pull, the one floored fiat burn). The pull takes exactly the redemption tokens asked and floors the fiat it
+/// takes with them. It is checked against the real removal only through the fork tests in `Realization.t.sol`,
+/// so a change to `_removeDepth` or to the hook's `withdrawSlice` has to be mirrored here. The `Pool` fields
+/// (`sqrtP`, `liq`) only generate a reserve pair of a realistic size and ratio; the pool itself is that pair.
 contract AirlockLibCapacityTest is Test {
     uint256 internal constant USDC_TO_WAD = 1e12;
     uint256 internal constant HOLDBACK = 2; // `CAPACITY_BUDGET_HOLDBACK`
@@ -53,14 +53,14 @@ contract AirlockLibCapacityTest is Test {
         hi = TickMath.getSqrtPriceAtTick(TickMath.maxUsableTick(60));
     }
 
-    /// @dev The position's redemption tokens then fiat, the same read `CoreLib.reserves` makes.
+    /// @dev The reserve pair the generator's price and liquidity stand for, redemption tokens then fiat.
     function _reserves(Pool memory p) internal pure returns (uint256 xR, uint256 yF) {
         (uint160 lo, uint160 hi) = _bounds();
         (uint256 a0, uint256 a1) = LiquidityAmounts.getAmountsForLiquidity(p.sqrtP, lo, hi, p.liq);
         (xR, yF) = p.ftIsC0 ? (a1, a0) : (a0, a1);
     }
 
-    /// @dev A full-range pool whose spot price is `1e15 * 10^k` fiat per redemption token (k from the seed).
+    /// @dev A reserve pair whose spot price is `1e15 * 10^k` fiat per redemption token (k from the seed).
     function _pool(bool ftIsC0, uint256 priceSeed, uint256 liqSeed, uint256 minLiqExp)
         internal
         pure
@@ -93,20 +93,11 @@ contract AirlockLibCapacityTest is Test {
         uint256 zF = b.zF;
         uint256 fromPool = rOut - fromParked;
         if (fromPool > 0) {
-            (uint256 xR,) = _reserves(p);
+            (uint256 xR, uint256 yF) = _reserves(p);
             if (fromPool > Math.min(b.sRes, xR)) return false;
-            (uint160 lo, uint160 hi) = _bounds();
-            uint128 liq = p.ftIsC0
-                ? LiquidityAmounts.getLiquidityForAmount1(lo, p.sqrtP, fromPool)
-                : LiquidityAmounts.getLiquidityForAmount0(p.sqrtP, hi, fromPool);
-            if (liq > p.liq) return false;
-            if (liq != 0) {
-                uint256 got0 = SqrtPriceMath.getAmount0Delta(p.sqrtP, hi, liq, false);
-                uint256 got1 = SqrtPriceMath.getAmount1Delta(lo, p.sqrtP, liq, false);
-                (uint256 fGot, uint256 rGot) = p.ftIsC0 ? (got0, got1) : (got1, got0);
-                zF += fGot;
-                exercised = fromParked + rGot;
-            }
+            // The ledger pull: the redemption leg is exact and the fiat leg floors.
+            zF += Math.mulDiv(yF, fromPool, xR);
+            exercised = fromParked + fromPool;
         }
         return Math.mulDiv(exercised, b.rate, 1e18) <= zF;
     }
@@ -223,11 +214,11 @@ contract AirlockLibCapacityTest is Test {
         assertTrue(_removalExecutes(p, b, cap * USDC_TO_WAD), "a removal of the capacity executes");
     }
 
-    function _assertFixedStateWasShort(bool ftIsC0) internal view {
+    function _assertFixedStateNeedsNoMargin(bool ftIsC0) internal view {
         (Pool memory p, Books memory b, uint256 k) = _edgeStateFixed(ftIsC0);
         uint256 oldCap = _capacityWithoutSurplusRule(p, b);
-        assertEq(oldCap, k, "the unfixed capacity takes the whole residual");
-        assertFalse(_removalExecutes(p, b, oldCap * USDC_TO_WAD), "and a removal of it is a wei short");
+        assertEq(oldCap, k, "the capacity without the surplus rule takes the whole residual");
+        assertTrue(_removalExecutes(p, b, oldCap * USDC_TO_WAD), "and a removal of it still executes");
     }
 
     function test_capacityOf_removalOfTheCapacityExecutes_poolRatioNearRate_ftIsCurrency0() public view {
@@ -238,18 +229,19 @@ contract AirlockLibCapacityTest is Test {
         _assertFixedStateExecutes(false);
     }
 
-    /// @dev Non-vacuity: at the same states the capacity without the surplus rule is above what executes.
-    function test_capacityOf_removalOfTheUnfixedCapacityIsShort_poolRatioNearRate_ftIsCurrency0() public view {
-        _assertFixedStateWasShort(true);
+    /// @dev At the same states the capacity without the surplus rule also executes: the ledger pull takes the
+    /// redemption tokens exactly, so the margin the surplus rule keeps is slack and not a requirement.
+    function test_capacityOf_removalWithoutTheSurplusRuleExecutes_poolRatioNearRate_ftIsCurrency0() public view {
+        _assertFixedStateNeedsNoMargin(true);
     }
 
-    function test_capacityOf_removalOfTheUnfixedCapacityIsShort_poolRatioNearRate_ftIsCurrency1() public view {
-        _assertFixedStateWasShort(false);
+    function test_capacityOf_removalWithoutTheSurplusRuleExecutes_poolRatioNearRate_ftIsCurrency1() public view {
+        _assertFixedStateNeedsNoMargin(false);
     }
 
     /// @dev A state with one fiat wei of pull surplus, one spare parked wei, and a residual that is 97% of
-    /// the position's redemption tokens. Only that share of the pool leg is pulled, so only that share of
-    /// the surplus pays for the exercise, and the two wei of margin are not there.
+    /// the pool's redemption tokens. Only that share of the pool leg is pulled, so only that share of the
+    /// surplus pays for the exercise.
     function _partialResidualState() internal view returns (Pool memory p, Books memory b, uint256 k) {
         p.ftIsC0 = false;
         p.sqrtP = 1_175_143_557_947_312_992_052_796_392_174;
@@ -270,12 +262,13 @@ contract AirlockLibCapacityTest is Test {
         assertTrue(_removalExecutes(p, b, cap * USDC_TO_WAD), "a removal of the capacity executes");
     }
 
-    /// @dev Non-vacuity: the capacity that counts the whole surplus, whatever share is pulled, is short here.
-    function test_capacityOf_removalOfTheWholeSurplusCapacityIsShort_residualBelowThePosition() public view {
+    /// @dev The capacity that counts the whole surplus, whatever share is pulled, also executes here: the ledger
+    /// pull takes the share of the fiat that the share of the redemption tokens asks, with no position rounding.
+    function test_capacityOf_removalOfTheWholeSurplusCapacityExecutes_residualBelowThePosition() public view {
         (Pool memory p, Books memory b, uint256 k) = _partialResidualState();
         uint256 oldCap = _capacityWithoutSurplusRule(p, b);
-        assertEq(oldCap, k, "the unfixed capacity takes the whole residual");
-        assertFalse(_removalExecutes(p, b, oldCap * USDC_TO_WAD), "and a removal of it is a wei short");
+        assertEq(oldCap, k, "the capacity without the surplus rule takes the whole residual");
+        assertTrue(_removalExecutes(p, b, oldCap * USDC_TO_WAD), "and a removal of it still executes");
         (uint256 xR, uint256 yF) = _reserves(p);
         uint256 pullFiat = Math.mulDiv(b.rate, xR, 1e18, Math.Rounding.Ceil);
         uint256 zStar = Math.mulDiv(b.zF, 1e18, b.rate);

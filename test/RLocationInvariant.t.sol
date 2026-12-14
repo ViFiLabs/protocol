@@ -208,8 +208,8 @@ contract RLocationHandler is Test {
 /// @notice The `X_R` ledger against the pool's real holding, across any sequence of the five
 /// R-moving bodies. The P step inside each body asserts `S_R = X_R + Z_R` over the core's
 /// own ledgers, which cannot see a writer that forgets the ledger and the parked book alike;
-/// `rt.balanceOf(poolManager)` can, because no protocol fee is set here and the core is the only
-/// address that moves RT across the pool boundary. A body added later that moves R without
+/// `rt.balanceOf(poolManager)` can, because the core is the only address that moves RT across the pool
+/// boundary; a protocol fee on the pool would not change that, since the hook's swaps accrue none. A body added later that moves R without
 /// writing `xR` fails this suite rather than shipping.
 contract RLocationInvariantTest is ForkFixture {
     uint256 internal constant MAX_GAIN_BPS = 2_000;

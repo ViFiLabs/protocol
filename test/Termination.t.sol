@@ -3614,7 +3614,7 @@ contract TerminationTest is ForkFixture {
     /// @dev THE LOCK IS THE `D` THAT STOOD BEFORE ANYTHING MOVED, AND THE FIELD IS NOW THE ONLY `D`
     /// LEFT. The balanced pull leaves the price pair in place, so `rho` comes out bit-identical; but the
     /// cancellation that follows burns the whole parked R book (ruling 2026-10-08), so `S_R` falls to
-    /// the pool's stranded wei and the live `P_R = S_F/S_R`, and with it a live `D`, stops meaning
+    /// what the pool kept and the live `P_R = S_F/S_R`, and with it a live `D`, stops meaning
     /// anything the instant the touch returns. That is why the field exists: every claim settles at
     /// it, and canon wants exactly that -- "the locked `V_F(W_F)` protects users even under total
     /// wrapper failure" (`:848`) -- so the rate a holder is paid at is fixed at termination and
@@ -3636,11 +3636,8 @@ contract TerminationTest is ForkFixture {
     /// position: the mark goes to zero and the two legs land in the parked books. The R-location
     /// invariant `S_R = X_R + Z_R` (`:150`) is asserted from outside the contract rather than
     /// trusting the P step inside it.
-    /// @dev `pooled` IS DUST, NOT ZERO, AND THE MEASUREMENT IS THE POINT. v4 rounds a removal
-    /// DOWN (`_pullVpamm`: "IT DELIVERS AT MOST `rWanted`, NEVER MORE"), so the last wei of each
-    /// leg cannot be withdrawn. Measured at this fixture: 2 wei of R and 58 wei of F, against a
-    /// 6-dp unit of 1e12 wei -- twelve orders below anything a bucket can represent, and still
-    /// inside `Z_R`'s own term rather than a third R location.
+    /// @dev `pooled` IS ZERO. The whole-pool pull takes the hook's ledger down to nothing, the redemption
+    /// leg exact and the fiat leg with it, so no wei of R stays in the pool.
     function test_terminate_emptiesThePositionAndKeepsTheRLocationInvariant() public {
         bytes32 id = _terminable();
         assertGt(meta.navLP(id), 0, "not vacuous: there is a position to unwind");
@@ -3651,16 +3648,16 @@ contract TerminationTest is ForkFixture {
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(meta.navLP(id), 0, "the position mark is gone");
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R still, which the P step also asserts");
-        assertEq(c.xR, pooled, "the pull: the X_R ledger is the pool's real holding, dust included");
-        assertLt(pooled, 1e12, "and what the pool kept is below one raw USDC unit of R");
+        assertEq(c.xR, pooled, "the pull: the X_R ledger is the pool's real holding");
+        assertEq(pooled, 0, "and the pool kept no R: the whole-pool pull is exact");
         assertEq(meta.residualDepth(id), 0, "there is no removable depth left to take");
     }
 
     /// @dev The exercise and the cancellation burn ONLY THE PROTOCOL'S OWN FIAT. After the pull the
     /// core's fiat is `Z_F`, the parked book plus the pool's leg; the exercise spends what `P_R`
     /// prices and the cancellation burns the floored residue, and neither reaches a holder. So the
-    /// fiat supply left standing is the circulating claim `W_F` the touch snapshotted, plus only the
-    /// wei the pool's rounding stranded -- and the R supply is that pool wei alone. The exercise's
+    /// fiat supply left standing is the circulating claim `W_F` the touch snapshotted and nothing
+    /// beside it, because the pool empties exactly -- and no R is left. The exercise's
     /// own intermediates (`rExercised`, `requiredF`, `usdcToHub`) are pinned to the wei by the
     /// differential reference, `test_differential_terminateMatchesTheReference`.
     function test_terminate_burnsOnlyTheProtocolsOwnFiat() public {
@@ -3672,8 +3669,9 @@ contract TerminationTest is ForkFixture {
         DataTypes.Currency memory c = meta.currency(id);
         assertLt(c.ft.totalSupply(), sFBefore, "not vacuous: fiat really was burned");
         assertGe(c.ft.totalSupply(), wF, "no holder's fiat was: the circulating claim stands whole");
-        assertLt(c.ft.totalSupply() - wF, 1e6, "and what stands beside it is the pool's stranded wei");
-        assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER), "the R left is the pool's wei alone");
+        assertEq(c.ft.totalSupply(), wF, "and nothing stands beside it: the pool emptied exactly");
+        assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER), "the R left is the pool's alone");
+        assertEq(c.rt.totalSupply(), 0, "and the pool kept none");
     }
 
     /*  the partition  */
@@ -4188,7 +4186,7 @@ contract TerminationTest is ForkFixture {
     /// That is canon's own boundary doing the right thing -- "P8 drains `X_R` flat" (`:406`), so
     /// `removeDepth` can raise everything termination would and the venue is not the instrument.
     /// @dev THE EXIT'S WHOLE-DOLLAR BUY-BACK MOVES THIS BY ONE RAW UNIT. It leaves `S_R` on a dollar
-    /// boundary, and the gauge floors the pool's R apart from the parked R (21,854 wei here) while
+    /// boundary, and the gauge floors the pool's R apart from the parked R while
     /// `unmet` floors all of `S_R`, so a venue that lost everything leaves the gauge one raw unit
     /// short of `unmet` (40,115.966321 against 40,115.966322 USDC). A venue that still returns one
     /// raw unit brings `unmet` back onto the gauge, and the raise spares the VFE here. After a total
