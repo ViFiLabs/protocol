@@ -396,7 +396,7 @@ FV: - (not covered: no clean rule yet)
 - **Exceptions / tolerances:** known venue-side reverts (`VenueCannotPay`, `FrictionExceedsFloat`; Morpho
   `maxWithdraw` = 0, §8).
 - **Enforcement:** `VARQLib.sol:268` (`ExerciseShortfall`) is the revert, not a guarantee.
-- **Why it takes research:** the revert happens only at a tick-bitmap word crossing in `ExitMath.optimalR`, or once a third party switches on a v4 protocol fee. Both need v4 internals.
+- **Why it takes research:** the revert happened only at a tick-bitmap word crossing in `ExitMath.optimalR`, or once a third party switched on a v4 protocol fee, both on the v4 pool the hook replaced. The hook's swaps have no tick words, and a v4 protocol fee changes nothing on it.
 
 #### INV-VFE-7: Exact-out expansion delivers what it promises
 FV: - (not covered: its rules are of contracts this edition does not publish)
@@ -405,7 +405,7 @@ FV: - (not covered: its rules are of contracts this edition does not publish)
 - **Where it applies:** per swap.
 - **Exceptions / tolerances:** sizing rounds against the swapper and adds one raw USDC unit of padding.
 - **Enforcement:** `VARQLib.sol:45,356` (padding).
-- **Why it takes research:** it holds only thanks to the one-unit padding; the word-crossing sweep (600 sizes) shows the slack is about `oR` × 1e12 FT wei. A v4 protocol fee breaks it.
+- **Why it takes research:** it holds only thanks to the one-unit padding; the word-crossing sweep (600 sizes, on the v4 pool the hook replaced) shows the slack was about `oR` × 1e12 FT wei. A v4 protocol fee changes nothing on the hook.
 
 #### INV-VFE-8: Mints use a fresh market rate
 FV: [<img src="../certora/assets/status/violation.svg" alt="❌" title="Violation" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_band_cap.spec#L12-L33) (violated: [issue #5](../certora/VIFI-FV.md#issue-audit-5))

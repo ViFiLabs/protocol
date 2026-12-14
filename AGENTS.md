@@ -33,7 +33,7 @@ The core deployables sit at the `src/` root; everything else is grouped by domai
 | `src/` (root) | The core deployables that drive the protocol lifecycle: `MetaVifi` (the core ledger), `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens` + `ViFiLensStorage`. |
 | `src/hooks/` | Uniswap v4 hook contracts (`VARQHook`, `vpAMMHook`, `ssAMMHook`). |
 | `src/tokens/` | Token implementations (`FT`, `RT`) and first-party abstract base contracts shared through inheritance (e.g. `SplitLeg`). |
-| `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `ssAMMMath`, `VARQMath`). |
+| `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `ssAMMMath`, `VARQMath`, `vpAMMMath`). |
 | `src/lib/` | Domain logic libraries: those linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `GuarantorLib`, `MintLib`, `OtcLib`, `TerminationLib`, `VARQLib`, `WaterfallLib`) and the proof parsing `OracleZk` uses (`ReclaimProofUtils`). |
 | `src/ayc/` | AYC adapter contracts (`BaseAYCAdapter`, `ERC4626Adapter`, `SusdsAdapter`). |
 | `src/vault/` | The vifiUSDC share vault (`VifiUSDC`, `VifiUSDCStorage`). |

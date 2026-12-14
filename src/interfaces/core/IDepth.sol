@@ -50,7 +50,7 @@ interface IDepth {
     /// Reverts if the pull would take the pool below
     /// residualDepth, if the parked fiat cannot cover the exercise, or while id is terminated. The Guardian
     /// pause does not stop it.
-    /// The pool can deliver one wei less than asked, so act on the returned amounts, not on rOut
+    /// The pool pays the redemption tokens asked exactly; only its fiat leg rounds down
     /// @param id The currency
     /// @param rOut The redemption tokens to exercise, WAD
     /// @return rExercised The redemption tokens exercised, WAD

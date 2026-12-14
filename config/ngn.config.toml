@@ -124,17 +124,14 @@ commitment_lock = 604_800
 fee = 0
 
 [currency.vpamm]
-# MUST BE ZERO — `createCurrency` reverts `Factory__vpAMMFeeUnsupported` on anything else,
-# and for a sharper reason than `f^ss`: `ExitMath.optimalR` solves the exit
-# quadratic against a FEE-FREE constant product, so a fee-bearing pool makes the
-# exercise leg come up short of what the root predicted. Measured at 30 bps in
-# `test/FeeParity.t.sol`: a ~100.21 fiat-unit shortfall where the fee-free path
-# costs 1 raw unit.
+# MUST BE ZERO — `createCurrency` reverts `Factory__vpAMMFeeUnsupported` on anything else.
+# The vpAMM hook swaps on its own reserves and ignores a pool fee, so the check only keeps
+# the key free of one.
 fee = 0
 
-# The vpAMM's tick spacing. A real degree of freedom, unlike the two zeros above —
-# the vpAMM is a vanilla full-range v4 position, so this quantises where the
-# position's bounds land. 60 is what every fixture in the suite opens with.
+# The vpAMM's tick spacing. It is part of the pool key and nothing more: the hook keeps the
+# reserves in its own ledger and holds no v4 position, so the spacing has no effect on
+# depth or price. 60 is what every fixture in the suite opens with.
 tick_spacing = 60
 
 # ------------------------------------------------------------------------------
