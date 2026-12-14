@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.1](https://github.com/ViFiLabs/protocol/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+
+* release 0.5.1 ([86fa2c8](https://github.com/ViFiLabs/protocol/commit/86fa2c8aa8cf73f093c3f21427fa682cb1b621c7))
+
 ## [0.5.0](https://github.com/ViFiLabs/protocol/compare/v0.4.0...v0.5.0) (2026-12-14)
 
 
