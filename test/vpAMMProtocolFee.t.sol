@@ -474,8 +474,89 @@ contract vpAMMProtocolFeeTest is OtcDeskFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             A fee on the VARQ and ssAMM pools              */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Every hook of a currency consumes the whole specified amount of its swaps, so a fee at the ceiling on
+    /// the vpAMM, VARQ and ssAMM pools together changes neither what the composed routes pay nor the protocol's fee
+    /// ledger of any token they touch
+    function test_everyPool_aFeeAtTheCeilingChangesNoRouteAndAccruesNothing() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 snap = vm.snapshotState();
+        (uint256 fiatNoFee, uint256 usdcNoFee) = _roundTrip();
+        vm.revertToState(snap);
+
+        uint256[4] memory accruedBefore = _accrued();
+        _setFeeOn(c.vpammKey, FEE_MAX);
+        _setFeeOn(c.varqKey, FEE_MAX);
+        _setFeeOn(c.ssammKey, FEE_MAX);
+        assertEq(_feeOf(c.vpammKey), FEE_MAX, "the vpAMM carries the fee");
+        assertEq(_feeOf(c.varqKey), FEE_MAX, "the VARQ pool carries the fee");
+        assertEq(_feeOf(c.ssammKey), FEE_MAX, "the ssAMM pool carries the fee");
+
+        (uint256 fiatFee, uint256 usdcFee) = _roundTrip();
+
+        assertGt(fiatFee, 0, "USDC bought fiat");
+        assertGt(usdcFee, 0, "and the fiat sold back for USDC");
+        assertEq(fiatFee, fiatNoFee, "the USDC to fiat route pays the same with the fee set");
+        assertEq(usdcFee, usdcNoFee, "and so does the fiat to USDC route");
+        uint256[4] memory accruedAfter = _accrued();
+        for (uint256 i = 0; i < accruedAfter.length; i++) {
+            assertEq(accruedAfter[i], accruedBefore[i], "no token's protocol fee ledger moved");
+        }
+    }
+
+    /// @dev The fee on the VARQ pool alone, and on the ssAMM pool alone, each leave the composed round trip served
+    /// and the ledger still
+    function test_eachPool_aFeeAtTheCeilingLeavesTheRoundTripServed() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        PoolKey[2] memory keys = [c.varqKey, c.ssammKey];
+        for (uint256 i = 0; i < keys.length; i++) {
+            uint256 snap = vm.snapshotState();
+            uint256[4] memory accruedBefore = _accrued();
+            _setFeeOn(keys[i], FEE_MAX);
+            (uint256 fiat, uint256 usdc) = _roundTrip();
+            assertGt(fiat, 0, "USDC bought fiat");
+            assertGt(usdc, 0, "and the fiat sold back for USDC");
+            uint256[4] memory accruedAfter = _accrued();
+            for (uint256 j = 0; j < accruedAfter.length; j++) {
+                assertEq(accruedAfter[j], accruedBefore[j], "no token's protocol fee ledger moved");
+            }
+            vm.revertToState(snap);
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Internals                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _setFeeOn(PoolKey memory key, uint24 fee) internal {
+        vm.prank(pm.protocolFeeController());
+        pm.setProtocolFee(key, fee);
+    }
+
+    function _feeOf(PoolKey memory key) internal view returns (uint24 fee) {
+        (,, fee,) = pm.getSlot0(key.toId());
+    }
+
+    /// @dev The protocol's fee ledger of USDC, the fiat token, the redemption token and the Issuer's rwaFiat
+    function _accrued() internal view returns (uint256[4] memory a) {
+        DataTypes.Currency memory c = meta.currency(id);
+        a[0] = pm.protocolFeesAccrued(V4Currency.wrap(Addresses.USDC));
+        a[1] = pm.protocolFeesAccrued(V4Currency.wrap(address(c.ft)));
+        a[2] = pm.protocolFeesAccrued(V4Currency.wrap(address(c.rt)));
+        a[3] = pm.protocolFeesAccrued(V4Currency.wrap(c.rwaFiat));
+    }
+
+    /// @dev USDC to fiat through the VARQ pool and the ssAMM in one lock, then all of that fiat back to USDC
+    function _roundTrip() internal returns (uint256 fiatOut, uint256 usdcOut) {
+        uint256 usdcIn = 1_000e6;
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(router), usdcIn);
+        fiatOut = router.usdcToFiat(id, usdcIn, 0, address(this));
+        IERC20(meta.currency(id).rwaFiat).approve(address(router), fiatOut);
+        usdcOut = router.fiatToUsdc(id, fiatOut, 0, address(this));
+    }
 
     function _sqrtPrice() internal view returns (uint160) {
         return VpammReads.sqrtPriceX96(vpammKey);
