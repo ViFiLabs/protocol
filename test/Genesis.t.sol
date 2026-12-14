@@ -183,8 +183,7 @@ contract GenesisTest is ForkFixture {
         _assertOpensAtTheParallelPrice(rtFirstId, false);
 
         // Same provision, same premium, same rate: the ordering must not change what the
-        // position is worth -- the two differ only in how v4 rounds the two legs, well
-        // under navLP()'s floor to USDC's 6 dp.
+        // position is worth -- the two orders seed the same reserves, so the marks agree to the wei.
         assertEq(metaVifi.navLP(ftFirstId), metaVifi.navLP(rtFirstId), "the position marks the same either way up");
     }
 
@@ -239,7 +238,7 @@ contract GenesisTest is ForkFixture {
     /// leg `V_F(W_F)` is outside the L-book and is paid for by the Issuer's USDC, so
     /// `navL()` is the float again.
     ///
-    /// This can fail: navLP(id) is priced off the position's live liquidity, never booked
+    /// This can fail: navLP(id) is priced off the hook's live reserves, never booked
     /// at cost, so a settlement that stranded a leg, or a mis-ordered mark, shows up here
     /// as a total short of what the construction should leave behind.
     function test_genesis_navAcrossAConstruction() public {

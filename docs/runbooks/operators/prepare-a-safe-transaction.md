@@ -77,17 +77,23 @@ Read its output. It prints the Safe, the chain, the arguments and the path of ea
 
 ## Step 2c: The price band of an `addDepth`
 
-**Applies to** the Allocator's `VifiKeeper.addDepth(id, usdcFromHub, minSqrtPriceX96, maxSqrtPriceX96)`. **Checked against:** `main` at `48192c7`.
+**Applies to** the Allocator's `VifiKeeper.addDepth(id, usdcFromHub, minSqrtPriceX96, maxSqrtPriceX96)`. **Checked against:** the branch that moves the vpAMM into its hook ledger (protocol issue #510), before its release tag.
 
-Before the lock opens, the keeper reads the vpAMM's current `sqrtPriceX96`. If it is outside the inclusive band, the call reverts with `Keeper__PoolPriceOutOfBand(sqrtPriceX96, minSqrtPriceX96, maxSqrtPriceX96)` and nothing moves.
+Before the lock opens, the keeper reads the vpAMM's price from the hook and turns it into a `sqrtPriceX96`. If it is outside the inclusive band, the call reverts with `Keeper__PoolPriceOutOfBand(sqrtPriceX96, minSqrtPriceX96, maxSqrtPriceX96)` and nothing moves.
 
 **Rule: set the band tight around the price you intend to add at, and keep it within the limit of 100 bps of the square-root price (`AUDIT_READINESS.md` section 8). Never use `1` to `type(uint160).max`.** `AUDIT_READINESS.md` does not say whether 100 bps is the whole band or each side. Keep `max` minus `min` at or below 100 bps of the price, which meets either reading.
 
-Why: when a currency's pool holds only dust, for example after a `removeDepth` took out its depth, the pool keeps its price, and anyone can move that price for a few raw units with an `expansion`. A wide band accepts the moved price. Then the call either reverts with `liquidity overflow`, or it succeeds and opens the depth at `rho = 0`, with no premium. A tight band refuses the call with `Keeper__PoolPriceOutOfBand` and spends nothing.
+Why: an `expansion` or a `contraction` by any user moves the vpAMM's price, and the call adds depth at whatever price it finds. A wide band accepts a price that a trade moved just before the call. A tight band refuses the call with `Keeper__PoolPriceOutOfBand` and spends nothing.
 
 ### Read the live price
 
-The vpAMM's pool state slot is `cast index bytes32 <poolId> 6`, with `<poolId>` as in [Step 1 of the protocol fee runbook](respond-to-a-vpamm-protocol-fee.md#step-1-confirm-the-fee-is-set-on-the-vpamm). `cast call <PoolManager> "extsload(bytes32)(bytes32)" <slot>` returns the packed word. Its low 160 bits are `sqrtPriceX96`.
+The vpAMM's price is the ratio of the hook's two reserves, in the key's currency order. Take the vpAMM's pool id from the deployment record and read the pair the price is taken from:
+
+```bash
+cast call <vpAMMHook> "priceReserves(bytes32)(uint256,uint256)" <poolId> --rpc-url "$RPC_URL_<chainId>"
+```
+
+It returns `reserve0` and `reserve1`. The keeper's value is `sqrtPriceX96 = floor(sqrt(floor(reserve1 * 2^192 / reserve0)))`. Compute it with `python3 -c "from math import isqrt; print(isqrt(<reserve1> * 2**192 // <reserve0>))"`. The PoolManager's own `slot0` for this pool holds the opening price and never moves, so do not read it.
 
 ### A pool with real depth (the usual case)
 
@@ -95,18 +101,13 @@ The vpAMM's pool state slot is `cast index bytes32 <poolId> 6`, with `<poolId>` 
 2. Centre the band on it, within the 100 bps limit. Normal trading between your reading and the Safe's execution then stays inside the band.
 3. Write the band and the price it is centred on in the request message ([Step 5](#step-5-post-the-request)). Signers check the band against that reading.
 
-### A pool that holds only dust
+### A pool that holds only dust, or nothing
 
-Do not centre the band on a fresh read: that read can be a price an outsider set for a few raw units.
+After a `removeDepth` leaves a pool with under 1e12 units on either leg, or empty, `priceReserves` returns the pair the pool held before that removal, not its dust. The price therefore does not follow a trade on the dust, and the read above is the price to centre the band on. A deposit that lifts both legs to 1e12 units or more ends this and the price follows the reserves again. The `addDepth` that does it is priced at the held pair.
 
-1. Before every `removeDepth` that may leave the pool at dust, read the live price as above and record it in the notes of that Safe transaction and in its request message.
-2. If you did not record it, recover it. Read the same slot at the block of the `removeDepth`, with `cast call --block <removeDepth block> ...` (this may need an archive RPC). Then check the PoolManager's `Swap` events for the pool since that block. No `Swap` means the price has not moved. A `Swap` shows who moved it and to what.
-3. Centre the band on that price, within the 100 bps limit, and compare it with the live price from the read above.
-4. If the live price is outside the band, do not widen the band to make the call pass, and do not queue the call. Post both readings in the signers' channel.
+### After a refusal
 
-### After a refusal on a dust pool
-
-A moved price on a dust pool cannot be restored. No round trip returns it. So a refused `addDepth` has two outcomes. Either leave the currency to its theta and termination path, or propose the call with the band at the moved price. Do the second only if the Owner accepts the re-open at that price. It is NAV-neutral, but it can open the depth at `rho = 0`.
+A refused `addDepth` means a trade moved the price outside your band between your reading and the execution. Read again, centre a new band on the new price, and propose again. Do not widen the band to make the call pass.
 
 ### Cost of an add
 

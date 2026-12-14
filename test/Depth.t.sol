@@ -250,7 +250,7 @@ contract DepthTest is ForkFixture {
 
     /// @dev `W_F`, the circulating fiat: what is neither pooled nor held by the core. The
     /// independent form of `residualDepth`'s own `S_F - Y_F - Z_F`, off balances rather than
-    /// off the position's liquidity, so the two cannot agree by sharing an error.
+    /// off the hook's ledger, so the two cannot agree by sharing an error.
     function _circulatingF(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
         return c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - _vpammFt(meta, id);
@@ -495,10 +495,10 @@ contract DepthTest is ForkFixture {
         assertEq(meta.navL(), nav, "P7 moved no value: navL is bit-identical");
     }
 
-    /// @dev A move that shifts the price is not a reallocation. `rho` is EXACT rather than
-    /// approximate because `modifyLiquidity` never touches `slot0` -- the balanced slice is
-    /// priced at the pool's standing ratio, so `rho(id)` reads the same `sqrtPriceX96` word
-    /// afterwards. `P_R` is exact for the separate reason that the mint is at `O_R = P_R`.
+    /// @dev A move that shifts the price is not a reallocation. `rho` is bit-identical here because the
+    /// balanced slice sits exactly on the fixture's reserve ratio; the hook only promises the slice stays within
+    /// one rounding step of the ratio, so a ratio that does not divide evenly would move `rho` by that step.
+    /// `P_R` is exact for the separate reason that the mint is at `O_R = P_R`.
     function test_addDepth_preservesRhoAndPR() public {
         bytes32 id = _genesis();
         uint256 rhoBefore = _rho(meta, id);
@@ -532,13 +532,18 @@ contract DepthTest is ForkFixture {
     /// which at `lambda = 1` is simply `rho <= O_R`: the R leg binds, the whole mint's R
     /// enters the pool, and the fiat the slice did not need stays in `Z_F`. Canon says that
     /// is "one rule, no cases" -- and there is no branch in the source, because
-    /// `getLiquidityForAmounts` takes the `min` by construction.
+    /// the slice takes the smaller of the two legs by construction.
     /// @dev `Z_R` IS UNTOUCHED, not merely small, and that is the sharper claim: the slice is
-    /// sized off THIS MINT's proceeds, so the 21,854 wei genesis left parked is still parked.
+    /// sized off THIS MINT's proceeds, so the R a bare mint parked first is still parked.
     /// A P7 that offered the standing books instead would have swept it in.
     function test_addDepth_pushesTheWholeMintWhileTheFiatIsInSurplus() public {
         bytes32 id = _genesis();
+        uint256 parked = 1_000e6;
+        fundUSDC(address(this), parked);
+        IERC20(Addresses.USDC).transfer(address(meta), parked);
+        meta.exposed_mint(id, parked);
         uint256 parkedRBefore = meta.currency(id).zR;
+        assertGt(parkedRBefore, 0, "not vacuous: a bare mint left R parked");
         assertLe(_rho(meta, id), _oR(meta, id), "the fixture is in the fiat-surplus arm");
 
         (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD, 1, type(uint160).max);
@@ -652,7 +657,7 @@ contract DepthTest is ForkFixture {
         assertApproxEqAbs(meta.navL(), nav, 1, "and gives up at most the 6dp floor's remainder");
     }
 
-    /// @dev Both exact. `rho` because `modifyLiquidity` does not touch `slot0`; `P_R` by
+    /// @dev Both exact here. `rho` because the pulled slice sits exactly on the fixture's reserve ratio; `P_R` by
     /// Proposition 5's argument applied to the exercise --
     /// `(S_F - r*P_R)/(S_R - r) = P_R` -- which is what makes a de-risk something other than
     /// a charge levied on the holders who stayed.
@@ -865,7 +870,7 @@ contract DepthTest is ForkFixture {
     /// @dev CANON'S DEFINITION 8 (`core-maths.md:379`) RE-DERIVED IN THE TEST, off inputs the
     /// core did not hand it: `S^res_R = X_R - x(W_F)`, with the pool legs read off BALANCES
     /// (`_poolLegs`) and `W_F` off balances too (`_circulatingF`), where `CoreLib.residualDepth`
-    /// reads the legs off the position's LIQUIDITY and `W_F` off the `S_F - Y_F - Z_F` identity.
+    /// reads the legs off the hook's ledger and `W_F` off the `S_F - Y_F - Z_F` identity.
     /// Only the root itself is shared, which is deliberate -- `ExitMath.optimalR` has its own
     /// differential suite against mpmath, and re-implementing Newton here would test this file's
     /// arithmetic rather than the contract's.
@@ -887,14 +892,10 @@ contract DepthTest is ForkFixture {
 
         assertGt(deltaMaxR, 0, "the senior reserve is real: the whole circulating W_F buys depth");
         assertLt(deltaMaxR, xR, "and the pool holds more than it, so a removal has room");
-        // ONE WEI OF TOLERANCE, AND IT IS THE MEASUREMENT AND NOT THE BOUND. `_poolLegs` reads
-        // the pool's R off a BALANCE while the core marks it off the position's LIQUIDITY through
-        // `getAmountsForLiquidity`, which floors -- measured here at exactly 1 wei on `X_R` out of
-        // 4.0e22, a relative 2.5e-23. That is the price of the two sides not sharing a read, and
-        // it is what makes the assertion worth making: the mutation this test exists to catch
-        // (`return xR`, dropping the subtraction) moves the answer by 9.9e21, twenty-two orders
-        // above the slack.
-        assertApproxEqAbs(meta.residualDepth(id), xR - deltaMaxR, 1, "S^res_R is X_R less the senior reserve");
+        // `_poolLegs` reads the pool's R off a BALANCE and the core reads it off the hook's ledger, which
+        // are the same number, so the bound is exact. The mutation this test exists to catch (`return xR`,
+        // dropping the subtraction) moves the answer by 9.9e21.
+        assertEq(meta.residualDepth(id), xR - deltaMaxR, "S^res_R is X_R less the senior reserve");
     }
 
     function test_residualDepth_readsOnThePoolReserveAndNotOnTheSupply() public {
@@ -959,7 +960,7 @@ contract DepthTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev P7 then P8 for the same quantity puts every bucket back where it started, within
-    /// the rounding each leg is documented to keep: v4 rounds a removal DOWN (one wei of R),
+    /// the rounding each leg is documented to keep: the pool's fiat leg floors on a removal,
     /// and the dollar leg floors to 6 dp (one raw USDC unit). Both residues favour the
     /// protocol, and `navL()` moves DOWN by one unit at most -- never up, which is the
     /// direction that would mean a round trip could mint vault equity out of nothing.
@@ -988,8 +989,8 @@ contract DepthTest is ForkFixture {
         assertApproxEqAbs(meta.navL(), nav, 1, "and gives up at most one unit of dust");
     }
 
-    /// @dev The pool's `(X_R, Y_F)`, marked the way the core marks it -- off the position's
-    /// liquidity rather than off a balance, so this agrees with what `residualDepth` reads.
+    /// @dev The pool's `(X_R, Y_F)` off the PoolManager's balances (the FT net of the ssAMM's claims), which
+    /// agree with what `residualDepth` reads off the hook's ledger.
     function _poolLegs(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
         DataTypes.Currency memory c = meta.currency(id);
         yF = _vpammFt(meta, id);

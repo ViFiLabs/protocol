@@ -544,14 +544,8 @@ contract FactoryTest is ForkFixture {
     /// implementation that mints the right total but routes any leg to the wrong holder
     /// fails.
     ///
-    /// The pool leg and the parked leg are matched RELATIVELY, and the exact statement is
-    /// the three-way conservation below them, because v4 declines a sliver of what it is
-    /// offered: `getLiquidityForAmounts` takes `min(L0, L1)` and rounds down, and a
-    /// full-range position's amounts carry the `MIN_SQRT_PRICE/sqrtP` and `sqrtP/MAX` end
-    /// corrections, so the non-binding leg is short by that fraction. Measured at this
-    /// block: 4 wei of FT out of 3.33e24 and 21,854 wei of RT out of 5.00e22 — about 2^-61
-    /// relative, which is where the 1e-12 bound comes from. Whatever the pool declines is
-    /// still parked, so nothing is lost; only the split point moves.
+    /// The pool leg and the parked leg are exact: genesis deposits the construction's amounts into the hook's
+    /// ledger whole, so the pool holds `Y_F` and `X_R` to the wei and the rest of the mint is parked.
     function test_createCurrency_seedsTheIssuerLegAndParksTheRest() public {
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
@@ -564,24 +558,17 @@ contract FactoryTest is ForkFixture {
             IPoolManager(Addresses.POOL_MANAGER).balanceOf(address(c.ssammKey.hooks), uint256(uint160(address(c.ft))));
         uint256 pooled = c.ft.balanceOf(Addresses.POOL_MANAGER) - seeded;
         uint256 parked = c.ft.balanceOf(address(meta));
-        emit log_named_uint("Y_F declined by the pool (wei of FT)", g.yF - pooled);
-        emit log_named_uint("X_R declined by the pool (wei of RT)", g.xR - c.rt.balanceOf(Addresses.POOL_MANAGER));
 
         assertEq(c.ft.totalSupply(), g.f0, "F_0 minted in full");
         assertEq(seeded, g.wF, "W_F seeded into the ssAMM for the Issuer (D116)");
         assertEq(c.ft.balanceOf(issuer), 0, "and none of it loose with the Issuer");
         assertEq(pooled + parked + seeded, g.f0, "F_0 splits three ways and nothing leaks");
-        assertApproxEqRel(pooled, g.yF, 1e6, "Y_F is the pool leg");
-        assertApproxEqRel(parked, g.zF, 1e6, "Z_F parked on the core");
-        // Definition 10's seeding rule stated in the LEDGER rather than in the price: the
-        // pool opens at `rho = I_R` and is offered `Y_F = I_R * X_R`, so the deposit ratio
-        // is exactly the pool's own and BOTH legs are consumed whole. Seed the same amounts
-        // into a pool opened at O_R instead and the reserve leg comes back ~20x oversized,
-        // stranded on the core — which is what makes this assertion, not just the price
-        // one, fail against a pool seeded at O_R.
-        assertApproxEqRel(
-            c.rt.balanceOf(Addresses.POOL_MANAGER), g.xR, 1e6, "X_R is consumed whole, not stranded on the core"
-        );
+        assertEq(pooled, g.yF, "Y_F is the pool leg");
+        assertEq(parked, g.zF, "Z_F parked on the core");
+        // Definition 10's seeding rule stated in the LEDGER rather than in the price: the hook's deposit takes
+        // `Y_F` and `X_R` whole, so the pool holds exactly the construction's amounts and none of the reserve
+        // leg is stranded on the core.
+        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), g.xR, "X_R is consumed whole, not stranded on the core");
     }
 
     /// @dev The vpAMM reserves are the hook's ledger entry for the pool, seeded at genesis.

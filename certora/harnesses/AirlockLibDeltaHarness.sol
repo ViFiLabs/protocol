@@ -13,6 +13,10 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 
+// RETIRED: the vpAMM is a constant-product hook with its own reserve ledger, and AirlockLib no longer modifies a v4
+// position, so this scene and the delta_slice rules that use it model code that is gone. Kept as a record of what was
+// verified; a model of the hook is a follow-up.
+//
 // AirlockLib's four PoolManager traders on a scene of their own, over one free registry and PoolManager, so each runs
 // its real body and settles against the PoolManager model; each function forwards its arguments unchanged.
 contract AirlockLibDeltaHarness {

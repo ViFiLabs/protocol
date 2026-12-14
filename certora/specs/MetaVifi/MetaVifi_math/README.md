@@ -4,7 +4,7 @@ These rules run the protocol's own math: ExitMath's exit sizing, a mint's fundin
 protocol rate and the vpAMM's PoolManager balances. They state each computation's value or its bound against
 the exact root or rate, and the direction it rounds. Files are listed by name prefix.
 
-- `MetaVifi_delta_slice.spec`, `MetaVifi_varq_delta_slice.spec`: vpAMM position moves, depth removals and RT trades leave both open PoolManager balances unchanged.
+- `MetaVifi_delta_slice.spec`, `MetaVifi_varq_delta_slice.spec`: vpAMM position moves, depth removals and RT trades leave both open PoolManager balances unchanged. The `delta_slice`, `unit_tests_rho_point` and `unit_tests_rho_sale` configurations are retired: they model the v4 position and the `slot0` read that the vpAMM hook's reserve ledger replaced.
 - `MetaVifi_varq_delta_slice_price_direction.spec`: a vpAMM sale of RT never raises RT's price in FT, and a buy never lowers it.
 - `MetaVifi_math_slice.spec`: the maths scene, the real maths bodies with no core compiled; the maths files import it.
 - `MetaVifi_math_slice_genesis*`: a genesis mints at the reference rate, pays the Issuer, seeds the vpAMM at the premium, debits the float.

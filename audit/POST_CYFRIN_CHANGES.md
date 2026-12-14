@@ -9,13 +9,17 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #1 | The Guardian pause now stops the ssAMM swap and exit; the Curator can move a currency's alpha split | 2026-12-06 | PR #440 (`9b043af6`), PR #443 (`a4f321fd`) |
 | Cyfrin #5 | An anchor reset beyond the band needs the Guardian's co-sign | 2026-12-06 | PR #442 (`f98aa8df`) |
 | Cyfrin #12 | The gift case is recorded as not covered by the silent-venue doors | 2026-12-06 | PR #383 (`bd1f1a18`) |
+| Cyfrin #13 | The `addDepth` price band is checked against the vpAMM hook's `priceReserves`, not a v4 `slot0` (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`) |
 | Cyfrin #15 | The defend cap's bound gets its tests and records (ViFi #404) | 2026-12-09 | `1f2c5c9`, `d9a25a9` (PR #483) |
 | Cyfrin #28 | A test now checks the bound | 2026-12-11 | this PR's commits (`2f63dd9d`) |
+| Cyfrin #29 | The locked rate's `rho` comes from the hook's reserve pair, which a token donation cannot move (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`) |
+| Cyfrin #30 | `rhoFromSqrtPrice` is gone: `rho` is the ratio of the reserves, so no reciprocal of a sqrt price is taken (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`) |
 | Cyfrin #31 | The vent's bound gets its tests and NatSpec (ViFi #403) | 2026-12-09 | `d096bc7`, `efb3fd9` (PR #482) |
 | Cyfrin #32 | A raise's write-down is shared pro rata, not in listing order | 2026-11-28 | `a66dff08` |
 | Cyfrin #35, #42, #51 | A silent venue can be written down, force-delisted and recovered (ViFi #318); a recovery is slack (loss socialization) | 2026-12-06, 2026-12-07 | PR #383 (`bd1f1a18`), PR #459 (`3cce84e8`) |
 | Cyfrin #35 | Launch venue gas caps re-derived; the registry holds at most four venues | 2026-12-08, 2026-12-10 | `19164435`, PR #494 (`35607bf5`) |
 | Cyfrin #38 | A test now checks the bound | 2026-12-11 | this PR's commits (`e33f5ac5`) |
+| Cyfrin #44 | The exit's shortfall branch stays as slack; it fired in none of 23,552 measured exits on the reserve ledger (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`), this PR's commits |
 | Cyfrin #45 | Two preview tests renamed when the gain rate bound landed | 2026-12-07 | `b7ef69f0` |
 | Cyfrin #48 | A test now checks the bound | 2026-12-11 | this PR's commits (`6b2184fc`) |
 | Cyfrin #52 | Two tests now pin the `int128` revert | 2026-12-08 | `409cf6b7`, `fbd8765f` |
@@ -102,6 +106,14 @@ Cyfrin's last comment on the finding (2026-12-04) asked to narrow two sentences 
 
 At the review this item was acknowledged, to be done after the audit in the Guardian pause work. It is fixed ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378) part 4): under a global pause `setFees` and `clearDust` revert `ProtocolPaused`, like every other mutating vault entry a user can call. Tests: [`VifiUSDCPause.t.sol`](../test/vault/VifiUSDCPause.t.sol) (`test_setFees_followsTheGlobalPause`, `test_clearDust_followsTheGlobalPause`, `test_refusedEntries_changeNoState`). Commits `05fc1422` (fix) and `de75230b` (test).
 
+## The vpAMM becomes a constant-product hook (ViFi #510)
+
+- `vpAMMHook` keeps one reserve ledger per pool and swaps on the constant product, backed by its own ERC-6909 claims in the PoolManager. The core's vpAMM position in the PoolManager, its fee growth and the pool's `slot0` price are gone: every reader takes the price from the hook's `priceReserves`, which holds the last pair with both legs at 1e12 wei or more while a pool is left with a leg under that. `REMEDIATION.md` still describes the v4 pool in the rows for #13, #29, #30, #43 and #44, as Cyfrin reviewed them; the rows above say what moved.
+- Protocol fee. The refusal of a swap while a protocol fee is set ([ViFi #285](https://github.com/ViFiLabs/protocol/issues/285)) is gone, because the hook consumes the whole specified amount of every swap and v4 charges no fee on it. A fee at its ceiling on the vpAMM, VARQ and ssAMM keys changes no route and accrues nothing [T: `test/vpAMMProtocolFee.t.sol`]. The runbook is monitor only.
+- The exit's shortfall fallback ([ViFi #373](https://github.com/ViFiLabs/protocol/issues/373), Cyfrin #44) is kept and unused: 0 fallbacks in 23,552 exits of `test_fuzz_contraction_fallback_neverRevertsAndPaysTheSizing` (512 runs over the seeds `0x5649`, 1, 2 and 12345 and the nightly profile), and the fixed sweeps at rates 1, 2, 5 and 6.8 assert 0 too.
+- Against a v4 full-range pool the core's swaps land within 1,898 wei and 4e-21 of the amount over the 16 swaps of `test/vpAMMDifferential.t.sol`; the test's tolerance is 3 wei plus 1e-15 of the amount.
+- The Certora model is not updated. `certora/harnesses/AirlockLibDeltaHarness.sol` and its three configurations (`unit_tests_rho_sale.conf`, `unit_tests_rho_point.conf`, `delta_slice.conf`) model the v4 position and are retired: the files stay, marked retired. A model of `vpAMMHook` is a follow-up issue.
+
 ## Renamed and removed tests
 
 `REMEDIATION.md` stays as Cyfrin reviewed it, so the tests it and this file name that no function on `main` defines are mapped here to the test that holds the property now, or to the commit that removed it.
@@ -134,6 +146,7 @@ At the review this item was acknowledged, to be done after the audit in the Guar
 | `test_recover_whileAnotherVenueIsSilentCarriesTheClaimToTheNextMark` | POST_CYFRIN_CHANGES, Cyfrin #35, #42 and #51 (ViFi #318) | Removed. It became `test_recover_claimsTheWholeAmountIntoThePendingGainAndTheNextMarkBooksIt`, which the loss-socialization commit removed because a recovery no longer claims anything. The nearest test is `test_recover_redeemsTheUSDCAsSlackAndChangesNoClaim`, which holds the opposite. | `ff43bb80`, `3798a710` |
 | `test_recover_whileAnotherVenueIsSilentTheClaimWaitsForTheMarkThatFindsTheSlack` | POST_CYFRIN_CHANGES, Cyfrin #35, #42 and #51 (ViFi #318) | Removed with the claim it waited on. A silent second venue at the recovery survives as the `secondSilent` input of `test_fuzz_aRecoveryMovesNoClaimAndNoPendingGain`. | `3798a710` |
 | `AYCWrittenOffRecovery` (contract `AYCWrittenOffRecoveryTest`) | POST_CYFRIN_CHANGES, Cyfrin #35, #42 and #51 (already says it) | `AYCRecoverySlack` (contract `AYCRecoverySlackTest`) | `3798a710` |
+| `test_rho_atTheLowestSqrtPriceIsNeverAZeroDivision_ftFirst` | REMEDIATION, Cyfrin #30 (mitigation review) | `test_rho_atTheLowestPriceRoundsUpToOneWei_ftFirst` in `ViFiLens.t.sol`; the `rhoFromSqrtPrice` tests of `lib/CoreLib.t.sol` became `test_rhoAt_*` | `cc86ba92` |
 | `ThetaDrainClose.t.sol` | REMEDIATION, ViFi #432 (already says it) | `ThetaSwapDrain.t.sol`, inverted for the theta redesign | `c601b19b` |
-| `RhoFtFirst.t.sol` | REMEDIATION, Cyfrin #30 (round 2; REMEDIATION already says it is not kept) | Never on `main`: it exists only on the branch `audit/cy2-rho` (`df0e9186`). The crossing is pinned in `lib/CoreLib.t.sol` and `ViFiLens.t.sol`. | `df0e9186` (branch) |
+| `RhoFtFirst.t.sol` | REMEDIATION, Cyfrin #30 (round 2; REMEDIATION already says it is not kept) | Never on `main`: it exists only on the branch `audit/cy2-rho` (`df0e9186`). The crossing was pinned in `lib/CoreLib.t.sol` (`rhoFromSqrtPrice`, since removed) and `ViFiLens.t.sol`; ViFi #510 replaced the sqrt-price reciprocal with the reserve ratio, and the lens tests are now `test_rho_atTheLowestPriceRoundsUpToOneWei_*`. | `df0e9186` (branch) |
 | `AuditOtcClip.t.sol` | REMEDIATION, Cyfrin #4 (defect 3 verification; REMEDIATION already says it is not committed) | Never committed anywhere in this repository. | none |

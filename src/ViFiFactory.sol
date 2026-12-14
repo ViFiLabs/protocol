@@ -128,8 +128,8 @@ contract ViFiFactory is IViFiFactory {
     }
 
     /// @inheritdoc IViFiFactory
-    /// @dev ssammFee and vpammFee are zero because the ssAMM hook never collects a curve fee and the exit maths
-    /// assumes a fee-free vpAMM. The gamma and alphaBps bounds keep the fee arithmetic from underflowing. The
+    /// @dev ssammFee and vpammFee are zero because the ssAMM hook never collects a curve fee and the vpAMM hook
+    /// ignores a pool fee; the check keeps both keys free of one. The gamma and alphaBps bounds keep the fee arithmetic from underflowing. The
     /// amplification must match the hook's because the curve runs on the hook's own.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != meta.keeper()) revert Errors.Factory__NotKeeper();
@@ -236,7 +236,7 @@ contract ViFiFactory is IViFiFactory {
     }
 
     /// @dev Opens the RT/FT vpAMM as a v4 pool behind the vpAMM hook, at the premium: the price genesis seeds
-    /// its reserves at. Opening at the oracle rate would misvalue the core's marks.
+    /// its reserves at. The opening price is cosmetic: every read of the pool's price uses the hook's ledger.
     function _openvpAMM(CurrencyParams calldata p, address ft, address rt)
         internal
         returns (PoolKey memory key, bool ftIsCurrency0)

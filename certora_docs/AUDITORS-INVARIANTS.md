@@ -23,7 +23,7 @@ Source citations: the files and lines that the enforcement lines cite are the au
 | `qU` | vault fee book: the vault's alpha share of the VARQ fee `gamma` (per currency) |
 | `bU` | rent book: the Guarantors' beta share of `gamma` (per currency) |
 | weight | `sU` + `hU` + `qU` + `bU` of one currency, the pro-rata key for loss stages and gains |
-| `xR` / `yF` | RT and FT inside the core's vpAMM position (`xR` is a stored book, `yF` is read live) |
+| `xR` / `yF` | RT and FT in the vpAMM hook's reserve ledger (`xR` is a stored book, `yF` is read from the ledger) |
 | `zR` / `zF` | parked RT / parked FT: tokens the core holds outside the pool (per currency) |
 | `wF` | circulating FT: FT supply minus `yF` minus `zF` |
 | `aU` | vault float: vault USDC lent to the core (global). It includes `aResU` |
@@ -35,7 +35,7 @@ Source citations: the files and lines that the enforcement lines cite are the au
 | vaultClaim | free float (`aU` − `aResU`) plus each live currency's `hU`, `qU` and headroom: what a loss may take from the vault first |
 | `oR` | oracle rate: the accepted official fiat-per-USD rate from `OracleGate` |
 | `pR` | protocol rate: FT supply divided by RT supply |
-| `rho` | vpAMM spot price, FT per RT, read from the pool's live `slot0` |
+| `rho` | vpAMM spot price, FT per RT, read from the hook's `priceReserves` |
 | `D` (termination) | `pR` + `rho`, the full exit rate in FT per dollar; locked at termination as `lockedD` |
 | `lambda` | funding rate, `pR` / `oR`. Above 1, an expansion mints extra RT paid from headroom |
 | `gamma` | VARQ fee rate (0 in every shipped currency config) |
@@ -70,7 +70,7 @@ FV: <img src="../certora/assets/status/in-work.svg" alt="🕓" title="Reserved" 
 
 #### INV-CORE-2: Fiat supply is fully accounted
 FV: [◐](../certora/specs/tokens/SplitLeg/SplitLeg_properties.spec#L309-L322) [◐](../certora/specs/tokens/SplitLeg/SplitLeg_properties.spec#L283-L293) [◐](../certora/specs/tokens/SplitLeg/SplitLeg_properties.spec#L295-L305) (proved for its last sentence: only the core mints or burns FT and RT)
-- **Statement:** All FT (fiat token) is in one of three places: the vpAMM position (`yF`), the core's parked book
+- **Statement:** All FT (fiat token) is in one of three places: the vpAMM reserves (`yF`), the core's parked book
   (`zF`), or circulation (`wF`). Circulating FT is derived from `ft.totalSupply()`, so no FT circulates unaccounted.
   Only the core can mint or burn FT and RT.
 - **Where it applies:** per currency.
@@ -83,12 +83,11 @@ FV: [◐](../certora/specs/tokens/SplitLeg/SplitLeg_properties.spec#L309-L322) [
 
 #### INV-CORE-3: RT location (no user holds RT)
 FV: <img src="../certora/assets/status/in-work.svg" alt="🕓" title="Reserved" width="16" height="16"> (reserved: no verdict on the fixed code)
-- **Statement:** The RT (redemption token) supply always equals the RT in the core's vpAMM position (`xR`) plus the
+- **Statement:** The RT (redemption token) supply always equals the RT in the vpAMM's reserve ledger (`xR`) plus the
   core's parked RT (`zR`). No user or outside address holds RT.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** the check compares two core books, not token balances, so it only catches a missed
-  ledger write (`CoreLib.sol:167-169`). `xR` is a stored number; the real pool position can be about one wei lower
-  from v4 rounding. RT is a plain ERC-20 with no transfer lock; location holds because no path delivers RT outside
+  ledger write (`CoreLib.sol:167-169`). `xR` is a stored number, and the hook's RT ledger equals it exactly (`test/RLocationInvariant.t.sol`). RT is a plain ERC-20 with no transfer lock; location holds because no path delivers RT outside
   the core and the vpAMM refuses outside swaps and liquidity.
 - **Enforcement:** `CoreLib.assertLocations` (`CoreLib.sol:170-173`, reverts `RLocationInvariantViolated`), run at
   expansion (`MetaVifi.sol:636`), contraction (`:656`), addDepth (`:758`), registerCurrency (`:907`), sweepssAMM
@@ -241,7 +240,7 @@ FV: <img src="../certora/assets/status/in-work.svg" alt="🕓" title="Reserved" 
 - **Statement:** A live currency always has a non-zero RT supply, so the protocol rate `pR` (FT supply ÷ RT supply),
   `lambda` and `liquidCapacity` never divide by zero.
 - **Where it applies:** per live currency (its failure would brick `_raise` and termination for all currencies).
-- **Exceptions / tolerances:** full-range pool pulls always leave dust liquidity (`AirlockLib.sol:123-126`).
+- **Exceptions / tolerances:** a pull of the pool's reserves leaves dust in the hook's ledger (one wei at the least in the measured cases).
 - **Enforcement:** none found except the NAV marks guard (`WaterfallLib.sol:366-367`); unreachability is by dust.
 - **Why it takes research:** `pR`, `lambda` and `liquidCapacity` all divide by the RT supply, and nothing asserts it is non-zero. Only the termination dust analysis (vpAMM dust RT stays after the pull) shows why a live currency never reaches 0.
 
@@ -397,7 +396,7 @@ FV: - (not covered: no clean rule yet)
 - **Exceptions / tolerances:** known venue-side reverts (`VenueCannotPay`, `FrictionExceedsFloat`; Morpho
   `maxWithdraw` = 0, §8).
 - **Enforcement:** `VARQLib.sol:268` (`ExerciseShortfall`) is the revert, not a guarantee.
-- **Why it takes research:** the revert happens only at a tick-bitmap word crossing in `ExitMath.optimalR`, or once a third party switches on a v4 protocol fee. Both need v4 internals.
+- **Why it takes research:** the revert happened only at a tick-bitmap word crossing in `ExitMath.optimalR`, or once a third party switched on a v4 protocol fee, both on the v4 pool the hook replaced. The hook's swaps have no tick words, and a v4 protocol fee changes nothing on it.
 
 #### INV-VFE-7: Exact-out expansion delivers what it promises
 FV: - (not covered: its rules are of contracts this edition does not publish)
@@ -406,7 +405,7 @@ FV: - (not covered: its rules are of contracts this edition does not publish)
 - **Where it applies:** per swap.
 - **Exceptions / tolerances:** sizing rounds against the swapper and adds one raw USDC unit of padding.
 - **Enforcement:** `VARQLib.sol:45,356` (padding).
-- **Why it takes research:** it holds only thanks to the one-unit padding; the word-crossing sweep (600 sizes) shows the slack is about `oR` × 1e12 FT wei. A v4 protocol fee breaks it.
+- **Why it takes research:** it holds only thanks to the one-unit padding; the word-crossing sweep (600 sizes, on the v4 pool the hook replaced) shows the slack was about `oR` × 1e12 FT wei. A v4 protocol fee changes nothing on the hook.
 
 #### INV-VFE-8: Mints use a fresh market rate
 FV: [<img src="../certora/assets/status/violation.svg" alt="❌" title="Violation" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_band_cap.spec#L12-L33) (violated: [issue #5](../certora/VIFI-FV.md#issue-audit-5))
@@ -1030,11 +1029,12 @@ FV: <img src="../certora/assets/status/in-work.svg" alt="🕓" title="Reserved" 
 
 #### INV-POOL-1: Only the core trades and provides liquidity on the vpAMM
 FV: <img src="../certora/assets/status/in-work.svg" alt="🕓" title="Reserved" width="16" height="16"> (reserved: no verdict on the fixed code)
-- **Statement:** Only the core can initialize (through the factory), swap or add liquidity on the vpAMM; donations
-  always revert. The core's full-range position (salt 0) is the pool's only liquidity.
+- **Statement:** Only the core can initialize (through the factory), swap, deposit or withdraw on the vpAMM; v4
+  liquidity adds and donations always revert. The pool's reserves are the hook's ledger, and the PoolManager holds no
+  liquidity position for it.
 - **Where it applies:** one vpAMM hook, all currencies.
 - **Exceptions / tolerances:** none.
-- **Enforcement:** `vpAMMHook.sol:64-65,71-77,82-88,93-99`.
+- **Enforcement:** `vpAMMHook._beforeInitialize`, `_beforeSwap`, `_onlyCoreFor` (`deposit` and `withdraw`), `_beforeAddLiquidity` and `_beforeDonate`.
 
 
 
@@ -1043,9 +1043,9 @@ FV: - (not covered: its rules are of contracts this edition does not publish)
 - **Statement:** The vpAMM keeps its constant product and charges no fee on any swap, so the core's swap sizing (which
   assumes no fee) always holds.
 - **Where it applies:** all currencies.
-- **Exceptions / tolerances:** the factory refuses an LP fee (`VpammFeeUnsupported`), but a Uniswap v4 protocol fee
-  can be set by a third party.
-- **Enforcement:** factory fee check; no runtime check for a protocol fee.
+- **Exceptions / tolerances:** the factory refuses an LP fee (`VpammFeeUnsupported`). A Uniswap v4 protocol fee set by
+  a third party changes nothing: the hook consumes the whole specified amount of every swap, so v4 charges no fee.
+- **Enforcement:** factory fee check; the hook's `BeforeSwapDelta` (`test/vpAMMProtocolFee.t.sol`).
 
 #### INV-POOL-3: Removal bound (I6)
 FV: [◐](../certora/specs/MetaVifi/MetaVifi_depth/MetaVifi_depth_slice_properties.spec#L15-L27) [◐](../certora/specs/MetaVifi/MetaVifi_depth/MetaVifi_depth_slice_properties.spec#L75-L85) [◐](../certora/specs/MetaVifi/MetaVifi_depth/MetaVifi_depth_slice_properties.spec#L55-L71) (proved for the bound a depth removal checks before its pull; not covered: [issue #41](https://github.com/Cyfrin/audit-2026-10-vifi/issues/41))
@@ -1053,7 +1053,7 @@ FV: [◐](../certora/specs/MetaVifi/MetaVifi_depth/MetaVifi_depth_slice_properti
   and holders who exit afterwards get a fair price.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** only the pool leg is bounded; the parked leg is not (by design); the termination pull
-  ignores it. The bound reads live reserves while exits size on virtual reserves (gap about 1 wei).
+  ignores it. The bound and the exits both read the hook's ledger.
   `ParkedFiatShortfall` binds before `RemovalExceedsResidual` while `pR` > `rho`.
 - **Enforcement:** `AirlockLib.sol:296-300` (`RemovalExceedsResidual`); `CoreLib.residualDepth` (`CoreLib.sol:182-196`).
 
@@ -1065,7 +1065,7 @@ FV: [<img src="../certora/assets/status/violation.svg" alt="❌" title="Violatio
 - **Where it applies:** whole protocol (cross-cutting).
 - **Exceptions / tolerances:** spot reads are a known caveat for `navL` and the buffer floor (§8). The keeper's fresh
   lock only blocks a swap inside the same lock.
-- **Enforcement:** none found; `CoreLib.rho` reads `slot0` (`CoreLib.sol:142-147`).
+- **Enforcement:** none found; `CoreLib.rho` reads the hook's `priceReserves`, a spot price a swap earlier in the transaction moves.
 
 #### INV-POOL-6: The VARQ pool holds nothing and charges no pool fee
 FV: - (not covered: its rules are of contracts this edition does not publish)
@@ -1073,7 +1073,7 @@ FV: - (not covered: its rules are of contracts this edition does not publish)
   swap with no balance and no open delta; the whole trade is the hook's own delta, so v4's swap maths moves nothing.
   The only charge is `gamma` in the core.
 - **Where it applies:** one VARQ hook per currency.
-- **Exceptions / tolerances:** `slot0` and v4's `Swap` event are meaningless for this pool; `HookSwap` has the amounts.
+- **Exceptions / tolerances:** `slot0` and v4's `Swap` event are meaningless for this pool, and for the vpAMM, whose price is in the hook's ledger; `HookSwap` has the amounts.
 - **Enforcement:** factory-only init, fee 0, USDC leg required (`VARQHook.sol:108-114`); add liquidity reverts
   (`:117-124`); callback pays only the core (`:97-100`); output settled, balanced delta returned (`:131-160`).
 
@@ -1099,7 +1099,7 @@ FV: <img src="../certora/assets/status/in-work.svg" alt="🕓" title="Reserved" 
 - **Exceptions / tolerances:** rounding. When `oR` ≠ `pR`, `addDepth` moves `pR`, not `rho`.
 - **Enforcement:** by construction: `addDepth` mints into the parked books and moves the slice the pool takes
   (`MetaVifi.sol:747-755,1165-1170`); `removeDepth` pulls into the parked books and burns (`AirlockLib.sol:303-319`);
-  a balanced add/remove leaves `slot0` unchanged (`AirlockLib.sol:86-138`); `wF` excludes pool and parked FT
+  a balanced add/remove leaves the hook's price pair unchanged to one rounding step (`AirlockLib`); `wF` excludes pool and parked FT
   (`TerminationLib.sol:165`).
 - **Why it takes research:** it explains why depth changes skip the theta re-measure. Tome follow-up-research R1 got this wrong until 2026-11-20 (LINKS D14).
 
@@ -1202,7 +1202,7 @@ FV: [◐](../certora/specs/MetaVifi/MetaVifi_state_variable_transitions/MetaVifi
   still counts in the core's booked total as money owed to holders. Only three things change its books: `claimFiat`
   (lowers `sU`, burns the caller's FT), `claimRent` (lowers `bU`), and `sweepssAMM` (can add swept FT to `zF`).
 - **Where it applies:** per terminated currency.
-- **Exceptions / tolerances:** the pull leaves dust liquidity in the vpAMM, so RT supply ends at that dust, not 0
+- **Exceptions / tolerances:** the pull leaves dust in the vpAMM's ledger, so RT supply ends at that dust, not 0
   (tome flows §0b said 0 until fixed 2026-11-20, LINKS D13). `claimBook` moves only ssAMM claims.
 - **Enforcement:** flag set once (`TerminationLib.sol:210`), cleared only at genesis behind `CurrencyExists`
   (`MetaVifi.sol:842,897`); `notTerminated` guards (`MetaVifi.sol:604,644,725,730,738,765,776,800,809,814,971,1052`);

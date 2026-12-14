@@ -469,7 +469,7 @@ check-adapter: check-inputs
 	@$(VERIFY) --adapter "$(ADAPTER)"
 
 # The keeper is what the Curator's admission batch calls (`createCurrency`) and what the Issuer's
-# seed permit names as its spender: genesis mints the core's vpAMM position inside the keeper's PoolManager lock (D104,
+# seed permit names as its spender: genesis seeds the vpAMM reserves through the hook inside the keeper's PoolManager lock (D104,
 # D109), and the factory admits only the keeper `MetaVifi.setKeeper` bound (D112). `VifiKeeper.factory`
 # and `.metaVifi` are its own public immutables, so those recipes take KEEPER alone.
 check-keeper: check-inputs

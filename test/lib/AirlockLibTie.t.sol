@@ -3,12 +3,12 @@ pragma solidity 0.8.30;
 
 import {AirlockLibCapacityTest} from "test/lib/AirlockLib.t.sol";
 
-/// @notice `AirlockLib.capacityOf` where the position's own fiat per redemption token ties with the protocol
+/// @notice `AirlockLib.capacityOf` where the pool's own fiat per redemption token ties with the protocol
 /// rate, at a rate above one fiat per redemption token.
-/// @dev The position's redemption leg is read rounded down, which is worth up to one redemption-token wei, so
-/// the pull can fall up to `ceil(rate / 1e18)` fiat wei short of the fiat its own exercise needs. Each state is
-/// a literal that a removal of exactly the capacity (and in one case a few wei under it) must execute. Each
-/// also pins the capacity itself, so a margin that is too wide or too narrow shows as a different figure.
+/// @dev The ledger pull takes the redemption tokens exactly and floors the fiat it takes with them, which is
+/// worth up to one fiat wei against the fiat its own exercise needs. Each state is a literal that a removal of
+/// exactly the capacity (and in one case a few wei under it) must execute. Each also pins the capacity itself,
+/// so a margin that is too wide or too narrow shows as a different figure.
 contract AirlockLibTieTest is AirlockLibCapacityTest {
     function _state(bool c0, uint160 sqrtP, uint128 liq, uint256 rate, uint256 zR, uint256 zF, uint256 sRes)
         internal

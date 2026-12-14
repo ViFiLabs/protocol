@@ -22,13 +22,7 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice One actor, two cores. Every action runs on both: the desk-on core, where the Allocator posts door
@@ -41,8 +35,6 @@ import {Errors} from "src/utils/Errors.sol";
 /// above the start price; and the held-push time allowance. The rules the desk keeps on every fill are checked
 /// fill by fill, so a small mutation is not hidden by the allowance
 contract OtcDeskHandler is Test {
-    using PoolIdLibrary for PoolKey;
-
     struct World {
         MetaVifi metaVifi;
         TestSwapper router;
@@ -585,9 +577,6 @@ contract OtcDeskInvariantTest is OtcDeskFixture {
 /// @dev No call is allowed to revert: every action is bounded to what the core and the vault accept, and a revert is
 /// counted and fails the campaign
 contract OtcCapHandler is Test {
-    using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
-
     MetaVifi internal immutable i_metaVifi;
     VifiUSDC internal immutable i_vault;
     TestSwapper internal immutable i_router;

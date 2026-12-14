@@ -12,7 +12,8 @@ import {Errors} from "src/utils/Errors.sol";
 /// nonzero `vpammFee` (`Factory__vpAMMFeeUnsupported`) before either pool opens, so the round trip this
 /// file used to drive through a fee-bearing vpAMM can no longer be constructed. The two
 /// fee-bearing tests below assert that refusal directly and keep the measured figures in their
-/// docblocks as the reason the refusal exists.
+/// docblocks as the reason the refusal exists. The vpAMM hook now ignores a pool fee, so the measured shortfall
+/// describes the v4 pool the hook replaced and the refusal only keeps the key free of a fee.
 /// @dev WHAT CANON SPECIFIES, so the divergence has something to be measured against. There is
 /// ONE fee rate `gamma`, and `alpha + beta = 1` splits its proceeds between two CLAIMANTS
 /// (`:107`): `Q_U` takes the `alpha` share as the vault LPs' income and sits inside `NAV_LP`
@@ -21,7 +22,7 @@ import {Errors} from "src/utils/Errors.sol";
 /// blunt that "`B_U` accrues only to `S_G`". So `alpha`/`beta` is a tunable dial between vault
 /// and Guarantor.
 /// @dev WHAT A VENUE FEE DOES INSTEAD. It is charged inside each swap, and its proceeds accrue
-/// to whoever owns that pool's liquidity — the vpAMM position `MetaVifi` holds (the vault), or
+/// to whoever owns that pool's liquidity — the vpAMM position `MetaVifi` held (the vault), or
 /// the ssAMM hook's reserves (`S_G`, the Guarantor). That is the same two claimants, so a venue
 /// fee produces an `alpha`/`beta`-LIKE split as an emergent property. The question this spike
 /// answered was whether that split was CONTROLLABLE — the vpAMM measurement below is the answer

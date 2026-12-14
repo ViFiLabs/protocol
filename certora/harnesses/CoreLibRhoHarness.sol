@@ -5,6 +5,9 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+// RETIRED: CoreLib.rho now reads the hook's reserve ledger, not slot0, so the rho_point and rho_sale rules that use
+// this scene no longer model the core. Kept as a record of what was verified; a model of the hook is a follow-up.
+//
 // Scene helper, never deployed: runs the core's own CoreLib.rho on one currency row whose FT is the vpAMM pool's
 // currency0, with this contract standing in for the PoolManager's slot0 read, so a rule can pin the pool price.
 contract CoreLibRhoHarness {

@@ -87,17 +87,9 @@ contract RealizationTest is ForkFixture {
     uint256 internal constant PAD = PROVISION / 50;
     uint256 internal constant ZETA_HALF = 0.5e18;
 
-    /// @dev HOW FAR THE CORE'S `rho` CAN SIT FROM THE POSITION'S OWN `Y_F/X_R`, in WAD-units of
-    /// `rho`. MEASURED exactly at the drained state below, against `getAmountsForLiquidity`'s own
-    /// output rather than a balance read: **57.26 units**, and the split is not the obvious one.
-    /// A v4 position's MARKED `Y_F/X_R` is not the marginal price `sqrtP^2` at all -- the two
-    /// agree only in the limit of an unbounded range, and full-range ticks are wide but finite --
-    /// and THAT is +56.71 of the 57.26. `rho()`'s own two `mulDiv` floors contribute -0.55, and
-    /// `sqrtPriceX96` quantisation contributes nothing at all (2.5e-30 relative, 0.0 wei of arm).
-    /// The `--isolate` state, whose `sqrtPriceX96` and liquidity differ, implies ~1,119 units by
-    /// the same amplification. Rounded up to a power of two that covers both, so it reads as the
-    /// bound it is rather than as a fitted number.
-    uint256 internal constant RHO_ULP_WAD = 4_096;
+    /// @dev HOW FAR THE CORE'S `rho` CAN SIT FROM THE POOL'S OWN `Y_F/X_R`, in WAD-units of `rho`. `rho` is
+    /// `Y_F * 1e18 / X_R` rounded up, so it reads at most one unit above the exact ratio.
+    uint256 internal constant RHO_ULP_WAD = 1;
 
     /// @dev `I_R` at the pinned block, derived off-chain from the feed's raw answer exactly as
     /// every other suite derives it: `O_R = 1e26/75018`, `I_R = O_R/20`. The `/20` is what makes
@@ -425,10 +417,9 @@ contract RealizationTest is ForkFixture {
     /// raw 6-dp unit above the gauge, and pins the other side: `MAXIMAL` in the name is that
     /// assertion, not the successful one. It runs first because it changes nothing, and because
     /// `vm.expectRevert` binds to the next call whatever that call is.
-    /// @dev THE ONE-UNIT TOLERANCE IS `_pullvpAMM`'s DOCUMENTED FLOOR, not slack. v4 rounds a
-    /// removal DOWN, so the pull delivers `Delta_R` or a wei under it; the request sits exactly on
-    /// a 6-dp boundary, so losing that wei drops the raised dollars by one raw unit. `assertLe` is
-    /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
+    /// @dev THE ONE-UNIT TOLERANCE IS KEPT AS SLACK. The pull's redemption leg is exact, so the
+    /// request raises the gauge to the unit. `assertLe` pins the direction: P8 never delivers more than the
+    /// gauge promised.
     /// @dev Killed by: the superseded form and every other over-stating mutation, which make the SECOND call
     /// revert `Core__ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
     function test_liquidCapacity_isWhatAMaximalForcedRemovalRaises() public {
@@ -643,13 +634,9 @@ contract RealizationTest is ForkFixture {
 
     /// @dev HOW FINELY THE SPOT-PRICED BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number
     /// that decides whether comparing the two ceilings means anything at a given state. The arm is
-    /// `(Z_F - z* P_R)/(P_R - rho)`, so `d(arm)/d(rho) = arm/(P_R - rho) ~ X_R/(P_R - rho)` --
-    /// an amplification of 3.26e19 on the drained fixture, i.e. 32.6 wei of arm for every
-    /// WAD-unit of error in `rho`. And `rho` carries error: MEASURED at the drained state, it
-    /// sits 57.26 WAD-units off the position's own `Y_F/X_R` (`RHO_ULP_WAD` carries the split),
-    /// which is 1,868 wei of arm -- against a real Lemma 3 margin of 52.66 wei. So even the run
-    /// that PASSES reads a gap of 1,921 wei that is 97% representation error. `RHO_ULP_WAD` is a
-    /// round bound covering that state and the `--isolate` one.
+    /// `(Z_F - z* P_R)/(P_R - rho)`, so `d(arm)/d(rho) = arm/(P_R - rho) ~ X_R/(P_R - rho)`: each WAD-unit
+    /// of error in `rho` moves the arm by that many wei over 1e18. `rho` is the ceiling of the pool's own
+    /// ratio, so it carries one unit of error at most (`RHO_ULP_WAD`).
     function _armResolutionWei(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = meta.currency(id);
         uint256 xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
@@ -719,21 +706,14 @@ contract RealizationTest is ForkFixture {
     /// the identity ties it to `X_R`.
     /// @dev THE MARGIN THAT THEOREM LEAVES IS `W_F * 2 rho / (P_R^2 - rho^2)`, WHICH GOES TO ZERO
     /// WITH `W_F` WHILE THE ARM'S OWN RESOLUTION DOES NOT. The identity holds only for a `rho`
-    /// equal to `Y_F/X_R` exactly, and at the drained state below the core's `rho` sits 57.26
-    /// WAD-units away from it -- almost all of it the range truncation rather than `rho()`'s own
-    /// floors, which `RHO_ULP_WAD` splits. `_armResolutionWei` carries the amplification:
-    /// `d(arm)/d(rho) ~ X_R/(P_R - rho)` is 3.26e19 there, so those 57.26 units are 1,868 wei of
-    /// arm against a real margin of 52.66 wei -- the gap the passing run reports as 1,921 is 97%
-    /// representation error. MEASURED both ways: plain `forge test` reads +1,921 wei and
-    /// `--isolate`, which perturbs `Y_F` by 43 wei, reads -36,483 -- the same state, the ordering
-    /// reversed, because below `W_F ~ 4.8e8` wei the comparison is not resolvable at all.
-    /// `--isolate` is the perturbation, not the cause; plain was passing on the right side of a
-    /// coin-flip.
+    /// equal to `Y_F/X_R` exactly, and the core's `rho` is that ratio rounded up, so it sits at most one
+    /// WAD-unit above it. `_armResolutionWei` carries the amplification `d(arm)/d(rho) ~ X_R/(P_R - rho)`,
+    /// which turns that unit into the wei of arm below which the two ceilings cannot be told apart.
+    /// Below `W_F` of that order the comparison is not resolvable at all.
     /// @dev SO THE TEST WALKS THE SURFACE TO THAT BOUNDARY AND CHANGES ITS CLAIM WHEN IT ARRIVES.
-    /// Three states with genuinely different `X_R`, `rho` and `W_F`: the funded fixture (gap
-    /// 1,168.60 R), the same VFE after a pool-reaching P8 has moved both pool legs -- at both of
+    /// Three states with genuinely different `X_R`, `rho` and `W_F`: the funded fixture, the same VFE after a pool-reaching P8 has moved both pool legs -- at both of
     /// which the budget arm binds by more than `rho` can resolve -- and a currency whose
-    /// circulating fiat one ordinary exit has taken to ~449,103 wei, where the two have converged
+    /// circulating fiat one ordinary exit has taken to a few hundred thousand wei, where the two have converged
     /// INSIDE that resolution and the facts left are that they converged and that both arms floor
     /// to the same gauge. That is canon's own `W_F -> 0` boundary, "P8 drains `X_R` flat"
     /// (`:406`), reached rather than approached.
@@ -1233,8 +1213,8 @@ contract RealizationTest is ForkFixture {
     /// test is not a licence for it: a band of `k` units is a licence to perturb the driver's
     /// rounding by `k`. So there is no band.
     /// @dev THE FIXTURE IS BUILT SO THAT EXACTNESS IS REACHABLE, AND THE TWO OBSTACLES ARE NAMED.
-    /// (1) v4 rounds a pool removal DOWN, so any pull that reaches the pool raises a wei less
-    /// than it demanded and the outcome stops equalling the demand. `UNMET_3` is sized so every
+    /// (1) A pull that reaches the pool floors the fiat it takes, so the outcome can stop equalling the
+    /// demand. `UNMET_3` is sized so every
     /// share stays under its own parked book -- `GHS` binds first at `3,309 < 3,988` -- and a
     /// parked-only pull exercises the request exactly, with `_pullvpAMM` never called.
     /// (2) The sweep adds pass 0's flooring remainder to ONE VFE, and `_absorbStage`'s rule puts
