@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0](https://github.com/ViFiLabs/protocol/compare/v0.4.0...v0.5.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* ISSUER_ACCOUNT, ISSUER_PASSWORD, ISSUER_SENDER and the check-issuer-sender target are removed from the Makefile. approve-issuer sends no transaction and sign-issuer-permit leaves the signature empty for every Issuer.
+
+### Features
+
+* **vpamm:** add the vpAMM constant-product maths and its tests ([990084a](https://github.com/ViFiLabs/protocol/commit/990084a3fbb776f10205e9bf622e17663b16fc7c))
+* **vpamm:** keep a reserve ledger in the vpAMM hook, not yet wired in ([741e2bd](https://github.com/ViFiLabs/protocol/commit/741e2bd25ac5063895ef1b656be301c5d57b2339))
+* write the Issuer's calls and permit as data, never sign or send as an Issuer ([b5c0a83](https://github.com/ViFiLabs/protocol/commit/b5c0a835b8fc0230eca160d72f65c3dedb08b74e))
+
 ## [0.4.0](https://github.com/ViFiLabs/protocol/compare/v0.3.0...v0.4.0) (2026-12-13)
 
 
