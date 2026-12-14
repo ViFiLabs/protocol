@@ -416,8 +416,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         assertEq(post.rt.totalSupply(), post.xR + post.zR, "the redemption supply is the pool plus the parked book");
     }
 
-    /// @notice Across rate, expansion size, token order and root, an exact-in exit never reverts, and pays
-    /// its sizing.
+    /// @notice Across rate, expansion size, token order and root, an exact-in exit never reverts, pays
+    /// its sizing, and never falls back to a smaller exercise.
     /// @dev The rate is drawn from four decades (1 to 5, 5 to 50, 50 to 500, 500 to 5,000) so the low rates,
     /// where the rounding bites, are not a thin slice. Each run sweeps the roots one to twelve wei above a unit
     /// at three places in the holding, six random sizes and the whole holding; a run admits a currency on the
@@ -454,6 +454,7 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         }
         _exercise(meta, router, id, held, t);
         assertEq(t.reverts, 0, "no exit reverts");
+        assertEq(t.fallbacks, 0, "and none falls back to a smaller exercise");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:*/

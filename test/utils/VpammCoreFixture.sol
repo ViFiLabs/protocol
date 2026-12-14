@@ -6,6 +6,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
+import {IFullRangeV4Reference} from "test/utils/IFullRangeV4Reference.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -70,6 +71,21 @@ abstract contract VpammCoreFixture is ForkFixture {
         );
     }
 
+    /// @dev Both currency orders of the vpAMM's key, each on its own currency. The order is a property of the
+    /// factory's deployment nonce, so currencies are admitted until each order has turned up
+    function _bothOrders(uint256 provision) internal returns (bytes32 ftFirst, bytes32 rtFirst) {
+        _fillFloat(GENESIS_FLOAT);
+        for (uint256 i = 0; i < 16 && (ftFirst == bytes32(0) || rtFirst == bytes32(0)); i++) {
+            bytes32 cid = _create(string.concat("P", vm.toString(i)), provision);
+            if (meta.currency(cid).ftIsCurrency0) {
+                if (ftFirst == bytes32(0)) ftFirst = cid;
+            } else if (rtFirst == bytes32(0)) {
+                rtFirst = cid;
+            }
+        }
+        assertTrue(ftFirst != bytes32(0) && rtFirst != bytes32(0), "both orders reached");
+    }
+
     /// @dev The standing currency, with its hub topped up as the depth suites do
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
@@ -89,6 +105,21 @@ abstract contract VpammCoreFixture is ForkFixture {
         vm.prank(issuer);
         c.ft.transfer(address(seller), held);
         seller.contraction(id, held, address(seller));
+    }
+
+    /// @dev A v4 full-range reference pool on a local PoolManager, opened at `sqrtPriceX96` and seeded with the
+    /// two offers, in the order of the vpAMM key it stands in for
+    function _deployReference(uint160 sqrtPriceX96, uint256 offer0, uint256 offer1)
+        internal
+        returns (IFullRangeV4Reference ref)
+    {
+        address manager = deployCode("test/utils/FullRangeV4Reference.sol:ReferencePoolManager");
+        ref = IFullRangeV4Reference(
+            deployCode(
+                "test/utils/FullRangeV4Reference.sol:FullRangeV4Reference", abi.encode(manager, uint256(sqrtPriceX96))
+            )
+        );
+        ref.seed(offer0, offer1);
     }
 
     /// @dev The pool's live reserves, redemption tokens then fiat

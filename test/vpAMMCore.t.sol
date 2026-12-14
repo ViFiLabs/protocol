@@ -44,21 +44,6 @@ contract ClaimDonor is IUnlockCallback {
 /// hook's ledger, in both token orders, and the ledger stays isolated per currency and ignores what a donor
 /// sends the hook
 contract vpAMMCoreTest is VpammCoreFixture {
-    /// @dev Both currency orders of the vpAMM's key, each on its own currency. The order is a property of the
-    /// factory's deployment nonce, so currencies are admitted until each order has turned up
-    function _bothOrders() internal returns (bytes32 ftFirst, bytes32 rtFirst) {
-        _fillFloat(GENESIS_FLOAT);
-        for (uint256 i = 0; i < 16 && (ftFirst == bytes32(0) || rtFirst == bytes32(0)); i++) {
-            bytes32 cid = _create(string.concat("P", vm.toString(i)), 1_000e6);
-            if (meta.currency(cid).ftIsCurrency0) {
-                if (ftFirst == bytes32(0)) ftFirst = cid;
-            } else if (rtFirst == bytes32(0)) {
-                rtFirst = cid;
-            }
-        }
-        assertTrue(ftFirst != bytes32(0) && rtFirst != bytes32(0), "both orders reached");
-    }
-
     function _claims(bytes32 id, address token) internal view returns (uint256) {
         address hook = address(meta.currency(id).vpammKey.hooks);
         return IPoolManager(Addresses.POOL_MANAGER).balanceOf(hook, uint256(uint160(token)));
@@ -108,14 +93,14 @@ contract vpAMMCoreTest is VpammCoreFixture {
 
     /// @notice Fiat first in the pool's key: redemption tokens in on an expansion, out on a contraction
     function test_core_swapsOnTheCurveWithFiatFirst() public {
-        (bytes32 ftFirst,) = _bothOrders();
+        (bytes32 ftFirst,) = _bothOrders(1_000e6);
         assertTrue(meta.currency(ftFirst).ftIsCurrency0, "the order under test");
         _expandThenContract(ftFirst);
     }
 
     /// @notice Redemption tokens first in the pool's key
     function test_core_swapsOnTheCurveWithRedemptionTokensFirst() public {
-        (, bytes32 rtFirst) = _bothOrders();
+        (, bytes32 rtFirst) = _bothOrders(1_000e6);
         assertFalse(meta.currency(rtFirst).ftIsCurrency0, "the order under test");
         _expandThenContract(rtFirst);
     }
@@ -126,7 +111,7 @@ contract vpAMMCoreTest is VpammCoreFixture {
 
     /// @notice Two currencies share one hook, and a swap on one leaves the other's ledger, claims and price alone
     function test_core_twoCurrenciesOnOneHookStayIsolated() public {
-        (bytes32 a, bytes32 b) = _bothOrders();
+        (bytes32 a, bytes32 b) = _bothOrders(1_000e6);
         assertEq(
             address(meta.currency(a).vpammKey.hooks), address(meta.currency(b).vpammKey.hooks), "one hook serves both"
         );
