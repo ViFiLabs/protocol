@@ -74,6 +74,8 @@ contract PendingLossHandler is Test {
     bool public closedEarly;
     bool public lapsedSurvived;
     bool public bookedBeyondBacking;
+    // A mark found the whole unbooked loss inside the vault claim and left some of it unbooked
+    bool public claimLeftUnbooked;
     bool public refusedWithoutALoss;
     bool public acceptedWithALoss;
     uint256 public handlerReverts;
@@ -101,6 +103,7 @@ contract PendingLossHandler is Test {
         uint256 ceiling;
         uint256 booked;
         uint256 closed;
+        uint256 claim;
         bool lapsed;
     }
 
@@ -136,6 +139,19 @@ contract PendingLossHandler is Test {
 
     function booked() public view returns (uint256) {
         return BackingBound.mU(meta, ids);
+    }
+
+    // The vault claim stands in front of the raise: a mark that raises places only the loss past it, and the part
+    // inside it waits for the next mark
+    function vaultClaim() public view returns (uint256) {
+        return _vaultClaim();
+    }
+
+    // The unbooked loss past the vault claim: what a raise can leave unplaced, which is what keeps the record open
+    function unplaced() public view returns (uint256) {
+        uint256 loss = unbooked();
+        uint256 claim = _vaultClaim();
+        return loss > claim ? loss - claim : 0;
     }
 
     function closedCount() public view returns (uint256 n) {
@@ -175,6 +191,7 @@ contract PendingLossHandler is Test {
         p.ceiling = _ceiling();
         p.booked = booked();
         p.closed = closedCount();
+        p.claim = _vaultClaim();
         p.lapsed = p.since != 0 && block.timestamp > p.since + WINDOW && p.unbooked > allowance();
     }
 
@@ -336,7 +353,10 @@ contract PendingLossHandler is Test {
         Pre memory p = _pre();
         // The write-down makes the loss: judge the close against the loss it leaves, not the books before it
         p.unbooked = target;
-        p.lapsed = p.since != 0 && block.timestamp > p.since + WINDOW;
+        // The write-down raises only when its own fall passes the vault claim. Inside the claim it books the fall
+        // and leaves any older unbooked loss, and its record, to the next mark
+        bool raises = target - now_ > _vaultClaim();
+        p.lapsed = raises && p.since != 0 && block.timestamp > p.since + WINDOW;
         try keeper.writeDown(address(adapter), mark_ - (target - now_), bytes32("evidence")) {}
         catch {
             handlerReverts++;
@@ -358,6 +378,8 @@ contract PendingLossHandler is Test {
         marks++;
         dirty = false;
         _judge(p, false);
+        // A loss that sits wholly inside the vault claim is booked by the mark itself: it never waits for the next
+        if (p.unbooked > allowance() && p.unbooked <= p.claim && unbooked() > allowance()) claimLeftUnbooked = true;
         if (answered && p.since != 0 && meta.pendingLossSince() == p.since) keptThroughAnAnswer++;
         answered = false;
     }
@@ -616,9 +638,11 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
     function invariant_afterAMarkTheRecordFollowsTheBooks() public view {
         // A silent venue counts at its watermark, which can stand under its real value: the books look unbacked
         if (handler.silent() || handler.dirty() || handler.coveredAfterClose()) return;
+        // The record tracks what no claim of the vault stands in front of: a mark that raises leaves the part inside
+        // the claim for the next mark
         assertEq(
             meta.pendingLossSince() != 0,
-            handler.unbooked() > handler.allowance(),
+            handler.unplaced() > handler.allowance(),
             "the record disagrees with the books after a mark"
         );
     }
@@ -626,7 +650,16 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
     /// @dev I7: with no loss pending after a mark, the books are backed
     function invariant_i7BackingHoldsOnceNothingIsPending() public view {
         if (handler.silent() || handler.dirty() || handler.coveredAfterClose() || meta.pendingLossSince() != 0) return;
-        assertLe(handler.booked(), BackingBound.valueAum(meta) + handler.allowance(), "the books exceed the backing");
+        assertLe(
+            handler.booked(),
+            BackingBound.valueAum(meta) + handler.vaultClaim() + handler.allowance(),
+            "the books exceed the backing by more than the vault claim"
+        );
+    }
+
+    /// @dev A mark books a loss that sits wholly inside the vault claim: only a raise leaves part of it to the next mark
+    function invariant_aMarkBooksALossInsideTheVaultClaim() public view {
+        assertFalse(handler.claimLeftUnbooked(), "a mark left a loss inside the vault claim unbooked");
     }
 
     /// @dev The vault refuses entries exactly while a loss above the dust is unbooked, and the record never opens
