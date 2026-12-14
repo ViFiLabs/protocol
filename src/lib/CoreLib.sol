@@ -205,8 +205,7 @@ library CoreLib {
         (xR, yF) = ftIsCurrency0 ? (reserve1, reserve0) : (reserve0, reserve1);
     }
 
-    /// @dev Returns the vpAMM's reserves, redemption tokens then fiat, WAD: the curve a swap prices on. The exit
-    /// sizes against these
+    /// @dev Returns the same pair as `reserves`. The exit and the marks size against it
     function curveReserves(IPoolManager poolManager, DataTypes.Currency storage c)
         internal
         view

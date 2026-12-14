@@ -437,7 +437,8 @@ function setupPoolManagerPoolInitialized(address pm, address currency0, address 
         "TRUSTED: the factory initializes every pool when it opens the currency");
 }
 
-// The core's vpAMM pool: fee free, its hook returning no delta and refusing every donation.
+// The core's vpAMM pool: fee free, its hook refusing every donation. Stale: the hook now returns a delta that consumes
+// the whole specified amount, and the pool's reserves are the hook's ledger, so this model no longer matches it.
 function setupPoolManagerVpammPool(address pm, address currency0, address currency1, uint24 fee,
     int24 tickSpacing, address hooks) {
     bytes32 pid = ghostPoolManagerPoolId(currency0, currency1, fee, tickSpacing, hooks);

@@ -213,7 +213,7 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 2. `VifiGovernance`, with the signing key seated in all five roles;
 3. `MetaVifi`, which takes the governance address as an immutable;
 4. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
-   currency's vpAMM, admitting only the core;
+   currency's vpAMM, admitting only the core and trading on its own reserve ledger;
 5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
 6. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
 7. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
@@ -673,7 +673,7 @@ The batch is three calls, executed as one Safe transaction:
 2. `OracleGate.bindProofRequest(id, request)`: the Reclaim verifier, `trusted_url_prefix` and the
    hash of `request_parameters`, so only a proof of that exact request can move the rate;
 3. `VifiKeeper.createCurrency(params, permit)`: registers the currency through the factory, deploys FT and
-   RT, opens the ssAMM, VARQ and vpAMM pools, mints the core's vpAMM position (D109), draws the
+   RT, opens the ssAMM, VARQ and vpAMM pools, seeds the vpAMM hook's reserve ledger (D109), draws the
    vault leg of the provision from the float, pulls the Issuer's USDC stake and seeds its genesis
    Guarantor shares through its one signed Permit2 batch permit (D116, issue #235, issue #336).
 
@@ -921,7 +921,7 @@ The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: wh
 with what calldata, in what order. Read upstream addresses (`CORE=`, `KEEPER=`, `ORACLE_GATE=`, `LP_VAULT=`) from there or
 from the chain. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
-`vpammKey`, the key of the position the core holds directly (D109).
+`vpammKey`, the key of the vpAMM pool, whose reserves the hook's ledger holds (D109).
 
 ### Per-chain deployed index
 
