@@ -10,6 +10,8 @@ import {TestSwapper} from "test/TestSwapper.sol";
 import {PendingLossFixture} from "test/PendingLossWindow.t.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {AYC_ROUNDING_DUST, MetaVifi, PULL_ROUNDINGS_PER_CURRENCY, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
@@ -640,6 +642,7 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
             DataTypes.Currency memory c = meta.currency(ids[i]);
             assertEq(c.rt.totalSupply(), c.xR + c.zR, "R location: supply is the pool and the parked book");
             assertGe(c.ft.balanceOf(address(meta)), c.zF, "F location: the core holds the parked fiat");
+            assertEq(VpammReads.ledgerFailure(c, IPoolManager(Addresses.POOL_MANAGER)), "", "the vpAMM ledger");
         }
     }
 

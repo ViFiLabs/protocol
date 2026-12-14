@@ -38,11 +38,12 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Drives `PoolManager.donate` the way any third party can: its own `unlock`, its own
 /// callback, its own tokens. `PoolManager.donate` has no gate of its own, so the donor is a bare
-/// contract with no protocol privileges, and the vpAMM door (D108) is what refuses it.
+/// contract with no protocol privileges, and the vpAMM hook is what refuses it.
 /// @dev It settles what the donation owes rather than relying on a sweep: `donate` returns the
 /// caller's delta and the two legs are charged straight out of this contract's balance.
 contract Donor is IUnlockCallback {
@@ -76,13 +77,11 @@ contract Donor is IUnlockCallback {
     }
 }
 
-/// @notice Why the vpAMM mark reads the position's liquidity and no fees (D109). The factory
-/// refuses a `vpammFee` outright, so a donation was the only way `feeGrowthInside` could ever move
-/// on the vpAMM, and the vpAMM door (D108) refuses every donation. So the position's fee growth
-/// never moves, and `CoreLib.reserves` marks principal alone.
-/// @dev THE DONATION TESTS THIS FILE USED TO CARRY ARE GONE WITH THE SURFACE THEY DROVE. They
-/// measured how a donation's growth reached the mark, and no call can donate to the vpAMM now, so
-/// reaching that state would mean fabricating it (AGENTS.md section 11).
+/// @notice The vpAMM keeps its reserves in the hook's ledger, so the PoolManager holds no liquidity, no
+/// position and no fee growth for it. A donation is the only call that could have credited fee growth to a
+/// position, and the hook refuses every donation, so the mark reads reserves and no fees.
+/// @dev The tests that measured how a donation's growth reached the mark are gone with the surface they drove:
+/// no call can donate to the vpAMM, and reaching that state would mean fabricating it.
 contract PositionFeesTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -165,7 +164,7 @@ contract PositionFeesTest is ForkFixture {
         ftHeld = router.expansion(id, usdcIn, address(donor));
     }
 
-    /// @dev The pool's own `feeGrowthInside` over the full range the core's position spans.
+    /// @dev The pool's own `feeGrowthInside` over the full range of the pool's tick spacing.
     function _feeGrowthInside(bytes32 id) internal view returns (uint256 fg0, uint256 fg1) {
         DataTypes.Currency memory c = meta.currency(id);
         int24 spacing = c.vpammKey.tickSpacing;
@@ -177,17 +176,21 @@ contract PositionFeesTest is ForkFixture {
     /*               donate is shut, and fees stay zero           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice An unprivileged donor holding real FT is refused by the vpAMM door, and the
-    /// position's fee growth stays at zero across swaps and the refused donation.
-    /// @dev The vpAMM carries `vpammFee = 0`, so a swap cannot move fee growth either. The donor
-    /// holds no role and bought its FT through an expansion, so the refusal is the door's alone.
-    function test_donate_isRefusedAndFeeGrowthNeverMoves() public {
+    /// @notice An unprivileged donor holding real FT is refused by the vpAMM hook, and the pool keeps no
+    /// liquidity, no fee growth and no core position across swaps and the refused donation.
+    /// @dev The donor holds no role and bought its FT through an expansion, so the refusal is the hook's alone.
+    function test_donate_isRefusedAndThePoolManagerHoldsNoLiquidityOrFees() public {
         bytes32 id = _createNgn();
+        DataTypes.Currency memory c = meta.currency(id);
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        _assertNoTickLiquidity(id, "at genesis");
+
         uint256 ftHeld = _fundDonorWithFt(id, EXPAND_IN);
         // A second expansion only to put a second vpAMM swap on the record; its FT is not used.
         _fundDonorWithFt(id, EXPAND_IN);
+        _assertNoTickLiquidity(id, "after two swaps");
+        (uint256 reserve0, uint256 reserve1) = IvpAMMHook(address(c.vpammKey.hooks)).reserves(c.vpammKey.toId());
 
-        DataTypes.Currency memory c = meta.currency(id);
         (uint256 a0, uint256 a1) = c.ftIsCurrency0 ? (ftHeld, uint256(0)) : (uint256(0), ftHeld);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -200,18 +203,32 @@ contract PositionFeesTest is ForkFixture {
         );
         donor.donate(c.vpammKey, a0, a1);
 
-        (uint256 fg0, uint256 fg1) = _feeGrowthInside(id);
-        assertEq(fg0 + fg1, 0, "two swaps and a refused donation left no fee growth");
-        (uint256 last0, uint256 last1) = _checkpoint(id);
-        assertEq(last0 + last1, 0, "and the position's checkpoint is zero too, so there is no fee to mark");
+        _assertNoTickLiquidity(id, "after the refused donation");
+        (uint256 after0, uint256 after1) = IvpAMMHook(address(c.vpammKey.hooks)).reserves(c.vpammKey.toId());
+        assertEq(after0, reserve0, "the refused donation left reserve0");
+        assertEq(after1, reserve1, "and reserve1");
+        assertEq(pm.getLiquidity(c.vpammKey.toId()), 0, "the PoolManager holds no liquidity for the pool");
     }
 
-    /// @dev The position's own last-settled fee growth, under the core-owned key the mint used,
-    /// salt `0` (D109).
-    function _checkpoint(bytes32 id) internal view returns (uint256 last0, uint256 last1) {
+    /// @dev The PoolManager's tick-side state for the vpAMM is all zero: pool liquidity, global and in-range fee
+    /// growth, and the core's would-be full-range position
+    function _assertNoTickLiquidity(bytes32 id, string memory when_) internal view {
+        DataTypes.Currency memory c = meta.currency(id);
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        assertEq(pm.getLiquidity(c.vpammKey.toId()), 0, string.concat("pool liquidity ", when_));
+        (uint256 g0, uint256 g1) = pm.getFeeGrowthGlobals(c.vpammKey.toId());
+        assertEq(g0 + g1, 0, string.concat("global fee growth ", when_));
+        (uint256 fg0, uint256 fg1) = _feeGrowthInside(id);
+        assertEq(fg0 + fg1, 0, string.concat("fee growth inside ", when_));
+        (uint128 liquidity, uint256 last0, uint256 last1) = _position(id);
+        assertEq(uint256(liquidity) + last0 + last1, 0, string.concat("the core's position ", when_));
+    }
+
+    /// @dev The core's would-be full-range position at salt `0`: its liquidity and last-settled fee growth
+    function _position(bytes32 id) internal view returns (uint128 liquidity, uint256 last0, uint256 last1) {
         DataTypes.Currency memory c = meta.currency(id);
         int24 spacing = c.vpammKey.tickSpacing;
-        (, last0, last1) = IPoolManager(Addresses.POOL_MANAGER)
+        (liquidity, last0, last1) = IPoolManager(Addresses.POOL_MANAGER)
             .getPositionInfo(
                 c.vpammKey.toId(),
                 address(meta),

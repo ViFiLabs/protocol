@@ -22,7 +22,8 @@ contract OutsiderSwapper is IUnlockCallback {
         Swap,
         AddLiquidity,
         Donate,
-        SwapToClaims
+        SwapToClaims,
+        MintClaims
     }
 
     IPoolManager internal immutable poolManager;
@@ -52,6 +53,12 @@ contract OutsiderSwapper is IUnlockCallback {
         poolManager.unlock(abi.encode(Op.Donate, key, abi.encode(amount0, amount1)));
     }
 
+    /// @notice Pays `amount` of one of `key`'s currencies into the PoolManager and mints it to `to` as ERC-6909
+    /// claims, the way anyone can give claims to an address.
+    function mintClaimsTo(PoolKey memory key, address to, bool currency1, uint256 amount) external {
+        poolManager.unlock(abi.encode(Op.MintClaims, key, abi.encode(to, currency1, amount)));
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         require(msg.sender == address(poolManager), "OutsiderSwapper: not the PoolManager");
         (Op op, PoolKey memory key, bytes memory args) = abi.decode(data, (Op, PoolKey, bytes));
@@ -66,6 +73,13 @@ contract OutsiderSwapper is IUnlockCallback {
                 }),
                 ""
             );
+        } else if (op == Op.MintClaims) {
+            (address to, bool currency1, uint256 amount) = abi.decode(args, (address, bool, uint256));
+            V4Currency leg = currency1 ? key.currency1 : key.currency0;
+            poolManager.sync(leg);
+            IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), amount);
+            poolManager.settle();
+            poolManager.mint(to, leg.toId(), amount);
         } else if (op == Op.AddLiquidity) {
             uint128 liquidity = abi.decode(args, (uint128));
             poolManager.modifyLiquidity(

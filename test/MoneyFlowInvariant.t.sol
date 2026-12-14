@@ -1419,6 +1419,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertEq(c.zR, c.rt.balanceOf(address(meta)), "Z_R is not what the core holds");
             assertEq(c.rt.totalSupply(), c.xR + c.zR, "the redemption supply is not X_R plus Z_R");
             assertEq(c.ft.balanceOf(address(meta)), c.zF, "Z_F is not what the core holds");
+            assertEq(VpammReads.ledgerFailure(c, IPoolManager(Addresses.POOL_MANAGER)), "", "the vpAMM ledger");
         }
         assertEq(handler.sweepBreaches(), 0, "a sweep booked other than the fiat it took, or less than was sent");
     }

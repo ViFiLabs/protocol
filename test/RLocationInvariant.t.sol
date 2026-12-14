@@ -25,6 +25,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 
 /// @notice Drives the five R-moving bodies against one live currency in whatever order the
 /// invariant engine picks: `expansion`, `contraction`, the bare mint into the parked books,
@@ -35,6 +40,8 @@ import {Errors} from "src/utils/Errors.sol";
 /// sequence would refuse `Core__CurrencyTerminated` and the engine's depth would buy nothing;
 /// `Termination.t.sol` checks the ledger after it.
 contract RLocationHandler is Test {
+    using PoolIdLibrary for PoolKey;
+
     MetaVifiHarness public meta;
     VifiKeeper public keeper;
     TestSwapper public router;
@@ -46,6 +53,12 @@ contract RLocationHandler is Test {
     /// fails its body's P step rather than the balance invariant below, and a bare `try` would
     /// swallow that, so the refusal is screened instead of discarded.
     bool public ghost_pStepFailed;
+
+    /// @dev Set if a swap (an `expansion` or a `contraction`) left the vpAMM's reserve product below what it was
+    bool public ghost_kFell;
+
+    /// @dev Set if a deposit or a withdrawal moved the reserves off the pool's price by a whole rounding step or more
+    bool public ghost_sliceOffPrice;
 
     /// @dev Calls that landed, per action, so a run that refused everything is visible.
     mapping(bytes4 => uint256) public ghost_landed;
@@ -74,8 +87,10 @@ contract RLocationHandler is Test {
     function expansion(uint256 usdcSeed) external {
         uint256 usdcIn = bound(usdcSeed, 1e6, 20_000e6);
         deal(Addresses.USDC, address(router), usdcIn, true);
+        (uint256 r0, uint256 r1,,) = _reads();
         try router.expansion(id, usdcIn, holder) {
             ghost_landed[this.expansion.selector]++;
+            _checkProductHeld(r0, r1);
         } catch (bytes memory reason) {
             _screen(reason);
         }
@@ -90,8 +105,10 @@ contract RLocationHandler is Test {
         uint256 exitF = bound(fiatSeed, held / 20 + 1, held / 2);
         vm.prank(holder);
         ft.transfer(address(router), exitF);
+        (uint256 r0, uint256 r1,,) = _reads();
         try router.contraction(id, exitF, holder) {
             ghost_landed[this.contraction.selector]++;
+            _checkProductHeld(r0, r1);
         } catch (bytes memory reason) {
             _screen(reason);
             vm.prank(address(router));
@@ -120,9 +137,11 @@ contract RLocationHandler is Test {
         if (hub == 0) return;
         // A depth call opens a cooldown on every currency, so each depth call first waits it out.
         vm.warp(Math.max(vm.getBlockTimestamp(), meta.depthNextAt()));
+        (uint256 r0, uint256 r1, uint256 p0, uint256 p1) = _reads();
         vm.prank(governor);
         try keeper.addDepth(id, hub < usdc ? hub : usdc, 1, type(uint160).max) {
             ghost_landed[this.addDepth.selector]++;
+            _checkSliceOnPrice(r0, r1, p0, p1);
         } catch (bytes memory reason) {
             _screen(reason);
         }
@@ -134,12 +153,39 @@ contract RLocationHandler is Test {
         if (xR < 1e18) return;
         uint256 rOut = bound(rSeed, 1e18, xR / 10);
         vm.warp(Math.max(vm.getBlockTimestamp(), meta.depthNextAt()));
+        (uint256 r0, uint256 r1,,) = _reads();
         vm.prank(governor);
         try keeper.removeDepth(id, rOut) {
             ghost_landed[this.removeDepth.selector]++;
+            _checkSliceOnPrice(r0, r1, r0, r1);
         } catch (bytes memory reason) {
             _screen(reason);
         }
+    }
+
+    /// @dev The vpAMM's live reserves and the pair its price is read from, both in key order
+    function _reads() internal view returns (uint256 r0, uint256 r1, uint256 p0, uint256 p1) {
+        PoolKey memory key = meta.currency(id).vpammKey;
+        IvpAMMHook hook = IvpAMMHook(address(key.hooks));
+        (r0, r1) = hook.reserves(key.toId());
+        (p0, p1) = hook.priceReserves(key.toId());
+    }
+
+    function _checkProductHeld(uint256 r0Before, uint256 r1Before) internal {
+        (uint256 r0, uint256 r1,,) = _reads();
+        if (r0 * r1 < r0Before * r1Before) ghost_kFell = true;
+    }
+
+    /// @dev A deposit or a withdrawal changes each reserve by a slice, and the two slices may differ from the
+    /// pool's ratio by less than the larger of the two reserves it is priced on
+    function _checkSliceOnPrice(uint256 r0Before, uint256 r1Before, uint256 p0, uint256 p1) internal {
+        (uint256 r0, uint256 r1,,) = _reads();
+        uint256 d0 = r0 > r0Before ? r0 - r0Before : r0Before - r0;
+        uint256 d1 = r1 > r1Before ? r1 - r1Before : r1Before - r1;
+        uint256 a = d0 * p1;
+        uint256 b = d1 * p0;
+        uint256 skew = a > b ? a - b : b - a;
+        if (skew >= (p0 > p1 ? p0 : p1)) ghost_sliceOffPrice = true;
     }
 
     /// @dev Flags a revert that carries `Core__RLocationInvariantViolated` anywhere in its data. The
@@ -256,6 +302,20 @@ contract RLocationInvariantTest is ForkFixture {
     /// alone shows up: its P step reverts, and the handler's `try` would otherwise hide it.
     function invariant_noBodyFailedItsPStep() public view {
         assertFalse(handler.ghost_pStepFailed(), "a body reverted Core__RLocationInvariantViolated");
+    }
+
+    /// @notice The vpAMM's ledger is the core's `X_R` on the redemption side, the hook's ERC-6909 claims cover each
+    /// leg, both legs are nonzero together, and the pool always has a price to read.
+    function invariant_hookLedgerIsXRAndClaimsCoverIt() public view {
+        assertEq(
+            VpammReads.ledgerFailure(meta.currency(id), IPoolManager(Addresses.POOL_MANAGER)), "", "the vpAMM ledger"
+        );
+    }
+
+    /// @notice A swap never lowers the reserve product, and a deposit or withdrawal stays on the pool's price.
+    function invariant_swapsKeepTheProductAndSlicesStayOnPrice() public view {
+        assertFalse(handler.ghost_kFell(), "a swap lowered the reserve product");
+        assertFalse(handler.ghost_sliceOffPrice(), "a slice moved the reserves off the pool's price");
     }
 
     /// @notice The parked book is the core's real holding, so the two ledgers between them place
