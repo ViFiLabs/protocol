@@ -22,10 +22,7 @@ import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 
 import {Errors} from "src/utils/Errors.sol";
 
@@ -216,12 +213,14 @@ contract ViFiLensTest is ForkFixture {
         assertFalse(lens.isPaused(ccy), "and neither is the VFE");
     }
 
-    /// @dev Writes the sqrt price of the currency's vpAMM pool, leaving the rest of the pool's first word alone.
-    function _setSqrtPrice(uint160 sqrtPriceX96) internal {
+    /// @dev Answers the hook's price pair for the currency's vpAMM pool with `reserve0` and `reserve1`, in key order.
+    function _setPriceReserves(uint256 reserve0, uint256 reserve1) internal {
         DataTypes.Currency memory c = metaVifi.currency(ccy);
-        bytes32 slot = StateLibrary._getPoolStateSlot(PoolIdLibrary.toId(c.vpammKey));
-        uint256 word = uint256(vm.load(Addresses.POOL_MANAGER, slot));
-        vm.store(Addresses.POOL_MANAGER, slot, bytes32((word >> 160 << 160) | sqrtPriceX96));
+        vm.mockCall(
+            address(c.vpammKey.hooks),
+            abi.encodeCall(IvpAMMHook.priceReserves, (PoolIdLibrary.toId(c.vpammKey))),
+            abi.encode(reserve0, reserve1)
+        );
     }
 
     /// @dev Answers the registry read with the entry's token order set to `ftIsCurrency0`. The lens takes the
@@ -232,27 +231,41 @@ contract ViFiLensTest is ForkFixture {
         vm.mockCall(address(metaVifi), abi.encodeCall(metaVifi.currency, (ccy)), abi.encode(c));
     }
 
-    /// @dev At the pool's lowest sqrt price the price is under one WAD quantum. With the fiat token first the
-    /// lens reads the reciprocal from the sqrt price and so answers a number, where the floored price used to be a
-    /// zero divisor; with it second the lens reads the floored price and answers zero. The values are fixed
-    /// literals, so the test does not restate the formula.
-    function test_rho_atTheLowestSqrtPriceIsNeverAZeroDivision_ftFirst() public {
-        _setSqrtPrice(TickMath.MIN_SQRT_PRICE);
+    /// @dev With one wei of fiat against the largest redemption reserve the price is under one WAD quantum. It
+    /// rounds up to one wei in either token order, never to zero, so the street price stays a positive number.
+    /// The values are fixed literals, so the test does not restate the formula.
+    function test_rho_atTheLowestPriceRoundsUpToOneWei_ftFirst() public {
         _withTokenOrder(true);
-        uint256 expected = 340_256_786_698_763_678_858_396_856_460_488_307_819_979_090_561_464_864_776;
+        _setPriceReserves(1, type(uint128).max);
 
-        assertEq(lens.rho(ccy), expected, "rho");
-        assertEq(lens.dMark(ccy), lens.pR(ccy) + expected, "dMark");
-        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy) + expected, "otcDesk reads the same street price");
+        assertEq(lens.rho(ccy), 1, "rho");
+        assertEq(lens.dMark(ccy), lens.pR(ccy) + 1, "dMark");
+        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy) + 1, "otcDesk reads the same street price");
     }
 
-    function test_rho_atTheLowestSqrtPriceIsZeroWhenTheFiatTokenIsSecond() public {
-        _setSqrtPrice(TickMath.MIN_SQRT_PRICE);
+    function test_rho_atTheLowestPriceRoundsUpToOneWei_ftSecond() public {
         _withTokenOrder(false);
+        _setPriceReserves(type(uint128).max, 1);
 
-        assertEq(lens.rho(ccy), 0, "rho");
-        assertEq(lens.dMark(ccy), lens.pR(ccy), "dMark");
-        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy), "otcDesk reads the same street price");
+        assertEq(lens.rho(ccy), 1, "rho");
+        assertEq(lens.dMark(ccy), lens.pR(ccy) + 1, "dMark");
+        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy) + 1, "otcDesk reads the same street price");
+    }
+
+    /// @dev With the largest fiat reserve against one wei of redemption token the price is the fiat reserve in
+    /// WAD, in either token order, and the lens answers it without overflow.
+    function test_rho_atTheHighestPriceIsTheFiatReserveInWad() public {
+        uint256 expected = 340_282_366_920_938_463_463_374_607_431_768_211_455e18;
+
+        _withTokenOrder(true);
+        _setPriceReserves(type(uint128).max, 1);
+        assertEq(lens.rho(ccy), expected, "rho, fiat token first");
+        assertEq(lens.dMark(ccy), lens.pR(ccy) + expected, "dMark, fiat token first");
+
+        _withTokenOrder(false);
+        _setPriceReserves(1, type(uint128).max);
+        assertEq(lens.rho(ccy), expected, "rho, fiat token second");
+        assertEq(lens.otcDesk(ccy).sLive, lens.pR(ccy) + expected, "otcDesk reads the same street price");
     }
 
     /// @dev A closed currency, through canon's governance door: a Guardian co-sign on record, then

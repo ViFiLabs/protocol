@@ -81,7 +81,7 @@ library MintLib {
         (uint256 mintedF, uint256 mintedR) = mintLegs(c, id, usdcFromHub);
 
         // === LEG 2: the balanced push. It moves tokens the core already holds from the parked books
-        // into the position at the pool's own price, so supply and the pool price do not change.
+        // into the pool at its own price, so supply does not change and the price moves by no more than rounding.
         (rPooled, fPooled) = AirlockLib.pushvpAMM(poolManager, c, mintedR, mintedF);
         c.zR -= rPooled;
         c.zF -= fPooled;

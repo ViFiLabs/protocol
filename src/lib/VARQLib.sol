@@ -8,9 +8,6 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -31,8 +28,6 @@ import {Errors} from "src/utils/Errors.sol";
 /// contract size limit
 library VARQLib {
     using SafeERC20 for IERC20;
-    using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
 
     /// @notice Raw USDC units added to the exact-out expansion's sized input, so the executed swap still
     /// covers the FT target after rounding
@@ -49,13 +44,13 @@ library VARQLib {
         uint256 lam; // the funding rate, WAD
         uint256 budget; // the currency's headroom in WAD, 0 when lam is at or below 1e18
         uint256 sR; // the pre-trade redemption-token supply, WAD
-        uint256 xR; // the vpAMM's virtual R reserve, rounded up
-        uint256 yF; // the vpAMM's virtual F reserve, rounded down
+        uint256 xR; // the vpAMM's R reserve
+        uint256 yF; // the vpAMM's F reserve
     }
 
     /// @notice Sells exactly rIn of the currency's redemption tokens on the vpAMM for fiat tokens
-    /// @dev Pays the redemption tokens in and takes the fiat tokens to the core before returning. Reverts
-    /// with Core__IncompleteFill if the pool fills less than rIn, so unsold tokens never stay on the core
+    /// @dev Pays the redemption tokens in and takes the fiat tokens to the core before returning. The hook
+    /// prices the swap itself and always fills it in full
     function swapRForF(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rIn)
         external
         returns (uint256 fOut)
@@ -70,10 +65,7 @@ library VARQLib {
             SwapParams({zeroForOne: zeroForOne, amountSpecified: -int256(rIn), sqrtPriceLimitX96: _limit(zeroForOne)}),
             ""
         );
-        (int128 rLeg, int128 fLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
-        // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (input) leg on an exact-in swap, which PoolManager returns negative (owed by the caller); negating makes it positive
-        uint256 paid = uint256(uint128(-rLeg));
-        if (paid != rIn) revert Errors.Core__IncompleteFill(paid, rIn);
+        int128 fLeg = zeroForOne ? d.amount1() : d.amount0();
         // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (output) leg on an exact-in swap, which PoolManager returns positive (owed to the caller)
         fOut = uint256(uint128(fLeg));
         _pay(poolManager, address(c.rt), rIn);
@@ -83,8 +75,8 @@ library VARQLib {
 
     /// @notice Buys exactly rOut of the currency's redemption tokens from the vpAMM, spending at most
     /// maxFIn fiat tokens
-    /// @dev Reverts with Core__IncompleteFill on a short fill, which would otherwise pass the cost check, and
-    /// with Core__MaxFInExceeded above maxFIn. A zero rOut swaps nothing and returns zero
+    /// @dev Reverts with Core__MaxFInExceeded above maxFIn, and with vpAMM__InsufficientReserves when rOut
+    /// is the pool's whole redemption reserve or more. A zero rOut swaps nothing and returns zero
     function swapFForRExactOut(IPoolManager poolManager, DataTypes.Currency storage c, uint256 rOut, uint256 maxFIn)
         external
         returns (uint256 fIn)
@@ -113,10 +105,7 @@ library VARQLib {
             SwapParams({zeroForOne: zeroForOne, amountSpecified: int256(rOut), sqrtPriceLimitX96: _limit(zeroForOne)}),
             ""
         );
-        (int128 fLeg, int128 rLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
-        // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (output) leg on an exact-out swap, which PoolManager returns positive (owed to the caller)
-        uint256 received = uint256(uint128(rLeg));
-        if (received != rOut) revert Errors.Core__IncompleteFill(received, rOut);
+        int128 fLeg = zeroForOne ? d.amount0() : d.amount1();
         // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (input) leg on an exact-out swap, which PoolManager returns negative (owed by the caller); negating makes it positive
         fIn = uint256(uint128(-fLeg));
     }
@@ -279,8 +268,8 @@ library VARQLib {
         uint256 available = exitF - fIn;
         uint256 required = Math.mulDiv(optR, rate, 1e18); // the fiat tokens the exercise burns
         uint256 exercised = optR;
-        // The pool rounds the buy-back up, in more than one step across a tick-bitmap word edge. When that
-        // leaves the exercise short, it covers what the fiat allows and the redemption tokens left over park.
+        // The pool rounds the buy-back up. When that leaves the exercise short, it covers what the fiat allows
+        // and the redemption tokens left over park.
         if (available < required) {
             exercised = exercisable(optR, available, required, rate);
             required = Math.mulDiv(exercised, rate, 1e18);
@@ -368,7 +357,7 @@ library VARQLib {
     }
 
     /// @dev The gross USDC whose VARQ leg yields at least ftOut of FT. Computed in closed form on the
-    /// vpAMM's virtual reserves, every step rounded against the swapper, plus PAD
+    /// vpAMM's reserves, every step rounded against the swapper, plus PAD
     function _usdcInForFtOut(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 id, uint256 ftOut)
         private
         view
@@ -379,20 +368,7 @@ library VARQLib {
         s.lam = CoreLib.lambda(c, s.rate);
         s.budget = CoreLib.fundingBudget(c, s.lam);
         if (s.lam != 1e18) s.sR = c.rt.totalSupply();
-        {
-            PoolId pid = c.vpammKey.toId();
-            (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-            uint128 liquidity = poolManager.getLiquidity(pid);
-            // Virtual reserves from the pool's liquidity and price. R's side rounds up and F's side
-            // down, both against the swapper.
-            if (c.ftIsCurrency0) {
-                s.yF = Math.mulDiv(liquidity, 1 << 96, sqrtPriceX96);
-                s.xR = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96, Math.Rounding.Ceil);
-            } else {
-                s.xR = Math.mulDiv(liquidity, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil);
-                s.yF = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96);
-            }
-        }
+        (s.xR, s.yF) = CoreLib.reserves(poolManager, c);
         uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.sR, s.xR, s.yF);
         return VARQMath.grossUp(Math.ceilDiv(u, USDC_TO_WAD) + PAD, c.gamma);
     }
@@ -404,11 +380,9 @@ library VARQLib {
         poolManager.settle();
     }
 
-    /// @dev The widest valid price limit in the swap's direction. It is not slippage control: the
-    /// contraction's bound on this leg is maxFIn, and a caller's is its own minimum on the output
-    /// @dev The extreme limit is deliberate. A tighter one would only guard against someone else moving
-    /// the price first, and only the core can move this pool: vpAMMHook refuses every other swapper,
-    /// liquidity change and donation. Core__IncompleteFill refuses a fill the pool cuts short
+    /// @dev The widest valid price limit in the swap's direction. The vpAMM hook prices the swap itself and
+    /// never reads the limit, so it is not slippage control: the contraction's bound on this leg is maxFIn,
+    /// and a caller's is its own minimum on the output
     function _limit(bool zeroForOne) private pure returns (uint160) {
         return zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
     }

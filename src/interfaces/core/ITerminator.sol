@@ -15,7 +15,7 @@ interface ITerminator {
     /// @param curator The Curator that called
     event TerminationDeclared(bytes32 indexed id, address indexed curator);
 
-    /// @notice Emitted when a currency is terminated: its vpAMM position is unwound, its parked books
+    /// @notice Emitted when a currency is terminated: its vpAMM reserves are withdrawn, its parked books
     /// are cancelled and its rate is locked
     /// @param id The currency
     /// @param lockedD The rate every later claim is settled at, WAD

@@ -26,8 +26,9 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
@@ -681,7 +682,7 @@ contract VARQTest is ForkFixture {
     }
 
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
-        (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(metaVifi.currency(id).vpammKey.toId());
+        sqrtPriceX96 = VpammReads.sqrtPriceX96(metaVifi.currency(id).vpammKey);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -764,29 +765,21 @@ contract VARQTest is ForkFixture {
     /*                    VARQLib's swap legs                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The vpAMM's `(X_R, Y_F)`, read off the core's full-range position independently of
-    /// `MetaVifi`.
+    /// @dev The vpAMM's `(X_R, Y_F)`, read off the hook's ledger independently of `MetaVifi`.
     function _reserves() internal view returns (uint256 xR, uint256 yF) {
         DataTypes.Currency memory c = metaVifi.currency(id);
-        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
-        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(metaVifi), lower, upper, bytes32(0));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        return VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
     }
 
-    /// @dev The harness swaps a hookless copy of the vpAMM, opened at the same price with the same
-    /// liquidity as the core's position, so its reserves are the ones `_reserves` reads.
+    /// @dev The harness swaps a hookless v4 copy of the vpAMM, opened at the same price with the liquidity
+    /// that gives the same reserves, so the legs it runs are the ones `_reserves` reads.
     function _harness() internal returns (VARQLibHarness h) {
         DataTypes.Currency memory c = metaVifi.currency(id);
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtPriceX96,,,) = pm.getSlot0(c.vpammKey.toId());
-        uint128 liquidity = pm.getLiquidity(c.vpammKey.toId());
+        uint160 sqrtPriceX96 = VpammReads.sqrtPriceX96(c.vpammKey);
+        (uint256 reserve0, uint256 reserve1) = IvpAMMHook(address(c.vpammKey.hooks)).reserves(c.vpammKey.toId());
+        // forge-lint: disable-next-line(unsafe-typecast) , the root of two 128-bit reserves fits 128 bits
+        uint128 liquidity = uint128(Math.sqrt(reserve0 * reserve1));
         PoolKey memory bare = c.vpammKey; // the same memory, so the entry's key goes hookless too
         bare.hooks = IHooks(address(0));
         pm.initialize(bare, sqrtPriceX96);

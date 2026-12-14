@@ -1,30 +1,26 @@
 #!/usr/bin/env python3
 """Differential reference for the collateral-driven close (src/lib/TerminationLib.sol::terminate).
 
-Mirrors its exact integer arithmetic end to end: the full-range vpAMM
-position's current reserves, the balanced pull that unwinds the WHOLE
-position, the exercise of the protocol's own parked fiat against the parked
-R book, the cancellation of both parked books, and the three-claim partition
-of the escrow: the escrow keeps exactly the user claim `ceil(W_F / lockedD)`
-and everything above it is the Vault's (ruling of 2026-10-08, release at the
+Mirrors its exact integer arithmetic end to end: the vpAMM's live reserves
+from the hook's ledger, the balanced withdrawal that unwinds the WHOLE pool,
+the exercise of the protocol's own parked fiat against the parked R book, the
+cancellation of both parked books, and the three-claim partition of the
+escrow: the escrow keeps exactly the user claim `ceil(W_F / lockedD)` and
+everything above it is the Vault's (ruling of 2026-10-08, release at the
 touch).
 
-The position maths (`LiquidityAmounts.getLiquidityForAmount0/1` and
-`getAmount0/1ForLiquidity`) are not re-derived here: `v4-core`'s own
-`SqrtPriceMath.getAmount0Delta`/`getAmount1Delta`, the formulas the real pool
-removal actually runs, floor on `roundUp = false` with the IDENTICAL
-`FullMath.mulDiv` expressions `LiquidityAmounts`' removal-side helpers use
-(confirmed by reading both sources side by side), so one set of floor
-formulas below stands in for both the test's own `reserves()` read and the
-pool's own removal delta. `sqrtLower`/`sqrtUpper`/`sqrtPriceX96` arrive as
-arguments, read on-chain by the caller, rather than re-deriving
-`TickMath.getSqrtPriceAtTick` here: renting a read beats re-deriving canon.
+The withdrawal is `vpAMMMath.withdrawSlice` on the whole redemption reserve:
+the fiat leg is `floor(Y_F * rWanted / X_R)`, so taking every redemption token
+takes every fiat token. The reserves arrive as arguments, read on-chain by the
+caller from the hook's `reserves`. The price pair arrives too, so the argument
+list matches `waterfall_navl.py`'s, and this script does not use it: `lockedD`
+is the rate the caller read.
 
 `lockedD` IS a parameter: the user claim the escrow keeps is `W_F / lockedD`,
 ceiled so the holders are never short, so it decides the release.
 
 Usage:
-    termination_terminate.py <sqrtLower> <sqrtUpper> <sqrtPriceX96> <liquidity> \
+    termination_terminate.py <reserve0> <reserve1> <priceReserve0> <priceReserve1> \
         <ftIsCurrency0> <ftSupply> <rtSupply> <zF> <zR> <sU> <hU> <qU> <aU> <lockedD>
 
 Prints ABI-encoded (uint256[11]): [vaultTake, newAU, rGot, fGot, rExercised,
@@ -33,7 +29,6 @@ requiredF, usdcToHub, zRAfter, zFAfter, sUAfter, release].
 import sys
 
 WAD = 10**18
-Q96 = 1 << 96
 USDC_TO_WAD = 10**12
 
 
@@ -41,48 +36,11 @@ def _floor(numerator, denominator):
     return numerator // denominator  # exact floor for non-negative Python ints
 
 
-def _amount0_for_liquidity(sqrt_a, sqrt_b, liquidity):
-    # SqrtPriceMath.getAmount0Delta(roundUp=false) == LiquidityAmounts.getAmount0ForLiquidity.
-    if sqrt_a > sqrt_b:
-        sqrt_a, sqrt_b = sqrt_b, sqrt_a
-    numerator1 = liquidity << 96
-    numerator2 = sqrt_b - sqrt_a
-    return _floor(_floor(numerator1 * numerator2, sqrt_b), sqrt_a)
-
-
-def _amount1_for_liquidity(sqrt_a, sqrt_b, liquidity):
-    # SqrtPriceMath.getAmount1Delta(roundUp=false) == LiquidityAmounts.getAmount1ForLiquidity.
-    if sqrt_a > sqrt_b:
-        sqrt_a, sqrt_b = sqrt_b, sqrt_a
-    return _floor(liquidity * (sqrt_b - sqrt_a), Q96)
-
-
-def _amounts_for_liquidity(sqrt_price, sqrt_lower, sqrt_upper, liquidity):
-    # In range (the only branch this VFE's full-range position reaches in practice):
-    # amount0 over [price, upper], amount1 over [lower, price].
-    amount0 = _amount0_for_liquidity(sqrt_price, sqrt_upper, liquidity)
-    amount1 = _amount1_for_liquidity(sqrt_lower, sqrt_price, liquidity)
-    return amount0, amount1
-
-
-def _liquidity_for_amount0(sqrt_a, sqrt_b, amount0):
-    if sqrt_a > sqrt_b:
-        sqrt_a, sqrt_b = sqrt_b, sqrt_a
-    intermediate = _floor(sqrt_a * sqrt_b, Q96)
-    return _floor(amount0 * intermediate, sqrt_b - sqrt_a)
-
-
-def _liquidity_for_amount1(sqrt_a, sqrt_b, amount1):
-    if sqrt_a > sqrt_b:
-        sqrt_a, sqrt_b = sqrt_b, sqrt_a
-    return _floor(amount1 * Q96, sqrt_b - sqrt_a)
-
-
 def terminate(
-    sqrt_lower,
-    sqrt_upper,
-    sqrt_price,
-    liquidity,
+    reserve0,
+    reserve1,
+    price_reserve0,
+    price_reserve1,
     ft_is_currency0,
     ft_supply,
     rt_supply,
@@ -94,28 +52,17 @@ def terminate(
     a_u,
     locked_d,
 ):
-    # CoreLib.reserves(): the position's current legs, sorted by which currency is FT.
-    amt0, amt1 = _amounts_for_liquidity(sqrt_price, sqrt_lower, sqrt_upper, liquidity)
-    x_r, y_f = (amt1, amt0) if ft_is_currency0 else (amt0, amt1)
-    w_f = ft_supply - y_f - z_f  # `:148`, S_F = W_F + Y_F + Z_F, snapshotted before the pull
+    # CoreLib.reserves(): the pool's legs, sorted by which currency is FT.
+    x_r, y_f = (reserve1, reserve0) if ft_is_currency0 else (reserve0, reserve1)
+    w_f = ft_supply - y_f - z_f  # S_F = W_F + Y_F + Z_F, snapshotted before the pull
 
-    # LEG 1: AirlockLib.pullvpAMM(poolManager, c, xR), the whole position, balanced.
+    # LEG 1: AirlockLib.pullvpAMM(poolManager, c, xR), the whole pool, balanced.
     r_wanted = x_r
-    liq_pull = (
-        _liquidity_for_amount1(sqrt_lower, sqrt_price, r_wanted)
-        if ft_is_currency0
-        else _liquidity_for_amount0(sqrt_price, sqrt_upper, r_wanted)
-    )
-    if liq_pull == 0:
+    if r_wanted == 0:
         r_got, f_got = 0, 0
     else:
-        # v4-core's actual modifyLiquidity prices a delta over [current price, upper] and
-        # [lower, current price], exactly the in-range split `_amounts_for_liquidity` already
-        # uses above -- NOT the full [lower, upper] range, which prices a position being
-        # opened from scratch rather than one already straddling the live price.
-        got0 = _amount0_for_liquidity(sqrt_price, sqrt_upper, liq_pull)
-        got1 = _amount1_for_liquidity(sqrt_lower, sqrt_price, liq_pull)
-        f_got, r_got = (got0, got1) if ft_is_currency0 else (got1, got0)
+        r_got = r_wanted
+        f_got = _floor(y_f * r_wanted, x_r)  # vpAMMMath.withdrawSlice
 
     z_r += r_got
     z_f += f_got

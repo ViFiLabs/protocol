@@ -13,10 +13,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {SignatureVerification} from "v4-periphery/lib/permit2/src/libraries/SignatureVerification.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -27,9 +24,6 @@ import {ContractIssuer} from "test/utils/ContractSigners.sol";
 /// opens one lock and makes one call inside it, the core admits only the keeper at the doors it
 /// used to open to a role, and the core holds its vpAMM position directly.
 contract VifiKeeperTest is ForkFixture {
-    using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
-
     MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     address internal rateSource;
@@ -79,17 +73,10 @@ contract VifiKeeperTest is ForkFixture {
         });
     }
 
-    /// @dev The core's own position record: owner the core, full range, salt 0 (D109).
-    function _liquidity(bytes32 id) internal view returns (uint128 liq) {
-        PoolKey memory key = metaVifi.currency(id).vpammKey;
-        (liq,,) = IPoolManager(Addresses.POOL_MANAGER)
-            .getPositionInfo(
-                key.toId(),
-                address(metaVifi),
-                TickMath.minUsableTick(key.tickSpacing),
-                TickMath.maxUsableTick(key.tickSpacing),
-                bytes32(0)
-            );
+    /// @dev The currency's vpAMM reserves on the hook's ledger, redemption tokens then fiat, WAD.
+    function _poolReserves(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        (xR, yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
     }
 
     /// @dev The governance is immutable and the keeper has no setter, so a zero one would leave every governed door
@@ -101,9 +88,11 @@ contract VifiKeeperTest is ForkFixture {
         );
     }
 
-    function test_createCurrency_opensOneLockAndMintsThePositionAsTheCore() public {
+    function test_createCurrency_opensOneLockAndSeedsTheVpammLedger() public {
         bytes32 id = _admit(_params("NGN"));
-        assertGt(_liquidity(id), 0, "MetaVifi owns the vpAMM position");
+        (uint256 xR, uint256 yF) = _poolReserves(id);
+        assertGt(xR, 0, "the hook ledger holds redemption tokens for the pool");
+        assertGt(yF, 0, "and fiat");
     }
 
     function test_createCurrency_refusesANonCurator() public {
@@ -143,17 +132,19 @@ contract VifiKeeperTest is ForkFixture {
         metaVifi.enforceTermination(id);
     }
 
-    function test_addDepth_throughTheKeeperMovesHubIntoThePosition() public {
+    function test_addDepth_throughTheKeeperMovesHubIntoThePool() public {
         bytes32 id = _admit(_params("NGN"));
         metaVifi.pushToHub(id, HUB);
-        uint128 liqBefore = _liquidity(id);
+        (uint256 xRBefore, uint256 yFBefore) = _poolReserves(id);
         uint256 hubBefore = metaVifi.currency(id).hU;
 
         (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD, 1, type(uint160).max);
 
         assertGt(rPooled, 0, "R went into the pool");
         assertGt(fPooled, 0, "and fiat with it");
-        assertGt(_liquidity(id), liqBefore, "the core's own position grew");
+        (uint256 xRAfter, uint256 yFAfter) = _poolReserves(id);
+        assertEq(xRAfter, xRBefore + rPooled, "the pool's redemption leg grew by what went in");
+        assertEq(yFAfter, yFBefore + fPooled, "and its fiat leg too");
         assertEq(metaVifi.currency(id).hU, hubBefore - ADD, "H_U fell by exactly usdcFromHub");
     }
 

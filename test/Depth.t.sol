@@ -14,7 +14,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 
@@ -133,12 +133,11 @@ contract DepthTest is ForkFixture {
 
     function test_addDepth_refusesAPriceMovedOutsideTheAllocatorBand() public {
         bytes32 id = _genesis();
-        (uint160 standing,,,) =
-            StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(meta.currency(id).vpammKey));
+        uint160 standing = VpammReads.sqrtPriceX96(meta.currency(id).vpammKey);
         TestSwapper outsider = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         fundUSDC(address(outsider), 20_000e6);
         outsider.expansion(id, 20_000e6, address(outsider));
-        (uint160 moved,,,) = StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(meta.currency(id).vpammKey));
+        uint160 moved = VpammReads.sqrtPriceX96(meta.currency(id).vpammKey);
         assertTrue(moved != standing, "the outsider moved the vpAMM price");
 
         bytes4 bandSelector = bytes4(keccak256("addDepth(bytes32,uint256,uint160,uint160)"));
@@ -153,7 +152,7 @@ contract DepthTest is ForkFixture {
 
     function test_addDepth_checksBothPriceBandEdges() public {
         bytes32 id = _genesis();
-        (uint160 price,,,) = StateLibrary.getSlot0(meta.poolManager(), PoolIdLibrary.toId(meta.currency(id).vpammKey));
+        uint160 price = VpammReads.sqrtPriceX96(meta.currency(id).vpammKey);
         vm.expectRevert(
             abi.encodeWithSelector(Errors.Keeper__PoolPriceOutOfBand.selector, price, price + 1, type(uint160).max)
         );
@@ -916,8 +915,7 @@ contract DepthTest is ForkFixture {
 
     /// @dev Canon's EMPTY-SLICE BOUNDARY (`:406`): "the balanced push is zero and the entire
     /// mint stays parked; P7 does not revert and never opens a pool". A P7 that cannot afford
-    /// a unit of liquidity is a no-op, not a failure -- the opposite rule to
-    /// `_mintvpAMM`'s `Core__NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
+    /// a unit of liquidity is a no-op, not a failure.
     function test_addDepth_ofNothingIsANoOp() public {
         bytes32 id = _genesis();
         DataTypes.Currency memory before = meta.currency(id);

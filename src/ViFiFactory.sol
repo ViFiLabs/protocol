@@ -79,12 +79,13 @@ contract ViFiFactory is IViFiFactory {
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    // The four bits vpAMMHook.getHookPermissions declares: beforeInitialize admits this
-    // factory alone, beforeAddLiquidity and beforeSwap admit the core alone, and beforeDonate
-    // refuses everyone. Exact equality, as for SSAMM_HOOK_FLAGS.
+    // The five bits vpAMMHook.getHookPermissions declares: beforeInitialize admits this
+    // factory alone, beforeSwap admits the core alone and beforeSwapReturnDelta lets it price and
+    // settle the swap itself, and beforeAddLiquidity and beforeDonate refuse everyone. Exact
+    // equality, as for SSAMM_HOOK_FLAGS.
     uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-            | Hooks.BEFORE_DONATE_FLAG
+            | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
     // The VARQ pool key's inert fields. Gamma is charged inside expansion and contraction, so

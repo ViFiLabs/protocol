@@ -43,9 +43,9 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 
@@ -182,21 +182,12 @@ abstract contract ContractionFixture is ForkFixture {
         return IERC20(Addresses.USDC).balanceOf(address(meta));
     }
 
-    /// @dev Independent of `CoreLib.curveReserves`: reads the vpAMM position's virtual reserves
-    /// (`L/sqrtP`, `L*sqrtP`) off the pool's own `slot0` and the position's liquidity, so a test
-    /// predicting `contraction`'s output off this is checking the contract's arithmetic against
+    /// @dev Independent of `CoreLib.curveReserves`: reads the vpAMM's reserves off the hook's own ledger,
+    /// so a test predicting `contraction`'s output off this is checking the contract's arithmetic against
     /// the pool's real state, not against a mocked stand-in for it.
     function _reserves(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
         DataTypes.Currency memory c = meta.currency(id);
-        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
-        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(meta), lower, upper, bytes32(0));
-        uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtPriceX96);
-        uint256 amt1 = Math.mulDiv(liq, sqrtPriceX96, 1 << 96);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        return VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
     }
 
     /// @dev The exact value `contraction` is supposed to compute, read independently off the
@@ -469,11 +460,8 @@ contract ContractionTest is ContractionFixture {
         assertApproxEqAbs(_pR(meta, id), pRBefore, 2, "P_R' = P_R, within fixed-point rounding");
     }
 
-    /// @dev A currency with `provision = 1e6` (1 USDC) lands its vpAMM position at
-    /// `L ~= sqrt(X_R*Y_F) ~ 4.08e18`, under the `L ~ 9.2e18` threshold: the sqrt-price step that
-    /// exhausts `int128` on `amountCalculated` only reaches `sqrtPriceLimitX96` (a genuine short
-    /// fill) below that line. Above it `SafeCastOverflow` fires first and `Core__IncompleteFill` is
-    /// unreachable, as the standard fixture (`L ~ 4.1e23`) shows.
+    /// @dev A currency with `provision = 1e6` (1 USDC): its escrow covers a payout of one dollar more than
+    /// the pool's redemption reserve.
     uint256 internal constant PARTIAL_FILL_PROVISION = 1e6;
 
     function _createPartialFillCurrency() internal returns (bytes32) {
@@ -481,40 +469,29 @@ contract ContractionTest is ContractionFixture {
         return _createCurrency("GHS", PARTIAL_FILL_PROVISION); // standard PREMIUM/BUFFER
     }
 
-    /// @notice `Core__IncompleteFill`: the vpAMM refuses to fill a buy-back that asks for more
-    /// redemption tokens than the pool holds.
+    /// @notice The vpAMM refuses a buy-back that asks for more redemption tokens than the pool holds, with
+    /// `vpAMM__InsufficientReserves`, and the core no longer reports a short fill.
     /// @dev Reached through the exact-out exit, which buys `usdcOut` whole dollars of R with no sizing
     /// solve in front of it: a payout of one dollar more than the pool's R can supply asks for `xR`
-    /// plus under 1e12 wei, and the swap stops at the price limit. The exact-in exit reaches the guard
-    /// only at sizes far above any circulating FT, so it is not driven here. Nothing is fabricated:
-    /// the pool, the escrow and the call are the ordinary ones, on a currency provisioned at 1 USDC.
+    /// plus under 1e12 wei. Nothing is fabricated: the pool, the escrow and the call are the ordinary
+    /// ones, on a currency provisioned at 1 USDC.
     function test_contraction_refusesAPartialFill() public {
         bytes32 id = _createPartialFillCurrency();
-        (uint256 xR, uint256 yF) = _reserves(id);
-        assertLt(
-            Math.sqrt(xR * yF),
-            9.2e18,
-            "this pool's own L sits under the threshold that makes Core__IncompleteFill reachable"
-        );
+        (uint256 xR,) = _reserves(id);
         uint256 usdcOut = xR / 1e12 + 1; // whole dollars of R, one dollar past what the pool holds
         assertLe(usdcOut, meta.currency(id).sU, "the escrow covers the payout, so the pool is what runs short");
 
-        // The exit runs inside the VARQ pool's `beforeSwap`, so v4 wraps the core's revert.
+        // The exit runs inside the VARQ pool's `beforeSwap` and the buy-back inside the vpAMM pool's, so v4
+        // wraps the revert once for each pool.
         try router.contract_(id, int256(usdcOut), makeAddr("recipient")) returns (uint256) {
-            revert("expected a partial fill, the swap filled completely");
+            revert("expected the vpAMM to refuse the buy-back");
         } catch (bytes memory wrapped) {
-            bytes memory reason = _unwrapHookRevert(wrapped);
-            bytes4 selector;
-            uint256 filled;
-            uint256 requested;
-            assembly {
-                selector := mload(add(reason, 0x20))
-                filled := mload(add(reason, 0x24))
-                requested := mload(add(reason, 0x44))
-            }
-            assertEq(selector, Errors.Core__IncompleteFill.selector, "the fill guard fired");
-            assertEq(requested, usdcOut * 1e12, "for exactly the R the payout needs");
-            assertLt(filled, requested, "and the pool delivered less");
+            bytes memory reason = _unwrapHookRevert(_unwrapHookRevert(wrapped));
+            assertEq(
+                reason,
+                abi.encodeWithSelector(Errors.vpAMM__InsufficientReserves.selector),
+                "the pool refused to empty its redemption reserve"
+            );
         }
     }
 

@@ -131,18 +131,15 @@ contract TestSwapper is IUnlockCallback {
         return abi.decode(poolManager.unlock(abi.encode(op, id, amountSpecified, recipient)), (uint256));
     }
 
-    /// @dev One swap, its specified leg asserted to have filled exactly when it is exact-in.
-    /// Returns the output leg's amount off the swap's own delta; nothing is settled or taken.
+    /// @dev One swap. Returns the output leg's amount off the swap's own delta; nothing is settled or
+    /// taken. A vpAMM swap fills in full or reverts, so no fill check is needed here.
     function _swap(PoolKey memory key, bool zeroForOne, int256 amountSpecified) internal returns (uint256 out) {
         uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
         BalanceDelta d = poolManager.swap(
             key, SwapParams({zeroForOne: zeroForOne, amountSpecified: amountSpecified, sqrtPriceLimitX96: limit}), ""
         );
-        (int128 paid, int128 got) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
+        int128 got = zeroForOne ? d.amount1() : d.amount0();
         out = uint256(uint128(got));
-        if (amountSpecified < 0 && uint256(uint128(-paid)) != uint256(-amountSpecified)) {
-            revert Errors.Core__IncompleteFill(uint256(uint128(-paid)), uint256(-amountSpecified));
-        }
     }
 
     /// @dev Pays an exact-in input into the PoolManager before the swap that owes it.

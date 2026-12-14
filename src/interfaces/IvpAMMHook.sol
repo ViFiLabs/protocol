@@ -10,7 +10,10 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 /// never a claim balance, sets the price, so tokens sent to the hook do not move it. Fiat tokens sent to the
 /// hook as claims stay with the hook and are never counted. Reserves are in the pool key's currency order, in
 /// the tokens' own units. The PoolManager's own pool state is not the vpAMM's state: its price stays at the
-/// opening price and it reports no liquidity, so read reserves and priceReserves here instead
+/// opening price, it reports no liquidity and its Swap event reports zero, so read reserves and priceReserves
+/// here, and the HookSwap event, instead. A swap is priced by the hook on the reserves, rounded in the pool's
+/// favour, and reverts with vpAMM__InsufficientReserves when its output would take a whole reserve. Only the
+/// core may swap; no one may add tick liquidity or donate
 interface IvpAMMHook {
     /// @notice Returns the core this hook admits; the factory checks it is the core it registers into
     /// @return The core's address

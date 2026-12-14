@@ -34,6 +34,7 @@ import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
@@ -1155,6 +1156,10 @@ contract TerminationTest is ForkFixture {
     uint256 internal constant GAP_AFTER_ESCALATION = 3_947_368_421;
     uint256 internal constant GAP_PAST_THE_VAULT_CLAIM = 2_894_736_843;
 
+    // The raw units the raise takes out of the pools beyond the old figures: the vpAMM pays a withdrawal exactly,
+    // where the v4 position it replaced rounded the removal down, so the loss left to the holders is that much less.
+    uint256 internal constant EXACT_POOL_RAISE_GAIN = 1;
+
     function test_markYield_booksPastTheVaultClaimThroughTheRentThenTheHolders() public {
         bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
@@ -1174,7 +1179,7 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(a).terminated, "the escalation closed what it could not cover");
         assertTrue(meta.currency(b).terminated, "on both entries");
         assertEq(meta.currency(a).bU + meta.currency(b).bU, 0, "and the rent went behind the Vault, whole");
-        uint256 holders = GAP_PAST_THE_VAULT_CLAIM - rentA - rentB;
+        uint256 holders = GAP_PAST_THE_VAULT_CLAIM - rentA - rentB - EXACT_POOL_RAISE_GAIN;
         assertEq(_sLoss(ids), holders, "and the holders' claims took the rest, in the same mark");
         assertLt(holders, meta.currency(a).sU + meta.currency(b).sU + _sLoss(ids), "which their claims cover");
         assertEq(
@@ -2240,7 +2245,11 @@ contract TerminationTest is ForkFixture {
         DataTypes.Currency memory ca = meta.currency(a);
         DataTypes.Currency memory cb = meta.currency(b);
         assertTrue(ca.terminated && cb.terminated, "the raise closed both");
-        assertEq(ca.sLossU + cb.sLossU, GAP_PAST_THE_VAULT_CLAIM - rentA - rentB, "the cut is the loss past the rent");
+        assertEq(
+            ca.sLossU + cb.sLossU,
+            GAP_PAST_THE_VAULT_CLAIM - rentA - rentB - EXACT_POOL_RAISE_GAIN,
+            "the cut is the loss past the rent"
+        );
         {
             uint256 escrowA = ca.sU + ca.sLossU;
             uint256 escrowB = cb.sU + cb.sLossU;
@@ -2680,15 +2689,15 @@ contract TerminationTest is ForkFixture {
     /// touches against it.
     function _assertTerminateMatchesReference(bytes32 id) internal {
         DataTypes.Currency memory c = meta.currency(id);
-        (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity) =
-            _vpammPositionState(c.vpammKey);
+        (uint256 reserve0, uint256 reserve1, uint256 priceReserve0, uint256 priceReserve1) =
+            _vpammLedgerState(c.vpammKey);
 
         uint256[11] memory want = _referenceTerminate(
             TerminateReferenceParams({
-                sqrtLower: sqrtLower,
-                sqrtUpper: sqrtUpper,
-                sqrtPriceX96: sqrtPriceX96,
-                liquidity: liquidity,
+                reserve0: reserve0,
+                reserve1: reserve1,
+                priceReserve0: priceReserve0,
+                priceReserve1: priceReserve1,
                 ftIsCurrency0: c.ftIsCurrency0,
                 ftSupply: c.ft.totalSupply(),
                 rtSupply: c.rt.totalSupply(),
@@ -2714,25 +2723,16 @@ contract TerminationTest is ForkFixture {
         assertEq(c2.qU, 0, "Q_U is swept to zero, as the partition always leaves it");
     }
 
-    /// @dev The full-range position's price frame and current liquidity, read the same way
-    /// `CoreLib.priceFrame`/`reserves` derive them internally -- the position key `terminate`
-    /// itself reads is `(poolId, address(meta), fullRange, salt=0)`.
-    function _vpammPositionState(PoolKey memory vpammKey)
+    /// @dev The vpAMM's live reserves and the pair its price is read from, both in the key's currency order,
+    /// as the hook's ledger holds them
+    function _vpammLedgerState(PoolKey memory vpammKey)
         internal
         view
-        returns (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity)
+        returns (uint256 reserve0, uint256 reserve1, uint256 priceReserve0, uint256 priceReserve1)
     {
-        (int24 lower, int24 upper) =
-            (TickMath.minUsableTick(vpammKey.tickSpacing), TickMath.maxUsableTick(vpammKey.tickSpacing));
-        sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        PoolId pid = PoolIdLibrary.toId(vpammKey);
-        (sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), pid);
-        liquidity = StateLibrary.getPositionLiquidity(
-            IPoolManager(Addresses.POOL_MANAGER),
-            pid,
-            Position.calculatePositionKey(address(meta), lower, upper, bytes32(0))
-        );
+        IvpAMMHook hook = IvpAMMHook(address(vpammKey.hooks));
+        (reserve0, reserve1) = hook.reserves(PoolIdLibrary.toId(vpammKey));
+        (priceReserve0, priceReserve1) = hook.priceReserves(PoolIdLibrary.toId(vpammKey));
     }
 
     /// @dev `_referenceTerminate`'s FFI arguments, passed by reference (one memory pointer)
@@ -2740,10 +2740,10 @@ contract TerminationTest is ForkFixture {
     /// own `viaIR` optimizer past its stack budget ("too deep in the stack by 1 slots"), the same
     /// class of failure `Otc.t.sol`'s `OtcReferenceParams` struct exists to avoid.
     struct TerminateReferenceParams {
-        uint160 sqrtLower;
-        uint160 sqrtUpper;
-        uint160 sqrtPriceX96;
-        uint128 liquidity;
+        uint256 reserve0;
+        uint256 reserve1;
+        uint256 priceReserve0;
+        uint256 priceReserve1;
         bool ftIsCurrency0;
         uint256 ftSupply;
         uint256 rtSupply;
@@ -2761,10 +2761,10 @@ contract TerminationTest is ForkFixture {
         string[] memory inputs = new string[](16);
         inputs[0] = "python3";
         inputs[1] = "test/differential/termination_terminate.py";
-        inputs[2] = vm.toString(uint256(p.sqrtLower));
-        inputs[3] = vm.toString(uint256(p.sqrtUpper));
-        inputs[4] = vm.toString(uint256(p.sqrtPriceX96));
-        inputs[5] = vm.toString(uint256(p.liquidity));
+        inputs[2] = vm.toString(p.reserve0);
+        inputs[3] = vm.toString(p.reserve1);
+        inputs[4] = vm.toString(p.priceReserve0);
+        inputs[5] = vm.toString(p.priceReserve1);
         inputs[6] = p.ftIsCurrency0 ? "true" : "false";
         inputs[7] = vm.toString(p.ftSupply);
         inputs[8] = vm.toString(p.rtSupply);
@@ -2819,13 +2819,13 @@ contract TerminationTest is ForkFixture {
     /// passed to the script separately, once, by `_referenceNavL`.
     function _currencyMarkParams(bytes32 id) internal view returns (TerminateReferenceParams memory p) {
         DataTypes.Currency memory c = meta.currency(id);
-        (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity) =
-            _vpammPositionState(c.vpammKey);
+        (uint256 reserve0, uint256 reserve1, uint256 priceReserve0, uint256 priceReserve1) =
+            _vpammLedgerState(c.vpammKey);
         p = TerminateReferenceParams({
-            sqrtLower: sqrtLower,
-            sqrtUpper: sqrtUpper,
-            sqrtPriceX96: sqrtPriceX96,
-            liquidity: liquidity,
+            reserve0: reserve0,
+            reserve1: reserve1,
+            priceReserve0: priceReserve0,
+            priceReserve1: priceReserve1,
             ftIsCurrency0: c.ftIsCurrency0,
             ftSupply: c.ft.totalSupply(),
             rtSupply: c.rt.totalSupply(),
@@ -2850,10 +2850,10 @@ contract TerminationTest is ForkFixture {
         for (uint256 i = 0; i < ids.length; i++) {
             TerminateReferenceParams memory p = _currencyMarkParams(ids[i]);
             uint256 base = 4 + i * 13;
-            inputs[base] = vm.toString(uint256(p.sqrtLower));
-            inputs[base + 1] = vm.toString(uint256(p.sqrtUpper));
-            inputs[base + 2] = vm.toString(uint256(p.sqrtPriceX96));
-            inputs[base + 3] = vm.toString(uint256(p.liquidity));
+            inputs[base] = vm.toString(p.reserve0);
+            inputs[base + 1] = vm.toString(p.reserve1);
+            inputs[base + 2] = vm.toString(p.priceReserve0);
+            inputs[base + 3] = vm.toString(p.priceReserve1);
             inputs[base + 4] = p.ftIsCurrency0 ? "true" : "false";
             inputs[base + 5] = vm.toString(p.ftSupply);
             inputs[base + 6] = vm.toString(p.rtSupply);
@@ -3612,7 +3612,7 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev THE LOCK IS THE `D` THAT STOOD BEFORE ANYTHING MOVED, AND THE FIELD IS NOW THE ONLY `D`
-    /// LEFT. The balanced pull does not touch `slot0`, so `rho` comes out bit-identical; but the
+    /// LEFT. The balanced pull leaves the price pair in place, so `rho` comes out bit-identical; but the
     /// cancellation that follows burns the whole parked R book (ruling 2026-10-08), so `S_R` falls to
     /// the pool's stranded wei and the live `P_R = S_F/S_R`, and with it a live `D`, stops meaning
     /// anything the instant the touch returns. That is why the field exists: every claim settles at
@@ -4073,8 +4073,8 @@ contract TerminationTest is ForkFixture {
 
     /// @dev A terminated VFE whose views reverted would brick the vault's share price
     /// protocol-wide, so the closed entry must answer through every read `navL()` and `navLP(id)`
-    /// take. v4 keeps `sqrtPriceX96` in `slot0` after liquidity leaves -- `modifyLiquidity` does
-    /// not touch it -- so `rho` survives the pool emptying. `P_R` does not survive the
+    /// take. The hook keeps the pair the price was read from when a withdrawal empties the pool, so
+    /// `rho` survives the pool emptying. `P_R` does not survive the
     /// cancellation, and nothing asks it to: `_marks` answers zero for a closed entry before it
     /// divides, and `navWad` skips the entry outright. Pinned rather than assumed.
     function test_terminate_leavesEveryMarkReadableOnAnEmptiedPool() public {
@@ -4083,7 +4083,7 @@ contract TerminationTest is ForkFixture {
 
         _declare(id);
 
-        assertEq(_rho(meta, id), rhoBefore, "rho still reads, off slot0, unchanged by the removal");
+        assertEq(_rho(meta, id), rhoBefore, "rho still reads, off the stored price pair, unchanged by the removal");
         assertEq(meta.navLP(id), 0, "navLP answers zero rather than dividing by a cancelled S_R");
         assertGt(meta.navL(), 0, "and navL() enumerates the terminated entry without reverting");
     }
@@ -4222,8 +4222,8 @@ contract TerminationTest is ForkFixture {
     /// the dev note above explains, but the close is decided on exit-value equity. The circulating fiat
     /// of a drained VFE has no exit value, so its equity is its whole escrow, hub and vault fee book,
     /// and with the float it covers the loss to the raw unit: nothing closes. The first mark raises
-    /// what the pool gives and leaves two raw units unbooked, which the vault reads as a loss awaiting
-    /// its mark. The next mark leaves one raw unit, inside the rounding dust, and the vault reopens.
+    /// what the pool gives, which is exact, and leaves one raw unit unbooked: inside the rounding dust, so
+    /// the vault already reopens. The next mark leaves the same one raw unit.
     function test_markYield_leavesADrainedLoneVfeLiveWithAPendingRemainderAfterATotalVenueLoss() public {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
@@ -4248,10 +4248,10 @@ contract TerminationTest is ForkFixture {
 
         keeper.markYield();
         assertFalse(meta.currency(drained).terminated, "the equity covers the loss, so nothing closes");
-        assertEq(_mU(drained) - _valueAum(), 2, "two raw units stay unbooked");
+        assertEq(_mU(drained) - _valueAum(), 1, "one raw unit stays unbooked");
         assertEq(_capacity(drained), 0, "the pool has nothing more to raise");
         (,, bool lossMarked) = meta.vaultLiquidity();
-        assertFalse(lossMarked, "so the vault reads a loss awaiting its mark");
+        assertTrue(lossMarked, "inside the rounding dust, so the vault reopens");
 
         keeper.markYield();
         assertFalse(meta.currency(drained).terminated, "the next mark closes nothing either");
@@ -4727,39 +4727,24 @@ contract TerminationTest is ForkFixture {
 
     /// @dev The route an RT leak could take: the PoolManager's fee controller turns a protocol fee on
     /// for the vpAMM key, an expansion's R->F leg would pay it in RT, and `collectProtocolFees` would
-    /// move that RT out of the PoolManager with no hook in the path. The vpAMM door refuses every swap
-    /// while the fee is set, so nothing accrues and nothing can be collected. The fee is then switched
-    /// off and all five R-moving bodies run against a pool whose RT is exactly the ledger.
-    function test_rLocation_aProtocolFeeIsRefusedBeforeItCanTakeRtOutOfThePoolManager() public {
+    /// move that RT out of the PoolManager with no hook in the path. The vpAMM hook consumes the whole
+    /// specified amount, so v4 swaps nothing and charges no fee: the expansion runs and nothing accrues.
+    /// All five R-moving bodies then run against a pool whose RT is exactly the ledger.
+    function test_rLocation_aProtocolFeeCannotTakeRtOutOfThePoolManager() public {
         bytes32 id = _terminable();
         DataTypes.Currency memory c = meta.currency(id);
         V4Currency rt = V4Currency.wrap(address(c.rt));
-        uint256 pooledBefore = c.rt.balanceOf(Addresses.POOL_MANAGER);
 
         _setvpAMMProtocolFee(c.vpammKey, MAX_PROTOCOL_FEE);
-        bytes memory vpammRefusal = abi.encodeWithSelector(
-            CustomRevert.WrappedError.selector,
-            address(c.vpammKey.hooks),
-            IHooks.beforeSwap.selector,
-            abi.encodeWithSelector(bytes4(keccak256("vpAMM__ProtocolFeeSet(uint24)")), MAX_PROTOCOL_FEE),
-            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
-        );
         fundUSDC(address(router), MINT_IN);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                CustomRevert.WrappedError.selector,
-                address(c.varqKey.hooks),
-                IHooks.beforeSwap.selector,
-                vpammRefusal,
-                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
-            )
-        );
         router.expansion(id, MINT_IN, makeAddr("feePayer"));
         _setvpAMMProtocolFee(c.vpammKey, 0);
 
         assertEq(IPoolManager(Addresses.POOL_MANAGER).protocolFeesAccrued(rt), 0, "no RT accrued to the protocol");
-        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), pooledBefore, "the PoolManager's RT did not move");
-        assertEq(c.rt.balanceOf(Addresses.POOL_MANAGER), meta.currency(id).xR, "and it is the X_R ledger");
+        assertGt(meta.currency(id).xR, c.xR, "the expansion sold RT into the pool");
+        assertEq(
+            c.rt.balanceOf(Addresses.POOL_MANAGER), meta.currency(id).xR, "and the PoolManager's RT is the X_R ledger"
+        );
 
         _allFiveRMovingBodiesRun(id);
     }

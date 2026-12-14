@@ -25,9 +25,8 @@ interface IVARQ {
     /// the OTC desk does not fill pays the mint at the oracle rate plus a vpAMM swap at spot, which an
     /// earlier trade through the core in the same block can move, so an oracle-rate bound does not protect
     /// it. Set the bound from a quote read before the trade. Reverts, wrapped in the PoolManager's hook
-    /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
-    /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
-    /// entirely, is not refused. A recipient that is the PoolManager is paid by a sync of the FT and a transfer,
+    /// error, with vpAMM__InsufficientReserves when the vpAMM leg would take the whole of a reserve; a trade that
+    /// never reaches the vpAMM, such as one the OTC desk fills entirely, is not affected. A recipient that is the PoolManager is paid by a sync of the FT and a transfer,
     /// which leaves the FT in the PoolManager as a synced balance: the next settle in the same transaction claims it
     /// for whoever calls settle, in this lock or a later one. A direct caller that passes the PoolManager must call
     /// settle itself in the same lock, straight after this call, before anything else syncs or settles the FT;
@@ -55,9 +54,8 @@ interface IVARQ {
     /// venue it asks the call reverts as a whole if the gas left is below what that venue's capped calls can
     /// use. A venue's rounding on the payout is borne by the Vault, not the caller; the call reverts with
     /// Core__FrictionExceedsFloat when the Vault's books cannot bear it. Reverts, wrapped in the PoolManager's hook
-    /// error, with vpAMM__ProtocolFeeSet while a Uniswap protocol fee is set on the currency's vpAMM, which
-    /// a third party controls; a trade that never reaches the vpAMM, such as one the OTC desk fills
-    /// entirely, is not refused. A recipient that is the PoolManager is paid by a sync of USDC and a transfer,
+    /// error, with vpAMM__InsufficientReserves when the vpAMM leg would take the whole of a reserve; a trade that
+    /// never reaches the vpAMM, such as one the OTC desk fills entirely, is not affected. A recipient that is the PoolManager is paid by a sync of USDC and a transfer,
     /// which leaves the USDC in the PoolManager as a synced balance: the next settle in the same transaction claims it
     /// for whoever calls settle, in this lock or a later one. A direct caller that passes the PoolManager must call
     /// settle itself in the same lock, straight after this call, before anything else syncs or settles the USDC;

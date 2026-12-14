@@ -9,7 +9,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -528,13 +528,7 @@ abstract contract ForkFixture is Test {
 
     function _rho(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = metaVifi.currency(id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(metaVifi.poolManager(), c.vpammKey.toId());
-        if (c.ftIsCurrency0) {
-            // the reciprocal of the price, from the sqrt price directly, rounded up
-            return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
-        }
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        return Math.mulDiv(priceX96, 1e18, 1 << 96); // amount1 per amount0, WAD
+        return VpammReads.rho(c.vpammKey, c.ftIsCurrency0);
     }
 
     function _dMark(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {

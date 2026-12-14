@@ -6,7 +6,6 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
@@ -14,6 +13,8 @@ import {IVifiKeeper} from "src/interfaces/IVifiKeeper.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IssAMMEscrow} from "src/interfaces/IssAMMEscrow.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
+import {vpAMMMath} from "src/math/vpAMMMath.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -159,7 +160,9 @@ contract VifiKeeper is IVifiKeeper {
         returns (uint256 rPooled, uint256 fPooled)
     {
         DataTypes.Currency memory c = metaVifi.currency(id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(c.vpammKey));
+        (uint256 price0, uint256 price1) =
+            IvpAMMHook(address(c.vpammKey.hooks)).priceReserves(PoolIdLibrary.toId(c.vpammKey));
+        uint160 sqrtPriceX96 = vpAMMMath.sqrtPriceX96Of(price0, price1);
         require(
             sqrtPriceX96 >= minSqrtPriceX96 && sqrtPriceX96 <= maxSqrtPriceX96,
             Errors.Keeper__PoolPriceOutOfBand(sqrtPriceX96, minSqrtPriceX96, maxSqrtPriceX96)

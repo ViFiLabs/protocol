@@ -23,6 +23,7 @@ import {ExitMath} from "src/math/ExitMath.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
@@ -115,13 +116,7 @@ contract OtcDeskHandler is Test {
 
     function _rho(uint256 i) internal view returns (uint256) {
         DataTypes.Currency memory c = w[i].metaVifi.currency(w[i].id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(w[i].metaVifi.poolManager(), c.vpammKey.toId());
-        if (c.ftIsCurrency0) {
-            // the reciprocal of the price, from the sqrt price directly, rounded up
-            return Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
-        }
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
-        return Math.mulDiv(priceX96, 1e18, 1 << 96);
+        return VpammReads.rho(c.vpammKey, c.ftIsCurrency0);
     }
 
     function _street(uint256 i) internal view returns (uint256) {
@@ -655,19 +650,8 @@ contract OtcCapHandler is Test {
     }
 
     function _curve(DataTypes.Currency memory c) internal view returns (uint256 xR, uint256 yF, uint256 pooledF) {
-        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
-        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtP,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(i_metaVifi), lower, upper, bytes32(0));
-        uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtP);
-        uint256 amt1 = Math.mulDiv(liq, sqrtP, 1 << 96);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-        (uint256 r0, uint256 r1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtP, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
-        pooledF = c.ftIsCurrency0 ? r0 : r1;
+        (xR, yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        pooledF = yF;
     }
 
     function _exitV(uint256 circ, uint256 xR, uint256 yF, uint256 pr) internal pure returns (uint256) {
@@ -693,14 +677,7 @@ contract OtcCapHandler is Test {
 
     function _street() internal view returns (uint256) {
         DataTypes.Currency memory c = i_metaVifi.currency(i_id);
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(i_metaVifi.poolManager(), c.vpammKey.toId());
-        uint256 rho;
-        if (c.ftIsCurrency0) {
-            // the reciprocal of the price, from the sqrt price directly, rounded up
-            rho = Math.ceilDiv(Math.mulDiv(1e18 << 96, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil), sqrtPriceX96);
-        } else {
-            rho = Math.mulDiv(Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96), 1e18, 1 << 96);
-        }
+        uint256 rho = VpammReads.rho(c.vpammKey, c.ftIsCurrency0);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + rho;
     }
 

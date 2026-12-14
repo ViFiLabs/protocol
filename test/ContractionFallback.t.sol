@@ -17,7 +17,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
-import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {PathKey} from "v4-periphery/src/libraries/PathKey.sol";
@@ -67,15 +67,7 @@ abstract contract FallbackProbe is ExactInProbe {
 
     function _reservesOf(MetaVifi metaVifi, bytes32 id) internal view returns (uint256 xR, uint256 yF) {
         DataTypes.Currency memory c = metaVifi.currency(id);
-        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
-        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
-        (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, address(metaVifi), lower, upper, bytes32(0));
-        uint256 amt0 = Math.mulDiv(liq, 1 << 96, sqrtPriceX96);
-        uint256 amt1 = Math.mulDiv(liq, sqrtPriceX96, 1 << 96);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        return VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
     }
 
     /// @dev The root the exit of exitF asks the buy-back for, before any rounding
@@ -203,11 +195,12 @@ abstract contract FallbackProbe is ExactInProbe {
     }
 }
 
-/// @notice An exact-in exit whose buy-back rounds against the exercise pays what the fiat left covers
-/// instead of reverting, and one that is short by more than the bound still reverts.
-/// @dev The pool's rounding leaves the exercise a few fiat wei short only when the root sits a few
-/// redemption-token wei above a whole raw USDC unit and the pool is skewed hard. The tests put the root
-/// there on purpose, on the real core, vpAMM and PoolManager (Base fork).
+/// @notice An exact-in exit pays its sizing in full: the vpAMM prices exactly, so the buy-back's rounding never
+/// leaves the exercise short and no exit falls back to a smaller exercise.
+/// @dev Under the v4 curve the pool's rounding left the exercise a few fiat wei short when the root sat a few
+/// redemption-token wei above a whole raw USDC unit, and the exit then paid one unit less. The tests keep putting
+/// the root there on purpose, on the real core, vpAMM and PoolManager (Base fork), and now require that nothing
+/// falls back.
 contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     using TransientStateLibrary for IPoolManager;
 
@@ -219,8 +212,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         LowRateExitFixture.setUp();
     }
 
-    /// @notice The whole output of a 2,000,000 USDC expansion at rate 5 exits in both token orders. With FT
-    /// first the root is one wei above a unit and the exit pays one unit under its sizing.
+    /// @notice The whole output of a 2,000,000 USDC expansion at rate 5 exits in both token orders, each paying
+    /// its full sizing and parking nothing.
     function test_contraction_fallback_paysTheWholeOutputAtARateOf5() public {
         for (uint256 i = 0; i < 2; i++) {
             bool ftFirst = i == 0;
@@ -231,19 +224,12 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
             Outcome memory o = _run(meta, router, id, held);
             assertTrue(o.ok, "the whole holding exits");
             _checkBooks(o, held, sized);
-            if (ftFirst) {
-                assertEq(root % UNIT, 1, "the root is one wei above a unit");
-                assertEq(o.usdcOut, sized - 1, "the exit pays one unit under its sizing");
-                assertEq(o.post.zR - o.pre.zR, UNIT, "one unit of redemption tokens parks");
-            } else {
-                assertEq(o.usdcOut, sized, "the other order pays its full sizing");
-                assertEq(o.post.zR, o.pre.zR, "and parks nothing");
-            }
+            assertEq(o.usdcOut, sized, "the exit pays its full sizing");
+            assertEq(o.post.zR, o.pre.zR, "and parks nothing");
         }
     }
 
-    /// @notice At the lowest rate the rounding reaches eight wei above a unit; every root in the band
-    /// clears, pays its sizing or one unit under it, and leaves the books closed.
+    /// @notice At the lowest rate, every root in the band clears, pays its sizing and leaves the books closed.
     function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf1() public {
         Tally memory t;
         for (uint256 i = 0; i < 2; i++) {
@@ -251,7 +237,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
             _sweepHolding(meta, router, id, _hold(id, WHOLE_OUTPUT, 1), t);
         }
         assertEq(t.reverts, 0, "no exit reverts");
-        assertGt(t.fallbacks, 0, "the sweep reaches the fallback");
+        assertGt(t.probes, 0, "the sweep ran");
+        assertEq(t.fallbacks, 0, "and no exit falls back");
     }
 
     /// @dev The sweep at one rate and expansion size, in both token orders
@@ -262,7 +249,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
             _sweepHolding(meta, router, id, _hold(id, usdcIn, 1), t);
         }
         assertEq(t.reverts, 0, "no exit reverts");
-        assertGt(t.fallbacks, 0, "the sweep reaches the fallback");
+        assertGt(t.probes, 0, "the sweep ran");
+        assertEq(t.fallbacks, 0, "and no exit falls back");
     }
 
     /// @notice The same sweep at a rate of 2, 5 and the shipped TTD rate of 6.8, in both token orders, with
@@ -275,8 +263,7 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         _sweepRate(2e18, WHOLE_OUTPUT, "TWB");
     }
 
-    /// @dev A 1,100,000 USDC expansion: at exactly 1,000,000 no root in the band reaches the fallback once the
-    /// root is exact, so the sweep would clear every exit without exercising it
+    /// @dev A 1,100,000 USDC expansion, a size that kept the sweep inside the pool's range at a rate of 5
     function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf5With1MUsdc() public {
         _sweepRate(5e18, 1_100_000e6, "FVA");
     }
@@ -293,42 +280,40 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         _sweepRate(TTD_RATE, WHOLE_OUTPUT, "TTB");
     }
 
-    /// @dev Runs the exits of `_fallbackExit` candidates until one falls back
-    function _firstFallback(bytes32 id, uint256 held) internal returns (Outcome memory o, uint256 exitF, uint256 root) {
+    /// @dev An exit of nearly the whole holding that sizes a few thousand redemption-token wei above a whole
+    /// unit: it clears, pays its sizing and parks no redemption tokens
+    function _anExit(bytes32 id, uint256 held) internal returns (Outcome memory o, uint256 exitF, uint256 root) {
         uint256 nMax = _root(meta, id, held) / UNIT;
-        for (uint256 n = nMax - 1; n > nMax - 4; n--) {
-            for (uint256 r = 1; r <= BAND; r++) {
-                exitF = _exitForRoot(meta, id, n * UNIT + r, held);
-                if (exitF == 0) continue;
-                o = _run(meta, router, id, exitF);
-                if (o.ok && o.post.zR != o.pre.zR) return (o, exitF, _root(meta, id, exitF));
-            }
-        }
-        revert("no exit fell back");
+        exitF = _exitForRoot(meta, id, (nMax - 1) * UNIT + 5_000, held);
+        o = _run(meta, router, id, exitF);
+        assertTrue(o.ok, "the exit clears");
+        assertEq(o.post.zR, o.pre.zR, "and parks no redemption tokens");
+        root = _root(meta, id, exitF);
+        uint256 sized = _sizedUnits(root);
+        assertEq(o.usdcOut, sized - Math.mulDiv(sized, exitGamma, 1e18, Math.Rounding.Ceil), "it pays its full sizing");
     }
 
-    /// @notice A fallback exit parks the unexercised unit of redemption tokens in `zR` and the fiat left in
-    /// `zF`, and every book closes at lock close.
+    /// @notice An exit parks the fiat left over in `zF` and no redemption tokens, and every book closes at lock
+    /// close.
     function test_contraction_fallback_parksTheUnexercisedUnit() public {
         bytes32 id = _createInOrder("PKA", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
         uint256 held = _hold(id, WHOLE_OUTPUT, 1);
-        (Outcome memory o, uint256 exitF, uint256 root) = _firstFallback(id, held);
+        (Outcome memory o, uint256 exitF, uint256 root) = _anExit(id, held);
         _checkBooks(o, exitF, _sizedUnits(root));
-        assertEq(o.post.zR - o.pre.zR, UNIT, "one unit of redemption tokens parked");
-        assertEq(_sizedUnits(root) - o.usdcOut, 1, "the exit paid one unit under its sizing");
-        assertGt(o.post.zF, o.pre.zF, "the fiat left over parked");
+        assertEq(o.post.zR, o.pre.zR, "no redemption tokens parked");
+        assertGe(o.post.zF, o.pre.zF, "and the fiat left over parked");
     }
 
-    /// @notice The fee, the vault and Guarantor books and the escrow carry the redeemed amount, not the sized
-    /// one, and the event carries the net payout.
+    /// @notice The fee, the vault and Guarantor books and the escrow carry the redeemed amount, which is the
+    /// sized one, and the event carries the net payout.
     function test_contraction_fallback_booksTheRedeemedAmountWithAFee() public {
         exitGamma = 0.003e18;
         bytes32 id = _createInOrder("FEE", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
         uint256 held = _hold(id, WHOLE_OUTPUT, 1);
-        (Outcome memory o, uint256 exitF, uint256 root) = _firstFallback(id, held);
-        uint256 redeemed = _sizedUnits(root) - (o.post.zR - o.pre.zR) / UNIT;
+        (Outcome memory o, uint256 exitF, uint256 root) = _anExit(id, held);
+        uint256 redeemed = _sizedUnits(root);
         uint256 fee = Math.mulDiv(redeemed, exitGamma, 1e18, Math.Rounding.Ceil);
-        assertEq(o.post.zR - o.pre.zR, UNIT, "one unit parked");
+        assertEq(o.post.zR, o.pre.zR, "nothing parked");
         assertEq(o.usdcOut, redeemed - fee, "the payout is the redeemed amount net of the fee");
         assertEq(o.eventOut, o.usdcOut, "the event carries the net payout");
         assertEq(o.eventIn, exitF, "and the whole FT in");
@@ -337,10 +322,9 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         assertEq(o.rtSupplyPost, o.post.xR + o.post.zR, "the redemption supply is the pool plus the parked book");
     }
 
-    /// @notice The fee is taken on the redeemed amount, not on the amount the exit was sized for, in a state
-    /// where the two fees differ.
-    /// @dev At a fee of 5% the fee on n units is n / 20 rounded up, so a sized count of 20q + 1 pays a fee of
-    /// q + 1 while the 20q units a fallback redeems pay q.
+    /// @notice The fee is taken on the redeemed amount, which is the amount the exit was sized for, at a count whose
+    /// fee rounds up.
+    /// @dev At a fee of 5% the fee on n units is n / 20 rounded up, so a sized count of 20q + 1 pays a fee of q + 1.
     function test_contraction_fallback_takesTheFeeOnTheRedeemedAmountNotTheSizedOne() public {
         exitGamma = 0.05e18;
         bytes32 id = _createInOrder("FE2", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
@@ -351,10 +335,10 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         for (uint256 k = 0; k < 10 && !found; k++) {
             found = _checkFeeAtCount(id, held, firstN - 20 * k);
         }
-        assertTrue(found, "a fallback exit whose two fees differ was found");
+        assertTrue(found, "an exit whose count rounds its fee up was found");
     }
 
-    /// @dev Looks for a fallback exit sized at `n` units and checks its fee; false when none falls back there
+    /// @dev Looks for an exit sized at `n` units and checks its fee; false when none sizes to a count of 1 modulo 20
     function _checkFeeAtCount(bytes32 id, uint256 held, uint256 n) internal returns (bool) {
         for (uint256 r = 1; r <= 24; r++) {
             uint256 exitF = _exitForRoot(meta, id, n * UNIT + r, held);
@@ -362,36 +346,35 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
             uint256 sized = _sizedUnits(_root(meta, id, exitF));
             if (sized % 20 != 1) continue;
             Outcome memory o = _run(meta, router, id, exitF);
-            if (!o.ok || o.post.zR - o.pre.zR != UNIT) continue;
-            uint256 redeemed = sized - 1;
-            uint256 feeRedeemed = Math.mulDiv(redeemed, exitGamma, 1e18, Math.Rounding.Ceil);
-            assertTrue(feeRedeemed != Math.mulDiv(sized, exitGamma, 1e18, Math.Rounding.Ceil), "the fees differ");
-            assertEq(o.usdcOut, redeemed - feeRedeemed, "the payout is net of the fee on the redeemed amount");
+            if (!o.ok) continue;
+            uint256 fee = Math.mulDiv(sized, exitGamma, 1e18, Math.Rounding.Ceil);
+            assertEq(fee, sized / 20 + 1, "the fee rounds up");
+            assertEq(o.post.zR, o.pre.zR, "nothing parked");
+            assertEq(o.usdcOut, sized - fee, "the payout is net of the fee on the redeemed amount");
             assertEq(o.eventOut, o.usdcOut, "the event carries it");
-            assertEq(o.pre.sU - o.post.sU, redeemed, "the escrow falls by the redeemed amount");
-            assertEq((o.post.qU - o.pre.qU) + (o.post.bU - o.pre.bU), feeRedeemed, "and the fee books are that fee");
+            assertEq(o.pre.sU - o.post.sU, sized, "the escrow falls by the redeemed amount");
+            assertEq((o.post.qU - o.pre.qU) + (o.post.bU - o.pre.bU), fee, "and the fee books are that fee");
             return true;
         }
         return false;
     }
 
-    /// @notice The nav moves by the same amount, to within one raw unit, whether the exit falls back or
-    /// the same units are bought and exercised in full.
-    /// @dev The control exits the size that sizes the same exercised units with no rounding to cover.
+    /// @notice The nav moves by the same amount, to within one raw unit, for two exits that size to the same units
+    /// and differ only in the redemption-token wei above the unit.
     function test_contraction_fallback_leavesTheNavWithinOneUnitOfAFullExercise() public {
         bytes32 id = _createInOrder("NAV", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
         uint256 held = _hold(id, WHOLE_OUTPUT, 1);
-        (Outcome memory o, uint256 exitF, uint256 root) = _firstFallback(id, held);
-        uint256 control = _exitForRoot(meta, id, (root / UNIT - 1) * UNIT + 5_000, held);
+        (Outcome memory o, uint256 exitF, uint256 root) = _anExit(id, held);
+        uint256 control = _exitForRoot(meta, id, (root / UNIT) * UNIT + 9_000, held);
         Outcome memory c = _run(meta, router, id, control);
         assertTrue(c.ok, "the control exits");
-        assertEq(c.post.zR, c.pre.zR, "and falls back on nothing");
+        assertEq(c.post.zR, c.pre.zR, "and parks nothing");
         assertEq(c.usdcOut, o.usdcOut, "it pays the same USDC");
         int256 navMoved = int256(o.navPre) - int256(o.navPost);
         int256 controlMoved = int256(c.navPre) - int256(c.navPost);
-        emit log_named_int("nav moved by the fallback exit", navMoved);
+        emit log_named_int("nav moved by the exit", navMoved);
         emit log_named_int("nav moved by the control exit", controlMoved);
-        emit log_named_uint("fallback exitF", exitF);
+        emit log_named_uint("exitF", exitF);
         assertApproxEqAbs(navMoved, controlMoved, 1, "the nav differs by at most one raw unit");
     }
 
@@ -434,7 +417,7 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     }
 
     /// @notice Across rate, expansion size, token order and root, an exact-in exit never reverts, and pays
-    /// its sizing or one unit under it with the unexercised unit parked.
+    /// its sizing.
     /// @dev The rate is drawn from four decades (1 to 5, 5 to 50, 50 to 500, 500 to 5,000) so the low rates,
     /// where the rounding bites, are not a thin slice. Each run sweeps the roots one to twelve wei above a unit
     /// at three places in the holding, six random sizes and the whole holding; a run admits a currency on the
@@ -492,16 +475,16 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
 
     address internal alice = makeAddr("alice");
 
-    /// @dev A fallback exit of FT in a state at a rate of 1, with the FT it needs moved from the test router
-    /// to `holder`. Returns the size and the USDC its sizing gives; the fallback pays one unit less
-    function _fallbackExitFor(address holder) internal returns (bytes32 id, uint256 exitF, uint256 sized) {
+    /// @dev An exit of FT in a state at a rate of 1, with the FT it needs moved from the test router
+    /// to `holder`. Returns the size and the USDC its sizing gives, which the exit pays in full
+    function _exitFor(address holder) internal returns (bytes32 id, uint256 exitF, uint256 sized) {
         id = _createInOrder("MIN", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
         uint256 held = _hold(id, WHOLE_OUTPUT, 1);
         Outcome memory o;
         uint256 root;
-        (o, exitF, root) = _firstFallback(id, held);
+        (o, exitF, root) = _anExit(id, held);
         sized = _sizedUnits(root);
-        assertEq(o.usdcOut, sized - 1, "the exit falls back by one unit");
+        assertEq(o.usdcOut, sized, "the exit pays its full sizing");
         vm.prank(address(router));
         IERC20(address(o.pre.ft)).transfer(holder, exitF);
     }
@@ -577,27 +560,23 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         (minimum, received) = abi.decode(refusal[4:], (uint256, uint256));
     }
 
-    /// @notice A hook-routed exit through the Universal Router that falls back pays one unit under its
-    /// sizing, so a minimum set at the sizing refuses it, with the router naming the amount the fallback
-    /// paid, and a minimum one unit lower lets it through.
+    /// @notice A hook-routed exit through the Universal Router pays its sizing, so a minimum one unit above the
+    /// sizing refuses it, with the router naming the amount the exit paid, and a minimum at the sizing lets it
+    /// through.
     /// @dev The router checks the minimum on the output the VARQ hook returns, after the core has settled
-    /// the exit, so the check sees the paid amount, not the sized one. The FT is settled before the swap.
+    /// the exit, so the check sees the paid amount. The FT is settled before the swap.
     function test_contraction_fallback_universalRouterRefusesAnExitBelowItsMinimum() public {
-        (bytes32 id, uint256 exitF, uint256 sized) = _fallbackExitFor(alice);
+        (bytes32 id, uint256 exitF, uint256 sized) = _exitFor(alice);
         _approveThroughPermit2(address(meta.currency(id).ft));
 
-        (bool ok, bytes memory refusal) = address(this).call(abi.encodeCall(this.urExit, (id, exitF, sized, true)));
-        assertFalse(ok, "a minimum at the sizing refuses the fallback exit");
+        (bool ok, bytes memory refusal) = address(this).call(abi.encodeCall(this.urExit, (id, exitF, sized + 1, true)));
+        assertFalse(ok, "a minimum above the sizing refuses the exit");
         assertEq(bytes4(refusal), V4_TOO_LITTLE_RECEIVED, "on the router's minimum output");
         (uint256 minimum, uint256 received) = this.tooLittleReceived(refusal);
-        assertEq(minimum, sized, "the router names the caller's minimum");
-        assertEq(received, sized - 1, "and the amount the fallback pays");
+        assertEq(minimum, sized + 1, "the router names the caller's minimum");
+        assertEq(received, sized, "and the amount the exit pays");
 
-        assertEq(
-            this.urExit(id, exitF, sized - 1, true),
-            sized - 1,
-            "a minimum one unit lower lets it through at the paid amount"
-        );
+        assertEq(this.urExit(id, exitF, sized, true), sized, "a minimum at the sizing lets it through");
     }
 
     /// @notice A hook-routed FT sale that settles after the swap reverts exactly when its FT is above what the
@@ -635,12 +614,12 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         _assertCallbackWindow(id, held / 3, false);
     }
 
-    /// @notice The same window holds for an exit that falls back, with the escrow already at the paid amount.
+    /// @notice The same window holds at a rate of 1, with the escrow already at the paid amount.
     function test_contraction_fallback_booksThePaidAmountBeforeTheCallbackOfAFallbackExit() public {
         bytes32 id = _createInOrder("ORF", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, true);
         uint256 held = _hold(id, WHOLE_OUTPUT, 1);
-        (, uint256 exitF,) = _firstFallback(id, held);
-        _assertCallbackWindow(id, exitF, true);
+        (, uint256 exitF,) = _anExit(id, held);
+        _assertCallbackWindow(id, exitF, false);
     }
 
     DataTypes.Currency internal windowSeen;
@@ -674,14 +653,14 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     }
 
     /// @notice A direct call of the core from a contract inside a lock has no minimum: the core pays the
-    /// fallback amount and returns it, so a caller that wants a floor compares the return value itself.
+    /// sized amount and returns it, so a caller that wants a floor compares the return value itself.
     function test_contraction_fallback_aDirectCoreCallHasNoMinimumAndReturnsThePaidAmount() public {
         CoreCaller caller = new CoreCaller(Addresses.POOL_MANAGER, address(meta));
-        (bytes32 id, uint256 exitF, uint256 sized) = _fallbackExitFor(address(caller));
+        (bytes32 id, uint256 exitF, uint256 sized) = _exitFor(address(caller));
         address to = makeAddr("directTo");
         (uint256 ftIn, uint256 usdcOut) = caller.contractIO(id, -int256(exitF), to);
         assertEq(ftIn, exitF, "the whole FT in is taken");
-        assertEq(usdcOut, sized - 1, "the call pays one unit under the sizing and does not revert");
+        assertEq(usdcOut, sized, "the call pays the sizing");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and the return value is what the recipient got");
     }
 }

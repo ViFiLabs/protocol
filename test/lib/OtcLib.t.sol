@@ -2,20 +2,19 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {OtcLibHarness, RateSourceStub, NoSharesStub} from "test/utils/OtcLibHarness.sol";
-import {PricePoolStub, SupplyStub} from "test/utils/OtcProbe.sol";
+import {PriceHookStub, SupplyStub} from "test/utils/OtcProbe.sol";
 
-/// @notice The OTC library's observer and door checks on a stubbed pool, where the street price is set to the
+/// @notice The OTC library's observer and door checks on a stubbed vpAMM hook, where the street price is set to the
 /// wei: the 10 bps band edge, the reverse mark's raise, decay and rounding, and the saturation edge
 /// @dev No fork. The street price is the protocol rate, 2000, plus the stubbed vpAMM price. The rate source
 /// reports the protocol rate, so the mint price equals the street price and the core is never crossed
 contract OtcLibTest is Test {
-    uint256 internal constant Q96 = 1 << 96;
-    uint256 internal constant Q192 = 1 << 192;
+    /// @dev The redemption reserve the hook stand-in reports, so its fiat reserve is the vpAMM price itself
+    uint256 internal constant STUB_R_RESERVE = 1e18;
 
     /// @dev The protocol rate: 2,000 fiat supply over one redemption token
     uint256 internal constant PROTOCOL_RATE = 2_000e18;
@@ -36,7 +35,7 @@ contract OtcLibTest is Test {
     /// fill the tests try; the desk's cap refuses a fill larger than the fiat in circulation
     uint256 internal constant SUPPLY_SCALE = 1e12;
 
-    PricePoolStub internal pm;
+    PriceHookStub internal vpammHook;
     OtcLibHarness internal harness;
     RateSourceStub internal rates;
     NoSharesStub internal hook;
@@ -47,9 +46,8 @@ contract OtcLibTest is Test {
     function setUp() public {
         vm.warp(1_000_000_000);
         vm.roll(100);
-        pm = new PricePoolStub();
-        harness = new OtcLibHarness(address(pm));
-        pm.setPriceSlot(harness.poolStateSlot());
+        vpammHook = new PriceHookStub();
+        harness = new OtcLibHarness(address(0xdead)); // the library never calls the pool manager on these paths
         rates = new RateSourceStub(PROTOCOL_RATE);
         hook = new NoSharesStub();
         ft = new SupplyStub(PROTOCOL_RATE * SUPPLY_SCALE);
@@ -63,27 +61,13 @@ contract OtcLibTest is Test {
     /// @dev A fresh currency with both doors posted at one wei, so the posted price never binds
     function _newCurrency() internal returns (bytes32 ccy) {
         ccy = bytes32(++nonce);
-        harness.seed(ccy, address(ft), address(rt), address(rates), address(hook), GAMMA, HUB, 1, 1);
+        harness.seed(ccy, address(ft), address(rt), address(rates), address(hook), address(vpammHook), GAMMA, HUB, 1, 1);
     }
 
-    /// @dev The vpAMM price the stub reports for a given raw price: the core's own two-step rounding
-    function _raw(uint256 sqrtPriceX96) internal pure returns (uint256) {
-        return Math.mulDiv(Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96), 1e18, Q96);
-    }
-
-    /// @dev Sets the stub so the street price reads exactly s: the smallest sqrt price whose raw price is s less
-    /// the protocol rate
+    /// @dev Sets the stub so the street price reads exactly s: the vpAMM price is the fiat reserve over a redemption
+    /// reserve of one WAD, so the fiat reserve is s less the protocol rate
     function _setStreet(bytes32 ccy, uint256 s) internal {
-        uint256 target = s - PROTOCOL_RATE;
-        uint256 guess = Math.sqrt(Math.mulDiv(target, Q192, 1e18));
-        uint256 lo = guess - guess / 1_000;
-        uint256 hi = guess + guess / 1_000 + 1;
-        while (lo < hi) {
-            uint256 mid = (lo + hi) / 2;
-            if (_raw(mid) >= target) hi = mid;
-            else lo = mid + 1;
-        }
-        pm.setSqrtPrice(SafeCast.toUint160(lo));
+        vpammHook.setReserves(STUB_R_RESERVE, s - PROTOCOL_RATE);
         assertEq(harness.street(ccy), s, "the stub reads the street price exactly");
     }
 
