@@ -290,7 +290,14 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   and the vault reopens (a write-down past the equity ended the same way before this change). The pass measures
   the books against the backing the mark itself read, so it reads no venue again and the listing bound
   `AycLib._neededGas` is unchanged. A write-down with no shortfall leaves the books to the next mark, since it
-  moves one venue's watermark and another venue's unmarked loss is not its to book. One limit remains: a venue silent at a mark counts at
+  moves one venue's watermark and another venue's unmarked loss is not its to book. A mark that raises places only
+  the part past the vault claim, so the part inside the claim stays unbooked until the next mark, with no record
+  open for it. For that one mark, `nav()`, `sharePrice()` and `convertToAssets()` read high by the unbooked part,
+  and the vault refuses to price an epoch or take a deposit meanwhile, so nothing is paid on the high reading.
+  Anyone can run the next mark through the permissionless `markYield`, and an epoch struck before the loss is
+  paid its struck obligation either way (`test/PendingLossWindow.t.sol`,
+  `test_record_theLagAfterACloseRefusesPricingAndDepositsUntilAnyoneMarks` and
+  `test_record_anEpochStruckBeforeTheLossIsPaidItsStruckObligationInTheLagOrAfterIt`). One limit remains: a venue silent at a mark counts at
   its watermark and hides what it lost, so that mark can end the record and the next raise starts the window
   again. A loss that ends and returns between two marks counts as one, and a loss that ends and returns
   with no mark in between for longer than the window closes a currency at the first raise after it. The

@@ -843,6 +843,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// shortfall can leave a loss unbooked. Such a mark reads the books: no more than the
     /// allowance unplaced ends an open record, a loss past the vault claim goes to the raise so that the window can lapse
     /// from a mark, and a loss inside the claim is booked against the claim as the mark would have booked it.
+    /// The raise places only the part past the claim: the part inside it stays unbooked and is booked by the next
+    /// mark, and the vault refuses to price or take deposits until then.
     /// residual and vaultClaim are the books against the backing the mark itself read, so that this pass reads no
     /// venue
     function _escalate(uint256 shortfall, uint256 residual, uint256 vaultClaim) internal {
