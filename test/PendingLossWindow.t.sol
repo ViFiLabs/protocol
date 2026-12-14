@@ -9,6 +9,9 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
 
 /// @notice The pending-loss record and the window that ends it, on the fixture whose loss the pools cannot raise
 /// while the live currency's exit-value equity covers it. The record opens at the raise that leaves the remainder,
@@ -495,6 +498,98 @@ contract PendingLossWindowTest is PendingLossFixture {
         keeper.markYield();
         assertEq(meta.pendingLossSince(), 0, "no record");
         assertEq(meta.pendingLossWindow(), WINDOW, "the window is fixed");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The one-mark lag after a close               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    // A mark that raises places only the part of the loss past the vault claim. Here the window's close does it: the
+    // record ends and the closed currency's take puts the rest of the loss inside the float, where it stays unbooked
+    // until the next mark. Leaves the vault in that lag
+    function _leaveTheLagAfterTheWindowClose() internal {
+        uint256 stamp = _leavePending();
+        vm.warp(stamp + WINDOW + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "the window closed the currency");
+        _assertClosedAndCovered();
+        assertGt(_unbooked(), AYC_ROUNDING_DUST, "the books exceed the backing");
+        assertFalse(_lossMarked(), "the vault reads the books, so the loss reads as unmarked");
+    }
+
+    // Between the raising mark and the next one no epoch is priced and no deposit is taken, although no record stands.
+    // A caller with no role runs the next mark, which books the rest at a lower share price, and the epoch is then
+    // struck at that price
+    function test_record_theLagAfterACloseRefusesPricingAndDepositsUntilAnyoneMarks() public {
+        uint256 queued = vault.balanceOf(lp) / 5;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        _leaveTheLagAfterTheWindowClose();
+        assertEq(meta.pendingLossSince(), 0, "no record stands in the lag");
+        uint256 lagPrice = vault.sharePrice();
+
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        assertGe(block.timestamp, eligible, "the epoch is eligible, so only the books refuse it");
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.fulfillEpoch();
+
+        assertEq(vault.maxDeposit(depositor), 0, "the vault takes no deposit");
+        fundUSDC(depositor, 1_000e6);
+        vm.startPrank(depositor);
+        IERC20(Addresses.USDC).approve(address(vault), 1_000e6);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.deposit(1_000e6, depositor);
+        vm.stopPrank();
+
+        vm.prank(makeAddr("anyone"));
+        keeper.markYield();
+        _assertBooked("the next mark booked the rest");
+        uint256 markedPrice = vault.sharePrice();
+        assertLt(markedPrice, lagPrice, "the share price read high by the part the mark booked");
+        assertGt(vault.maxDeposit(depositor), 0, "the vault takes entries again");
+
+        vault.fulfillEpoch();
+        (,, uint256 shares, uint256 strikePrice, uint256 obligation,) = vault.epochAt(1);
+        assertEq(shares, queued, "the epoch holds the queued shares");
+        assertApproxEqAbs(strikePrice, markedPrice, 1, "the epoch is struck at the price after the mark");
+        assertApproxEqAbs(
+            obligation, Math.mulDiv(queued, markedPrice, SHARE_PRICE_TO_USDC), 1, "and owes the post-mark amount"
+        );
+    }
+
+    // An epoch struck and funded before the loss is paid exactly its struck obligation, whether it is claimed inside
+    // the lag or after the next mark: the mark does not move what it was struck at
+    function test_record_anEpochStruckBeforeTheLossIsPaidItsStruckObligationInTheLagOrAfterIt() public {
+        uint256 early = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(early, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertGt(obligation, 0, "the epoch owes something");
+        assertEq(paid, obligation, "and is funded in full");
+
+        _leaveTheLagAfterTheWindowClose();
+        assertEq(vault.maxRedeem(lp), early, "the float holds the struck claim, so it is payable in the lag");
+
+        // Claimed inside the lag
+        uint256 snap = vm.snapshotState();
+        uint256 before = IERC20(Addresses.USDC).balanceOf(lp);
+        vm.prank(lp);
+        assertEq(vault.redeem(early, lp, lp), obligation, "the lag claim pays the struck obligation");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp) - before, obligation, "and that much arrives");
+        vm.revertToState(snap);
+
+        // Claimed after the next mark
+        keeper.markYield();
+        _assertBooked("the next mark booked the rest");
+        assertEq(vault.maxRedeem(lp), early, "the whole struck claim is payable");
+        before = IERC20(Addresses.USDC).balanceOf(lp);
+        vm.prank(lp);
+        assertEq(vault.redeem(early, lp, lp), obligation, "the claim after the mark pays the struck obligation");
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp) - before, obligation, "and that much arrives");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
