@@ -121,6 +121,10 @@ contract CurrencyAdmissionTest is Test {
     uint256 internal constant TOTAL_ISSUER_STAKES = 63_500e6;
     /// @dev The launch fee rate, 20 bps in WAD.
     uint256 internal constant LAUNCH_GAMMA = 0.002e18;
+    /// @dev The NGN file's Base Sepolia `rwa` and `issuer`, which a test replaces with its own fiat and an Issuer
+    /// whose key it holds.
+    string internal constant NGN_SEPOLIA_RWA = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2";
+    string internal constant NGN_SEPOLIA_ISSUER = "0x8f147BBB6DD8Bea7afB32B2E78075aCA5b22f617";
 
     MockUSDC internal usdc;
     Deploy.Genesis internal g;
@@ -404,6 +408,8 @@ contract CurrencyAdmissionTest is Test {
 
     function test_signIssuerPermit_signsTheFirstPartyHooks() public {
         string memory path = "config/ngn.config.toml";
+        string memory typedPath = "output/permits/84532/ngn.typed-data.json";
+        if (vm.exists(typedPath)) vm.removeFile(typedPath);
         HookSet memory h = _honestHooks(vm.readFile(path));
         VifiKeeper.IssuerPermit memory permit = _signIssuerScript(path)
             .run(address(g.keeper), path, h.ssamm, h.varq, h.ssammSalt, h.varqSalt, block.timestamp + 1 days);
@@ -411,6 +417,126 @@ contract CurrencyAdmissionTest is Test {
             Deploy.resolveAdmissionCurrency(vm.readFile(path), block.chainid, g.metaVifi, h.ssamm, h.varq);
         assertEq(permit.usdcAmount, GenesisMath.issuerUsdc(p.provision), "the permit covers the Issuer's stake");
         assertEq(permit.deadline, block.timestamp + 1 days, "and carries the deadline asked for");
+        assertEq(permit.signature.length, 0, "a contract Issuer's permit is written unsigned");
+        assertTrue(vm.exists(typedPath), "with the typed data its owners sign");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              The permit an Issuer signs itself             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.•°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev What one run of `sign-issuer-permit` leaves for an Issuer that is an account whose key the test holds.
+    struct IssuerRun {
+        string config;
+        string permitPath;
+        string typedData;
+        ViFiFactory.CurrencyParams params;
+        uint256 genesisRate;
+        VifiKeeper.IssuerPermit permit;
+    }
+
+    /// @dev NGN's file with the Issuer set to the test's key and the fiat set to a fresh mock, under a name of
+    /// its own, written to `output/`.
+    function _eoaIssuerConfig(string memory name, address rwa) internal returns (string memory path) {
+        string memory text = vm.readFile("config/ngn.config.toml");
+        text = vm.replace(text, NGN_SEPOLIA_RWA, vm.toString(rwa));
+        text = vm.replace(text, NGN_SEPOLIA_ISSUER, vm.toString(deployer));
+        text = vm.replace(text, 'currency_name = "NGN"', string.concat('currency_name = "', name, '"'));
+        vm.createDir("output", true);
+        path = string.concat("output/test-sign-issuer-permit-", name, ".toml");
+        vm.writeFile(path, text);
+    }
+
+    /// @dev Runs the script for an account Issuer. No caller is pranked: the script loads no key.
+    function _runSignIssuerPermit(string memory name) internal returns (IssuerRun memory r) {
+        (string memory fiatName, string memory symbol, uint8 decimals) =
+            Deploy.resolveRwaFiatMeta(vm.readFile("config/ngn.config.toml"));
+        r.config = _eoaIssuerConfig(name, address(new MockFiat(fiatName, symbol, decimals)));
+        string memory lower = vm.toLowercase(name);
+        r.permitPath = string.concat("output/permits/84532/", lower, ".json");
+        string memory typedPath = string.concat("output/permits/84532/", lower, ".typed-data.json");
+        if (vm.exists(r.permitPath)) vm.removeFile(r.permitPath);
+        if (vm.exists(typedPath)) vm.removeFile(typedPath);
+
+        string memory toml = vm.readFile(r.config);
+        HookSet memory h = _honestHooks(toml);
+        r.permit = new SignIssuerPermit()
+            .run(address(g.keeper), r.config, h.ssamm, h.varq, h.ssammSalt, h.varqSalt, block.timestamp + 1 days);
+        r.params = Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, h.ssamm, h.varq);
+        r.genesisRate = Deploy.resolveZkOracle(toml).genesisRate;
+        r.typedData = vm.readFile(typedPath);
+    }
+
+    /// @dev The typed data is what the Issuer's wallet signs, and Permit2 checks the digest of the same fields:
+    /// the two hash alike, the permit records that digest, and nothing is signed.
+    function test_signIssuerPermit_typedDataHashesToTheDigestAndNothingIsSigned() public {
+        IssuerRun memory r = _runSignIssuerPermit("SIGNPERMIT1");
+        assertEq(r.params.issuer, deployer, "the Issuer is an account whose key the test holds");
+        bytes32 digest = Deploy.issuerPermitDigest(g.keeper, r.params, r.genesisRate, r.permit);
+
+        assertEq(vm.eip712HashTypedData(r.typedData), digest, "the wallet signs the digest Permit2 checks");
+        string memory permitJson = vm.readFile(r.permitPath);
+        assertEq(vm.parseJsonBytes32(permitJson, ".digest"), digest, "the permit records the same digest");
+        assertEq(vm.parseJsonBytes(permitJson, ".signature").length, 0, "the file holds no signature");
+        assertEq(r.permit.signature.length, 0, "and the script returns none");
+
+        assertEq(vm.parseJsonString(r.typedData, ".primaryType"), "PermitBatchWitnessTransferFrom", "primary type");
+        assertEq(vm.parseJsonString(r.typedData, ".domain.name"), "Permit2", "domain name");
+        assertEq(vm.parseJsonUint(r.typedData, ".domain.chainId"), block.chainid, "domain chain");
+        assertEq(vm.parseJsonAddress(r.typedData, ".domain.verifyingContract"), Addresses.PERMIT2, "domain contract");
+        assertEq(vm.parseJsonAddress(r.typedData, ".message.spender"), address(g.keeper), "spender is the keeper");
+        assertEq(vm.parseJsonAddress(r.typedData, ".message.permitted[0].token"), address(usdc), "USDC first");
+        assertEq(vm.parseJsonAddress(r.typedData, ".message.permitted[1].token"), r.params.rwaFiat, "seed second");
+        assertEq(vm.parseJsonUint(r.typedData, ".message.permitted[0].amount"), r.permit.usdcAmount, "stake cap");
+        assertEq(vm.parseJsonUint(r.typedData, ".message.permitted[1].amount"), r.permit.rwaAmount, "seed cap");
+        assertEq(vm.parseJsonUint(r.typedData, ".message.nonce"), r.permit.nonce, "nonce");
+        assertEq(vm.parseJsonUint(r.typedData, ".message.deadline"), r.permit.deadline, "deadline");
+        assertEq(vm.parseJsonUint(r.typedData, ".message.witness.genesisRate"), r.genesisRate, "genesis rate");
+        assertEq(vm.parseJsonAddress(r.typedData, ".message.witness.params.issuer"), deployer, "witness Issuer");
+    }
+
+    /// @dev The Issuer signs the typed data with its own key and the operator pastes the signature into the permit.
+    /// The file then passes the checks `propose-currency-admission` runs. Before the paste it does not.
+    function test_signIssuerPermit_aSignatureOverTheTypedDataPassesTheAdmissionChecks() public {
+        IssuerRun memory r = _runSignIssuerPermit("SIGNPERMIT2");
+        MockFiat fiat = MockFiat(r.params.rwaFiat);
+        uint256 stake = GenesisMath.issuerUsdc(r.params.provision);
+        fiat.mint(deployer, r.permit.rwaAmount);
+        usdc.mint(deployer, stake);
+        vm.startPrank(deployer);
+        fiat.approve(Addresses.PERMIT2, r.permit.rwaAmount);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, stake);
+        vm.stopPrank();
+
+        IssuerPermitFileWrapper files = new IssuerPermitFileWrapper();
+        vm.expectRevert(bytes("issuer permit signature: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, r.params, r.genesisRate, files.read(r.permitPath), r.permit.rwaAmount, 0);
+
+        (uint8 v, bytes32 sr, bytes32 ss) = vm.sign(deployerKey, vm.eip712HashTypedData(r.typedData));
+        vm.writeJson(string.concat('"', vm.toString(abi.encodePacked(sr, ss, v)), '"'), r.permitPath, ".signature");
+        VifiKeeper.IssuerPermit memory signed = files.read(r.permitPath);
+        assertEq(signed.signature.length, 65, "a pasted wallet signature is 65 bytes");
+        assertEq(signed.deadline, r.permit.deadline, "and the rest of the permit is as written");
+        permitCheck.check(g.keeper, r.params, r.genesisRate, signed, r.permit.rwaAmount, 0);
+    }
+
+    /// @dev A signature by another key over the same typed data is refused.
+    function test_signIssuerPermit_aSignatureFromAnotherKeyIsRefused() public {
+        IssuerRun memory r = _runSignIssuerPermit("SIGNPERMIT3");
+        MockFiat fiat = MockFiat(r.params.rwaFiat);
+        uint256 stake = GenesisMath.issuerUsdc(r.params.provision);
+        fiat.mint(deployer, r.permit.rwaAmount);
+        usdc.mint(deployer, stake);
+        vm.startPrank(deployer);
+        fiat.approve(Addresses.PERMIT2, r.permit.rwaAmount);
+        IERC20(address(usdc)).approve(Addresses.PERMIT2, stake);
+        vm.stopPrank();
+
+        (, uint256 otherKey) = makeAddrAndKey("another signer");
+        (uint8 v, bytes32 sr, bytes32 ss) = vm.sign(otherKey, vm.eip712HashTypedData(r.typedData));
+        r.permit.signature = abi.encodePacked(sr, ss, v);
+        vm.expectRevert(bytes("issuer permit signature: run sign-issuer-permit"));
+        permitCheck.check(g.keeper, r.params, r.genesisRate, r.permit, r.permit.rwaAmount, 0);
     }
 
     function test_signIssuerPermit_refusesALookAlikeSsammHook() public {
@@ -780,6 +906,13 @@ contract CurrencyAdmissionTest is Test {
         assertNotEq(nonce, lastPermit.nonce, "a new keeper signs under another nonce");
         uint256 bitmap = ISignatureTransfer(Addresses.PERMIT2).nonceBitmap(lastParams.issuer, nonce >> 8);
         assertEq(bitmap & (1 << (nonce & 0xff)), 0, "and that nonce is unspent");
+    }
+
+    function test_issuerPermitFile_emptySignatureRoundTrips() public {
+        IssuerPermitFileWrapper files = new IssuerPermitFileWrapper();
+        VifiKeeper.IssuerPermit memory permit =
+            VifiKeeper.IssuerPermit({usdcAmount: 1, rwaAmount: 2, nonce: 3, deadline: 4, signature: ""});
+        assertEq(files.read(files.write(permit)).signature.length, 0, "an unsigned permit reads back empty");
     }
 
     function test_issuerPermitFile_roundTrips() public {

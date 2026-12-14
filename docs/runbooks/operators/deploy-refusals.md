@@ -18,7 +18,6 @@ Source: `Makefile`, `tooling/check_inputs.py`.
 | `error: could not read the sender address off the keystore - check VIFI_ACCOUNT and PASSWORD` | `cast wallet address` failed for the deploy account. | Check the keystore name (`VIFI_ACCOUNT`, `deployer` by default) and the password. |
 | `error: LP_PASSWORD is unset` | `fund-float` ran with no `LP_PASSWORD`. | Export `LP_PASSWORD`, even when it equals `PASSWORD`. |
 | `error: could not read LP_ACCOUNT` | The LP keystore or its password is wrong. | Check `LP_ACCOUNT` and `LP_PASSWORD`. |
-| `error: could not read ISSUER_ACCOUNT` | `ISSUER_PASSWORD` is set, but the Issuer keystore or its password is wrong. | Check `ISSUER_ACCOUNT` and `ISSUER_PASSWORD`. A Safe Issuer leaves `ISSUER_PASSWORD` unset. |
 | `error: FLOAT_AMOUNT unset - raw 6 dp USDC, above the sum of the provisions by the entry fee and the float buffer (script/README.md, Step 4)` | `fund-float` ran with no amount. | Pass `FLOAT_AMOUNT` in raw 6 dp USDC. |
 | `error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/<id>/run-latest.json)` | The recipe needs `CORE` and got none. | Take `MetaVifi` from the genesis record. |
 | `error: KEEPER unset - pass KEEPER=<VifiKeeper address> (...)` | The recipe needs `KEEPER` and got none. | Take `VifiKeeper` from the genesis record. |
@@ -116,11 +115,10 @@ Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error
 
 ## `approve-issuer`
 
-Source: `script/interactions/ApproveIssuer.s.sol`, `script/helpers/Deploy.sol`, `script/helpers/ScriptUtils.sol`. The script checks the USDC leg first, and the seed leg second. It mints nothing on any chain.
+Source: `script/interactions/ApproveIssuer.s.sol`, `script/helpers/Deploy.sol`, `script/helpers/ScriptUtils.sol`. The script checks the USDC leg first, and the seed leg second. It mints nothing on any chain. It sends and signs nothing, and loads no keystore: it writes the Issuer's two calls to a file, and the Issuer sends them from its own wallet.
 
 | Message | Cause | Fix |
 |---|---|---|
-| `script broadcaster is not issuer` | The signing key is not the `issuer` of the chain's table in the currency file. | Sign with the Issuer account (`ISSUER_ACCOUNT`). |
 | `issuer balance` | The Issuer holds less than the exact USDC stake or the exact seed. The message does not say which leg. | Read both balances with `cast call <token> "balanceOf(address)(uint256)" <Issuer>`. The deploy key transfers the missing amount (the funding step in `script/README.md`). |
 | `issuer` | The `issuer` of the chain's table is the zero address. | Set `issuer` in `[currency.<chainId>]`. |
 | `issuer: not set for this chain` | The chain's table has no `issuer`. A top-level `issuer` under `[currency]` is not read. | Add `issuer` to `[currency.<chainId>]`. |
@@ -133,7 +131,7 @@ Source: `script/interactions/ApproveIssuer.s.sol`, `script/helpers/Deploy.sol`, 
 
 ## `sign-issuer-permit`
 
-Source: `script/interactions/SignIssuerPermit.s.sol`, `script/helpers/Deploy.sol`. The script sends nothing.
+Source: `script/interactions/SignIssuerPermit.s.sol`, `script/helpers/Deploy.sol`, `script/helpers/ScriptUtils.sol`. The script sends and signs nothing, and loads no keystore. It writes the permit with an empty `signature` and the typed data the Issuer signs in its own wallet.
 
 | Message | Cause | Fix |
 |---|---|---|
@@ -142,7 +140,7 @@ Source: `script/interactions/SignIssuerPermit.s.sol`, `script/helpers/Deploy.sol
 | `ssamm hook has no code`, `varq hook has no code` | A hook address has no code. | Deploy the hooks first. |
 | `ssamm hook bits`, `varq hook bits` | The address does not carry the hook's permission bits. | Pass the address `deploy-currency-hooks` printed. |
 | `ssamm hook address`, `varq hook address` | The CREATE2 address recomputed from the salt differs from the one passed. | Pass the matching address and salt, `SSAMM_SALT` and `VARQ_SALT`. Do not sign for an address you cannot recompute. |
-| `script broadcaster is not issuer` | The signing key is not the `issuer` of the chain's table in the file. | Sign with the Issuer account. A Safe Issuer runs with `ISSUER_PASSWORD` unset. |
+| `typed data digest` | The typed data the script built does not hash to the permit's digest, so no file is written. | Do not sign. The script and the Permit2 digest disagree, which is a bug: report it. |
 
 ## `deploy-currency-hooks`
 
@@ -175,7 +173,7 @@ Source: `script/propose/ProposeCurrencyAdmission.s.sol`, `script/helpers/Deploy.
 | `issuer permit below the USDC stake: run sign-issuer-permit`, `issuer permit below the seed: run sign-issuer-permit` | The signed caps are below the amounts the admission pulls. | Sign the permit again. |
 | `issuer permit expires before admission: re-sign it later-dated` | The deadline is not later than the block time plus the Curator's delay. | Run `sign-issuer-permit` with a later `PERMIT_DEADLINE`. |
 | `issuer permit nonce spent: run sign-issuer-permit` | An earlier version of the permit was redeemed, or the nonce was invalidated. | Check whether the currency is admitted. If it is not, the nonce was spent by hand: use a new keeper (a new genesis). |
-| `issuer permit signature: run sign-issuer-permit` | The signature is not valid for these parameters, this `genesis_rate` and this deadline. A Safe Issuer's file may hold an empty signature. | Run `sign-issuer-permit` again. For a Safe, paste the Safe's signature into the file, or approve the digest on-chain. |
+| `issuer permit signature: run sign-issuer-permit` | The signature is empty or not valid for these parameters, this `genesis_rate` and this deadline. The script always writes an empty `signature`, so an account Issuer's file has none until the Issuer signs and the operator pastes it. A second run of `sign-issuer-permit` empties it again. | Run `sign-issuer-permit` again if a parameter changed. The Issuer signs the new `<currency>.typed-data.json` in its own wallet, and the operator pastes the signature into `<currency>.json`. A Safe pastes the Safe's signature, or approves the digest on-chain and leaves it empty. |
 | `empty curator batch` | The batch has no call. | Check the currency file. |
 | `curator has no permission` | The Curator cannot call a target of the batch, now or after a delay. | Read `canCall` for the Curator on each target. `verify-genesis` checks the gate doors. |
 | `mixed curator delays` | The three calls have different delays. | Read `canCall` for the Curator on each target. |
@@ -212,7 +210,7 @@ Each drill is covered by a row above. The drills have not run on a live chain. W
 
 | Drill | Refusal to expect |
 |---|---|
-| A key that is not the Issuer runs `approve-issuer` | `script broadcaster is not issuer` |
+| An account that is not the Issuer sends the two approvals | `issuer USDC approval: run approve-issuer` at the proposal, because the allowance is on the sender and the Issuer's own is zero |
 | An expired permit | `issuer permit expires before admission: re-sign it later-dated` at the proposal, `SignatureExpired(uint256)` at the execute batch |
 | A re-signed permit | The earlier version stays valid. After one is redeemed, `issuer permit nonce spent: run sign-issuer-permit` at the proposal and `InvalidNonce()` at the execute batch |
 | A stale `genesis_rate`, cancelled by the Guardian | No script refusal, because a proposal cannot see the rate days later. After the cancel, the execute batch gives `AccessManagerNotScheduled(bytes32)` |

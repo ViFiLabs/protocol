@@ -47,12 +47,12 @@ one more table.
 |---|---|---|
 | `prepare/` | Testnet operator or Issuer | Provide external assets and feeds. |
 | `deploy/` | Any deploy key | Deploy genesis, lens, per-currency hooks, and per-venue AYC adapters. Genesis hands every role to its holder. |
-| `interactions/` | LP or Issuer | Fund the float, approve Permit2 for the exact USDC stake and currency seed, or sign the Issuer's permit, with separate accounts. |
+| `interactions/` | LP or Issuer | The LP funds the float from its own keystore. For the Issuer the scripts only write data: the two exact Permit2 approvals to send, and the permit to sign. The Issuer sends and signs in its own wallet. No Issuer keystore is ever loaded. |
 | `propose/` | Anyone | Check state and write a Curator Safe batch without sending a transaction. |
 
 The operator order is: prepare assets, deploy genesis and lens, fund the float, approve the
-Issuer's USDC stake and seed to Permit2, deploy hooks, sign the Issuer's permit, propose admission, and
-execute the Curator Safe batch. Repeat the last six steps for each added currency.
+Issuer's USDC stake and seed to Permit2 (the Issuer sends the calls), deploy hooks, write the Issuer's permit
+(the Issuer signs it), propose admission, and execute the Curator Safe batch. Repeat the last six steps for each added currency.
 
 The old commands `deploy-mocks`, `deploy-currency-mocks` and `bind-proof-request` remain as aliases
 for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, then
@@ -97,10 +97,11 @@ file); it must match what the zk feeder prints before ARS is admitted.
 ## Prerequisites
 
 1. Foundry at the pinned version, and `git submodule update --init --recursive`.
-2. A deploy keystore account (`deployer` by default; set `VIFI_ACCOUNT` to use another). Set `LP_ACCOUNT` and `ISSUER_ACCOUNT` to
-   their own keystore names. Set `LP_PASSWORD` and `ISSUER_PASSWORD` explicitly, even if they
-   equal `PASSWORD`. The Issuer account address must match the currency file. A Safe Issuer has
-   no keystore: leave `ISSUER_PASSWORD` unset (steps 5 and 6b).
+2. A deploy keystore account (`deployer` by default; set `VIFI_ACCOUNT` to use another). Set `LP_ACCOUNT` to
+   the LP's keystore name. Set `LP_PASSWORD` explicitly, even if it equals `PASSWORD`. There is no Issuer
+   keystore, no `ISSUER_ACCOUNT` and no `ISSUER_PASSWORD`: this tooling never signs or sends as an Issuer,
+   whether it is an account or a Safe. The Issuer's wallet sends its two approvals (step 5) and signs its permit
+   (step 6b). The wallet's address must match the `issuer` of the currency file.
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
    table, a holder left out, a zero holder, and an Admin or Owner with no code (they are expected to
    be multisigs). The `[governance.8453]` table (Base mainnet) holds the zero address for all five
@@ -177,8 +178,9 @@ must cover a stake when it approves for that currency, and the stakes of all fou
 
 - The Issuer must be an account other than the deploy key, as on mainnet, where the Issuer funds its own legs.
 - Each `config/*.config.toml` names the testnet Issuer `0x8f147BBB6DD8Bea7afB32B2E78075aCA5b22f617` as `issuer`
-  in its `[currency.84532]` table. `approve-issuer` is refused for any other key (`script broadcaster is not
-  issuer`), so sign it with that account's keystore. A change of Issuer is a config edit before the release tag.
+  in its `[currency.84532]` table. The Issuer's wallet sends the approvals of step 5 and signs the permit of step
+  6b, so the account must be one whose wallet the Issuer controls. A change of Issuer is a config edit before the
+  release tag.
 - The deploy key pays the gas of the transfers. The Issuer account needs its own Base Sepolia ETH for the two
   approvals in step 5.
 
@@ -557,11 +559,12 @@ least 571,500 / 0.99 / 0.9975 = 578,720 USDC. `580000000000` is the figure above
 ## Step 5, the Issuer's approvals to Permit2
 
 ```
-make approve-issuer-simulate CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC> ISSUER_ACCOUNT=<issuer>
-make approve-issuer          CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC> ISSUER_ACCOUNT=<issuer>
+make approve-issuer CHAIN_ID=84532 CURRENCY=ttd USDC=<mock USDC>
 ```
 
-Signed by the file's `issuer` for the chain (`[currency.<chainId>]`); anyone else is refused. It approves Uniswap's canonical Permit2
+The script sends nothing and signs nothing, and no one needs a key to run it. It writes the two calls
+that the file's `issuer` for the chain (`[currency.<chainId>]`) sends from its own wallet.
+(`approve-issuer-simulate` still works as an alias of `approve-issuer`.) The calls approve Uniswap's canonical Permit2
 (`0x000000000022D473030F116dDEE9F6B43aC78BA3`) for two exact amounts: the USDC stake
 (`GenesisMath.issuerUsdc`, 10% of the provision) and the rwaFiat seed at `genesis_rate`
 (`Deploy.seedAmountAtGenesis`). Both are exact because the admission batch registers the gate and
@@ -571,11 +574,21 @@ included. On Base Sepolia the Issuer holds both from the transfers after step 0 
 and the Issuer by transfer"). `USDC=` names the mock on a chain whose network config maps no USDC, and
 is refused where one is mapped. It needs no hooks, so it can run any time before admission.
 
-**A Safe Issuer** runs the same command with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The
-script sends nothing. It writes the two exact approvals to
+**An account Issuer** gets `output/issuer/<chainId>/<currency>-approve-permit2.json`:
+
+```json
+{"chainId":"84532","issuer":"0x...","transactions":[
+  {"to":"<USDC>","value":"0","data":"0x095ea7b3..."},
+  {"to":"<rwaFiat>","value":"0","data":"0x095ea7b3..."}]}
+```
+
+The script prints each `to` and `data` too. The Issuer sends the two transactions from its own wallet, in
+this order, each with `value` 0, and confirms both allowances on-chain before the proposal runs
+(`cast call <token> "allowance(address,address)(uint256)" <issuer> 0x000000000022D473030F116dDEE9F6B43aC78BA3`).
+
+**A Safe Issuer** gets the same two calls as a Transaction Builder batch,
 `output/safe/<chainId>/<currency>-approve-permit2.issuer.json`, after the same balance check on the
-Safe's own balances. The Safe's owners import that batch in the Transaction Builder and execute it
-before the proposal runs.
+Safe's own balances. The Safe's owners import that batch and execute it before the proposal runs.
 
 **One USDC allowance serves every currency of an Issuer.** `approve` sets the allowance, it does
 not add to it, so approving a second currency before the first is admitted lowers the first's
@@ -592,16 +605,23 @@ Curator who names an address that never signed, or changes any parameter after i
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds> ISSUER_ACCOUNT=<issuer>
+make sign-issuer-permit CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds>
 make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
 **6b, the Issuer's permit** (issue #235, issue #336). The Issuer signs one Permit2
 `PermitBatchWitnessTransferFrom` for the USDC stake and the rwaFiat seed, in that order. Its
 witness is the whole `CurrencyParams` the admission registers, hook addresses included, and
-the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. It sends no transaction and
-writes `output/permits/<chainId>/<currency>.json`, which `propose-currency-admission` reads. Both commands
-use the OracleGate pinned by the core's factory.
+the file's `genesis_rate`, so it runs after `deploy-currency-hooks`. The recipe name is old: it signs
+nothing and sends no transaction, for any Issuer. It writes two files under `output/permits/<chainId>/`, and
+`propose-currency-admission` reads the first. Both commands use the OracleGate pinned by the core's factory.
+
+- `<currency>.json` is the permit: `keeper`, `currencyName`, `ssammHook`, `varqHook`, `usdcAmount`, `rwaAmount`,
+  `nonce`, `deadline`, `digest` and `signature`. The script leaves `signature` empty (`0x`).
+- `<currency>.typed-data.json` is the typed data to sign, in the `eth_signTypedData_v4` shape: `types` (with
+  `EIP712Domain`), `primaryType` (`PermitBatchWitnessTransferFrom`), `domain` (Permit2 on this chain) and
+  `message`. Its EIP-712 hash is the `digest` in the permit. The script checks this before it writes, and the
+  console prints the digest.
 
 - **The hooks are recomputed before anything is signed.** The script rebuilds each hook's CREATE2
   address from the first-party initcode, the currency file and the salt `deploy-currency-hooks`
@@ -624,11 +644,15 @@ use the OracleGate pinned by the core's factory.
 - **`PERMIT_DEADLINE`** must outlast the Curator's delay: a delayed Curator redeems the permit only
   when the execute batch runs. The proposal reads the delay from the live Curator role and refuses
   a deadline inside it.
-- **An EOA Issuer** signs with its keystore account. **A Safe Issuer** cannot sign in the script,
-  so it runs with `ISSUER_PASSWORD` unset and no `ISSUER_ACCOUNT`. The script writes the file with
-  an empty `signature` and prints the digest. The Safe's owners sign that digest as a Safe message,
-  and the operator pastes the Safe's signature into the file, or leaves it empty if the Safe
-  approved the digest on-chain (`SignMessageLib`). Permit2 checks either through EIP-1271.
+- **The Issuer signs in its own wallet.** The operator hands the Issuer `<currency>.typed-data.json`. An
+  account Issuer opens it in its wallet and signs it with `eth_signTypedData_v4`, with the wallet on the
+  chain of the file. A Safe Issuer's owners sign it as a Safe message. The operator pastes the signature (65
+  bytes, `0x` and 130 hex digits) into the `signature` field of `<currency>.json`. A Safe that approved the
+  digest on-chain (`SignMessageLib`) leaves the field empty. Permit2 checks an account by ECDSA and a Safe
+  through EIP-1271. The Issuer checks the `message` against its own run of the script before it signs: the
+  script recomputes both hooks, so the two runs agree only if the hooks are the first-party ones.
+- **A run replaces both files and empties `signature`.** Paste the signature after the last run. The
+  proposal refuses an empty or stale signature for an account Issuer (`issuer permit signature`).
 
 The signature then rides in the Curator batch's calldata. That is harmless: only the Curator-gated
 `createCurrency` can redeem it, for exactly these parameters and this rate, once.
@@ -951,7 +975,7 @@ which is why their hashes are recorded there.
 | `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium`, `issuer` | steps 5, 6 | fiat leg, `I_R` and the Issuer on that chain; any non-zero address, an account or a Safe |
 | `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |
 | `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK`, `PERMIT_DEADLINE` | recipes | addresses from the genesis and hook records, and per-run values |
-| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `CHECK_RPC_URL_<chainId>`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |
+| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `CHECK_RPC_URL_<chainId>`, `PASSWORD`, `LP_PASSWORD` | recipes | RPC URLs and account passwords only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`
 would strip every comment in them, so no script writes them.
